@@ -277,3 +277,42 @@ fn provider_queue_wakes_when_sending_and_failed_chat_blockers_are_removed() {
     assert_eq!(routes.jobs["later"].state, "pending");
     assert!(!signalled(&signal));
 }
+
+#[test]
+fn a_status_pass_selects_only_own_uncertain_sends_and_continues_after_the_last_one() {
+    let mut routes = Routes::default();
+    let connectors = ["chat".to_owned()];
+    for (seq, id, state, connector, installation) in [
+        (1, "first", "uncertain", "chat", "this"),
+        (2, "failed", "failed", "chat", "this"),
+        (3, "copied", "uncertain", "chat", "original"),
+        (4, "unsupported", "uncertain", "sms", "this"),
+        (5, "second", "uncertain", "chat", "this"),
+        (6, "third", "uncertain", "chat", "this"),
+    ] {
+        let mut job = claimed().jobs["bound"].clone();
+        job.seq = seq;
+        job.id = id.into();
+        job.state = state.into();
+        job.connector = connector.into();
+        job.installation = installation.into();
+        routes
+            .unresolved
+            .entry(job.route.clone())
+            .or_default()
+            .insert(id.into());
+        routes.jobs.insert(id.into(), job);
+    }
+    let mut pass = |limit| {
+        routes
+            .uncertain(&connectors, "this", limit)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pass(2), ["first", "second"]);
+    assert_eq!(pass(2), ["third", "first"]);
+    assert_eq!(pass(64), ["second", "third", "first"]);
+    routes.unresolved.clear();
+    assert!(routes.uncertain(&connectors, "this", 64).is_empty());
+}

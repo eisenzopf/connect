@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de</code></p>
-<p>21 regions, 226 input events, 265 transitions and 89 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f</code></p>
+<p>21 regions, 226 input events, 266 transitions and 89 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -1617,6 +1617,15 @@
 <dt>Effects in declaration order</dt><dd>journal.recordContactPairing</dd>
 <dt>Contracts</dt><dd>contracts/contact-pairing-v1.md, contracts/connect-operations.md</dd>
 <dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/abort-applied</h3><dl>
+<dt>Input</dt><dd>effect-completion:applied</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {cancelling, expiring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = applied</dd>
+<dt>Effects in declaration order</dt><dd>journal.finishOriginalOperation</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
 </dl></article>
 </details>
 <details><summary>ORCH-PRESENCE</summary>

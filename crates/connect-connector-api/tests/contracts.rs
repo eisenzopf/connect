@@ -132,6 +132,59 @@ fn uncertainty_requires_reconciliation_current_authority_and_stable_ids() {
     );
 }
 #[test]
+fn provider_evidence_names_a_recorded_reference_but_a_local_attempt_need_not() {
+    let without = |id: &str, state, verification| Observation {
+        external_id: None,
+        ..event(id, State::Message(state), verification)
+    };
+    let mut projection =
+        Projection::new("mutation".into(), State::Message(MessageState::Accepted)).unwrap();
+    let early = without(
+        "early",
+        MessageState::Uncertain,
+        Verification::Reconciliation,
+    );
+    assert_eq!(projection.apply(early.clone(), true), Ok(Apply::Applied));
+    let found = event(
+        "found",
+        State::Message(MessageState::Delivered),
+        Verification::Reconciliation,
+    );
+    assert_eq!(projection.apply(found, true), Ok(Apply::Applied));
+    for verification in [
+        Verification::Reconciliation,
+        Verification::VerifiedCallback,
+        Verification::AuthenticatedResponse,
+    ] {
+        assert_eq!(
+            projection.apply(without("late", MessageState::Failed, verification), true),
+            Err(ObservationError::Invalid)
+        );
+    }
+    assert_eq!(projection.state, State::Message(MessageState::Delivered));
+    // An exact replay from before the reference was known stays a duplicate.
+    assert_eq!(projection.apply(early, true), Ok(Apply::Duplicate));
+    let mut sending =
+        Projection::new("mutation".into(), State::Message(MessageState::Accepted)).unwrap();
+    sending
+        .apply(
+            event(
+                "accepted",
+                State::Message(MessageState::Accepted),
+                Verification::AuthenticatedResponse,
+            ),
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        sending.apply(
+            without("lost", MessageState::Uncertain, Verification::LocalAttempt),
+            true
+        ),
+        Ok(Apply::Applied)
+    );
+}
+#[test]
 fn terminal_races_reordered_callbacks_and_retention_are_bounded() {
     let mut projection =
         Projection::new("mutation".into(), State::Voice(VoiceState::Starting)).unwrap();

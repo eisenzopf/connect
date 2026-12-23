@@ -336,3 +336,18 @@ The [previous release](v3-before-contact-pairing.yaml) keeps its first 256
 transition rows intact. Original handoff records for its SHA-256
 `185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`
 remain readable under the release catalog.
+
+## December 23 · Confirmation after a cancel or a deadline
+
+Row 266, `ORCH-OPERATION/abort-applied`, serves an operation whose effect may
+already have happened when its cancel or its deadline arrives. `cancelling`
+and `expiring` had a way out for "not applied" and for "unknown", but none for
+"applied", so an exact confirmation had nowhere to go. The new row takes the
+same correlated witness as `ORCH-OPERATION/applied` and finishes the original
+operation. `unknown` keeps its rule: no row leaves it, so it may be written
+only once the confirmation can no longer arrive.
+
+The [previous release](v3-before-abort-applied.yaml) keeps its first 265
+transition rows intact. Original handoff records for its SHA-256
+`c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
+remain readable under the release catalog.

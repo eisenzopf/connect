@@ -50,7 +50,10 @@ impl CancelledConsultation {
         let parent = result["consultation_record_id"]
             .as_str()
             .ok_or_else(Error::storage)?;
-        if completed::settled(tx, parent)?.is_some() {
+        // A finished parent keeps its result, `unknown` included.
+        if completed::settled(tx, parent)?.is_some()
+            || attempts::control::finished_unknown(tx, parent)?
+        {
             return Ok(None);
         }
         let (id, digest, owner, previous, state, participant, epoch, principal) = tx.query_row(
@@ -421,6 +424,12 @@ impl Store {
                         OperationState::Preparing | OperationState::Unknown
                     ) {
                         return Err(Error::forbidden());
+                    }
+                    if attempts::control::finished_unknown(tx, &record.record_id)? {
+                        return Err(Error::new(
+                            "conflict",
+                            "The operation already finished as unknown",
+                        ));
                     }
                     let (digest, result) = outcome.ok_or_else(Error::storage)?;
                     Some(ConfirmedControl {

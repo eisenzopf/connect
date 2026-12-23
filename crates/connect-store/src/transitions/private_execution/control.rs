@@ -238,12 +238,19 @@ pub(crate) fn prepare_parent<'a>(
 pub(crate) struct Physical {
     pub(crate) steps: u64,
     pub(crate) spent: bool,
+    /// The effect's owner has yet to report how it ended: the media switch
+    /// this attempt started, or the captured provider when no attempt exists.
+    pub(crate) reporting: bool,
+    /// No media switch was submitted, and the captured provider still exists.
+    pub(crate) provider_only: bool,
 }
 impl Attempt {
     fn physical(&self) -> Physical {
         Physical {
             steps: self.events.len() as u64,
             spent: self.started || self.uncertain,
+            reporting: self.started && !self.uncertain && self.failure.is_none(),
+            provider_only: false,
         }
     }
 }
@@ -315,6 +322,19 @@ pub(crate) fn physical(c: &Connection, id: &str) -> Result<Option<Physical>> {
         sip::outstanding(c, id)?,
     ))
 }
+/// Only the captured provider is left of this original, and its owner is here
+/// to report how it ended.
+pub(crate) fn awaits_provider(c: &Connection, store: &Store, id: &str) -> Result<bool> {
+    Ok(physical(c, id)?.is_some_and(|p| p.provider_only)
+        && provider::owned(c, id)?
+        && control::parent(c, id)?
+            .is_some_and(|original| original.admission.runtime == store.runtime_epoch()))
+}
+/// A cancelled or stopped original that only waits for that report. Until then
+/// nothing settles it, so reading its status needs no writer.
+pub(crate) fn provider_ending(c: &Connection, store: &Store, id: &str) -> Result<bool> {
+    Ok(control::ending(c, id)? && awaits_provider(c, store, id)?)
+}
 fn combine(
     attempt: Option<Physical>,
     provider: Option<&provider::Provider>,
@@ -323,6 +343,8 @@ fn combine(
     let attempt = if sip_spent {
         Some(Physical {
             spent: true,
+            reporting: false,
+            provider_only: false,
             steps: attempt.map_or(0, |a| a.steps),
         })
     } else {
@@ -332,9 +354,13 @@ fn combine(
     let mut p = attempt.unwrap_or(Physical {
         steps: 0,
         spent: false,
+        reporting: false,
+        provider_only: false,
     });
+    p.provider_only = !p.spent && v.closing();
+    p.reporting |= p.provider_only;
     p.steps += v.events.len() as u64;
-    p.spent |= v.spent();
+    p.spent |= v.outstanding();
     Some(p)
 }
 
@@ -345,6 +371,7 @@ pub(crate) fn hydrate(
     row: &mut crate::transitions::rows::Saved,
 ) -> Result<Vec<(u64, String)>> {
     let record = &mut row.record;
+    let ending = record.state == OperationState::Preparing;
     let mut events = Vec::new();
     if let Some(provider) = provider::find(c, &record.record_id)? {
         row.native_provider = true;
@@ -354,8 +381,16 @@ pub(crate) fn hydrate(
             .checked_add(events.len() as u64)
             .ok_or_else(Error::storage)?;
         record.updated_at = record.updated_at.max(provider.updated);
-        if record.state == OperationState::Accepted {
-            record.state = provider.state()
+        // A requested cancellation leaves the original preparing until the
+        // provider's owner reports its end.
+        if matches!(
+            record.state,
+            OperationState::Accepted | OperationState::Preparing
+        ) {
+            record.state = match provider.state() {
+                OperationState::Accepted => record.state,
+                state => state,
+            }
         }
     }
     let Some(a) = find(c, &record.record_id)? else {
@@ -388,15 +423,18 @@ pub(crate) fn hydrate(
                 });
             } else {
                 record.state = OperationState::Preparing;
-                row.worker = Some(p.attempt.clone());
-                row.lease_until = Some(p.until);
-                row.runtime = Some(p.worker.clone());
+                if a.started || !ending {
+                    row.worker = Some(p.attempt.clone());
+                    row.lease_until = Some(p.until);
+                    row.runtime = Some(p.worker.clone());
+                }
             }
         }
         row.generation = 1;
         let state = if a.applied.is_some() {
             EffectState::Confirmed
-        } else if !a.started && (record.state.terminal() || record.state == OperationState::Unknown)
+        } else if !a.started
+            && (ending || record.state.terminal() || record.state == OperationState::Unknown)
         {
             EffectState::Cancelled
         } else if !a.started {
@@ -436,12 +474,19 @@ pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>
         "session.consult" | "session.consult.return"
     ) || p.state.terminal()
         || origin_for(parent) != e.origin
-        || !matches!(p.state, OperationState::Accepted | OperationState::Unknown)
-        || (p.state == OperationState::Unknown
-            && !matches!(
+        || !match p.state {
+            OperationState::Accepted => true,
+            // A cancelled original takes only the report of what it started.
+            OperationState::Preparing => matches!(
+                &e.change,
+                Change::Applied(_) | Change::Failure(_) | Change::Decoded | Change::Uncertain
+            ),
+            OperationState::Unknown => matches!(
                 &e.change,
                 Change::Applied(_) | Change::Failure(_) | Change::Decoded
-            ))
+            ),
+            _ => false,
+        }
         || matches!(&e.change, Change::Return { .. })
         || matches!(&e.change,Change::Prepare{runtime,expires,plan,..} if runtime!=&parent.admission.runtime || plan.until>*expires || plan.until>parent.admission.expires)
         || matches!(&e.change,Change::Restore(plan) if plan.until>parent.admission.expires)

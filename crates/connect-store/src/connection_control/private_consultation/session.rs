@@ -113,10 +113,8 @@ pub(crate) fn current_parent(
         || p.issuer != actor.identity_id
         || p.session != intent.session_id
         || p.conversation != intent.conversation_id
-        || !matches!(
-            p.state,
-            OperationState::Accepted | OperationState::Preparing | OperationState::Ready
-        )
+        // Preparing here records a cancelled or stopped original.
+        || !matches!(p.state, OperationState::Accepted | OperationState::Ready)
         || a.tenant != meta.tenant_id
         || a.runtime != store.runtime_epoch()
         || a.expires <= crate::now()

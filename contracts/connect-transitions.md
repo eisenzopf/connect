@@ -240,10 +240,10 @@ remains. A possible submission cannot be cancelled with this receipt or retried.
 Primary publication is suspended while that provisional preparation is unsubmitted,
 so its queued speech cannot later be reclassified as public during settlement.
 
-Provider creation and termination remain independent. An abandoned or expired
-unstarted native preparation stays `unknown` while its provider may still exist;
-only captured provider termination permits the no-IO failure to settle. Recording
-outages roll back the entire settlement and retry metadata with the same receipt.
+Provider creation and termination remain independent. An abandoned or expired unstarted
+native preparation stays open while its provider's owner can report the end. Captured
+termination settles it as a no-IO failure; without one it finishes `unknown`, for good.
+Recording outages roll back the settlement and retry metadata with the same receipt.
 This receipt grants no new media IO, even when the execution credential is gone.
 
 The private PCMU profile also bounds locally queued provider audio to 1280 bytes

@@ -914,12 +914,25 @@ fn canonical_operation_get_retains_pending_invitation_projection_identity_until_
 
 #[test]
 fn canonical_operation_lazy_get_recovers_possible_submission_once_without_reclaim_or_resubmit() {
-    Store::with_submitted_consultation_for_test(|store, admin, request, pending| {
+    Store::with_submitted_consultation_for_test(|store, admin, request, pending, attempt| {
         wait_until(pending.expires_at.unwrap());
         let credential = &request.credentials[0];
-        let proof = store
-            .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
-            .unwrap();
+        let admit = || {
+            store
+                .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
+                .unwrap()
+        };
+        // Its owner can still report the switch, so the deadline decides
+        // nothing and the status stays readable.
+        let proof = admit();
+        assert_eq!(
+            store
+                .execute_operation_action_with_peer(credential, get(&pending.operation_id), &proof)
+                .unwrap(),
+            pending
+        );
+        drop((proof, attempt));
+        let proof = admit();
         let recover = || {
             store
                 .execute_operation_action_with_peer(credential, get(&pending.operation_id), &proof)
