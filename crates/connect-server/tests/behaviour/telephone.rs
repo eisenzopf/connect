@@ -13,6 +13,8 @@
 //! contract for the switch.
 #![allow(clippy::unwrap_used)]
 
+#[path = "telephone/handoff.rs"]
+mod handoff;
 #[path = "replace_harness.rs"]
 mod replace_harness;
 #[path = "sip_harness.rs"]

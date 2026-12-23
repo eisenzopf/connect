@@ -160,6 +160,7 @@ async fn exercise_admission(algorithm: &str, complete: bool, ending: Ending, lat
             &room.id,
             room.revision,
             "private-held",
+            IdentityKind::Human,
             |identity| {
                 if complete {
                     party_with_scope(

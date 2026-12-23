@@ -6,6 +6,8 @@ mod activation;
 mod dtmf;
 #[path = "initial/gateways.rs"]
 mod gateways;
+#[path = "initial/handoff.rs"]
+mod handoff;
 #[path = "initial/journal.rs"]
 pub(super) mod journal;
 #[cfg(feature = "test-support")]
@@ -439,29 +441,41 @@ async fn initial_selected_signal_case(
         _ => target.clone(),
     }];
     // Everyone who may hear the phone is named by the invitation that dials it.
-    let mut receiver = if signal == Some("received-private") {
+    let handoff = handoff::case(signal);
+    let named = match handoff {
+        Some((_, handoff::Way::ToALaterGuest)) => vec![],
+        Some((handoff::From::Agent, _)) => vec![("phone-handoff-person", IdentityKind::Human)],
+        Some((handoff::From::Ai, _)) => vec![
+            ("phone-handoff-ai", IdentityKind::Ai),
+            ("phone-handoff-person", IdentityKind::Human),
+        ],
+        None if signal == Some("received-private") => {
+            vec![("received-private-candidate", IdentityKind::Human)]
+        }
+        None => vec![],
+    };
+    let mut receivers = Vec::new();
+    for (index, (name, kind)) in named.into_iter().enumerate() {
         let receiver = original_receiver::add(
             &f,
             &mut client,
             &room.id,
-            room.revision,
-            "received-private-candidate",
+            room.revision + index as u64,
+            name,
+            kind,
             |identity| {
-                party_with_scope(
-                    &f,
-                    identity,
-                    152,
-                    vec!["audio".into()],
-                    received::privacy::signal_scope(),
-                )
+                let scope = if handoff.is_some() {
+                    handoff::scope()
+                } else {
+                    received::privacy::signal_scope()
+                };
+                party_with_scope(&f, identity, 152 + index, vec!["audio".into()], scope)
             },
         )
         .await;
         participants.push(receiver.participant.clone());
-        Some(receiver)
-    } else {
-        None
-    };
+        receivers.push(receiver);
+    }
     let request = connect_protocol::session_control::Request {
         operation_id: "public-initial-invite".into(),
         conversation_id: room.id.clone(),
@@ -494,7 +508,7 @@ async fn initial_selected_signal_case(
             .unwrap()
     } else {
         let signed = signed_invite(&mut client, &request).await;
-        if let Some(receiver) = receiver.as_mut() {
+        for receiver in &mut receivers {
             original_receiver::invited(receiver, &request, &signed.record).await;
         }
         caller_requests.push(signed.request);
@@ -562,8 +576,13 @@ async fn initial_selected_signal_case(
         caller_requests,
     )
     .await;
-    if let Some(receiver) = receiver.as_mut() {
-        original_receiver::accept(&f, &mut client, receiver, &request, replay.request).await;
+    // A handoff brings its people in later. The Session starts only when
+    // everyone who accepted is connected.
+    if handoff.is_none() {
+        for receiver in &mut receivers {
+            original_receiver::accept(&f, &mut client, receiver, &request, replay.request.clone())
+                .await;
+        }
     }
     assert_eq!(peer.unique(), 1);
     assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
@@ -776,6 +795,11 @@ async fn initial_selected_signal_case(
         .await;
         assert_eq!(peer.unique(), 1);
     }
+    if let Some(case) = handoff {
+        let [agent] = native;
+        handoff::exercise(f, peer, agent, receivers, &target, &room.id, case).await;
+        return;
+    }
     if signal == Some("received-primary") {
         received::private_primary::exercise(f, &admission, peer, native, &room.id, algorithm).await;
         return;
@@ -790,7 +814,7 @@ async fn initial_selected_signal_case(
             &admission,
             peer,
             native,
-            receiver.unwrap(),
+            receivers.pop().unwrap(),
             &room.id,
             algorithm,
         )
