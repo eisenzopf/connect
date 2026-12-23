@@ -29,6 +29,7 @@ mod command;
 mod history_rule;
 pub(crate) mod idle;
 pub(crate) mod idle_rule;
+mod invitation_rule;
 pub(crate) mod member_rule;
 pub(crate) mod opening;
 pub(crate) use opening::prior_address;
@@ -92,7 +93,7 @@ struct Appearance {
     joined: i64,
     removed: Option<i64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Invite {
     sequence: i64,

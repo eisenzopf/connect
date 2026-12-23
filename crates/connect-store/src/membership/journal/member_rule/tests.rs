@@ -9,19 +9,31 @@ use connect_protocol::{
 fn membership_rows_require_current_revision_authority_capacity_and_witness() {
     let add = Route {
         request: Event::ConversationParticipantAdd,
+        effect: Effect::JournalChangeMembership,
         applied: Event::MembershipAddApplied,
         active: true,
     };
     let update = Route {
         request: Event::ConversationParticipantUpdate,
+        effect: Effect::JournalChangeMembership,
         applied: Event::MembershipUpdateApplied,
         active: true,
     };
     let remove = Route {
         request: Event::ConversationParticipantRemove,
+        effect: Effect::JournalChangeMembership,
         applied: Event::MembershipRemoveApplied,
         active: false,
     };
+    let leave = Route {
+        request: Event::MembershipLeave,
+        effect: Effect::JournalLeaveMembership,
+        applied: Event::MembershipRemoveApplied,
+        active: false,
+    };
+    assert!(select(leave, Membership::Removed, 5, 5, true, true).is_err());
+    // A departure does not wait for admission capacity.
+    assert!(select(leave, Membership::Active, 5, 5, true, false).is_ok());
     assert!(select(add, Membership::Absent, 5, 5, true, false).is_err());
     assert!(select(add, Membership::Active, 5, 5, true, true).is_err());
     assert!(select(update, Membership::Removed, 5, 5, true, true).is_err());
@@ -31,6 +43,7 @@ fn membership_rows_require_current_revision_authority_capacity_and_witness() {
         (add, Membership::Removed),
         (update, Membership::Active),
         (remove, Membership::Active),
+        (leave, Membership::Active),
     ] {
         assert!(select(route, prior, 5, 5, false, true).is_err());
         assert!(select(route, prior, 4, 5, true, true).is_err());
@@ -128,7 +141,7 @@ fn mounted_member_changes_recover_exact_epochs_with_only_journal_writes() {
             let (_, proposal) = super::super::prepared(original.fact.clone()).unwrap();
             let proposal = proposal.unwrap();
             let state = select(
-                proposal.route,
+                proposal.route.unwrap(),
                 Membership::Absent,
                 room.revision,
                 room.revision,
@@ -136,7 +149,11 @@ fn mounted_member_changes_recover_exact_epochs_with_only_journal_writes() {
                 true,
             )
             .unwrap();
-            Changing { proposal, state }
+            Changing {
+                proposal,
+                member: Some(state),
+                invitations: Vec::new(),
+            }
         };
         for field in 0..3 {
             let mut crossed = original.fact.clone();
