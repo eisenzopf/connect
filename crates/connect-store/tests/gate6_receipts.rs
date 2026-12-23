@@ -305,6 +305,53 @@ fn queued_is_journal_acceptance_and_only_original_recipient_can_report_delivery(
     );
 }
 #[test]
+fn each_recipient_reads_only_their_own_receipt_and_the_sender_reads_all() {
+    let f = Fixture::new();
+    f.prefs(1, "bob-shares-read", true, true);
+    let m = f.send("to-all", MessageAudience::all());
+    f.store
+        .execute(
+            &f.keys[1],
+            &f.report(1, "bob-read", &m, ClientReceiptState::Read),
+        )
+        .unwrap();
+    let seen = |n: usize| {
+        let page = f.page(n, &m);
+        // Nothing withheld may appear behind the cursor either.
+        let Outcome::MessageReceipts(rest) = f
+            .store
+            .execute(
+                &f.keys[n],
+                &Operation::MessageReceipts {
+                    conversation_id: f.cid.clone(),
+                    message_id: m.clone(),
+                    after: page.next,
+                    limit: 100,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("receipts")
+        };
+        assert!(rest.receipts.is_empty(), "reader {n}");
+        let mut seen: Vec<_> = page
+            .receipts
+            .into_iter()
+            .map(|r| (r.participant_id, r.state))
+            .collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        seen
+    };
+    let bob = (f.participant(1), DeliveryState::Read);
+    let carol = (f.participant(2), DeliveryState::Queued);
+    let mut all = vec![bob.clone(), carol.clone()];
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(seen(0), all);
+    assert_eq!(seen(1), [bob]);
+    assert_eq!(seen(2), [carol]);
+}
+
+#[test]
 fn read_opt_in_is_explicit_monotonic_and_preferences_filter_old_events_before_paging() {
     let f = Fixture::new();
     let m = f.send("all", MessageAudience::all());
