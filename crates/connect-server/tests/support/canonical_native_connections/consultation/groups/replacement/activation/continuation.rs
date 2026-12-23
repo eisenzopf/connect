@@ -35,6 +35,7 @@ pub(in super::super) enum Case {
     Duplex,
     OrdinaryAlias,
     Writer,
+    Lock,
     Revoke,
     Retire,
     Expire,
@@ -114,6 +115,32 @@ async fn production_paused_replacement_projection_writer_preserves_native_duplex
         false,
         true,
         ActivationAudit::Continuation(Case::Writer),
+        true,
+    )
+    .await;
+}
+/// Someone changing the conversation holds its write authority. Audio that is
+/// already running must not wait for them.
+#[tokio::test]
+async fn production_replacement_audio_runs_while_the_conversation_is_locked() {
+    exercise(Case::Lock).await;
+}
+
+/// The same with a camera in the move. The voice must not depend on it.
+#[tokio::test]
+async fn production_replacement_audio_with_video_runs_while_the_conversation_is_locked() {
+    exercise_replacement_with_av_transfer(
+        true,
+        true,
+        false,
+        true,
+        false,
+        Some("EdDSA"),
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::Continuation(Case::Lock),
         true,
     )
     .await;
@@ -427,6 +454,21 @@ pub(in super::super) async fn paused(
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
+        if matches!(case, Case::Lock) {
+            // Count first and judge last, so a failure names each silent
+            // direction and still shows that audio returns with the lock.
+            let held = lock_conversation(f, cid).await;
+            let to_moved = heard(peers, 0, 2, "locked-retained-to-moved").await;
+            let from_moved = heard(peers, 2, 0, "locked-moved-to-retained").await;
+            drop(held);
+            probe(peers, 0, &[2], "unlocked-retained-to-moved").await;
+            probe(peers, 2, &[0], "unlocked-moved-to-retained").await;
+            assert!(
+                to_moved > 50 && from_moved > 50,
+                "audio waited for the conversation's lock: {to_moved} frames reached the moved \
+                 device and {from_moved} came from it"
+            );
+        }
         let boundary = original_preparation
             .activation_from_completed(&serde_json::to_value(&completed).unwrap())
             .unwrap();
