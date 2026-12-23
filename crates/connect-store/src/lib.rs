@@ -289,6 +289,8 @@ mod release_wait;
 mod wake;
 pub use release_wait::{ReleaseScope, Scoped, StoreRelease, StoreReleaseWait};
 pub const SCHEMA_VERSION: u32 = 164;
+/// Why a start stays `uncertain` when another copy of this state accepted it.
+pub(crate) const RESTORED_COPY: &str = "restored-copy";
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's

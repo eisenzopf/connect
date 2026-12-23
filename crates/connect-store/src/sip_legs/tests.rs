@@ -348,3 +348,95 @@ impl Store {
         (row.end.as_ref().unwrap().id.clone(), row.order, row.digest)
     }
 }
+
+fn restored(f: &Fixture) -> Store {
+    let path = f._dir.path().join("copy.sqlite3");
+    f.store.backup(&path).unwrap();
+    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    // The Session is live again here, so only the copy check refuses the dial.
+    let peer = copy.revalidate(&f.peer).unwrap().identity_id;
+    copy.sip_session_fixture(&f.caller, &peer, &f.cid, "accepted", false)
+        .unwrap();
+    copy
+}
+fn dial_again(f: &Fixture, copy: &Store, old: &str) {
+    assert!(!copy.telephone().unwrap().busy(&f.cid).unwrap());
+    let mut dial = f.dial.clone();
+    if let Operation::SipDial { request_id, .. } = &mut dial {
+        *request_id = "dial-in-copy".into();
+    }
+    let Outcome::SipLeg(next) = copy.execute(&f.caller, &dial).unwrap() else {
+        panic!()
+    };
+    assert_ne!(next.id, old);
+    let job = copy.claim_sip_leg_job().unwrap().unwrap();
+    assert_eq!((job.action, &job.leg.id), (SipLegAction::Start, &next.id));
+    assert!(copy.telephone().unwrap().busy(&f.cid).unwrap());
+}
+#[test]
+fn a_restored_copy_never_dials_a_leg_the_original_accepted() {
+    let f = Fixture::new();
+    let leg = f.invoke();
+    let copy = restored(&f);
+    assert_eq!(
+        copy.execute(&f.caller, &f.end(&leg.id, "end-in-copy"))
+            .unwrap_err()
+            .code,
+        "provider-uncertain"
+    );
+    copy.recover_sip_legs().unwrap();
+    assert!(copy.claim_sip_leg_job().unwrap().is_none());
+    let seen = copy.telephone().unwrap().sip.row(&leg.id).unwrap().leg;
+    assert_eq!(seen.state, "uncertain");
+    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
+    dial_again(&f, &copy, &leg.id);
+    assert_eq!(f.store.claim_sip_leg_job().unwrap().unwrap().leg.id, leg.id);
+}
+#[test]
+fn a_copy_taken_during_a_sip_dial_keeps_it_unknown_and_free() {
+    let f = Fixture::new();
+    let leg = f.invoke();
+    f.store.claim_sip_leg_job().unwrap().unwrap();
+    let copy = restored(&f);
+    assert_eq!(copy.recover_sip_legs().unwrap(), 1);
+    assert!(copy.claim_sip_leg_job().unwrap().is_none());
+    let seen = copy.telephone().unwrap().sip.row(&leg.id).unwrap().leg;
+    assert_eq!(seen.state, "uncertain");
+    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
+    dial_again(&f, &copy, &leg.id);
+}
+#[test]
+fn a_restored_copy_sends_nothing_for_a_live_sip_leg() {
+    let f = Fixture::new();
+    let leg = f.invoke();
+    let start = f.store.claim_sip_leg_job().unwrap().unwrap();
+    f.store.prepare_sip_leg(&start, "wire").unwrap();
+    assert!(f.store.sip_dispatch_allowed(&start).unwrap());
+    f.store.finish_sip_leg_job(&start, "active", None).unwrap();
+    f.store.execute(&f.caller, &f.end(&leg.id, "end")).unwrap();
+    let copy = restored(&f);
+    copy.recover_sip_legs().unwrap();
+    assert!(copy.claim_sip_leg_job().unwrap().is_none());
+}
+#[test]
+fn an_ordinary_reopen_still_dials_an_accepted_leg() {
+    let f = Fixture::new();
+    let leg = f.invoke();
+    let peer = f.store.revalidate(&f.peer).unwrap().identity_id;
+    let Fixture {
+        _dir: dir,
+        store,
+        caller,
+        cid,
+        ..
+    } = f;
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    store
+        .sip_session_fixture(&caller, &peer, &cid, "accepted", false)
+        .unwrap();
+    store.recover_sip_legs().unwrap();
+    assert_eq!(store.claim_sip_leg_job().unwrap().unwrap().leg.id, leg.id);
+    drop(dir);
+}

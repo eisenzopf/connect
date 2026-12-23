@@ -54,6 +54,7 @@ pub(super) struct Row {
     pub peer: String,
     pub audience: Vec<Member>,
     pub end: Option<Intent>,
+    pub installation_copy: Option<String>,
     // Never reconstructed from a journal claim. Only this installation may dispatch.
     pub claimed_here: bool,
     pub order: i64,
@@ -63,6 +64,21 @@ pub(super) struct Row {
 impl Row {
     pub fn terminal(&self) -> bool {
         matches!(self.leg.state.as_str(), "ended" | "failed" | "cancelled")
+    }
+    /// Another copy of this state accepted the dial, and no connection here
+    /// can show what became of it.
+    pub fn foreign_start(&self, copy: &str) -> bool {
+        self.leg.connection_id.is_none()
+            && matches!(
+                self.leg.state.as_str(),
+                "pending" | "starting" | "uncertain"
+            )
+            && self.installation_copy.as_deref() != Some(copy)
+    }
+    /// An unknown dial of another copy leaves no work here to hold the
+    /// Conversation for.
+    fn open(&self, copy: &str) -> bool {
+        !self.terminal() && !(self.leg.state == "uncertain" && self.foreign_start(copy))
     }
     pub fn ready(&self) -> bool {
         self.leg.state == "pending" || (self.leg.state == "active" && self.leg.end_requested)
@@ -118,7 +134,14 @@ pub(super) struct Command {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum Mutation {
-    Dial { audience: Vec<Member>, peer: String },
+    Dial {
+        audience: Vec<Member>,
+        peer: String,
+        /// The installation copy that accepted this dial. Absent means
+        /// unknown, so not this copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installation_copy: Option<String>,
+    },
     End { generation: String, cancel: bool },
 }
 #[derive(Serialize, Deserialize)]
@@ -135,6 +158,8 @@ pub(super) enum Change {
         reason: Option<String>,
     },
     Interrupted,
+    /// Another copy accepted the dial and may have sent it. This one did not.
+    RestoredCopy,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -184,6 +209,8 @@ impl Decision {
 
 #[derive(Default)]
 pub(super) struct Rows {
+    /// This installation copy, from the Store's authority manager.
+    pub copy: String,
     pub legs: HashMap<String, Row>,
     pub connections: HashMap<String, String>,
     pub prepared: HashMap<String, String>,
@@ -196,7 +223,6 @@ pub(super) struct Rows {
     effects: HashMap<(String, String), EffectState>,
     active: HashMap<String, usize>,
 }
-#[derive(Default)]
 pub(crate) struct Index {
     rows: RwLock<Rows>,
     pub(super) work: tokio::sync::Notify,
@@ -280,6 +306,11 @@ impl Rows {
                 row.leg.ended_reason = Some("server-restarted".into());
                 row.leg.end_requested = false;
             }
+            Change::RestoredCopy if matches!(state, "pending" | "starting") => {
+                row.leg.state = "uncertain".into();
+                row.leg.ended_reason = Some(crate::RESTORED_COPY.into());
+                row.leg.end_requested = false;
+            }
             Change::Observe {
                 state: next,
                 connection,
@@ -333,7 +364,7 @@ impl Rows {
                         .insert((d.id.clone(), intent.request.clone()), EffectState::Failed);
                 }
             }
-            if !old.terminal() && row.terminal() {
+            if old.open(&self.copy) && !row.open(&self.copy) {
                 let count = self
                     .active
                     .get_mut(&row.scope.cid)
@@ -398,6 +429,15 @@ pub(super) struct Candidate {
     pub row: Option<Row>,
 }
 impl Index {
+    pub(crate) fn new(copy: &str) -> Self {
+        Self {
+            rows: RwLock::new(Rows {
+                copy: copy.into(),
+                ..Default::default()
+            }),
+            work: Default::default(),
+        }
+    }
     pub(super) fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, Rows>> {
         self.rows.read().map_err(err)
     }

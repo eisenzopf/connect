@@ -113,7 +113,8 @@ fn prepare(
             if row.terminal() {
                 return Ok((row, false));
             }
-            if row.call.state == "uncertain" {
+            // Another copy may have dialled this call. Never report it cancelled.
+            if row.call.state == "uncertain" || row.foreign_start(&index.copy) {
                 return Err(Error::new(
                     "provider-uncertain",
                     "Reconcile the uncertain provider outcome before ending",
@@ -147,6 +148,7 @@ fn prepare(
                 } else {
                     Status::Pending
                 },
+                installation_copy: Some(index.copy.clone()),
             });
             Ok((row, true))
         }

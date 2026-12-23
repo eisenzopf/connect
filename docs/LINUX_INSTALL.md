@@ -176,6 +176,13 @@ each copy, so messages still queued at the backup become uncertain in the restor
 copy instead of being sent twice. A plain file copy (`cp`, `rsync`, a disk snapshot)
 put back over the original carries no such mark and can send them again.
 
+A restored copy never dials a phone call or SIP leg that the original accepted, and
+never hangs up a call on the strength of an end the original accepted. Such a start
+becomes `uncertain` with `ended_reason` `restored-copy`: this copy did not dial, the
+original may have. It does not keep the Conversation busy, so a new call can start.
+The copy still reads the state of calls whose provider ID it knows, and a new end
+request made to the copy still hangs up.
+
 To upgrade, stop and take a verified backup, then run the **new** package's
 installer without `--initialize`. It installs a new version and atomically selects
 it while preserving configuration, state and injected secrets. Start and repeat

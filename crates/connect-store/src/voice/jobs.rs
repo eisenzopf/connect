@@ -8,6 +8,11 @@ impl Row {
         let now = crate::now();
         let (credential, permission, deadline) = if end {
             let intent = self.end.as_ref().ok_or_else(Error::forbidden)?;
+            // The original may still be on this call. Only an end that this
+            // copy accepted may hang it up.
+            if intent.installation_copy.as_ref() != Some(&required(c)?.copy) {
+                return Err(Error::forbidden());
+            }
             let index = crate::tasks::effect_journal::installed(c).ok_or_else(unavailable)?;
             let effect = index.end("call_end", &self.call.id, &intent.request)?;
             let until = match effect {
@@ -309,6 +314,9 @@ impl Store {
                 if current.revision != row.revision {
                     return Err(conflict());
                 }
+                if current.foreign_start(&index.copy) {
+                    current.call.ended_reason = Some(crate::RESTORED_COPY.into());
+                }
                 current.call.state = "uncertain".into();
                 current.observe_end();
                 index.save(self, tx, current, true, i64::MAX)?;
@@ -353,6 +361,12 @@ impl Store {
             VoiceAction::Poll
         } else {
             let end = task.0 == 0;
+            if !end && row.foreign_start(&index.copy) {
+                row.call.state = "uncertain".into();
+                row.call.ended_reason = Some(crate::RESTORED_COPY.into());
+                index.save(self, tx, row, true, i64::MAX)?;
+                return Ok(None);
+            }
             let Some(deadline) = crate::media_end::permitted(row.allowed(&tx, &r, end))? else {
                 if end {
                     row.end.as_mut().ok_or_else(Error::storage)?.status = Status::Blocked;
@@ -414,6 +428,10 @@ impl Store {
     #[cfg(feature = "test-support")]
     pub fn voice_claims(&self) -> Result<usize> {
         Ok(self.telephone()?.read()?.committed_claims)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn telephone_holds_for_test(&self, conversation: &str) -> Result<bool> {
+        self.telephone()?.busy(conversation)
     }
     #[cfg(feature = "test-support")]
     pub fn voice_calls_for_test(&self) -> Result<Vec<Call>> {

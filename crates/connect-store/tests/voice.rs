@@ -743,3 +743,147 @@ fn telephone_claim_reopens_twice_without_redial_or_a_second_recovery_write() {
         );
     }
 }
+
+const PROVIDER_CALL: &str = "12345678-1234-1234-1234-123456789015";
+/// Back up the running state and open the backup beside the original.
+fn restored(f: &Fixture, name: &str) -> (Store, std::sync::Arc<connect_durable::Durable>) {
+    let path = f._dir.path().join(name);
+    f.store.backup(&path).unwrap();
+    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let writer = copy.telephone_fixture().unwrap();
+    (copy, writer)
+}
+fn end(f: &Fixture, id: &str, request: &str) -> Operation {
+    Operation::CallEnd {
+        request_id: request.into(),
+        conversation_id: f.conversation.clone(),
+        call_id: id.into(),
+    }
+}
+/// The unknown call no longer holds the Conversation and a new one can start.
+fn takes_a_new_call(f: &Fixture, copy: &Store, old: &str) {
+    assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
+    let next = call(copy.execute(&f.key, &start(f, "new-in-copy")).unwrap());
+    assert_ne!(next.id, old);
+    let job = copy.claim_voice_job().unwrap().unwrap();
+    assert_eq!((job.action, &job.call.id), (VoiceAction::Start, &next.id));
+    assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
+}
+#[test]
+fn a_restored_copy_never_dials_a_call_the_original_accepted() {
+    let f = fixture();
+    let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
+    let (copy, _writer) = restored(&f, "copy.sqlite3");
+    // The copy cannot promise that a call the original may dial is cancelled.
+    assert_eq!(
+        copy.execute(&f.key, &end(&f, &id, "end-in-copy"))
+            .unwrap_err()
+            .code,
+        "provider-uncertain"
+    );
+    copy.recover_voice_calls().unwrap();
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    let seen = copy.voice_evidence(&id).unwrap().0;
+    assert_eq!(seen.state, "uncertain");
+    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
+    takes_a_new_call(&f, &copy, &id);
+    // The original still dials its own call, exactly once.
+    let job = f.store.claim_voice_job().unwrap().unwrap();
+    assert_eq!((job.action, job.call.id), (VoiceAction::Start, id));
+    assert!(f.store.claim_voice_job().unwrap().is_none());
+}
+#[test]
+fn a_copy_taken_during_a_dial_keeps_it_unknown_and_free() {
+    let f = fixture();
+    let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
+    f.store.claim_voice_job().unwrap().unwrap();
+    let (copy, _writer) = restored(&f, "copy.sqlite3");
+    copy.recover_voice_calls().unwrap();
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    let seen = copy.voice_evidence(&id).unwrap().0;
+    assert_eq!(seen.state, "uncertain");
+    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
+    takes_a_new_call(&f, &copy, &id);
+    // Another backup and an ordinary reopen agree about what is held.
+    let path = copy.path().to_owned();
+    let second = f._dir.path().join("second.sqlite3");
+    copy.backup(&second).unwrap();
+    drop(_writer);
+    drop(copy);
+    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _writer = copy.telephone_fixture().unwrap();
+    assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
+    let second = Store::open_owned_for_test(&second, Limits::default()).unwrap();
+    let _second = second.telephone_fixture().unwrap();
+    second.recover_voice_calls().unwrap();
+    assert!(second.claim_voice_job().unwrap().is_none());
+    assert!(!second.telephone_holds_for_test(&f.conversation).unwrap());
+}
+#[test]
+fn a_restored_copy_never_hangs_up_for_an_end_the_original_accepted() {
+    let f = fixture();
+    let id = ready_call(&f).id;
+    f.store.execute(&f.key, &end(&f, &id, "end")).unwrap();
+    let (copy, _writer) = restored(&f, "copy.sqlite3");
+    copy.recover_voice_calls().unwrap();
+    // Reading the known provider call changes nothing there. Ending it would.
+    let mut actions = Vec::new();
+    for _ in 0..4 {
+        if let Some(job) = copy.claim_voice_job().unwrap() {
+            assert_eq!(job.call.id, id);
+            actions.push(job.action);
+        }
+    }
+    assert_eq!(actions, [VoiceAction::Poll]);
+    let seen = copy.voice_evidence(&id).unwrap().0;
+    assert_eq!(seen.state, "in-progress");
+    assert_eq!(seen.provider_id.as_deref(), Some(PROVIDER_CALL));
+    assert!(!seen.end_requested);
+    // Someone who asks this copy to end the call still can.
+    copy.execute(&f.key, &end(&f, &id, "end-in-copy")).unwrap();
+    assert_eq!(
+        copy.claim_voice_job().unwrap().unwrap().action,
+        VoiceAction::End
+    );
+    // The original's own end is untouched.
+    assert_eq!(
+        f.store.claim_voice_job().unwrap().unwrap().action,
+        VoiceAction::End
+    );
+}
+#[test]
+fn an_ordinary_reopen_still_dials_and_ends_accepted_calls() {
+    let f = fixture();
+    let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
+    let request = end(&f, &id, "end");
+    let Fixture {
+        _dir: dir,
+        store,
+        _writer: writer,
+        key,
+        ..
+    } = f;
+    drop(writer);
+    drop(store);
+    let path = dir.path().join("state.sqlite3");
+    let open = || {
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let writer = store.telephone_fixture().unwrap();
+        store.recover_voice_calls().unwrap();
+        (store, writer)
+    };
+    let (store, writer) = open();
+    let job = store.claim_voice_job().unwrap().unwrap();
+    assert_eq!((job.action, &job.call.id), (VoiceAction::Start, &id));
+    store
+        .finish_voice_job(&job, "in-progress", Some(PROVIDER_CALL), None, None)
+        .unwrap();
+    store.execute(&key, &request).unwrap();
+    drop(writer);
+    drop(store);
+    let (store, _writer) = open();
+    assert_eq!(
+        store.claim_voice_job().unwrap().unwrap().action,
+        VoiceAction::End
+    );
+}

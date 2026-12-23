@@ -106,6 +106,9 @@ struct Intent {
     credential: String,
     status: Status,
     prior: String,
+    /// The installation copy that accepted this end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_copy: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +121,10 @@ pub(super) struct Row {
     audience: Vec<Address>,
     end: Option<Intent>,
     start_task: Option<String>,
+    /// The installation copy that accepted this call. Another copy of the
+    /// same state must never dial it. Absent means unknown, so not this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_copy: Option<String>,
     #[serde(skip)]
     revision: i64,
     #[serde(skip)]
@@ -144,6 +151,7 @@ impl Row {
             credential: actor.credential_id.clone(),
             end: None,
             start_task: None,
+            installation_copy: Some(required(c)?.copy.clone()),
             control: None,
             projection: None,
             revision: 0,
@@ -160,6 +168,21 @@ impl Row {
             self.call.state.as_str(),
             "ended" | "failed" | "cancelled" | "forbidden"
         )
+    }
+    /// This copy of the state did not accept the start and has no provider
+    /// call to observe, so the original may have dialled and only it can know.
+    fn foreign_start(&self, copy: &str) -> bool {
+        self.call.provider_id.is_none()
+            && matches!(
+                self.call.state.as_str(),
+                "pending" | "starting" | "uncertain"
+            )
+            && self.installation_copy.as_deref() != Some(copy)
+    }
+    /// An unknown start of another copy stays unknown, but this copy has no
+    /// work left for it. It must not hold the Conversation.
+    fn open(&self, copy: &str) -> bool {
+        !self.terminal() && !(self.call.state == "uncertain" && self.foreign_start(copy))
     }
     fn pending(&self) -> Option<(u8, i64, String)> {
         if self.terminal() || matches!(self.call.state.as_str(), "starting" | "ending") {
@@ -222,6 +245,8 @@ struct Decision {
 type Schedule = (u8, i64, String);
 #[derive(Default)]
 struct Rows {
+    /// This installation copy, from the Store's authority manager.
+    copy: String,
     heads: HashMap<String, (i64, [u8; 32])>,
     calls: HashMap<String, Row>,
     providers: HashMap<String, String>,
@@ -242,6 +267,7 @@ struct Rows {
 }
 pub(crate) struct Index {
     pub(crate) installation: String,
+    copy: String,
     pub(crate) sip: Arc<crate::sip_legs::journal::Index>,
     rows: RwLock<Rows>,
     work: tokio::sync::Notify,
@@ -437,6 +463,7 @@ impl Rows {
                 if let Some(old) = self.calls.get(&call.id) {
                     if old.scope != r.scope
                         || old.start_task != r.start_task
+                        || old.installation_copy != r.installation_copy
                         || old.credential != r.credential
                         || old.audience != r.audience
                         || old.call.route_id != call.route_id
@@ -483,7 +510,7 @@ impl Rows {
                     if let Some(task) = old.pending() {
                         self.pending.remove(&task);
                     }
-                    if !old.terminal() {
+                    if old.open(&self.copy) {
                         let count = self
                             .active
                             .get_mut(&old.scope.cid)
@@ -499,7 +526,7 @@ impl Rows {
                         }
                     }
                 }
-                if !row.terminal() {
+                if row.open(&self.copy) {
                     *self.active.entry(row.scope.cid.clone()).or_default() += 1;
                 }
                 if let Some(i) = &row.end {
@@ -549,14 +576,18 @@ pub(crate) fn recover(
     c: &Connection,
     vault: &crate::protected_sdp::Vault,
     originals: &Originals,
+    copy: &str,
 ) -> Result<Arc<Index>> {
     let installation = c
         .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
             r.get::<_, String>(0)
         })
         .map_err(err)?;
-    let mut rows = Rows::default();
-    let sip = Arc::new(crate::sip_legs::journal::Index::default());
+    let mut rows = Rows {
+        copy: copy.into(),
+        ..Default::default()
+    };
+    let sip = Arc::new(crate::sip_legs::journal::Index::new(copy));
     let mut after = 0;
     // Provisioning may precede worker activation. Never infer the fate of an
     // ordinary in-flight call from an empty durable log.
@@ -597,6 +628,7 @@ pub(crate) fn recover(
     }
     Ok(Arc::new(Index {
         installation,
+        copy: copy.into(),
         sip,
         rows: RwLock::new(rows),
         work: Default::default(),

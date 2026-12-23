@@ -224,7 +224,12 @@ impl Store {
                 )?;
                 let telephone = recovering(
                     "telephone",
-                    crate::voice::journal::recover(&c, sdp, &originals),
+                    crate::voice::journal::recover(
+                        &c,
+                        sdp,
+                        &originals,
+                        self.authority.state_identity(),
+                    ),
                 )?;
                 let assistants =
                     recovering("assistants", crate::assistant_lifecycle::recover(&c, sdp))?;
