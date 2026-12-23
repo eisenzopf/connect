@@ -367,6 +367,9 @@ Also planned:
 - For each control, a lost presence, a newer generation or a veto that appears
   between the last check and the cut refuses the cut. The call stays as it was.
 - For each control, a hang-up before the cut settles the operation as `failed`.
+- **Owed, not written yet:** a newer generation of the phone that appears between
+  the last check and the cut. Nothing outside the server can cause it on
+  purpose, so this test is written together with the code, for each control.
 - Moving back a call that began on a phone is refused.
 
 ## Answers from the review
