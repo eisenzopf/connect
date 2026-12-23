@@ -122,6 +122,12 @@ impl Fixture {
         self.store
             .admit_peer_authority(request, &AuthorityWait::new(Duration::from_secs(1)))
     }
+    /// The room's revision as its owner holds it.
+    fn revision(&self) -> u64 {
+        crate::membership::journal::room(&self.store.connection().unwrap(), &self.cid)
+            .unwrap()
+            .revision
+    }
     fn send(&self, proof: &PeerAuthorityGuard, id: &str) -> Result<Outcome> {
         self.store.send_message_as_with_peer(
             &self.user,
@@ -434,6 +440,17 @@ fn peer_held_sql_completes_while_actual_key_retirement_waits_without_read_reentr
     };
     assert_eq!(messages.len(), 1);
 }
+/// Everything any path could have saved: the signed facts, the
+/// event log and the older message and operation rows.
+fn recorded(c: &Connection) -> [u64; 4] {
+    ["durable_journal_facts", "journal", "messages", "operations"].map(|table| {
+        c.query_row(&format!("SELECT COUNT(*) FROM main.{table}"), [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    })
+}
+
 #[test]
 fn peer_sql_wait_rechecks_real_key_expiry_before_any_durable_write() {
     let f = Fixture::new(10);
@@ -459,19 +476,10 @@ fn peer_sql_wait_rechecks_real_key_expiry_before_any_durable_write() {
     while crate::now() < expiry {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let before: i64 = connection
-        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-        .unwrap();
+    let before = recorded(&connection);
     drop(connection);
     assert_eq!(pending.join().unwrap().unwrap_err().code, "forbidden");
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        before
-    );
+    assert_eq!(recorded(&f.store.connection().unwrap()), before);
 }
 
 #[test]
@@ -507,31 +515,37 @@ fn peer_key_lookup_distinguishes_unknown_key_from_storage_failure_without_admiss
     let mut unknown = f.request.clone();
     unknown.key_id = "missing".into();
     assert_eq!(f.admit(&unknown).unwrap_err().code, "forbidden");
-    let c = f.store.connection().unwrap();
-    let before: i64 = c
-        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-        .unwrap();
-    c.execute_batch("ALTER TABLE credential_signing_keys RENAME TO deliberately_unavailable_links")
-        .unwrap();
-    drop(c);
+    drop(f.admit(&f.request).unwrap());
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    // The Session owner keeps the live keys. A broken owner directory must not
+    // read as a key that does not exist, nor admit a key it cannot check.
+    f.store
+        .require_runtime_owner()
+        .unwrap()
+        .session_writer
+        .get()
+        .unwrap()
+        .direct
+        .break_for_test();
     assert_eq!(f.admit(&f.request).unwrap_err().code, "storage-unavailable");
-    assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        before
-    );
+    assert_eq!(f.admit(&unknown).unwrap_err().code, "storage-unavailable");
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
 }
 
 #[test]
 fn conversation_peer_proof_binds_exact_create_close_and_list_without_reentry() {
     use connect_protocol::conversations::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
+    // The room closes when idle, so the closed list below has a real member.
+    let mut room = CreateRequest::persistent(vec![]);
+    room.policy = ConversationPolicy::Ephemeral;
+    room.idle_close_secs = Some(1);
+    let started = crate::now();
+    let clock = crate::test_clock::Clock::at(started);
     let operation = Operation::Create {
         request_id: "canonical-create".into(),
-        request: CreateRequest::persistent(vec![]),
+        request: room,
     };
     let mut req = f.request.clone();
     req.command = PeerCommand::Conversation(PeerConversationCommand {
@@ -576,7 +590,7 @@ fn conversation_peer_proof_binds_exact_create_close_and_list_without_reentry() {
     drop(proof);
     let close = Operation::Close {
         request_id: "canonical-close".into(),
-        conversation_id: created.id,
+        conversation_id: created.id.clone(),
         options: CloseOptions {
             expected_revision: Some(created.revision),
             reason: Some("complete".into()),
@@ -588,10 +602,41 @@ fn conversation_peer_proof_binds_exact_create_close_and_list_without_reentry() {
         candidate_cid: None,
     });
     let proof = f.admit(&req).unwrap();
-    assert!(
-        matches!(f.store.execute_conversation_with_peer(&f.user,&close,&proof).unwrap(),Outcome::Conversation(v) if v.closed&&v.reason_code==Some(9))
-    );
+    // The Conversation owner closes. The Store admits exactly the signed
+    // command to it, once, and performs no close of its own.
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    f.store.held_peer_enrollment(&proof, &f.user).unwrap();
+    let mut other_reason = close.clone();
+    if let Operation::Close { options, .. } = &mut other_reason {
+        options.reason_code = Some(10);
+    }
+    for changed in [&other_reason, &changed] {
+        assert_eq!(
+            f.store
+                .admit_conversation_close(&f.user, changed, Some(&proof))
+                .err()
+                .unwrap()
+                .code,
+            "forbidden"
+        );
+    }
+    {
+        let (admission, view, _cut) = f
+            .store
+            .admit_conversation_close(&f.user, &close, Some(&proof))
+            .unwrap();
+        assert!(admission.current());
+        assert_eq!(view.id, created.id);
+        assert!(!view.closed);
+    }
+    assert!(f
+        .store
+        .admit_conversation_close(&f.user, &close, Some(&proof))
+        .is_err());
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     drop(proof);
+    clock.set(started + 2);
+    assert_eq!(f.store.expire_idle_conversations(1).unwrap(), 1);
     let list = Operation::Conversations {
         query: ListQuery {
             filter: ListFilter {
@@ -641,6 +686,7 @@ fn conversation_create_source_expiring_behind_sql_wait_rolls_back_without_receip
     proof.limit_expiry(crate::now() + 1).unwrap();
     let c = Connection::open(f.store.path()).unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let before = recorded(&c);
     let store = f.store.clone();
     let user = f.user.clone();
     let job =
@@ -648,24 +694,7 @@ fn conversation_create_source_expiring_behind_sql_wait_rolls_back_without_receip
     std::thread::sleep(Duration::from_millis(1200));
     c.execute_batch("ROLLBACK").unwrap();
     assert_eq!(job.join().unwrap().unwrap_err().code, "forbidden");
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='expired-create'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM conversations WHERE id='server_expiring_candidate'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
+    assert_eq!(recorded(&c), before);
 }
 
 #[test]
@@ -857,6 +886,7 @@ fn subscription(f: &Fixture, seconds: u32) -> PeerSubscriptionCommand {
 #[test]
 fn subscription_peer_proof_binds_query_live_mode_and_snapshot_page_without_mutation() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let command = subscription(&f, 10);
     let mut request = f.request.clone();
     request.command = PeerCommand::Subscription(command.clone());
@@ -922,6 +952,7 @@ fn subscription_peer_proof_binds_query_live_mode_and_snapshot_page_without_mutat
 fn subscription_wait_holds_no_read_lock_but_prepared_page_holds_current_key_until_delivery_drop() {
     use connect_protocol::membership::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let command = subscription(&f, 10);
     let mut request = f.request.clone();
     request.command = PeerCommand::Subscription(command.clone());
@@ -984,6 +1015,7 @@ fn subscription_wait_holds_no_read_lock_but_prepared_page_holds_current_key_unti
 fn subscription_source_is_installation_and_original_epoch_bound_and_expiry_produces_resync() {
     use connect_protocol::membership::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let other = Fixture::new(300);
     let command = subscription(&f, 5);
     let mut request = f.request.clone();
@@ -1037,15 +1069,8 @@ fn subscription_source_is_installation_and_original_epoch_bound_and_expiry_produ
             },
         )
         .unwrap();
-    let c = f.store.connection().unwrap();
-    let revision: u64 = c
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(c);
+    // The leaver was the only member, so nobody can read the revision.
+    let revision = f.revision();
     f.store
         .execute_membership(
             &f.admin,
@@ -1074,6 +1099,7 @@ fn subscription_source_is_installation_and_original_epoch_bound_and_expiry_produ
 fn subscription_prepared_message_keeps_departed_source_owner_fenced_without_reader_reentry() {
     use connect_protocol::membership::*;
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let bob = f.store.create_identity("departed-source").unwrap().id;
     let bob_key = f
         .store
@@ -1688,29 +1714,16 @@ fn multi_credential_snapshot_keeps_each_credentials_projection_revalidation() {
     // the full topology. The race cases below verify both credentials separately.
     assert_eq!(captures(), 1);
 }
-// These controlled row changes obey the same coordinated Writer protocol as
-// production. A live Snapshot Reader is never bypassed or replaced with a
-// fabricated proof. Its exclusion is tested first; mutation follows its drop.
+// A live Snapshot Reader is never bypassed or replaced with a fabricated
+// proof. Its exclusion is tested first; the mutation follows its drop.
 fn assert_snapshot_fixture_writer_is_fenced(f: &Fixture, scope: AuthorityScope) {
     assert!(matches!(f.store.try_acquire_authority(&[scope]),
         Err(error) if error.code == "authority-busy"));
 }
-fn snapshot_fixture_write(f: &Fixture, action: impl FnOnce(&rusqlite::Connection)) {
-    let writer = f
-        .store
-        .stable_authority(&AuthorityWait::new(Duration::from_secs(1)), || {
-            let c = f.store.connection()?;
-            crate::authority_admission::conversation_scopes(&c, &f.cid, AuthorityMode::Write)
-        })
-        .unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    action(&c);
-    // The real SQL Unit drops before its complete Writer; no Writer crosses a read.
-}
-
 #[test]
 fn snapshot_source_shortcut_cannot_replace_projection_coverage_or_current_key_checks() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(100),
@@ -1765,6 +1778,7 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
     for credential_index in 0..2 {
         for change in ["revoke", "expire", "narrow"] {
             let f = Fixture::new(300);
+            let _host = f.store.session_host_for_test();
             let query = connect_protocol::events::SnapshotQuery {
                 page: None,
                 limit: Some(100),
@@ -1775,13 +1789,14 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
                 query: query.clone(),
             };
             request.credentials = vec![f.admin.clone(), f.user.clone()];
-            snapshot_fixture_write(&f, |c| {
-                c.execute(
-                    "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-                    [&f.admin],
-                )
-                .unwrap();
-            });
+            f.bind_admin();
+            // Not one of the two under test, so it survives every change.
+            let operator = f
+                .store
+                .issue(&f.identity, Scope::operator(), crate::now() + 600)
+                .unwrap()
+                .id;
+            let operator = f.store.revalidate(&operator).unwrap();
             let proof = f.admit(&request).unwrap();
             assert_snapshot_fixture_writer_is_fenced(
                 &f,
@@ -1790,23 +1805,30 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
             assert!(proof.current());
             drop(proof);
             // No credential write is possible while that original Reader is
-            // held. The real complete Writer below changes committed state,
-            // and BOTH selected credentials are checked on fresh admission.
-            let sql = match change {
-                "revoke" => "UPDATE credentials SET revoked=1 WHERE id=?1",
-                "expire" => "UPDATE credentials SET expires_at=0 WHERE id=?1",
-                _ => "UPDATE credentials SET operations='[]' WHERE id=?1",
-            };
-            snapshot_fixture_write(&f, |c| {
-                c.execute(sql, [&request.credentials[credential_index]])
-                    .unwrap();
-            });
+            // held. The real command below changes the committed grant, and
+            // BOTH selected credentials are checked on fresh admission.
+            let credential = &request.credentials[credential_index];
+            match change {
+                "revoke" => f.store.revoke(&operator, credential).unwrap(),
+                // No command moves an expiry; only the fixture can.
+                "expire" => f
+                    .store
+                    .with_credential_expiry_for_test(&f.identity, credential, || ())
+                    .unwrap(),
+                _ => f
+                    .store
+                    .set_credential_operations_for_test(&operator, &f.identity, credential, &[])
+                    .unwrap(),
+            }
             let error = f.admit(&request).err().unwrap();
             assert!(
                 matches!(error.code.as_str(), "forbidden" | "unauthorized"),
                 "credential {credential_index} {change}: {}",
                 error.code
             );
+            // Only the changed grant refuses; the other one alone still reads.
+            request.credentials.remove(credential_index);
+            f.admit(&request).unwrap();
         }
     }
 }
@@ -1814,6 +1836,7 @@ fn snapshot_planning_rechecks_each_credential_after_admission() {
 #[test]
 fn snapshot_new_source_after_admission_requires_its_current_fence() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let new_identity = f.store.create_identity("new-snapshot-source").unwrap().id;
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
@@ -1868,6 +1891,7 @@ fn snapshot_new_source_after_admission_requires_its_current_fence() {
 #[test]
 fn snapshot_retired_source_after_admission_is_not_returned() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let retired_identity = f
         .store
         .create_identity("retired-snapshot-source")
@@ -1942,6 +1966,7 @@ fn snapshot_retired_source_after_admission_is_not_returned() {
 #[test]
 fn snapshot_page_planning_reuses_only_the_exact_frozen_page() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let first = f
         .store
         .conversation_snapshot(
@@ -1979,6 +2004,7 @@ fn snapshot_page_planning_reuses_only_the_exact_frozen_page() {
 #[test]
 fn authorized_snapshot_completes_while_primary_sql_unit_is_owned_elsewhere() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery::default();
     let mut request = f.request.clone();
     request.command = PeerCommand::Snapshot {
@@ -2023,6 +2049,7 @@ fn authorized_snapshot_completes_while_primary_sql_unit_is_owned_elsewhere() {
 #[test]
 fn four_current_snapshot_transactions_are_independent_and_saturation_preserves_original_wait() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery::default();
     let mut request = f.request.clone();
     request.command = PeerCommand::Snapshot {
@@ -2169,6 +2196,7 @@ fn four_current_snapshot_transactions_are_independent_and_saturation_preserves_o
 #[test]
 fn borrowed_runtime_snapshot_cannot_complete_or_page_after_actual_owner_retires() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let owner = f.store.require_runtime_owner().unwrap();
     let borrowed = Store::open_with_ownership(f.store.path(), Limits::default(), &owner).unwrap();
     let query = connect_protocol::events::SnapshotQuery {
