@@ -165,7 +165,7 @@ index 56de493..63182ed 100644
          write
 diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs
 new file mode 100644
-index 0000000..f0d7143
+index 0000000..22da1aa
 --- /dev/null
 +++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs
 @@ -0,0 +1,206 @@
@@ -372,9 +372,61 @@ index 0000000..f0d7143
 +        port.received();
 +        port.sent();
 +        assert!(futures::poll!(quiet).is_pending());
-+        assert!(!PortFlow::new(changed).covers(StreamDirection::Receive));
++        assert!(!PortFlow::new(changed.clone()).covers(StreamDirection::Receive));
 +    }
 +}
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+index 000d2e7..b1ad6be 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+@@ -405,6 +405,7 @@ impl Fixture {
+             stop.clone(),
+             receive,
+             self.source.clone(),
++            Default::default(),
+         ));
+         (send, stop, task)
+     }
+@@ -811,6 +812,7 @@ async fn rtc_reordered_burst_does_not_self_drop_before_original_age() {
+     let ports = Arc::new(PortRegistry::default());
+     let (input, receive) = input_channel(Medium::Video);
+     let io = Arc::new(PortIo {
++        flow: Default::default(),
+         port: f.port.downgrade(),
+         binding: f.port.binding().clone(),
+         physical,
+@@ -826,6 +828,7 @@ async fn rtc_reordered_burst_does_not_self_drop_before_original_age() {
+         io.health.stop.clone(),
+         receive,
+         f.source.clone(),
++        io.flow.clone(),
+     ))
+     .unwrap();
+     {
+@@ -983,6 +986,7 @@ impl BurstPortOwner {
+         // EXACT same private channel constructor as Backend.prepare_port.
+         let (input, receive) = input_channel(f.medium);
+         let io = Arc::new(PortIo {
++            flow: Default::default(),
+             port: f.port.downgrade(),
+             binding: f.port.binding().clone(),
+             physical,
+@@ -998,6 +1002,7 @@ impl BurstPortOwner {
+             io.health.stop.clone(),
+             receive,
+             f.source.clone(),
++            io.flow.clone(),
+         ))
+         .unwrap();
+         {
+@@ -1531,6 +1536,7 @@ async fn reserved_video_queue_has_no_native_worker_and_original_close_releases_i
+         let weak=Arc::downgrade(&queue);owners.insert(queue.stream.clone(),queue); // sole strong queue root
+         let (input,_receive)=input_channel(Medium::Video);
+         let io=Arc::new(PortIo {
++            flow: Default::default(),
+             port:f.port.downgrade(),binding:f.port.binding().clone(),physical,
+             health:WorkerHealth::new(lifetime.child_token()),input,input_refused:AtomicU64::new(0),
+             close:OnceLock::new(),reserved_video:Some(weak.clone()),map:Weak::new(),
 diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
 index 9c6604d..3d1387d 100644
 --- a/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
