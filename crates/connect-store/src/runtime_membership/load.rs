@@ -124,26 +124,31 @@ impl RuntimeRoster {
 }
 
 impl Store {
-    /// Called on the durable receipt lane. No SQL, blocking IO or host callback.
+    /// A complete roster of an owner that watches it, for a Store without the
+    /// Session owner. The Session owner names the directory it built from.
     pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {
-        self.install_runtime_roster(roster, || true)
+        self.install_runtime_roster(roster, None)
     }
 
+    /// Called on the durable receipt lane. No SQL, blocking IO or host callback.
+    ///
     /// A save that began before a membership change still publishes its result,
-    /// with the members it knew. While that change waits for the owner, such a
-    /// roster updates the Session but does not answer for the owner.
+    /// with the members it knew. It updates the Session but grants nothing in
+    /// place of a retired roster. Whether somebody will publish the next one
+    /// follows from a finished activation of this directory, otherwise from the
+    /// roster it replaces. The revision cannot tell: not every change raises it.
     pub fn publish_provisioned_roster(
         &self,
         roster: RuntimeRoster,
         directory: &crate::RuntimeSessionDirectory,
     ) -> Result<()> {
-        self.install_runtime_roster(roster, || directory.current())
+        self.install_runtime_roster(roster, Some(directory))
     }
 
     fn install_runtime_roster(
         &self,
         roster: RuntimeRoster,
-        provisioned: impl FnOnce() -> bool,
+        directory: Option<&crate::RuntimeSessionDirectory>,
     ) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
@@ -189,15 +194,6 @@ impl Store {
             if terminal.is_some() && old.view.session == next.view.session {
                 terminal = None;
             }
-            // A movement publishes from the directory that its own commit
-            // retires, and settles that itself.
-            if !moving && !provisioned() {
-                next.owner = old.owner;
-                waiting = !old.generation.current();
-            }
-            if waiting {
-                retired.invalidate(&next.generation);
-            }
             for (pid, m) in &mut next.original {
                 // A removal is final for its epoch, whatever the publisher knew.
                 m.active &= old
@@ -209,6 +205,24 @@ impl Store {
                 }) {
                     m.enrolled = prior.enrolled;
                 }
+            }
+        }
+        if let Some(directory) = directory {
+            let old = entries.sessions.get(id.as_ref());
+            let current = directory.current();
+            // A movement publishes from the directory that its own commit
+            // retires, and settles that itself.
+            waiting = !moving && !current && old.is_none_or(|old| !old.generation.current());
+            let answered = (current && directory.watched())
+                || old.map_or_else(|| directory.watched(), |old| old.owner != Owner::GaveUp);
+            next.owner = match (answered, old) {
+                (false, _) => Owner::GaveUp,
+                (true, Some(old)) if waiting => old.owner,
+                (true, None) if waiting => Owner::Publishing,
+                (true, _) => Owner::Watching,
+            };
+            if waiting {
+                retired.invalidate(&next.generation);
             }
         }
         // Retiring a main does not elect an existing parallel Session. Only
@@ -290,10 +304,48 @@ impl Store {
         Ok(())
     }
 
+    /// The finished activation of this directory watches it from here on, and
+    /// answers for every roster of the conversation once it is retired.
+    pub fn watch_runtime_rosters(&self, directory: &crate::RuntimeSessionDirectory) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let _settled = crate::wake::Released(self.authority.release_signal().clone());
+        let room = Key::new("conversation", &directory.conversation, None);
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        let entries = &mut *entries;
+        directory.set_watched(true);
+        for id in entries.dependents.get(&room).into_iter().flatten() {
+            let suspended = entries.suspended.contains_key(id.as_ref());
+            let Some(session) = entries.sessions.get_mut(id) else {
+                continue;
+            };
+            if session.owner != Owner::GaveUp {
+                continue;
+            }
+            if session.generation.current() || suspended {
+                session.owner = Owner::Watching;
+            } else if !directory.current() {
+                // Retired since it was published, together with the directory.
+                session.owner = Owner::Publishing;
+            }
+        }
+        Ok(())
+    }
+
+    /// The owner that watched this directory could not publish the next one.
+    /// Saves that still name it start no new wait either.
+    pub fn abandon_runtime_rosters(
+        &self,
+        directory: &crate::RuntimeSessionDirectory,
+    ) -> Result<()> {
+        directory.set_watched(false);
+        self.refuse_awaited_rosters(&directory.conversation, None)
+    }
+
     /// The owner cannot publish the rosters that a provisioning change retired.
     /// Their readers must learn that this is final instead of waiting for it.
     /// That holds for later changes too, because nobody watches for them any
-    /// more. Only a later publication installs a complete new generation.
+    /// more. Only a later finished activation starts that again.
     pub fn refuse_awaited_rosters(&self, cid: &str, only: Option<&str>) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;

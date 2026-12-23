@@ -437,11 +437,10 @@ impl Host {
                 }
             }
         }
-        match &directory.provisioning {
-            Some(provisioning) => store.publish_provisioned_roster(roster, provisioning),
-            None => store.publish_runtime_roster(roster),
-        }
-        .map_err(|_| Refusal::Unavailable)
+        let provisioning = directory.provisioning.as_ref();
+        store
+            .publish_provisioned_roster(roster, provisioning.ok_or(Refusal::Unavailable)?)
+            .map_err(|_| Refusal::Unavailable)
     }
 
     pub(crate) fn dispatch(&self, slot: SlotRef, decision: Decision) {
@@ -661,6 +660,8 @@ impl Writer {
             }
         }
         self.delivery.rebind(&directory).map_err(refused)?;
+        // An activation that failed before this leaves nobody watching.
+        runtime.media.store.watch_runtime_rosters(&input)?;
         *room = Some(Activated {
             provision: input.clone(),
             directory: directory.clone(),
@@ -850,9 +851,7 @@ impl Server {
         {
             return Ok(());
         }
-        self.media
-            .store
-            .refuse_awaited_rosters(&last.conversation, None)
+        self.media.store.abandon_runtime_rosters(last)
     }
 
     pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {
@@ -965,3 +964,7 @@ impl Server {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "host/tests.rs"]
+mod tests;
