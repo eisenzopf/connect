@@ -4,7 +4,7 @@
 use super::*;
 use connect_protocol::{session_control::SessionView, Operation, Outcome};
 
-pub(super) struct Room {
+pub(crate) struct Room {
     pub owner: String,
     pub peer: String,
     pub key: String,

@@ -136,6 +136,7 @@ impl Store {
             )?;
             return tx.commit();
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         tx.execute("UPDATE task_grants SET revoked=1 WHERE id=?1", [grant_id])
             .map_err(|_| Error::storage())?;
         tx.commit().map_err(|_| Error::storage())

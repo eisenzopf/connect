@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::{Scope, SCHEMA_VERSION};
+use crate::{authority_facts::retired_history, Scope, SCHEMA_VERSION};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use p256::ecdsa::signature::{RandomizedSigner, Signer};
 
@@ -597,8 +597,16 @@ fn original_recovery_refuses_revoked_issuer_child_key_endpoint_and_tombstone() {
             EnrollmentTransport::Quic,
             resource != "tombstone",
         );
-        let offer = f.offer();
-        let value = f.complete(&offer);
+        let issue = || {
+            let offer = f.offer();
+            let value = f.complete(&offer);
+            (offer, value)
+        };
+        let (offer, value) = if resource == "tombstone" {
+            retired_history::import(issue)
+        } else {
+            issue()
+        };
         let mut _mounted = None;
         match resource {
             "issuer" => {
@@ -1562,6 +1570,47 @@ fn installed_bad_claims_exhaust_one_original_without_creating_sql_parents() {
     assert_eq!(initial, f.counts());
 }
 
+#[test]
+fn enrollment_without_an_owner_is_refused_and_records_nothing() {
+    let f = Fixture::setup(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic, false);
+    let snapshot = || Store::inspect_snapshot(f.store.path()).unwrap();
+    let refused = |result: Result<()>, before: &_| {
+        assert_eq!(result.unwrap_err().code, "authority-unavailable");
+        assert_eq!(&snapshot(), before);
+    };
+    let admin = &f.admin.credential_id;
+    let before = snapshot();
+    let approved = f.store.approve_enrollment(admin, f.request.clone());
+    refused(approved.map(|_| ()), &before);
+
+    // An offer from an earlier installation cannot be spent, burned by a bad
+    // proof, or revoked until an owner is mounted.
+    let offer = retired_history::import(|| f.offer());
+    let before = snapshot();
+    refused(
+        f.store.claim_enrollment(f.claim(&offer), None).map(|_| ()),
+        &before,
+    );
+    let mut forged = f.claim(&offer);
+    forged.signature = Key::new(SigningAlgorithm::EdDSA).sign(b"another message");
+    refused(f.store.claim_enrollment(forged, None).map(|_| ()), &before);
+    let revoked = f
+        .store
+        .revoke_enrollment(admin, &offer.enrollment_id, "revoke-early");
+    refused(revoked.map(|_| ()), &before);
+
+    let _writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[&f.admin.identity_id, &f.request.identity_id],
+    );
+    let child = f.complete(&offer).credential;
+    assert!(f.store.authenticate(&child.credential).is_ok());
+    f.store
+        .revoke_enrollment(admin, &offer.enrollment_id, "revoke-early")
+        .unwrap();
+    assert!(f.store.authenticate(&child.credential).is_err());
+}
+
 /// A restart rebuilds the live credentials from the originals, both those
 /// imported from before the owner was mounted and those the owner issued.
 #[test]
@@ -1580,8 +1629,16 @@ fn restart_never_restores_an_enrolled_credential_of_a_revoked_endpoint_or_device
                 EnrollmentTransport::Quic,
                 issued_by_owner,
             );
-            let offer = f.offer();
-            let child = f.complete(&offer).credential;
+            let issue = || {
+                let offer = f.offer();
+                let child = f.complete(&offer).credential;
+                (offer, child)
+            };
+            let (offer, child) = if issued_by_owner {
+                issue()
+            } else {
+                retired_history::import(issue)
+            };
             reopen(&mut f);
             assert!(f.store.authenticate(&child.credential).is_ok(), "{case}");
             if let Some(resource) = revoked {
