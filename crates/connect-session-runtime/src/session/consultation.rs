@@ -17,13 +17,20 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-/// One of the three people of a consultation, on one exact connection.
+/// One of the three people of a consultation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Party {
-    pub participant: ParticipantId,
-    pub connection: ConnectionId,
-    pub generation: u64,
-    pub epoch: u64,
+struct Party {
+    participant: ParticipantId,
+    epoch: u64,
+    /// The exact connection and its generation. The consultant has none until
+    /// their private device or call has been prepared.
+    device: Option<(ConnectionId, u64)>,
+}
+
+impl Party {
+    fn on(&self, connection: &ConnectionId) -> bool {
+        self.device.as_ref().is_some_and(|(c, _)| c == connection)
+    }
 }
 
 /// A new consultation. The admission layer has authenticated the actor and
@@ -33,7 +40,8 @@ pub(crate) struct Consult {
     pub original: OriginalId,
     pub remote: ConnectionId,
     pub agent: ConnectionId,
-    pub consultant: ConnectionId,
+    /// A person, because their device connects only after this was accepted.
+    pub consultant: ParticipantId,
     pub revision: u64,
     pub deadline: u64,
     pub durable: bool,
@@ -45,8 +53,8 @@ pub(crate) struct Consult {
 #[derive(Clone, Debug)]
 pub(crate) struct Commit {
     pub original: OriginalId,
-    pub from: ConnectionId,
-    pub to: ConnectionId,
+    pub from: ParticipantId,
+    pub to: ParticipantId,
     pub engagement: crate::SessionEngagement,
     pub revision: u64,
     pub deadline: u64,
@@ -65,6 +73,7 @@ pub(crate) enum Report {
     ReservationAbsent,
     /// The consultant's muted device proved its tracks.
     Prepared {
+        device: ConnectionId,
         generation: u64,
     },
     Applied,
@@ -139,7 +148,7 @@ impl Consultation {
         !matches!(
             self.at,
             SessionConsultation::Public | SessionConsultation::Abandoned
-        ) && self.parties().iter().any(|p| &p.connection == connection)
+        ) && self.parties().iter().any(|p| p.on(connection))
     }
 
     fn parties(&self) -> [&Party; 3] {
@@ -164,12 +173,11 @@ impl Consultation {
     /// A completed device move carries the person to the new connection.
     fn follow(&mut self, session: &Session) {
         for party in [&mut self.remote, &mut self.agent, &mut self.consultant] {
-            while let Some(new) = session.moved_to(&party.connection) {
-                let Some(a) = session.attachments.get(new) else {
+            while let Some((old, _)) = &party.device {
+                let Some(new) = session.moved_to(old) else {
                     break;
                 };
-                party.generation = a.generation;
-                party.connection = new.clone();
+                party.device = Some(new);
             }
         }
     }
@@ -180,10 +188,12 @@ impl Consultation {
         self.parties().iter().all(|p| {
             session.absence(p).is_none()
                 && session.epoch(&p.participant) == p.epoch
-                && session
-                    .attachments
-                    .get(&p.connection)
-                    .is_some_and(|a| a.generation == p.generation)
+                && p.device.as_ref().is_none_or(|(c, generation)| {
+                    session
+                        .attachments
+                        .get(c)
+                        .is_some_and(|a| a.generation == *generation)
+                })
         })
     }
 
@@ -208,16 +218,24 @@ impl Consultation {
             Report::ReservationAbsent => {
                 self.run(plain, Event::ConsultReservationAbsent, refused(true))
             }
-            Report::Prepared { generation } => {
+            Report::Prepared { device, generation } => {
+                let ready = session.party(&device).filter(|p| {
+                    p.participant == self.consultant.participant
+                        && !session.busy.contains_key(&device)
+                        && session.edges_of(&device).is_empty()
+                });
                 let guards = GuardValues {
-                    event_binding_matches_fact_binding: generation == self.consultant.generation,
-                    fact_private_scope: self.unchanged(session)
-                        && session.edges_of(&self.consultant.connection).is_empty(),
+                    event_binding_matches_fact_binding: ready
+                        .as_ref()
+                        .is_some_and(|p| p.device == Some((device, generation))),
+                    fact_private_scope: ready.is_some() && self.unchanged(session),
                     event_now: Some(session.now),
                     fact_prepare_deadline: Some(self.deadline),
                     ..answer(true)
                 };
-                self.run(plain, Event::ConsultPrepared, guards)
+                let done = self.run(plain, Event::ConsultPrepared, guards)?;
+                self.consultant.device = ready.and_then(|p| p.device);
+                Ok(done)
             }
             Report::Applied => self.run(plain, Event::ConsultApplied, applied(true)),
             Report::Unknown => self.run(plain, Event::ConsultUnknown, answer(true)),
@@ -299,7 +317,8 @@ impl Consultation {
     }
 
     fn commit(&mut self, session: &Session, commit: Commit) -> Result<Decision, Refusal> {
-        let named = commit.from == self.agent.connection && commit.to == self.consultant.connection;
+        let named =
+            commit.from == self.agent.participant && commit.to == self.consultant.participant;
         let present = self.parties().iter().all(|p| session.absence(p).is_none());
         let guards = GuardValues {
             fact_current_authority: commit.authorized,
@@ -408,10 +427,14 @@ impl Consultations {
         if self.0.contains_key(&consult.original) {
             return Err(Refusal::OutOfState);
         }
-        let connections = [&consult.remote, &consult.agent, &consult.consultant];
-        let [Some(remote), Some(agent), Some(consultant)] = connections.map(|c| session.party(c))
-        else {
+        let connections = [&consult.remote, &consult.agent];
+        let [Some(remote), Some(agent)] = connections.map(|c| session.party(c)) else {
             return Err(Refusal::GuardRejected("privateScope"));
+        };
+        let consultant = Party {
+            epoch: session.epoch(&consult.consultant),
+            participant: consult.consultant,
+            device: None,
         };
         let distinct = remote.participant != agent.participant
             && remote.participant != consultant.participant
@@ -423,10 +446,7 @@ impl Consultations {
             fact_current_authority: consult.authorized,
             event_revision: Some(consult.revision),
             fact_revision: Some(session.topology_revision()),
-            fact_private_scope: distinct
-                && free
-                && session.edges_of(&consult.consultant).is_empty()
-                && session.now < consult.deadline,
+            fact_private_scope: distinct && free && session.now < consult.deadline,
             fact_reserved_capacity: consult.capacity,
             ..GuardValues::default()
         };
@@ -495,15 +515,14 @@ impl Session {
         let a = self.attachments.get(connection)?;
         let party = Party {
             participant: a.participant.clone(),
-            connection: connection.clone(),
-            generation: a.generation,
             epoch: self.epoch(&a.participant),
+            device: Some((connection.clone(), a.generation)),
         };
         (a.state == AttachmentState::Active && self.absence(&party).is_none()).then_some(party)
     }
 
     /// The device that a completed move put in this one's place.
-    fn moved_to(&self, connection: &ConnectionId) -> Option<&ConnectionId> {
+    fn moved_to(&self, connection: &ConnectionId) -> Option<(ConnectionId, u64)> {
         self.moves.values().find_map(|m| match &m.request.variant {
             MoveVariant::ReplaceAttachment { old, new, .. }
                 if old == connection
@@ -512,34 +531,36 @@ impl Session {
                         MovePhase::Draining { .. } | MovePhase::Alone { .. }
                     ) =>
             {
-                Some(new)
+                Some((new.clone(), self.attachments.get(new)?.generation))
             }
             _ => None,
         })
     }
 
     /// Whether this person is gone, read now and never taken from a report.
-    /// Someone who may still speak or still listen isn't gone.
+    /// Someone who may still speak or still listen isn't gone. Someone without a
+    /// device can't have lost it: only a newer epoch ends their part.
     fn absence(&self, party: &Party) -> Option<Absence> {
+        let (connection, _) = party.device.as_ref()?;
         let withdrawn = self.withdrawn.get(&party.participant);
         let allowed = self.permits.get(&party.participant).is_some_and(|p| {
             (p.may_send && !withdrawn.is_some_and(|w| w.0))
                 || (p.may_receive && !withdrawn.is_some_and(|w| w.1))
         });
-        if !allowed || !self.connection_authorized(&party.connection) {
+        if !allowed || !self.connection_authorized(connection) {
             return Some(Absence::Fenced);
         }
-        let live = !self.pending_detach.contains(&party.connection)
+        let live = !self.pending_detach.contains(connection)
             && self
                 .attachments
-                .get(&party.connection)
+                .get(connection)
                 .is_some_and(|a| a.state != AttachmentState::Retired);
         // A device move keeps its person's place until its own deadline, and
         // not once nobody can tell whether it happened.
         let moving = || {
             self.moves.values().any(|m| {
                 matches!(&m.request.variant, MoveVariant::ReplaceAttachment { old, .. }
-                    if old == &party.connection)
+                    if old == connection)
                     && matches!(
                         m.flow.phase(),
                         MovePhase::Reserving | MovePhase::Preparing | MovePhase::CutInFlight { .. }

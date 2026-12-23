@@ -55,7 +55,7 @@ fn consult(id: &str) -> Consult {
         original: o(id),
         remote: c("r"),
         agent: c("a"),
-        consultant: c("b"),
+        consultant: p("consultant"),
         revision: 1,
         deadline: 100,
         durable: true,
@@ -66,8 +66,8 @@ fn consult(id: &str) -> Consult {
 fn commit(id: &str) -> Commit {
     Commit {
         original: o(id),
-        from: c("a"),
-        to: c("b"),
+        from: p("agent"),
+        to: p("consultant"),
         engagement: Active,
         revision: 1,
         deadline: 100,
@@ -85,8 +85,12 @@ fn give_back(id: &str) -> Report {
     }
 }
 fn ready(s: &Session) -> Report {
+    on(s, "b")
+}
+fn on(s: &Session, device: &str) -> Report {
     Report::Prepared {
-        generation: s.attachment(&c("b")).unwrap().generation,
+        device: c(device),
+        generation: s.attachment(&c(device)).unwrap().generation,
     }
 }
 
@@ -189,10 +193,10 @@ fn yaml_181_a_consultation_needs_three_present_people_and_a_free_device() {
         ("currentAuthority", change(|k| k.authorized = false)),
         ("currentRevision", change(|k| k.revision = 2)),
         ("finiteCapacity", change(|k| k.capacity = false)),
-        ("privateScope", change(|k| k.consultant = c("r"))),
-        ("privateScope", change(|k| k.consultant = c("nobody"))),
-        // The supervisor's device already hears the call.
-        ("privateScope", change(|k| k.consultant = c("x"))),
+        ("privateScope", change(|k| k.consultant = p("customer"))),
+        ("privateScope", change(|k| k.consultant = p("agent"))),
+        ("privateScope", change(|k| k.agent = c("nobody"))),
+        ("privateScope", change(|k| k.agent = c("r"))),
         ("privateScope", change(|k| k.deadline = 0)),
     ] {
         assert_eq!(refused(&s, wrong), guard);
@@ -201,14 +205,7 @@ fn yaml_181_a_consultation_needs_three_present_people_and_a_free_device() {
     let mut s = session();
     replace(&mut s, "m", "agent", "a", "a2");
     assert_eq!(refused(&s, consult("k")), "privateScope");
-    // Another device of the customer isn't a consultant.
-    let mut s = session();
-    s.attach(c("r2"), p("customer")).unwrap();
-    assert_eq!(
-        refused(&s, change(|k| k.consultant = c("r2"))),
-        "privateScope"
-    );
-    for (device, who) in PEOPLE.into_iter().filter(|(d, _)| *d != "x") {
+    for (device, who) in [PEOPLE[0], PEOPLE[1]] {
         let mut s = session();
         s.detach(&c(device));
         assert_eq!(refused(&s, consult("k")), "privateScope", "{who} left");
@@ -229,7 +226,7 @@ fn yaml_181_nobody_is_in_two_consultations() {
         call.session.permit(&p("second"), permit(1));
         call.session.attach(c("b2"), p("second")).unwrap();
         let mut other = consult("k2");
-        other.consultant = c("b2");
+        other.consultant = p("second");
         let result = call.book.begin(&call.session, other);
         // An abandoned one holds nobody.
         assert_eq!(result.is_ok(), at == At::Abandoned, "{at:?}");
@@ -287,11 +284,22 @@ fn yaml_68_the_switch_needs_the_same_people_in_time() {
         result
     };
     let guard = Refusal::GuardRejected;
-    let stale = Report::Prepared { generation: 999 };
+    let stale = Report::Prepared {
+        device: c("b"),
+        generation: 999,
+    };
     assert_eq!(refused(|_| {}, Some(stale)), guard("currentBinding"));
     assert_eq!(refused(|s| s.at(100), None), guard("prepareInTime"));
+    // Another person's device, one that already hears the call, one in a move.
+    let mut call = Call::new(At::Preparing);
+    call.session.permit(&p("second"), permit(1));
+    call.session.attach(c("s"), p("second")).unwrap();
+    let other = on(&call.session, "s");
+    assert_eq!(call.send(other), Err(guard("currentBinding")));
     let routed = |s: &mut Session| assert!(s.subscribe(edge("x", "b")).unwrap());
-    assert_eq!(refused(routed, None), guard("privateScope"));
+    assert_eq!(refused(routed, None), guard("currentBinding"));
+    let moving = |s: &mut Session| drop(replace(s, "m", "consultant", "b", "b2"));
+    assert_eq!(refused(moving, None), guard("currentBinding"));
     let muted = |s: &mut Session| drop(s.withdraw(&p("agent"), Withdrawal::Send, 1));
     assert_eq!(refused(muted, None), guard("privateScope"));
     let deafened = |s: &mut Session| drop(s.withdraw(&p("agent"), Withdrawal::Receive, 1));
@@ -299,9 +307,16 @@ fn yaml_68_the_switch_needs_the_same_people_in_time() {
     let left = |s: &mut Session| drop(s.detach(&c("r")));
     assert_eq!(refused(left, None), guard("privateScope"));
 
+    // The consultant may lose a device while they are still connecting.
     let mut call = Call::new(At::Preparing);
-    let prepared = ready(&call.session);
+    call.session.detach(&c("b"));
+    assert!(call.changed().is_empty());
+    call.session.attach(c("b2"), p("consultant")).unwrap();
+    let prepared = on(&call.session, "b2");
     assert_eq!(call.ok(prepared), ["ORCH-CONSULT/consult.prepared"]);
+    call.ok(Report::Applied);
+    call.session.detach(&c("b2"));
+    assert_eq!(call.changed(), ["ORCH-CONSULT/consultant-fenced"]);
 }
 
 // a_definite_preparation_refusal_ends_the_consultation
@@ -369,14 +384,19 @@ fn yaml_189_to_194_any_loss_before_the_switch_ends_it() {
     {
         for (device, who) in PEOPLE.into_iter().filter(|(d, _)| *d != "x") {
             let row = |loss: &str| vec![format!("ORCH-CONSULT/{loss}-{state}")];
+            // The consultant has no device yet that could be lost.
+            let waiting = device == "b";
             let mut call = Call::new(at);
             assert!(call.changed().is_empty(), "nothing happened");
-            call.session.detach(&c(device));
-            assert_eq!(call.changed(), row("connection-ended"));
-            assert!(call.changed().is_empty(), "once");
+            if !waiting {
+                call.session.detach(&c(device));
+                assert_eq!(call.changed(), row("connection-ended"));
+                assert!(call.changed().is_empty(), "once");
+            }
             let mut call = Call::new(at);
             call.revoke(who);
-            assert_eq!(call.changed(), row("party-fenced"));
+            let loss = if waiting { "withdrawn" } else { "party-fenced" };
+            assert_eq!(call.changed(), row(loss));
             let mut call = Call::new(at);
             call.session.withdraw(&p(who), Withdrawal::Send, 1);
             assert_eq!(call.changed(), row("withdrawn"));
@@ -534,7 +554,7 @@ fn yaml_198_to_203_a_handoff_out_of_the_consultation() {
         change(|h| h.overlap = false),
         change(|h| h.capacity = false),
         change(|h| h.deadline = 0),
-        change(|h| h.to = c("x")),
+        change(|h| h.to = p("supervisor")),
         change(|h| h.engagement = crate::SessionEngagement::Grace),
     ] {
         assert!(call.send(wrong).is_err());
@@ -741,7 +761,7 @@ fn random_histories_never_keep_a_private_talk_without_its_people() {
                     assert!(!gone("a") && !gone("b"));
                 }
                 if BEFORE_THE_SWITCH.contains(&at) {
-                    assert!(!gone("a") && !gone("b") && !gone("r"));
+                    assert!(!gone("a") && !gone("r"));
                 }
             }
         }
