@@ -4,6 +4,9 @@
 today's code were read at `254097687`, not tested. This document does not change
 [telephone-restart-replies.md](telephone-restart-replies.md).
 
+Revised after the independent review of `83fd95f45`. Parts marked
+**[waits for Jonathan]** are not built until that question is answered.
+
 ## Problem
 
 A server dies after it may have sent an INVITE. At start-up the call becomes
@@ -32,9 +35,16 @@ It is more than "one journal slot":
 | First call, consultation leg | One **connection** slot, counted until `sip.retired` is set ([reservation.rs](../../crates/connect-store/src/transitions/private_execution/sip/reservation.rs)). The `session_unknown` fence refuses any other first phone call or consultation call in that Session. A provider release named `sip:{record}` is also restored, which keeps the Session from ending and its conversation from closing |
 | Session SIP leg | An `uncertain` leg. Only in the older `RunningServer`, not under `connect serve` |
 
-The Session effects matter more to a user than the slot: one crash can leave a
-Session that can neither dial again nor end. **This was found by reading. The
-first test must prove it.** Tests must also show whether a consultation's parent
+**The installation's connection limit runs out first.** The connection slot counts
+against `limits.connections`, which covers the whole installation and is 64 by
+default. `connection.prepare`, a first phone call and a consultation by phone all
+check it. So at the default, 64 lost dials stop those three for everyone, and
+restarts do not help. The review found no such check on offers admitted by the
+Session owner, so this does not say that every browser call is refused.
+
+The Session effects come next: one crash can leave a Session that can neither
+dial again nor end. **All of this was found by reading. The first test must prove
+it.** Tests must also show whether a consultation's parent
 command stays open and keeps its own reservation, which I could not settle by
 reading.
 
@@ -59,18 +69,33 @@ such call keeps the outcome `unknown`. That is the truth.
 **Rights, both already defined:**
 
 - The original owner, through `operation.reconcile` with its own mutation ID, on
-  evidence recorded earlier by a credential that holds `operation.observe`.
+  an attestation carried by the same request (see the wire gap below).
 - A protected backend principal with `operation.cleanup` and `session_get`, in
   the same tenant, within its audience and recipient ceilings, as
   [operations.md](operations.md) describes. It is not exposed on HTTP or to model
   tools.
 
-**Wire gap.** `operation.reconcile` must name a wanted outcome of `completed`,
-`cancelled` or `failed`. It cannot ask for "release only". I propose one new
-value, `unresolved`, meaning that the outcome stays `unknown` and only custody
-ends. That is a contract, schema and SDK addition. The backend methods are Rust
-calls with no server command behind them, so today no person can reach them on a
-running server either.
+**Wire gap.** Three things stop a person on a running server today:
+
+- `operation.reconcile` must name `completed`, `cancelled` or `failed`. It cannot
+  ask for "release only".
+- It must name evidence that already exists, but only tests call
+  `record_transition_evidence`. Nothing on a running server can record any.
+- The backend cleanup methods are also called only by tests, and both paths
+  refuse telephone calls outright.
+
+I propose one new outcome, `unresolved`: the outcome stays `unknown` and only
+custody ends. With it, and only with it, the request carries a bounded
+attestation text instead of an `evidence_id`. The server creates the evidence ID
+and commits attestation and decision in the same append, naming the credential
+for both. This keeps the rule that a body cannot create provider or local
+evidence. One person may do both steps, because no contract asks for two.
+
+The receipt gets a disposition of its own, `custody_released`. An SDK that does
+not know the value must report it as unrecognised, never as completed or failed.
+This needs the operations contract, the HTTP and wire schemas, all three SDKs and
+their WIRE and SDK rows. **[waits for Jonathan]** decides only whether this is in
+the first version. If the server may release by itself, it can follow later.
 
 Rights are checked again when the decision is written. A withdrawn credential,
 another tenant or a stale revision is refused, and the refusal does not reveal
@@ -83,14 +108,18 @@ evidence.
 1. The operation is `unknown` and its revision is the one the decision names.
 2. It belongs to an earlier runtime epoch, and this process owns the
    installation. So no local socket, media port or call of it can exist.
-3. The recorded start of the dial is at least the ring limit plus 64*T1 ago
-   (180 s + 32 s by default), so our own dial can no longer be ringing. The clock
+3. The recorded start of the dial is at least the ring limit plus 2 × 64*T1 ago
+   (180 s + 32 s + 32 s by default). The phone counts `Expires` from the INVITE it
+   receives, which may be the retry after a 401 or 407, so one 64*T1 covers that
+   retry and one covers delivery. After this the phone **should** no longer be
+   ringing. It is not certain: RFC 3261 section 13.3.1 says a phone SHOULD answer
+   487 when `Expires` runs out, and a gateway may ignore it. The clock
    is checked when someone asks. There is no timer. An earlier request is
    refused with the time from which it can succeed.
 4. A dial made before the ring limit existed has no such bound. It needs an
    attestation that says so.
 
-These conditions do not show that the far end hung up. A call answered and
+These conditions do not show that the far end stopped or hung up. A call answered and
 acknowledged just before the crash may still be up at the carrier. That is why
 they never change the outcome, and the decision must say so in its text.
 
@@ -127,8 +156,12 @@ not enough alone, for two reasons:
 
 - It checks only `correlated`. The rule about who may release would live in
   hand-written Rust.
-- `restart-unknown-kept` holds every unknown call again at each start, so the
-  slot would come back only until the next restart.
+- The hold returns at the next start, for a different reason in each kind:
+  - **Device move:** `recovery/chart.rs` sends every unfinished move through the
+    chart, and `restart-unknown-kept` holds it again.
+  - **First call and consultation leg:** these do not go through the chart at a
+    restart. The slot, the fence and the provider release are rebuilt because the
+    signed journal has no retirement for the call.
 
 ### Chart changes
 
@@ -143,8 +176,20 @@ not enough alone, for two reasons:
   They assign the outcome and `released`, and emit
   `journal.finishOriginalOperation`. They are modelled now and unreachable at
   run time until an adapter exists.
-- A restart restores `released` from the journal, so `restart-unknown-kept`,
-  which starts from `absent`, cannot hold the call again.
+- New row `ORCH-OPERATION/restart-unknown-released`, on
+  `operation.restart:unknown`, from `Operation.effect = unknown` with
+  `Capacity.hold = released`. It keeps both values and emits nothing. **Without it
+  the server could not start:** no row would match, the refusal becomes
+  `RejectedRecord`, and all close-outs share one transaction. Recovery passes
+  `released` from the journal into the chart and reads "no hold" from the result.
+- `capacity-release` no longer accepts `Capacity.hold = unknown`. Today it needs
+  only `correlated`, which would be a way round the new guards. The ledger's
+  production callers release only holds that are `held` or `inFlight`: an unknown
+  finish keeps its hold, and a finished move is never finished again. Unit tests
+  that release an unknown hold move to the new row. A model check asserts that
+  `custody-release` and the two `outcome-settle` rows are the only ways out of
+  `Capacity.hold = unknown`, apart from `capacity.live`, which needs a live call of this
+  process.
 
 The old `operation.reconcile` row stays retired. The previous chart goes to
 `orchestration/history/` with an entry in `v3-changes.md`.
@@ -155,7 +200,8 @@ One journal append per decision, in one transaction with its deliveries. It
 names the original, attempt, Call-ID, decision ID, person, evidence, `state_at_decision` and
 the resulting custody. There is no new table, trigger or cache, and no read of
 SQLite: the live owner already has the facts. After the commit, memory drops the
-reservation, the Session fence and the provider release together.
+reservation and the Session fence, and the provider release last. They sit behind
+separate locks. For a moment too much may be held, never too little.
 
 - **Move:** a new observation in the movement journal, folded on restart. The
   original stays `unknown`.
@@ -194,7 +240,7 @@ capacity, also after further restarts") gains "until an attributed release", and
 cleanup, must say that such a release ends local custody and proves nothing
 about the far end.
 
-## Needs Jonathan's decision
+## Needs Jonathan's decision [waits for Jonathan]
 
 **May the server also release custody by itself once conditions 1 to 4 hold,
 without a person?** The contracts say no today.
@@ -218,11 +264,16 @@ addition above is needed in the first version or can wait. The texts that say
 
 ## Tests, written first
 
-1. Kill the server during a dial, for each of the three covered kinds. Show what
-   stays held, in counts, and that the Session cannot dial or end.
+1. Lose the server during a dial, for each of the three covered kinds. Show what
+   stays held, in counts, and that the Session cannot dial or end. This test may
+   be written before the design is approved, because it shows today's behaviour.
+   Fill the connection limit with lost dials: a new phone call and
+   `connection.prepare` are refused in other Sessions too. After the change, release
+   and show both are admitted.
 2. Release. Counts return exactly to those before the dial, the Session can dial
    and end, and the operation reads `unknown` with the attributed release.
-3. Restart twice more. Nothing is held again and no second event appears.
+3. Restart twice more. The server starts, nothing is held again and no second
+   event appears.
 4. Refused, with nothing changed: another tenant, a withdrawn credential, no
    right, a stale revision, a call of the current process, too early, a typed
    `provider_status`, a request for `completed`.
@@ -234,15 +285,13 @@ addition above is needed in the first version or can wait. The texts that say
 
 Each guard is removed once in a scratch copy to show that a test fails.
 
-## Questions for the reviewers
+## Settled in review
 
-1. Is it right that an attestation never changes the outcome? The alternative is
-   `failed` marked as attested, but `connect-operations.md` says `failed`
-   requires known failure.
-2. A record that stays `unknown` is never purged, because the purge needs a final
-   state. May a released record count as finished for retention?
-3. Is `unresolved` the right wire addition, or should a release be its own
-   command?
-4. Should the owner's path need evidence from someone else, or may one person
-   with both `operation.observe` and `operation.reconcile` do both? I propose to
-   allow it and record both.
+The independent validator answered the first version's questions:
+
+1. An attestation never changes the outcome. `failed` requires known failure.
+2. A released record does **not** count as finished for retention. A provider
+   record could still settle it. Keeping the row costs storage, not call
+   capacity. Retention is left out of this change.
+3. `unresolved` is the wire addition, not a new command.
+4. One person may attest and decide. Both are recorded.
