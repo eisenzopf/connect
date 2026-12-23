@@ -46,13 +46,16 @@ fn authorization(
             "Connector observation requires reconciliation",
         ));
     }
-    let declared: bool = c
-        .query_row(
+    let declared = if let Some(index) = crate::participant_routes::bindings::installed(c) {
+        index.routing.registered(connector)?.is_some()
+    } else {
+        c.query_row(
             "SELECT EXISTS(SELECT 1 FROM connector_manifests WHERE name=?1)",
             [connector],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     if !declared {
         return Err(Error::new(
             "unsupported-connector-operation",

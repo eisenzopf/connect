@@ -500,7 +500,9 @@ impl NativeMediaOrigin {
     pub(super) fn session_offer_current(&self) -> bool {
         match &self.attempt {
             NativeMediaAdmission::Session(active) => self.credential_matches() && active.current(),
-            NativeMediaAdmission::Runtime(runtime) => runtime.activated.current(),
+            NativeMediaAdmission::Runtime(runtime) => {
+                self.credential_matches() && runtime.activated.current()
+            }
             _ => true,
         }
     }

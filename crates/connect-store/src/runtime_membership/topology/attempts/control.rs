@@ -228,6 +228,19 @@ pub(crate) struct Parent {
     pub(crate) revision: u64,
     pub(crate) created: i64,
 }
+impl Parent {
+    /// The Session reservation this movement was signed with. Admission takes
+    /// the next one only after the movement before it settled, so it orders the
+    /// handoffs of one Session, and replay restores it unchanged.
+    pub(crate) fn turn(&self) -> Result<u64> {
+        self.admission
+            .resources
+            .iter()
+            .find(|(kind, id, _)| kind == "session" && *id == self.progress.session)
+            .map(|(_, _, generation)| *generation)
+            .ok_or_else(Error::storage)
+    }
+}
 pub(crate) fn parent(c: &Connection, id: &str) -> Result<Option<Parent>> {
     read(c, |s| s.parent(id))
 }

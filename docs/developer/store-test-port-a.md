@@ -316,3 +316,49 @@ before and after the line is recorded.
 | Both credentials must reach both people | `a_context_credential_*` fails |
 | Stored provider memory is checked again on use | `a_person_who_rejoined_*` fails after the share is withdrawn |
 | Public and task views exclude private lines | All five tests fail |
+
+## Eighth part: two handoffs in the same second
+
+The newest handoff decides who hears whom. It was picked by whole seconds and
+then by a random record ID. When a second handoff was admitted in the same
+second and drew the smaller ID, the first one kept deciding.
+
+`the_later_of_two_handoffs_in_one_second_decides_who_hears_whom` hands a caller
+from a first agent to a second, and from the second to a third, in one second.
+With the old order the first agent still heard the caller, the caller and the
+third agent did not hear each other, and the second agent did not hear the third.
+
+Handoffs now order by the Session reservation signed into each admission. The
+next reservation is granted only after the movement before it settled, so two
+handoffs of one Session never share it, and a restart reads back the same value.
+
+| User of the order | Could two entries tie? | Now |
+| --- | --- | --- |
+| Current handoff of a connection, and the observer check on a next device | Yes | Session reservation |
+| Confirmed audience, and who may see a handoff preparation | Only in fixtures that repeat a Core audience revision. Core raises it at every change | Core revision, then Session reservation |
+| The older SQL reader of the current handoff, used only for handoffs with no signed admission | Yes, by the same rule | Expected Session revision first. Every completed handoff raises it. No test forces this tie |
+| The older SQL reader of a handoff preparation | No. Core's audience revision comes first | Unchanged |
+
+The other lists in the movement and private consultation ledgers that are keyed
+by time and record ID only order pages, deadlines and recovery batches. None of
+them decides who hears whom.
+
+## Ninth part: listening needs the new device's own permission
+
+These replace the ten old tests about `stream.subscribe` on a moved call.
+
+| Test | What it shows |
+| --- | --- |
+| `a_new_device_that_loses_the_listen_permission_during_its_move_never_hears_the_call` | Taken away before the switch, the move cannot be confirmed and the new device hears nothing. Taken away after it, its audio stops. The old device keeps the call until the switch. |
+| `a_moved_consultation_is_heard_only_while_the_new_device_may_listen` | The private audio stops, and no public audio opens in its place. |
+| `a_phone_account_that_loses_the_listen_permission_loses_its_route` | The phone account's route ends. Losing only tones does not end it. |
+| Already present: `a_target_without_its_own_listen_permission_is_refused`, and the server tests for a device and a phone account that may not listen | The move is refused before anything is prepared. |
+
+A credential whose permissions change ends the moved connection as a whole. The
+new device therefore also stops being heard. The listen check at each packet
+grant sits behind that and is not reached by these tests.
+
+| Check switched off, in a scratch copy | Result |
+| --- | --- |
+| A changed credential no longer ends what it opened | All three new tests fail |
+| `stream.subscribe` is not required | Only the refusal test fails |

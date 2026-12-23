@@ -1,0 +1,183 @@
+//! Two handoffs of one call can start in the same second. The later one must
+//! still decide who hears whom, whatever random record IDs they were given.
+use super::*;
+use crate::{
+    runtime_membership::topology::attempts::occupancy::{self, Lookup},
+    test_clock::Clock,
+    NativeHandoffOrigin, NativeMediaOrigin,
+};
+use connect_protocol::transitions::{
+    OperationAction, OperationRecord, OperationState, OutgoingDisposition,
+};
+use std::{collections::BTreeSet, sync::Arc};
+
+fn get(store: &Store, key: &str, operation: &str) -> OperationRecord {
+    let action = OperationAction::Get {
+        operation_id: operation.into(),
+    };
+    store.execute_operation_action(key, action).unwrap()
+}
+
+/// Admit one handoff whose random record ID is `wanted`. A refused draw is
+/// cancelled before it starts, so it never orders media.
+fn admit(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    issuer: usize,
+    name: &str,
+    wanted: impl Fn(&str) -> bool,
+) -> NativeHandoffOrigin {
+    for draw in 0..200 {
+        let revision = f.runtime_session().session.topology_revision;
+        let mut command =
+            handoff_reads::command(f, sources, OutgoingDisposition::Observe, revision);
+        command.operation_id = format!("{name}-{draw}");
+        let key = &f.keys[issuer];
+        f.store
+            .admit_transition_command(key, command.clone())
+            .unwrap();
+        let origin = f.store.native_handoff_origin(key, command.clone()).unwrap();
+        if wanted(origin.record_id()) {
+            return origin;
+        }
+        let cancel = OperationAction::Cancel {
+            operation_id: format!("cancel-{name}-{draw}"),
+            target_operation_id: command.operation_id,
+            reason: None,
+        };
+        f.store.execute_operation_action(key, cancel).unwrap();
+    }
+    panic!("no such record ID in 200 draws")
+}
+
+/// Start, observe and complete one admitted handoff. `closed` was still
+/// listening from the handoff before it and may hear nobody from now on.
+fn complete(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    origin: &NativeHandoffOrigin,
+    closed: Option<&NativeMediaOrigin>,
+    revision: u64,
+) {
+    let mut plan = handoff_custody::plan(f, sources, origin, OutgoingDisposition::Observe);
+    if let Some(closed) = closed {
+        plan["receivers"][closed.runtime_connection_id()] = json!([]);
+    }
+    // Every port in the Session took part in each handoff before this one.
+    for port in sources {
+        plan["expected_receiver_revisions"][port.runtime_connection_id()] = json!(revision);
+    }
+    let read = f.store.try_native_handoff_read(origin, sources).unwrap();
+    let lease = f
+        .store
+        .prepare_native_handoff(read, plan.clone())
+        .unwrap()
+        .unwrap();
+    let attempt = handoff_custody::begin(f, lease);
+    let observed = handoff_custody::observation(sources, origin, &plan);
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    f.store.record_native_handoff_applied(&receipt).unwrap();
+    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+}
+
+fn hears(store: &Store, target: &NativeMediaOrigin, source: &NativeMediaOrigin) -> bool {
+    let audio = BTreeSet::from([crate::EstablishedRtpFormat::new("audio", "opus").unwrap()]);
+    let formats = crate::EstablishedRtpFootprint {
+        target: audio.clone(),
+        source: Some(audio),
+    };
+    store
+        .try_install_native_selected_rtp(target, Some(source), &formats, |facts| {
+            Ok(facts.expires_at())
+        })
+        .is_ok_and(|route| route.admit().is_ok())
+}
+
+/// The handoff that decides this person's audio in the original process.
+fn deciding(store: &Store, runtime: &str, person: &NativeMediaOrigin) -> String {
+    let line = [person.connection_id().to_owned()];
+    match occupancy::current(
+        &store.connection().unwrap(),
+        runtime,
+        "session",
+        &line,
+        None,
+    )
+    .unwrap()
+    {
+        Lookup::Mounted(Some(cut)) => cut.record,
+        _ => panic!("no handoff"),
+    }
+}
+
+#[tokio::test]
+async fn the_later_of_two_handoffs_in_one_second_decides_who_hears_whom() {
+    let mut f = Fixture::new();
+    for index in 0..4 {
+        handoff_preparation::grant(&mut f, index);
+        let key = &f.keys[index];
+        let mut operations = f.store.revalidate(key).unwrap().scope.operations;
+        operations.push("operation.cancel".into());
+        f.set_operations(key, &operations);
+    }
+    f.store.load_runtime_memberships().unwrap();
+    f.store.endpoint_directory().unwrap();
+    let mut offers = Vec::new();
+    for index in 0..4 {
+        let request = f.native_request_for(index, 600, &format!("call-{index}"));
+        offers.push(f.signed_consultation_offer(index, &request).await);
+    }
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    // The first agent hands the caller to the second, who hands on to a third.
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let [first, caller, second, third] = &people[..] else {
+        unreachable!()
+    };
+    f.engage_session();
+
+    let clock = Clock::at(crate::now());
+    let sources = [first, caller, second, third].map(Arc::clone);
+    let older = admit(&f, &sources, 0, "older", |record| record > "opr_8");
+    complete(&f, &sources, &older, None, 1);
+    for from in [caller, second] {
+        assert!(hears(&f.store, first, from), "the first agent observes");
+    }
+    assert!(hears(&f.store, caller, second) && hears(&f.store, second, caller));
+
+    let sources = [second, caller, third, first].map(Arc::clone);
+    let newer = admit(&f, &sources, 2, "newer", |record| {
+        record < older.record_id()
+    });
+    complete(&f, &sources, &newer, Some(first), 2);
+    drop(clock);
+    let [a, b] = [(&older, 0), (&newer, 2)]
+        .map(|(origin, issuer)| get(&f.store, &f.keys[issuer], &origin.request().operation_id));
+    assert_eq!(a.created_at, b.created_at);
+    assert!(older.record_id() > newer.record_id());
+    assert_eq!([a.state, b.state], [OperationState::Completed; 2]);
+
+    let mut heard = Vec::new();
+    for (to, target) in people.iter().enumerate() {
+        for (from, source) in people.iter().enumerate() {
+            if to != from && hears(&f.store, target, source) {
+                heard.push((to, from));
+            }
+        }
+    }
+    // The caller and the third agent talk, the second listens to both, and
+    // the first agent hears nobody.
+    assert_eq!(heard, [(1, 3), (2, 1), (2, 3), (3, 1)]);
+
+    let runtime = f.store.runtime_epoch().to_owned();
+    for person in [caller, second, third] {
+        assert_eq!(deciding(&f.store, &runtime, person), newer.record_id());
+    }
+    drop((_watch, offers));
+    let next = f.restart();
+    assert_ne!(next.store.runtime_epoch(), runtime);
+    for person in [caller, second, third] {
+        assert_eq!(deciding(&next.store, &runtime, person), newer.record_id());
+    }
+    assert_eq!(deciding(&next.store, &runtime, first), older.record_id());
+}

@@ -27,7 +27,7 @@ impl Active {
 
 impl NativeMediaOrigin {
     pub(in crate::peer_authority::connection_media) fn retire_unpublished_credential(&self) {
-        if let NativeMediaAdmission::Session(active) = &self.attempt {
+        if let Some(active) = self.session_active() {
             if active
                 .credential_phase
                 .compare_exchange(PENDING, RETIRED, Ordering::AcqRel, Ordering::Acquire)
@@ -76,13 +76,13 @@ impl NativeMediaOrigin {
         &self,
         other: &Self,
     ) -> bool {
-        matches!((&self.attempt,&other.attempt),
-            (NativeMediaAdmission::Session(a),NativeMediaAdmission::Session(b)) if Arc::ptr_eq(&a.phase,&b.phase))
+        matches!((self.session_active(), other.session_active()),
+            (Some(a), Some(b)) if Arc::ptr_eq(&a.phase, &b.phase))
     }
 
     pub(in crate::peer_authority::connection_media) fn credential_matches(&self) -> bool {
-        match &self.attempt {
-            NativeMediaAdmission::Session(a) => {
+        match self.session_active() {
+            Some(a) => {
                 self.credential_epoch == a.credential_epoch
                     && self.binding.credentials.last() == Some(&a.actor.credential_id)
                     && match a.credential_phase.load(Ordering::Acquire) {
@@ -91,7 +91,7 @@ impl NativeMediaOrigin {
                         _ => false,
                     }
             }
-            _ => self.credential_epoch == 0,
+            None => self.credential_epoch == 0,
         }
     }
 
@@ -101,9 +101,7 @@ impl NativeMediaOrigin {
         meta: &CredentialMetadata,
         key: &PeerSigningKey,
     ) -> Result<u64> {
-        let NativeMediaAdmission::Session(old) = &self.attempt else {
-            return Err(Error::forbidden());
-        };
+        let old = self.session_active().ok_or_else(Error::forbidden)?;
         let revision = old.refresh_revision()?;
         let audience = old.control_audience()?;
         meta.actor.require("connection.offer")?;
@@ -162,7 +160,7 @@ impl NativeMediaOrigin {
             signed,
             view: old.view.clone(),
             endpoint: old.endpoint.clone(),
-            credentials,
+            credentials: credentials.clone(),
             generation: old.generation.clone(),
             presence: old.presence.clone(),
             scopes: old.scopes.clone(),
@@ -182,7 +180,15 @@ impl NativeMediaOrigin {
             first_flow: old.first_flow.clone(),
         });
         drop(control);
-        self.attempt = NativeMediaAdmission::Session(next);
+        // A moved device keeps its own provenance: the device it replaced,
+        // its private pair and its topology floor outlive this signer.
+        let attempt = match &self.attempt {
+            NativeMediaAdmission::Runtime(moved) => {
+                NativeMediaAdmission::Runtime(Arc::new(moved.renewed(next, credentials)))
+            }
+            _ => NativeMediaAdmission::Session(next),
+        };
+        self.attempt = attempt;
         Ok(revision)
     }
 
@@ -191,9 +197,7 @@ impl NativeMediaOrigin {
         next: &'a Self,
         revision: u64,
     ) -> Result<impl FnOnce() + 'a> {
-        let (NativeMediaAdmission::Session(old), NativeMediaAdmission::Session(new)) =
-            (&self.attempt, &next.attempt)
-        else {
+        let (Some(old), Some(new)) = (self.session_active(), next.session_active()) else {
             return Err(Error::forbidden());
         };
         if !self.same_session_lease(next)
@@ -212,7 +216,7 @@ impl NativeMediaOrigin {
     }
 
     pub(in crate::peer_authority::connection_media) fn credential_changed(&self) {
-        if let NativeMediaAdmission::Session(active) = &self.attempt {
+        if let Some(active) = self.session_active() {
             active.phase_changed.notify(usize::MAX);
         }
     }

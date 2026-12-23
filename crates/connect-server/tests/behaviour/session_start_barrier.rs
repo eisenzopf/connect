@@ -116,6 +116,7 @@ impl Barrier {
             assert_eq!(event.conversation_id, self.cid);
             match event.data {
                 JournalData::SessionParticipantJoined(fact) => {
+                    assert_eq!(event.source.correlation_id, event.event_id);
                     assert_eq!(fact.session.id, SESSION);
                     assert_eq!(fact.session.conversation_id, self.cid);
                     assert_eq!(event.session_id.as_deref(), Some(SESSION));
@@ -135,6 +136,7 @@ impl Barrier {
                     assert_eq!(self.observed.remove(&fact.via_connection), Some(expected));
                 }
                 JournalData::SessionStarted(fact) => {
+                    assert_eq!(event.source.correlation_id, SESSION);
                     assert_eq!(fact.session.id, SESSION);
                     assert_eq!(fact.session.conversation_id, self.cid);
                     assert_eq!(event.session_id.as_deref(), Some(SESSION));

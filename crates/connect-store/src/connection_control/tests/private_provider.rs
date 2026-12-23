@@ -160,14 +160,19 @@ fn prepared(
 }
 /// The immediate reads never wait. A background publication of the last commit
 /// may still hold the fence for a moment, which callers retry as busy.
-fn unbusy<T>(mut read: impl FnMut() -> crate::Result<T>) -> T {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+fn unbusy<T>(read: impl FnMut() -> crate::Result<T>) -> T {
+    settled(read).unwrap()
+}
+/// The first answer that is not busy. A policy read that crosses a whole second
+/// is busy too, and a loaded machine crosses several in a row.
+fn settled<T>(mut read: impl FnMut() -> crate::Result<T>) -> crate::Result<T> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         match read() {
             Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            result => return result.unwrap(),
+            result => return result,
         }
     }
 }
@@ -1439,10 +1444,7 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .unwrap();
+    unbusy(|| f.store.complete_native_consultation(&native_receipt)).unwrap();
     let transcript = f
         .store
         .record_private_provider_transcript(
@@ -1625,9 +1627,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
         f.store
             .record_native_consultation_decoded(&native_receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&native_receipt)
-            .unwrap();
+        unbusy(|| f.store.complete_native_consultation(&native_receipt));
         assert!(f
             .store
             .try_native_media_read(&candidate, Some(&sources[0]))
@@ -1765,9 +1765,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&native_receipt)
-        .unwrap();
+    unbusy(|| f.store.complete_native_consultation(&native_receipt));
     assert!(f.store.try_native_media_read(&candidate, None).is_ok());
     {
         thread_local! {

@@ -425,9 +425,7 @@ fn put(
     bytes: &RecordBytes,
     baseline: bool,
 ) -> Result<RecordHandle> {
-    let owned = crate::audience::session_runtime(c)?
-        .memberships
-        .session_tenant(&scope.conversation_id, &scope.session_id)?
+    let owned = crate::audience::session_tenant(c, &scope.conversation_id, &scope.session_id)?
         .as_deref()
         == Some(scope.tenant_id.as_str());
     if !owned {
