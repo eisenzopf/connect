@@ -6,11 +6,13 @@
 #[path = "replace_harness.rs"]
 #[allow(dead_code)]
 mod replace_harness;
+#[path = "replace_reserved_name.rs"]
+mod replace_reserved_name;
 #[path = "replace_twice.rs"]
 mod replace_twice;
 use replace_harness::*;
 
-use connect_client::canonical::{CanonicalClient, CanonicalClientConfig};
+use connect_client::canonical::{CanonicalClient, CanonicalClientConfig, CommandScope};
 use connect_protocol::provisioning::ProvisioningCommand;
 use connect_protocol::transitions::TransitionCommand;
 use rvoip_uctp::v2::payloads::OperationUpdated;
