@@ -164,20 +164,9 @@ async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str
     !refused
 }
 
-/// Two more people in the running call. Only the first was named by the
-/// invitation that called the phone.
-async fn others_join(
-    f: &Fixture,
-    agent: &mut Peer,
-    mut listener: Peer,
-    cid: &str,
-    phone: &str,
-) -> [Peer; 2] {
-    accept(f, &mut listener, cid).await;
-    let credential = listener.config.as_ref().unwrap().credential.clone();
-    let id = listener.id.clone();
-    listener.handle = offer_public_audio(f, &mut listener.client, cid, &id, &credential).await;
-    assert!(asks_for_the_phone(f, &mut listener, cid, phone).await);
+/// Someone who came after the phone was called. Enrolment reads the agent's own
+/// replies, so it goes before any named person's acceptance is relayed there.
+async fn someone_comes_late(f: &Fixture, agent: &mut Peer, cid: &str, phone: &str) -> Peer {
     let mut late = enroll_kind_with_scope(
         f,
         &mut agent.client,
@@ -194,7 +183,17 @@ async fn others_join(
         !asks_for_the_phone(f, &mut late, cid, phone).await,
         "someone who came after the phone was called may hear it"
     );
-    [listener, late]
+    late
+}
+
+/// Someone named by the invitation that called the phone joins and listens.
+async fn listener_joins(f: &Fixture, mut listener: Peer, cid: &str, phone: &str) -> Peer {
+    accept(f, &mut listener, cid).await;
+    let credential = listener.config.as_ref().unwrap().credential.clone();
+    let id = listener.id.clone();
+    listener.handle = offer_public_audio(f, &mut listener.client, cid, &id, &credential).await;
+    assert!(asks_for_the_phone(f, &mut listener, cid, phone).await);
+    listener
 }
 
 async fn prepare(f: &Fixture, peer: &mut Peer, cid: &str) {
@@ -260,6 +259,11 @@ pub(super) async fn exercise(
     cid: &str,
     (from, way): (From, Way),
 ) {
+    let late = if way == Way::BesideOthers {
+        Some(someone_comes_late(&f, &mut agent, cid, phone_participant).await)
+    } else {
+        None
+    };
     let takes = match others.pop() {
         Some(mut named) => {
             accept(&f, &mut named, cid).await;
@@ -280,11 +284,16 @@ pub(super) async fn exercise(
             .await
         }
     };
-    let mut beside = Vec::new();
-    if way == Way::BesideOthers {
-        let listener = others.pop().unwrap();
-        beside.extend(others_join(&f, &mut agent, listener, cid, phone_participant).await);
-    }
+    let beside = match late {
+        Some(late) => {
+            let listener = others.pop().unwrap();
+            vec![
+                listener_joins(&f, listener, cid, phone_participant).await,
+                late,
+            ]
+        }
+        None => Vec::new(),
+    };
     let gives = match from {
         From::Agent => agent,
         From::Ai => {
@@ -300,7 +309,7 @@ pub(super) async fn exercise(
         |r| r.get(0),
     );
     let mut peers = vec![gives, takes];
-    peers.append(&mut beside);
+    peers.extend(beside);
 
     // Before the switch. The phone never hears the person who is prepared.
     let consultation = if way != Way::AfterPrivateTalk {
@@ -417,8 +426,11 @@ pub(super) async fn exercise(
             "the former agent listens to the phone: {heard:?}"
         );
     }
-    if let [_, _, _, late] = heard[..] {
+    if let [_, _, listener, late] = heard[..] {
         assert_eq!(late, 0, "someone who came late hears the phone");
+        // A handoff closes the audience around its own parties. That is the
+        // rule for a caller on a device too, and a phone gets no other one.
+        assert_eq!(listener, 0, "the listener is outside the new audience");
         assert!(
             !asks_for_the_phone(&f, &mut peers[3], cid, phone_participant).await,
             "a handoff between others lets someone who came late hear the phone"
