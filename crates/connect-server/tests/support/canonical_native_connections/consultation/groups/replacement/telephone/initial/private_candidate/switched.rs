@@ -301,6 +301,13 @@ pub(super) async fn exercise(
     );
 
     if ending == Ending::PhoneRevoked {
+        super::super::received::waiting::audio_beside_a_waiting_key_press(
+            f,
+            peer,
+            &mut clients[1],
+            &cid,
+        )
+        .await;
         let source = selected_phone
             .get("endpoint_credential_id")
             .unwrap_or(&selected_phone["route_credential_id"])
@@ -309,12 +316,39 @@ pub(super) async fn exercise(
             .to_owned();
         let store = f.server.store.clone();
         let admin = store.authenticate(&f.admin).unwrap();
-        tokio::task::spawn_blocking(move || store.revoke(&admin, &source))
-            .await
-            .unwrap()
-            .unwrap();
+        // The phone speaks before, during and after the revocation.
+        let start = tokio::time::Instant::now();
+        let (_, last_heard, (asked, answered)) = tokio::join!(
+            async {
+                for _ in 0..4 {
+                    peer.rtp(0).await;
+                }
+            },
+            last_marked(clients, Duration::from_millis(3000)),
+            async {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                let asked = start.elapsed();
+                let revoked = tokio::task::spawn_blocking(move || {
+                    let revoked = store.revoke(&admin, &source);
+                    (revoked, start.elapsed())
+                });
+                let (revoked, answered) = revoked.await.unwrap();
+                revoked.unwrap();
+                (asked, answered)
+            }
+        );
+        eprintln!(
+            "phone revocation: asked at {asked:?}, answered at {answered:?}, last heard at {last_heard:?}"
+        );
+        assert!(
+            last_heard + Duration::from_millis(200) > asked,
+            "no audio before the revocation"
+        );
         // Only packets admitted before the commit may still arrive.
-        observe_marked(clients, Duration::from_millis(200)).await;
+        assert!(
+            last_heard < answered + Duration::from_millis(200),
+            "revoked private phone was heard until {last_heard:?}, revoked at {answered:?}"
+        );
         assert_eq!(
             marked(peer, clients).await,
             vec![0, 0],

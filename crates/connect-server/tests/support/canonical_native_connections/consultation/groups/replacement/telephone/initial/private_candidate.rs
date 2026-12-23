@@ -111,6 +111,19 @@ async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> 
     counts
 }
 
+/// When a client last heard the phone, counted from the start of the wait.
+async fn last_marked(clients: &mut [Peer], duration: Duration) -> Duration {
+    let start = tokio::time::Instant::now();
+    let mut last = Duration::ZERO;
+    while start.elapsed() < duration {
+        let heard = observe_marked(clients, Duration::from_millis(10)).await;
+        if heard.iter().any(|count| *count > 0) {
+            last = start.elapsed();
+        }
+    }
+    last
+}
+
 async fn marked(peer: &PeerSip, clients: &mut [Peer]) -> Vec<usize> {
     let (_, counts) = tokio::join!(
         peer.rtp(0),
