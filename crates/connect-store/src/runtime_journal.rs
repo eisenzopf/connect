@@ -278,6 +278,13 @@ pub(crate) fn ordered() -> bool {
     ORDERED.get()
 }
 
+/// For a test that appends to a table of its own, where no budget exists.
+#[cfg(test)]
+pub(crate) fn as_ordered<T>(body: impl FnOnce() -> T) -> T {
+    let _ordered = Ordered::enter();
+    body()
+}
+
 /// Bind typed journal appends. Session end uses a membership fact. The service
 /// cannot use a raw Store writer to bypass the ordered capacity check.
 pub fn runtime_transition_journal() -> connect_durable::TransitionJournal {

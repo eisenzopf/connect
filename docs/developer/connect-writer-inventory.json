@@ -217,7 +217,7 @@
           "symbol": "append_runtime_journal_in"
         },
         {
-          "source": "crates/connect-store/src/runtime_journal.rs:283",
+          "source": "crates/connect-store/src/runtime_journal.rs:290",
           "symbol": "runtime_transition_journal"
         },
         {
@@ -5117,13 +5117,13 @@
     {
       "group": "WR-003",
       "method": "append_runtime_journal_in",
-      "source": "crates/connect-store/src/runtime_journal.rs:297",
+      "source": "crates/connect-store/src/runtime_journal.rs:304",
       "symbol": "runtime_transition_journal"
     },
     {
       "group": "WR-003",
       "method": "append",
-      "source": "crates/connect-store/src/runtime_journal.rs:390",
+      "source": "crates/connect-store/src/runtime_journal.rs:397",
       "symbol": "crate::Store::append_runtime_journal"
     },
     {
