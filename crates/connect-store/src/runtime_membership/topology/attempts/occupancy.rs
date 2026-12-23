@@ -9,15 +9,16 @@ use std::collections::BTreeSet;
 pub(super) struct Session {
     historical: bool,
     consumed: std::collections::HashSet<String>,
-    // The newest started original wins, including uncertain submissions.
-    cuts: HashMap<String, BTreeSet<(i64, String)>>,
+    // The newest started original wins, including uncertain submissions. Two
+    // can share a second, so they order by their turn on the Session.
+    cuts: HashMap<String, BTreeSet<(u64, String)>>,
     // Previous audiences order by observed revision, not admission time.
     audiences: HashMap<String, Arc<Audience>>,
     confirmed: HashMap<String, Arc<Audience>>,
 }
 
 pub(super) struct Audience {
-    rank: (Option<u64>, String),
+    rank: (Option<u64>, u64),
     members: BTreeSet<String>,
     consultation: Option<String>,
     selected: Vec<Value>,
@@ -27,7 +28,7 @@ pub(super) struct Audience {
 pub(super) enum Publication {
     Reserved,
     Historical,
-    Started(i64, Vec<String>),
+    Started(u64, Vec<String>),
     Confirmed(Arc<Audience>),
 }
 
@@ -61,7 +62,7 @@ impl Publication {
                 .map(|v| v.as_str().map(str::to_owned).ok_or_else(Error::storage))
                 .collect::<Result<_>>()?;
             return Ok(Self::Confirmed(Arc::new(Audience {
-                rank: (applied["audience_revision"].as_u64(), p.record.clone()),
+                rank: (applied["audience_revision"].as_u64(), parent.turn()?),
                 members,
                 selected: serde_json::from_str(&a.binding.selection).map_err(err)?,
                 receivers: plan["receivers"].take(),
@@ -89,7 +90,7 @@ impl Publication {
                 );
             }
         }
-        Ok(Self::Started(parent.created, connections))
+        Ok(Self::Started(parent.turn()?, connections))
     }
 }
 
@@ -98,12 +99,12 @@ impl Session {
         match change {
             Publication::Reserved => {}
             Publication::Historical => self.historical = true,
-            Publication::Started(created, connections) => {
+            Publication::Started(turn, connections) => {
                 for id in connections {
                     self.cuts
                         .entry(id)
                         .or_default()
-                        .insert((created, record.into()));
+                        .insert((turn, record.into()));
                 }
             }
             Publication::Confirmed(group) => {
@@ -243,6 +244,66 @@ pub(crate) fn session_pair(
     }))
 }
 
+/// Whether the last completed handoff that seated `participant` on this line of
+/// devices left them observing. Being the retained party seats nobody.
+pub(crate) fn left_observing(
+    owner: &InstallationOwnership,
+    session: &str,
+    line: &[String],
+    participant: &str,
+) -> Result<bool> {
+    use connect_protocol::transitions::{OutgoingDisposition, TransitionIntent};
+    let runtime = owner.runtime_epoch();
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    if writer.prior_operations.prior_handoffs(runtime) {
+        return Err(Error::forbidden());
+    }
+    // Copy the cuts newest first, so no ledger lock spans the decisions.
+    let mut handoffs = Vec::new();
+    {
+        let ledger = ledger(owner)?;
+        let records = ledger.records.read().map_err(err)?;
+        let Some(session) = records.sessions.get(runtime).and_then(|s| s.get(session)) else {
+            return Ok(false);
+        };
+        if session.historical {
+            return Err(Error::forbidden());
+        }
+        let controls = ledger.controls.read().map_err(err)?;
+        let cuts: BTreeSet<_> = line
+            .iter()
+            .filter_map(|id| session.cuts.get(id))
+            .flatten()
+            .collect();
+        for (_, record) in cuts.into_iter().rev() {
+            let parent = controls.parent(record).ok_or_else(Error::storage)?;
+            handoffs.push((record.clone(), parent.admission));
+        }
+    }
+    for (record, admission) in handoffs {
+        if !super::super::completed::completed(owner, &record)? {
+            continue;
+        }
+        let mut request: Value = serde_json::from_str(&admission.intent).map_err(err)?;
+        let TransitionIntent::Handoff {
+            source_participant,
+            target_participant,
+            outgoing,
+            ..
+        } = serde_json::from_value(request["intent"].take()).map_err(err)?
+        else {
+            return Err(Error::storage());
+        };
+        if source_participant == participant {
+            return Ok(outgoing == OutgoingDisposition::Observe);
+        }
+        if target_participant == participant {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
 impl Audience {
     fn require_direction(&self, matches: impl Fn(bool, &Value) -> bool) -> Result<()> {
         let port = |target: bool| {
@@ -361,7 +422,7 @@ mod tests {
     #[test]
     fn confirmed_pair_requires_one_selected_port_per_side_and_respects_receive_only() {
         let mut audience = Audience {
-            rank: (Some(1), "cut".into()),
+            rank: (Some(1), 1),
             members: ["observer", "incoming", "retained"]
                 .into_iter()
                 .map(str::to_owned)
@@ -394,14 +455,14 @@ mod tests {
     #[test]
     fn latest_cut_follows_lineage_and_uncertainty_blocks_older_authority() {
         let mut s = Session::default();
-        for (record, created, id) in [
+        for (record, turn, id) in [
             ("z", 10, "child"),
-            ("a", 11, "parent"),
-            ("b", 11, "child"),
-            ("refused", 12, "child"),
-            ("foreign", 13, "other"),
+            ("c", 11, "parent"),
+            ("b", 12, "child"),
+            ("refused", 13, "child"),
+            ("foreign", 14, "other"),
         ] {
-            s.publish(record, Publication::Started(created, vec![id.into()]));
+            s.publish(record, Publication::Started(turn, vec![id.into()]));
         }
         let line = ["child".into(), "parent".into()];
         let status = |id: &str| {
@@ -412,18 +473,18 @@ mod tests {
             })
         };
         assert_eq!(s.latest(&line, None, status).unwrap(), Some("b"));
-        assert_eq!(s.latest(&line, Some("b"), status).unwrap(), Some("a"));
+        assert_eq!(s.latest(&line, Some("b"), status).unwrap(), Some("c"));
         assert!(s.latest(&line, None, |_| Err(Error::storage())).is_err());
     }
 
     #[test]
-    fn confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay() {
+    fn confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay() {
         let mut s = Session::default();
-        for (record, revision) in [("a", 8), ("b", 8), ("z", 7), ("aa", 8)] {
+        for (record, revision, turn) in [("a", 8, 4), ("b", 8, 6), ("z", 7, 3), ("ba", 8, 5)] {
             s.publish(
                 record,
                 Publication::Confirmed(Arc::new(Audience {
-                    rank: (Some(revision), record.into()),
+                    rank: (Some(revision), turn),
                     members: BTreeSet::from(["shared".into(), record.into()]),
                     consultation: (record == "a").then(|| "old".into()),
                     selected: vec![],
@@ -435,7 +496,7 @@ mod tests {
             s.audiences["shared"].members,
             BTreeSet::from(["shared".into(), "b".into()])
         );
-        assert_eq!(s.audiences["z"].rank, (Some(7), "z".into()));
+        assert_eq!(s.audiences["z"].rank, (Some(7), 3));
         assert!(s.consumed.contains("old"));
         assert!(!s.consumed.contains("other"));
         assert!(!s.historical);

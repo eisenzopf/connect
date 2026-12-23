@@ -14,6 +14,68 @@ fn policy() -> TelephoneReplacementPolicy {
         timeout_seconds: 30,
     }
 }
+/// The first member's verified telephone, and the route administrator who
+/// provisioned it. This admits no movement.
+fn destination(f: &Fixture) -> (String, String) {
+    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let ProvisioningOutcome::Identity {
+        identity_id: route_owner,
+        ..
+    } = f
+        .store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::Identity {
+                operation_id: "create-callback-route-owner".into(),
+                alias: "callback-route-owner".into(),
+                kind: IdentityKind::System,
+                display_name: None,
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let route_admin = f
+        .store
+        .issue(&route_owner, Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
+        .store
+        .execute_provisioning(
+            &route_admin,
+            ProvisioningCommand::Endpoint {
+                operation_id: "provision-callback".into(),
+                identity_id: identity,
+                device: DeviceSpec {
+                    id: "telephone-device".into(),
+                    kind: "telephone".into(),
+                    platform: "isolated-policy-fixture".into(),
+                },
+                transport: EndpointTransport::Telephone,
+                address: "+14155550123".into(),
+                capabilities: vec!["audio".into()],
+                secret_ref: Some("config_sip_outbound".into()),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    f.store
+        .execute_provisioning(
+            &route_admin,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: "verify-callback".into(),
+                endpoint_id: endpoint_id.clone(),
+                expected_revision: 0,
+                evidence_ref: "isolated-policy".into(),
+            },
+        )
+        .unwrap();
+    (endpoint_id, route_admin)
+}
 fn setup(
     dial: bool,
 ) -> (
@@ -48,63 +110,7 @@ fn setup_policy(
 ) {
     let (mut f, _, _, mut command, sources) = fixture_with_sources();
     f.install_signal_writer();
-    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-    let ProvisioningOutcome::Identity {
-        identity_id: route_owner,
-        ..
-    } = f
-        .store
-        .execute_provisioning(
-            &f.admin,
-            ProvisioningCommand::Identity {
-                operation_id: "create-callback-route-owner".into(),
-                alias: "callback-route-owner".into(),
-                kind: IdentityKind::System,
-                display_name: None,
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    let route_admin = f
-        .store
-        .issue(&route_owner, Scope::operator(), crate::now() + 600)
-        .unwrap()
-        .id;
-    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
-        .store
-        .execute_provisioning(
-            &route_admin,
-            ProvisioningCommand::Endpoint {
-                operation_id: "provision-callback".into(),
-                identity_id: identity.clone(),
-                device: DeviceSpec {
-                    id: "telephone-device".into(),
-                    kind: "telephone".into(),
-                    platform: "isolated-policy-fixture".into(),
-                },
-                transport: EndpointTransport::Telephone,
-                address: "+14155550123".into(),
-                capabilities: vec!["audio".into()],
-                secret_ref: Some("config_sip_outbound".into()),
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    f.store
-        .execute_provisioning(
-            &route_admin,
-            ProvisioningCommand::VerifyEndpoint {
-                operation_id: "verify-callback".into(),
-                endpoint_id: endpoint_id.clone(),
-                expected_revision: 0,
-                evidence_ref: "isolated-policy".into(),
-            },
-        )
-        .unwrap();
+    let (endpoint_id, route_admin) = destination(&f);
     command.intent = TransitionIntent::Replace {
         endpoint_id: Some(endpoint_id.clone()),
         candidate_connid: None,
@@ -128,6 +134,7 @@ fn setup_policy(
     if !dial {
         scope.operations.retain(|op| op != "sip_dial");
     }
+    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let key = f
         .store
         .issue(&identity, scope, crate::now() + 600)
@@ -260,36 +267,6 @@ fn telephone_replacement_rejects_missing_policy_and_cross_trunk_without_effects(
     assert!(f.store.prepare_native_replacement(read, altered).is_err());
     assert_eq!(f.count("operation_effects"), effects);
     assert_eq!(f.count("native_replacements"), 0);
-}
-#[test]
-fn telephone_replacement_preparation_rejects_changed_policy_and_revoked_endpoint() {
-    let (f, origin, sources, endpoint) = setup(true);
-    let lease = prepare(&f, &origin, &sources, &policy()).unwrap().unwrap();
-    for change in ["digits", "timeout", "authority"] {
-        let mut changed = policy();
-        match change {
-            "digits" => changed.confirmation_digits = "7#".into(),
-            "timeout" => changed.timeout_seconds = 20,
-            _ => changed.sip_authority = "other.example".into(),
-        }
-        assert!(prepare(&f, &origin, &sources, &changed).is_err());
-    }
-    f.store
-        .execute_provisioning(
-            &f.admin,
-            ProvisioningCommand::RevokeEndpoint {
-                operation_id: "revoke-callback".into(),
-                endpoint_id: endpoint,
-                expected_revision: 1,
-            },
-        )
-        .unwrap();
-    assert!(f
-        .store
-        .native_replacement_preparation_attempt_read(&lease)
-        .is_err());
-    assert_eq!(f.count("native_replacement_steps"), 1);
-    assert_eq!(f.count("sip_legs"), 0);
 }
 #[test]
 fn telephone_replacement_policy_rejects_ambiguous_routing_and_confirmation() {

@@ -224,6 +224,7 @@ pub(super) async fn emit_sibling(
     assert_eq!(answer.kind(), "connection.answer");
     assert_eq!(answer.scope(Scope::Reply), Some(callback.id()));
     assert_eq!(answer.scope(Scope::Connection), Some("connection_one"));
+    reconciliations::announce(writer, signer).await;
     let query = read(reader).await;
     assert_eq!(
         query.original()["payload"]["operation_id"],

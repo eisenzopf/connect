@@ -151,6 +151,41 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
     assert_no_legacy(&f);
 }
 
+#[test]
+fn a_revoked_endpoint_ends_its_prepared_target() {
+    let (f, original, request, _) = target_setup();
+    let live = witness(&f, &original, &request);
+    let generation = original
+        .target
+        .as_ref()
+        .unwrap()
+        .generation
+        .clone()
+        .unwrap();
+    assert!(!generation.withdrawn());
+    assert!(live.current());
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeEndpoint {
+                operation_id: "revoke-target-endpoint".into(),
+                endpoint_id: f.endpoint.clone(),
+                expected_revision: 1,
+            },
+        )
+        .unwrap();
+    assert!(generation.withdrawn());
+    assert!(!f.store.endpoint_directory().unwrap().current(&generation));
+    let after = f.store.connection().unwrap().total_changes();
+    assert!(f
+        .store
+        .admit_runtime_peer(&request, &wait(), &original)
+        .is_err());
+    // The refused admission recorded nothing.
+    assert_eq!(f.store.connection().unwrap().total_changes(), after);
+    assert_no_legacy(&f);
+}
+
 fn witness(
     f: &Fixture,
     original: &RuntimeReplacement,
@@ -167,6 +202,29 @@ fn witness(
     assert!(!retained(), "a witness retained reader custody");
     assert!(copy.current() && witness.current());
     copy
+}
+
+#[test]
+fn a_binding_only_proof_cannot_become_a_replacement_target() {
+    let (f, original, request, _) = target_setup();
+    let live = f
+        .store
+        .admit_runtime_peer(&request, &wait(), &original)
+        .unwrap();
+    assert!(f.store.runtime_target_witness(&live).unwrap().current());
+    drop(live);
+    let mut binding = request.clone();
+    binding.command = PeerCommand::Binding;
+    assert!(f
+        .store
+        .admit_runtime_peer(&binding, &wait(), &original)
+        .is_err());
+    let mut proof = f.admit(&binding).unwrap();
+    assert!(proof.current() && proof.replacement_record().is_none());
+    // Internal negative fixture: even a forged command field cannot turn an
+    // identity-only held fence into the target of this move.
+    proof.request.command = request.command.clone();
+    assert!(f.store.runtime_target_witness(&proof).is_err());
 }
 
 #[test]

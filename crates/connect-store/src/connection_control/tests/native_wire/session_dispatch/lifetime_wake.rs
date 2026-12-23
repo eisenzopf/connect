@@ -1,7 +1,7 @@
 //! Signed Session signals are scheduling hints. A wait must neither retain
 //! a Store grant nor let an unrelated device wake the original custodian.
 use super::*;
-use connect_protocol::session_control::Action;
+use connect_protocol::{provisioning::ProvisioningCommand, session_control::Action};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -12,6 +12,8 @@ enum Change {
     OtherRole,
     Credential,
     Endpoint,
+    SigningKey,
+    Permission,
 }
 
 impl Change {
@@ -30,10 +32,20 @@ impl Change {
                 f.session_control(0, "other-role", 3, action).unwrap();
             }
             Self::Endpoint => withdraw_endpoint(f, 1),
-            Self::Credential => {
-                let operator = f.store.revalidate(&f.admin).unwrap();
-                f.store.revoke(&operator, &f.keys[1]).unwrap();
+            Self::Credential => f.revoke_key(&f.keys[1]),
+            Self::SigningKey => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeSigningKey {
+                            operation_id: "revoke-pending-key".into(),
+                            key_id: "native-key-1".into(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
             }
+            Self::Permission => f.set_operations(&f.keys[1], &["session_get".into()]),
         }
     }
 }
@@ -117,6 +129,38 @@ async fn only_the_exact_endpoint_withdrawal_is_latched() {
 #[tokio::test]
 async fn retirement_wakes_even_an_unpolled_or_late_listener() {
     check(Change::Retirement).await;
+}
+
+// An expired reconnect grace ends the Session unless an offer is still being
+// negotiated. The Session owner takes the credentials of this lease as the
+// proof (canonical_native::transport), and asks them again at expiry; see
+// `only_a_current_unexpired_offer_defers_reconnect_expiry` in its own crate.
+async fn pending_offer_until(change: Change) {
+    let f = Fixture::new();
+    let writer = open(&f);
+    let (lease, _, _) = sign(&f, &writer).await;
+    assert!(lease.expires_at() > crate::now());
+    // An endpoint is part of the physical binding, which its own wake stops
+    // (`only_the_exact_endpoint_withdrawal_is_latched`). Every other change
+    // ends the credentials themselves.
+    let current = || match change {
+        Change::Endpoint => lease.current(),
+        _ => lease.credentials().current(),
+    };
+    assert!(current(), "{change:?}");
+    change.apply(&f, &lease);
+    assert!(!current(), "{change:?}");
+}
+#[tokio::test]
+async fn reconnect_current_pending_offer_preserves_session_after_grace_until_permission_is_revoked()
+{
+    pending_offer_until(Change::SigningKey).await;
+}
+#[tokio::test]
+async fn reconnect_revoked_credential_ceiling_endpoint_and_stale_runtime_cannot_extend_grace() {
+    for change in [Change::Credential, Change::Permission, Change::Endpoint] {
+        pending_offer_until(change).await;
+    }
 }
 
 #[tokio::test]

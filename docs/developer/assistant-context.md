@@ -132,7 +132,9 @@ The public `ContextDelivery` read includes the captured native destination,
 problem and control lifecycle through the existing named `ApplicationClient`
 context APIs. A retired native Connection or changed generation cannot rewrite
 that original destination. Private receipts use their original two-party resource
-audience; broader Conversation membership is insufficient. Cleanup admission is
+audience; broader Conversation membership is insufficient. They page in journal
+order with the reader's other receipts but take no public position, so another
+member's list, count and cursor do not change. Cleanup admission is
 nullable for lanes without a separately recorded phase. These are historical and
 current control observations, not media readiness or new provider authority.
 

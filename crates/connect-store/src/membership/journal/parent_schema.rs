@@ -912,6 +912,109 @@ mod tests {
         }
     }
 
+    /// OPS-006, TX-012, TX-021. The readers ask the installed directory about
+    /// the person at read time. A membership that is still active never keeps
+    /// a revoked person's journal or receipts readable, and a person whom the
+    /// directory does not know is not replaced by an unrevoked row.
+    #[test]
+    fn journal_and_receipt_readers_refuse_a_revoked_or_unknown_identity() {
+        use crate::{
+            journal_append::{append, JournalRow},
+            AuthorityMode, AuthorityScope,
+        };
+        let r = Room::seeded(1);
+        let peer = |id: &str| {
+            let scope = crate::Scope::collaboration(vec!["*".into()]);
+            r.store.issue(id, scope, crate::now() + 600).unwrap();
+            r.member(id).participant_id
+        };
+        let bob = peer(&r.bob);
+        {
+            let held = r
+                .store
+                .try_acquire_authority(&[
+                    AuthorityScope::conversation(&r.cid, AuthorityMode::Write).unwrap(),
+                    AuthorityScope::identity(&r.alice, AuthorityMode::Write).unwrap(),
+                    AuthorityScope::identity(&r.bob, AuthorityMode::Write).unwrap(),
+                ])
+                .unwrap();
+            let mut c = r.store.connection_with_authority(&held).unwrap();
+            let tx = c.transaction().unwrap();
+            tx.execute(
+                "INSERT INTO main.message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose)
+                 SELECT 'source',conversation_id,participant_id,membership_epoch,'recipient'
+                 FROM main.participants WHERE conversation_id=?1",
+                [&r.cid],
+            )
+            .unwrap();
+            let receipt = serde_json::json!({"receipt":{"message_id":"source","participant_id":bob,
+                "membership_epoch":1,"channel":"native","delivery_id":"d","state":"delivered",
+                "provenance":"test"}});
+            for (id, who, data) in [
+                ("own", &r.bob, serde_json::json!({})),
+                ("plain", &r.alice, serde_json::json!({})),
+                ("receipt", &r.alice, receipt),
+            ] {
+                append(
+                    &tx,
+                    JournalRow {
+                        data_json: Some(data.to_string()),
+                        ..JournalRow::new(id, who, &r.cid, "conversation_updated")
+                    },
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let _writer = crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]);
+        let visible = || {
+            let c = r.store.connection().unwrap();
+            let mut rows = c
+                .prepare(
+                    "SELECT id FROM visible_journal WHERE id IN ('own','plain','receipt')
+                     ORDER BY sequence",
+                )
+                .unwrap();
+            let rows = rows.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.map(|id| id.unwrap()).collect::<Vec<_>>()
+        };
+        let live = |id: &str, tenant: &str| {
+            let sql =
+                format!("SELECT {LIVE_READER} FROM (SELECT ?1 AS identity_id,?2 AS tenant_id) p");
+            let c = r.store.connection().unwrap();
+            c.query_row(&sql, [id, tenant], |r| r.get::<_, bool>(0))
+                .unwrap()
+        };
+        assert_eq!(visible(), ["own", "plain", "receipt"]);
+        assert!(live(&r.bob, "tnt_default"));
+        assert!(!live(&r.bob, "tnt_other"));
+        assert!(!live("usr_nobody", "tnt_default"));
+
+        // A full revocation also ends the memberships. Revoke only the
+        // person, so that nothing but the identity check can refuse.
+        let owner = r.store.require_runtime_owner().unwrap();
+        owner
+            .identities
+            .get()
+            .unwrap()
+            .revoke_person_for_test(&r.bob);
+        let active: bool = r
+            .store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT active FROM main.connect_current_participants_v161 WHERE participant_id=?1",
+                [&bob],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(active, "the identity check must be the one that refuses");
+        // Bob's own row and the receipt about Bob go; Alice's stays.
+        assert_eq!(visible(), ["plain"]);
+        assert!(!live(&r.bob, "tnt_default"));
+        assert!(live(&r.alice, "tnt_default"));
+    }
+
     /// ALIGN-022/052. An imported address never follows a person into a
     /// later appearance. A new grant can restore only that named source.
     #[test]

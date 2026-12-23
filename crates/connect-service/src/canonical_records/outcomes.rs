@@ -175,21 +175,25 @@ impl Service {
         limit: usize,
     ) -> ConnectResult<durable::RecordIntentBatch> {
         let store = self.store.clone();
+        // The caller learns which lock refused this batch.
+        let scope = connect_store::ReleaseScope::current();
         let result = tokio::task::spawn_blocking(move || {
-            let pending = store.pending_record_intents(limit)?;
-            let mut batch = durable::RecordIntentBatch {
-                examined: pending.len(),
-                stored: 0,
-                failed: 0,
-            };
-            for id in pending {
-                match store.finalize_record_intent(&id, encode) {
-                    Ok(true) => batch.stored += 1,
-                    Ok(false) => (),
-                    Err(_) => batch.failed += 1,
+            crate::canonical_consultation::in_scope(scope, || {
+                let pending = store.pending_record_intents(limit)?;
+                let mut batch = durable::RecordIntentBatch {
+                    examined: pending.len(),
+                    stored: 0,
+                    failed: 0,
+                };
+                for id in pending {
+                    match store.finalize_record_intent(&id, encode) {
+                        Ok(true) => batch.stored += 1,
+                        Ok(false) => (),
+                        Err(_) => batch.failed += 1,
+                    }
                 }
-            }
-            Ok::<_, Error>(batch)
+                Ok::<_, Error>(batch)
+            })
         })
         .await
         .map_err(|_| Error::storage())?;

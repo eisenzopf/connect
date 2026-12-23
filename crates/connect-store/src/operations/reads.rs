@@ -71,6 +71,7 @@ pub(super) fn read(
                 conversation_id,
                 before.as_deref(),
                 *limit,
+                context.is_none(),
             )?)
         }
         Operation::Resolve { address } => crate::conversation_queries::resolve(c, actor, address)?,
@@ -119,18 +120,17 @@ pub(super) fn read(
             page_limit(*limit, store.limits.page_size)?;
             authorized_conversation(c, actor, conversation_id)?;
             {
-                let selected = if let Some(task) = context {
-                    crate::tasks::context_actor(c, actor, &task.task_id, task.grant_id.as_deref())?
+                Outcome::ContextView(if let Some(task) = context {
+                    let selected = crate::tasks::context_actor(
+                        c,
+                        actor,
+                        &task.task_id,
+                        task.grant_id.as_deref(),
+                    )?;
+                    crate::context::task_view(store, c, &selected, conversation_id, *limit)?
                 } else {
-                    actor.clone()
-                };
-                Outcome::ContextView(crate::context::view(
-                    store,
-                    c,
-                    &selected,
-                    conversation_id,
-                    *limit,
-                )?)
+                    crate::context::view(store, c, actor, conversation_id, *limit)?
+                })
             }
         }
         Operation::ArtifactInspect {

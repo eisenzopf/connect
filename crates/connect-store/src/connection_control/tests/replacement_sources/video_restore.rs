@@ -1,6 +1,5 @@
 //! Real current Store authority intervals; native Closed/OLD restore is NOT modeled as proved here.
 use super::*;
-use crate::changed_rows::Changed as _;
 use std::time::Duration;
 struct Writer(
     Option<std::thread::JoinHandle<crate::Result<std::sync::Arc<crate::AuthorityGuardSet>>>>,
@@ -109,11 +108,7 @@ fn original_video_restore_read_refuses_foreign_duplicate_and_newly_revoked_publi
         .unwrap();
     assert!(original.current());
     drop(original);
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[1]])
-            .changed();
-    }
+    f.revoke_key(&f.keys[1]);
     let revoked = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store.revalidate(&f.keys[1]).unwrap_err().code,

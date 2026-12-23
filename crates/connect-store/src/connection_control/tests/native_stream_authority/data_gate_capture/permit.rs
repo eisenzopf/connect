@@ -11,129 +11,114 @@ fn active(c: &Connection) -> i64 {
     )
     .unwrap()
 }
+/// The original command's record, as its signed admission named it.
+fn record_of(store: &Store) -> String {
+    let c = store.connection().unwrap();
+    c.query_row(
+        "SELECT record_id FROM current_native_operations WHERE operation_id='captured-media-boundary'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+/// Tables whose exact rows differ, with the rows only the later one holds.
+fn changed(before: &Database, after: &Database) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+    assert_eq!(before.len(), after.len());
+    before
+        .iter()
+        .zip(after)
+        .filter(|(old, new)| old != new)
+        .map(|((name, old), (same, new))| {
+            assert_eq!(name, same);
+            assert!(old.iter().all(|row| new.contains(row)), "{name} lost a row");
+            let added = new.iter().filter(|row| !old.contains(row));
+            (name.clone(), added.cloned().collect())
+        })
+        .collect()
+}
+
+/// The Session owner records this command in its journal, so its commit holds
+/// the authority that the SQL row permit once held. The permit itself can no
+/// longer be opened for such a command.
 #[test]
 fn data_gate_permit_requires_same_store_unit_complete_proof_and_drops_on_rollback() {
     let (f, _, receipt, original) = prepared(Kind::DataGate);
+    drop(original);
     let boundary = &f.store.authority_writer_boundary;
     let before = database(&f.store);
-    let (required, record) = {
-        let c = f.store.connection().unwrap();
-        let plan = receipt.data_control_plan(&f.store, &c).unwrap().unwrap();
-        (plan.required, plan.key.record)
-    };
-    let record_write = AuthorityScope::record(&record, crate::AuthorityMode::Write).unwrap();
-    let only_read = f
-        .store
-        .try_acquire_authority(
-            &required
-                .iter()
-                .filter(|scope| *scope != &record_write)
-                .cloned()
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-    let proof = f.store.try_acquire_authority(&required).unwrap();
-    let other = Fixture::new();
+    let record = record_of(&f.store);
+    let write = [AuthorityScope::record(&record, crate::AuthorityMode::Write).unwrap()];
+    let read = [AuthorityScope::record(&record, crate::AuthorityMode::Read).unwrap()];
     {
-        let mut foreign = Connection::open(f.store.path()).unwrap();
-        let tx = foreign
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        assert!(
-            boundary
-                .native_data_control_ledger(&f.store, &tx, &proof, &receipt)
-                .is_err(),
-            "foreign SQL cannot borrow registered primary custody"
-        );
-        tx.rollback().unwrap();
-    }
-    {
+        let proof = f.store.try_acquire_authority(&write).unwrap();
         let mut c = f.store.connection().unwrap();
-        // Constructor itself must pin full proof; no earlier bind supplies it.
-        assert!(boundary
-            .native_data_control_ledger(&f.store, &c, &proof, &receipt)
-            .is_err());
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        assert!(
-            boundary
-                .native_data_control_ledger(&f.store, &tx, &only_read, &receipt)
-                .is_err(),
-            "Record Writer cannot be replaced by a Reader"
-        );
-        assert!(
-            other
-                .store
-                .authority_writer_boundary
-                .native_data_control_ledger(&f.store, &tx, &proof, &receipt)
-                .is_err(),
-            "foreign Store cannot install this receipt"
-        );
-        let (old, _) = boundary
-            .native_data_control_ledger(&f.store, &tx, &proof, &receipt)
-            .unwrap()
-            .unwrap();
-        assert_eq!(active(&tx), 1);
         assert!(boundary
             .native_data_control_ledger(&f.store, &tx, &proof, &receipt)
             .is_err());
-        // Real rollback hook clears the old row program while old Rust Drop is
-        // delayed; a new actual transaction receives a strictly new nonce.
-        tx.execute_batch("ROLLBACK; BEGIN IMMEDIATE").unwrap();
-        assert_eq!(active(&tx), 0);
-        let (fresh, plan) = boundary
-            .native_data_control_ledger(&f.store, &tx, &proof, &receipt)
-            .unwrap()
-            .unwrap();
-        drop(old);
-        assert_eq!(active(&tx), 1, "stale Drop cleared a new nonce");
-        drop(proof);
-        let record_read = AuthorityScope::record(&record, crate::AuthorityMode::Read).unwrap();
-        assert!(
-            f.store
-                .try_acquire_authority(&[record_read.clone()])
-                .is_err(),
-            "caller Drop released a live Record Writer"
-        );
-        plan.rows[0].apply(&tx).unwrap();
-        assert!(
-            tx.execute_batch("COMMIT").is_err(),
-            "live row permit must refuse COMMIT and roll back"
-        );
-        assert_eq!(active(&tx), 0);
-        drop(fresh);
-        assert!(
-            f.store
-                .try_acquire_authority(&[record_read.clone()])
-                .is_err(),
-            "rollback released Unit-pinned proof before Unit finish"
-        );
-        tx.execute_batch("BEGIN IMMEDIATE").unwrap();
-        tx.commit().unwrap();
-        assert!(
-            f.store
-                .try_acquire_authority(&[record_read.clone()])
-                .is_err(),
-            "COMMIT released proof before original Unit finished"
-        );
+        assert_eq!(active(&tx), 0, "a journaled command opened a row permit");
+        tx.rollback().unwrap();
     }
-    let released = f
+    let refused = |why: &str| {
+        let error = f.store.complete_native_stream(&receipt).unwrap_err();
+        assert_eq!(database(&f.store), before, "{why}");
+        error.code
+    };
+    // Another installation cannot record this receipt, and keeps no trace.
+    let (other, _, _, foreign_original) = prepared(Kind::DataGate);
+    drop(foreign_original);
+    let foreign = database(&other.store);
+    assert!(other.store.complete_native_stream(&receipt).is_err());
+    assert_eq!(database(&other.store), foreign);
+    // The commit needs the record's Writer. One Reader is enough to stop it.
+    let reader = f.store.try_acquire_authority(&read).unwrap();
+    assert_eq!(refused("a Reader of the record"), "authority-busy");
+    drop(reader);
+    // A foreign SQL unit holds the only write transaction.
+    {
+        let mut raw = Connection::open(f.store.path()).unwrap();
+        let tx = raw
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        refused("a foreign SQL unit");
+        tx.rollback().unwrap();
+    }
+    // The fact itself fails to append. Everything rolls back, the command is
+    // still open under its original attempt, and its Writer is free again.
+    f.fail_native_facts();
+    refused("a failed append");
+    f.restore_native_facts();
+    drop(f.store.try_acquire_authority(&write).unwrap());
+    let state: (String, String) = f
         .store
-        .try_acquire_authority(&[
-            AuthorityScope::record(&record, crate::AuthorityMode::Read).unwrap()
-        ])
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT o.state,e.state FROM current_native_operations o
+             JOIN current_native_effects e ON e.operation_record_id=o.record_id
+             WHERE o.record_id=?1",
+            [&record],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
-    drop(released);
-    assert_eq!(database(&f.store), before);
-    drop(only_read);
-    drop(original);
+    assert_eq!(state, ("preparing".into(), "submitting".into()));
     let complete = f.store.complete_native_stream(&receipt).unwrap();
     assert_eq!(complete.state, OperationState::Completed);
+    let after = database(&f.store);
     assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), complete);
+    assert_eq!(database(&f.store), after, "a replay wrote again");
 }
+
 #[test]
 fn data_gate_exact_rows_deny_authority_edits_wrong_types_deletes_and_replace_victims() {
+    // The old rows are gone, so no statement on them can change this command
+    // or what its connection may do.
+    let (f, _, receipt, original) = prepared(Kind::DataGate);
+    drop(original);
+    let record = record_of(&f.store);
+    let before = database(&f.store);
     for attack in [
         "UPDATE connections SET identity_id=identity_id||'-foreign' WHERE id='connection-native'",
         "UPDATE connections SET readiness_json=json_set(readiness_json,'$.codec_bindings',json('[]')) WHERE id='connection-native'",
@@ -143,24 +128,84 @@ fn data_gate_exact_rows_deny_authority_edits_wrong_types_deletes_and_replace_vic
         "DELETE FROM native_stream_snapshots WHERE connection_id='connection-native'",
         "INSERT OR REPLACE INTO native_stream_snapshots SELECT connection_id,generation,stream_revision,available,projection_json FROM native_stream_snapshots WHERE connection_id='connection-native'",
     ] {
-        let (f,_,receipt,original)=prepared(Kind::DataGate);
-        let before=database(&f.store);
-        let plan={let c=f.store.connection().unwrap();receipt.data_control_plan(&f.store,&c).unwrap().unwrap()};
-        let record=plan.key.record.clone();
-        let proof=f.store.try_acquire_authority(&plan.required).unwrap();
-        {
-            let mut c=f.store.connection().unwrap();c.bind_available_mutation_authority(&f.store,&proof).unwrap();
-            let tx=c.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-            let (permit,plan)=f.store.authority_writer_boundary.native_data_control_ledger(&f.store,&tx,&proof,&receipt).unwrap().unwrap();
-            assert_eq!(active(&tx),1);
-            plan.rows[0].apply(&tx).unwrap();
-            let refused=if attack.contains("?1") {tx.execute(attack,[&record])} else {tx.execute(attack,[])};
-            assert!(refused.is_err(),"closed Data capture admitted forbidden SQL: {attack}");
-            drop(permit);tx.rollback().unwrap();
+        let c = f.change_fixture();
+        let result = if attack.contains("?1") {
+            c.execute(attack, [&record])
+        } else {
+            c.execute(attack, [])
+        };
+        assert!(!matches!(result, Ok(1..)), "{attack}");
+    }
+    assert_eq!(database(&f.store), before);
+    let audio = audio_metadata(&f.store);
+    let complete = f.store.complete_native_stream(&receipt).unwrap();
+    assert_eq!(complete.state, OperationState::Completed);
+    assert_eq!(
+        audio_metadata(&f.store),
+        audio,
+        "a Data gate changed its connection or its audio"
+    );
+    // One sealed fact about this command, addressed to its people. Nothing
+    // else in the whole file changed.
+    let rows = changed(&before, &database(&f.store));
+    let facts: Vec<_> = rows
+        .iter()
+        .filter(|(name, _)| name == "durable_journal_facts")
+        .collect();
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].1.len(), 1, "exactly one fact");
+    assert!(
+        rows.iter()
+            .all(|(name, _)| name.starts_with("durable_journal_")),
+        "{:?}",
+        rows.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
+    let (kind, body): (i64, Vec<u8>) = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT subject_kind,CAST(body AS BLOB) FROM durable_journal_facts ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        kind,
+        connect_durable::session_journal::SUBJECT_NATIVE_COMMAND
+    );
+    assert!(String::from_utf8(body).unwrap().contains(&record));
+
+    // An observation of anything but the gated Data stream cannot be
+    // recorded, whether it is refused when captured or at the commit.
+    for forged in ["unlisted", "generation", "connection", "medium", "skipped"] {
+        let (f, _, lease, original) = super::public_controls::pending();
+        drop(original);
+        let before = database(&f.store);
+        let mut streams = super::public_controls::gate(true);
+        let binding = &mut streams[0].binding;
+        match forged {
+            "unlisted" => binding.stream_id = "unlisted".into(),
+            "generation" => binding.stream_generation = 2,
+            "connection" => binding.connection_generation = 2,
+            "medium" => binding.medium = "audio".into(),
+            _ => {}
         }
-        assert_eq!(database(&f.store),before);
-        drop(proof);drop(original);
-        assert_eq!(f.store.complete_native_stream(&receipt).unwrap().state,OperationState::Completed);
+        let revision = if forged == "skipped" { 3 } else { 2 };
+        let captured = lease.gates_committed(revision, streams);
+        // Capture knows the command and connection, not the stored stream.
+        assert_eq!(
+            captured.is_ok(),
+            matches!(forged, "generation" | "medium"),
+            "{forged}"
+        );
+        if let Ok(receipt) = captured {
+            assert!(
+                f.store.complete_native_stream(&receipt).is_err(),
+                "{forged}"
+            );
+        }
+        assert_eq!(database(&f.store), before, "{forged}");
     }
 }
 

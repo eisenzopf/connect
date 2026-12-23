@@ -1,7 +1,6 @@
 //! Controlled Store readiness facts. Actual physical readiness belongs to the
 //! production listener/SDK suite; these fixtures cannot qualify media IO.
 use super::*;
-use crate::changed_rows::Changed as _;
 
 pub(super) fn completed_peer(
     f: &Fixture,
@@ -89,86 +88,78 @@ fn session_activation_requires_participant_coverage_not_just_ready_connection_co
 }
 #[test]
 fn session_activation_excludes_retired_foreign_runtime_and_revoked_ready_sources() {
+    use connect_protocol::provisioning::ProvisioningCommand;
+    // The Session owner starts a Session from these observed, current offers.
+    // Its own rule for counting them is
+    // `start_counts_current_participant_epochs_not_the_number_of_ready_devices`.
+    let observe = |f: &Fixture, store: &Store, origin: &crate::NativeMediaOrigin| {
+        let read = f.store.try_native_media_read(origin, None)?;
+        store.record_native_connection_flow(origin, &read, &observed(origin))
+    };
+    let ready = |f: &Fixture| {
+        f.store
+            .observed_session_offers(&f.cid, "session", None)
+            .unwrap()
+            .into_iter()
+            .map(|(_, row)| row.connection.connid)
+            .collect::<Vec<_>>()
+    };
     for mode in [
         "retired",
         "runtime",
         "key",
+        "device",
+        "endpoint",
         "credential",
         "permission",
-        "recipients",
     ] {
-        let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
-        let peers = (1..4)
-            .map(|actor| completed_peer(&f, actor))
-            .collect::<Vec<_>>();
-        record(&f, &origin);
-        record(&f, &peers[0]);
-        record(&f, &peers[1]);
-        let c = f.change_fixture();
-        match mode {
+        let (f, request, leases) = signal_fixture::native_pair();
+        let [source, peer] = [leases[0].origin(), leases[1].origin()];
+        if mode == "runtime" {
+            // Another installation handle never observed this physical offer.
+            let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+            assert!(observe(&f, &foreign, source).is_err());
+            assert!(ready(&f).is_empty());
+            continue;
+        }
+        observe(&f, &f.store, source).unwrap();
+        assert_eq!(ready(&f), [source.connection_id()], "{mode}");
+        let command = match mode {
             "retired" => {
-                c.execute(
-                    "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-                    [origin.connection_id()],
-                )
-                .changed();
-            }
-            "runtime" => {
-                c.execute(
-                    "UPDATE connections SET observed_runtime_id='foreign-runtime' WHERE id=?1",
-                    [origin.connection_id()],
-                )
-                .changed();
-            }
-            "key" => {
-                assert_eq!(
-                    c.execute(
-                        "UPDATE peer_signing_keys SET revoked=1 WHERE key_id='native-key-0'",
-                        []
-                    )
-                    .unwrap(),
-                    1
-                );
+                leases[0].retire();
+                None
             }
             "credential" => {
-                assert_eq!(
-                    c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-                        .unwrap(),
-                    1
-                );
+                f.revoke_key(&f.keys[0]);
+                None
             }
             "permission" => {
-                assert_eq!(
-                    c.execute(
-                        "UPDATE credentials SET operations='[\"session_get\"]' WHERE id=?1",
-                        [&f.keys[0]]
-                    )
-                    .unwrap(),
-                    1
-                );
+                f.set_operations(&f.keys[0], &["session_get".into()]);
+                None
             }
-            _ => {
-                assert_eq!(
-                    c.execute(
-                        "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                        [&f.keys[0]]
-                    )
-                    .unwrap(),
-                    1
-                );
-            }
+            "key" => Some(ProvisioningCommand::RevokeSigningKey {
+                operation_id: "withdraw-ready-source".into(),
+                key_id: request.key_id.clone(),
+                expected_revision: 0,
+            }),
+            "device" => Some(ProvisioningCommand::RevokeDevice {
+                operation_id: "withdraw-ready-source".into(),
+                device_id: request.device.id.clone(),
+                expected_revision: 0,
+            }),
+            _ => Some(ProvisioningCommand::RevokeEndpoint {
+                operation_id: "withdraw-ready-source".into(),
+                endpoint_id: f.endpoints[0].clone(),
+                expected_revision: 1,
+            }),
+        };
+        if let Some(command) = command {
+            f.store.execute_provisioning(&f.admin, command).unwrap();
         }
-        drop(c);
-        record(&f, &peers[2]);
-        assert_eq!(
-            f.store
-                .session_view(&f.admin, &f.cid, "session")
-                .unwrap()
-                .state,
-            "accepted",
-            "{mode}"
-        );
-        assert_eq!(f.count("session_started_facts"), 0, "{mode}");
+        // The last participant becomes ready only now.
+        observe(&f, &f.store, peer).unwrap();
+        assert_eq!(ready(&f), [peer.connection_id()], "{mode}");
+        assert!(observe(&f, &f.store, source).is_err(), "{mode}");
     }
 }
 #[test]

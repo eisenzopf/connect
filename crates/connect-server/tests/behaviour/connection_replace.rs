@@ -702,6 +702,118 @@ async fn replace_target_revoked_before_readiness_never_completes_and_call_contin
     host.finish().await;
 }
 
+/// Revoking the old device's own credential while the move is prepared ends
+/// that move: a withdrawn source has nothing left to hand over, and the
+/// target does not inherit its place in the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_source_revoked_before_readiness_never_completes_or_lends_its_place() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-revoked-source", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    target
+        .allocate_when_prepared(&mut controller, &command, &prepared)
+        .await;
+    target.begin_media(&command, &prepared).await;
+    target.decode_private_audio().await;
+    let candidate = target.connection_id();
+    host.revoke(&host.owner.credential).await;
+    // The target still holds a current credential of the same person, and
+    // its decoded readiness is real. It cannot finish the withdrawn move.
+    let _ = target.confirm_ready().await;
+    let done = wait_terminal(&mut controller, &command).await;
+    assert_eq!(done.record_id, prepared.record_id);
+    assert_ne!(state_of(&done), "completed");
+    assert!(done.result.is_none());
+    for connection in [OLD, candidate.as_str()] {
+        assert_ne!(
+            connection_state(&reader, &call.cid, connection)
+                .await
+                .map(|s| s.0),
+            Some("ready".into()),
+            "{connection}"
+        );
+    }
+    assert_eq!(
+        connection_state(&reader, &call.cid, REMOTE).await,
+        Some(("ready".into(), 1))
+    );
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+/// After the move the two devices hold independent grants. The old device's
+/// credential neither carries nor ends the new device's call; only the new
+/// device's own credential does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_successor_keeps_its_own_grant_when_the_old_credential_is_revoked() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-then-revoke", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let (done, _) = while_talking(&mut call.remote, &mut call.old, async {
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(&mut controller, &command).await;
+        target
+            .allocate_when_prepared(&mut controller, &command, &prepared)
+            .await;
+        target.begin_media(&command, &prepared).await;
+        target.decode_private_audio().await;
+        target.confirm_ready().await.unwrap();
+        wait_terminal(&mut controller, &command).await
+    })
+    .await;
+    assert_eq!(state_of(&done), "completed");
+    let new_connection = target.connection_id();
+    let mut moved = target.party();
+    host.revoke(&host.owner.credential).await;
+    assert!(hears(&mut call.remote, &mut moved).await);
+    assert!(hears(&mut moved, &mut call.remote).await);
+    assert_eq!(
+        connection_state(&reader, &call.cid, &new_connection).await,
+        Some(("ready".into(), 2))
+    );
+    host.revoke(&target_config.credential).await;
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let state = connection_state(&reader, &call.cid, &new_connection).await;
+        if state.as_ref().is_some_and(|s| s.0 == "retired") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < until, "{state:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        connection_state(&reader, &call.cid, REMOTE).await,
+        Some(("ready".into(), 1))
+    );
+    let _ = moved.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Lost result and retry with the same operation ID
 // ---------------------------------------------------------------------------
@@ -796,6 +908,131 @@ async fn replace_retry_with_same_operation_id_returns_original_and_moves_once() 
     assert_eq!(result["generation"], 2);
     let mut moved = target.party();
     assert!(hears(&mut call.remote, &mut moved).await);
+    let _ = moved.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+/// The other person is removed from the conversation and let back in after a
+/// device move. The Session owner reconciles the change, and the moved device
+/// can still end its own connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_device_can_hang_up_after_the_other_person_is_removed_and_readmitted() {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe", "connection.end"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-then-readmit", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let (done, _) = while_talking(
+        &mut call.remote,
+        &mut call.old,
+        drive_move(&mut controller, &mut target, &command),
+    )
+    .await;
+    assert_eq!(state_of(&done), "completed");
+    let mut moved = target.party();
+    assert!(hears(&mut call.remote, &mut moved).await);
+    assert_eq!(
+        connection_state(&reader, &call.cid, &moved.connection).await,
+        Some(("ready".into(), 2))
+    );
+
+    let store = host.server().store.clone();
+    let service = host.server().service.clone();
+    // A conversation member with the right to change its membership.
+    let admin = store
+        .issue(
+            &host.owner.identity_id,
+            connect_store::Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap()
+        .id;
+    let snapshot = || store.membership_snapshot(&admin, &call.cid).unwrap();
+    let remote = || {
+        let mut people = snapshot().participants.into_iter();
+        people
+            .find(|p| p.participant_id == call.remote_participant)
+            .unwrap()
+    };
+    let before = remote();
+    for (operation, change) in [
+        (
+            "remove-remote",
+            MembershipAction::Remove {
+                participant_id: before.participant_id.clone(),
+                reason: None,
+            },
+        ),
+        (
+            "readmit-remote",
+            MembershipAction::Add {
+                identity_id: before.identity_id.clone(),
+                kind: before.kind.clone(),
+                role: before.role.clone(),
+            },
+        ),
+    ] {
+        service
+            .execute_membership(
+                admin.clone(),
+                MembershipRequest {
+                    operation_id: operation.into(),
+                    conversation_id: call.cid.clone(),
+                    expected_revision: snapshot().revision,
+                    change,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(remote().membership_epoch, before.membership_epoch + 1);
+    assert_eq!(
+        connection_state(&reader, &call.cid, &moved.connection).await,
+        Some(("ready".into(), 2)),
+        "removing the other person must not end the moved connection"
+    );
+
+    let scope = connect_client::canonical::CommandScope {
+        connection_id: Some(moved.connection.clone()),
+        operation_id: Some("moved-hangs-up".into()),
+        ..source_scope(&call.cid)
+    };
+    moved
+        .client
+        .send_value(
+            "connection.end",
+            serde_json::json!({"reason_code":1000,"reason":"finished"}),
+            scope,
+        )
+        .await
+        .unwrap();
+    let reply = receive_control(&mut moved.client).await.unwrap();
+    assert_ne!(reply.kind(), "error", "{:?}", reply.original());
+    wait_command_completed(
+        &host,
+        &target_config.credential,
+        &call.cid,
+        "moved-hangs-up",
+        "connection.end",
+    )
+    .await;
+    assert_ne!(
+        connection_state(&reader, &call.cid, &moved.connection)
+            .await
+            .map(|s| s.0),
+        Some("ready".into())
+    );
+    drop((store, service));
     let _ = moved.client.shutdown().await;
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;

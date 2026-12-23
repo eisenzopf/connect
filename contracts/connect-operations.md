@@ -169,6 +169,18 @@ expiry and request deadlines. On expiry perform only a permitted final read
 or return uncertainty. No periodic status reads or retry ticks. A local wait
 timeout never cancels a durable operation.
 
+**The one timed repeat.** The owner approved one exception on December 22, 2026:
+the signed `connection.ready` that carries `receiver_video_release` for a
+published replacement. [Decision 018, VC-D04](../docs/decisions/018-orchestration-handoff-and-file-contracts.md)
+and CO-R046 require recovery when that notice is lost. The server can send it at
+most six times within five seconds, as the
+[public video contract](webrtc-public-video.md) states. It stops when the
+receiver's signed `handoff.received` is verified, or when the operation, route,
+credential or peer loses authority. A receiver that did not negotiate
+`connect/publication-receipt/1` cannot confirm, so only the count and time limits
+apply to it. No other notice, readiness message or status read may use this
+exception.
+
 ## Runtime ownership and journal checkpoints
 
 These requirements govern every durable transaction, including work entered

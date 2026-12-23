@@ -3,12 +3,12 @@
 //! before awaiting any metadata write and must never retry the physical commit.
 use super::*;
 pub(super) mod not_submitted;
-mod recovery;
+mod projection_facts;
 mod retired_source;
 mod scoped_mutation;
 pub use not_submitted::NativeReplacementCommitNotSubmitted;
 pub(in crate::transitions::native_replacements) use not_submitted::NativeReplacementNotSubmittedLineage;
-use recovery::{Projection, ProjectionFacts};
+use projection_facts::{Projection, ProjectionFacts};
 
 // Invocation-local test observation only. It grants no authority, supplies no
 // error, and is absent from shipping. The actual old entry/SQL body still runs.
@@ -1173,7 +1173,7 @@ struct ScopedPublicationHint {
     until: i64,
 }
 enum PublicationAttempt {
-    Applied(Option<Arc<crate::NativeMediaOrigin>>),
+    Applied(Arc<crate::NativeMediaOrigin>),
     NeedsBroad,
 }
 enum ActivationObservation<'a> {
@@ -1186,14 +1186,14 @@ impl ActivationObservation<'_> {
     }
     fn require(
         &self,
-        activation: Option<&crate::NativeReplacementActivation>,
+        activation: &crate::NativeReplacementActivation,
         core: &str,
         generation: u64,
     ) -> Result<Option<Box<dyn crate::NativeReplacementInstallationGuard + '_>>> {
         match self {
             Self::Installed(observation) => {
                 return observation
-                    .hold_installed(activation.ok_or_else(Error::forbidden)?)?
+                    .hold_installed(activation)?
                     .map(Some)
                     .ok_or_else(|| {
                         Error::new("authority-busy", "Exact replacement entry is not installed")
@@ -1249,26 +1249,20 @@ impl Store {
             .prepared;
         local_owner(self, &p.owner, &p.runtime)?;
         let projection = Projection::from_capture(captured)?;
-        self.project_replacement_metadata(&projection, Some(captured), observation)?
-            .ok_or_else(Error::forbidden)
+        self.project_replacement_metadata(&projection, captured, observation)
     }
 
-    // A successor can settle immutable historical facts only as stopped. It
-    // cannot construct the sealed activation context or return a media origin.
     fn project_replacement_metadata(
         &self,
         p: &Projection,
-        live: Option<&NativeReplacementCommitted>,
+        captured: &NativeReplacementCommitted,
         observation: ActivationObservation<'_>,
-    ) -> Result<Option<Arc<crate::NativeMediaOrigin>>> {
+    ) -> Result<Arc<crate::NativeMediaOrigin>> {
         let owner = self.require_runtime_owner()?;
         let stopped = observation.stopped();
-        if live.is_none() && (!stopped || p.runtime == self.runtime_epoch()) {
-            return Err(Error::forbidden());
-        }
-        let activation = live.map(NativeReplacementCommitted::activation);
+        let activation = captured.activation();
         drop(observation.require(
-            activation.map(AsRef::as_ref),
+            activation,
             &p.facts.target.runtime_connection_id,
             p.facts.target.connection.generation,
         )?);
@@ -1278,9 +1272,7 @@ impl Store {
         // Effect-free expensive fact preview occurs before the unchanged five
         // millisecond SQL/file admission budget. It supplies only a footprint
         // hint; the sealed witness repeats all facts in the actual Write TX.
-        let (hint, mut remaining) = if let Some(captured) =
-            live.filter(|_| !stopped && p.facts.private_successor.is_none())
-        {
+        let (hint, mut remaining) = if !stopped && p.facts.private_successor.is_none() {
             self.try_replacement_metadata_preview(
                 Some(&captured.activation_diagnostics),
                 |c| {
@@ -1323,7 +1315,7 @@ impl Store {
         if let Some(hint) = hint {
             match self.project_replacement_metadata_in(
                 p,
-                live,
+                captured,
                 &observation,
                 Some(&hint),
                 remaining.take(),
@@ -1332,7 +1324,7 @@ impl Store {
                 PublicationAttempt::NeedsBroad => {}
             }
         }
-        match self.project_replacement_metadata_in(p, live, &observation, None, remaining)? {
+        match self.project_replacement_metadata_in(p, captured, &observation, None, remaining)? {
             PublicationAttempt::Applied(origin) => Ok(origin),
             PublicationAttempt::NeedsBroad => Err(Error::forbidden()),
         }
@@ -1340,20 +1332,17 @@ impl Store {
     fn project_replacement_metadata_in(
         &self,
         p: &Projection,
-        live: Option<&NativeReplacementCommitted>,
+        captured: &NativeReplacementCommitted,
         observation: &ActivationObservation<'_>,
         hint: Option<&ScopedPublicationHint>,
         remaining: Option<std::time::Duration>,
     ) -> Result<PublicationAttempt> {
         let owner = self.require_runtime_owner()?;
         let stopped = observation.stopped();
-        if live.is_none() && (!stopped || p.runtime == self.runtime_epoch()) {
-            return Err(Error::forbidden());
-        }
-        let activation = live.map(NativeReplacementCommitted::activation);
+        let activation = captured.activation();
         let target = &p.facts.target;
         let (held, mut c) = self.try_replacement_immediate_projection(
-            live.map(|capture| &capture.activation_diagnostics),
+            Some(&captured.activation_diagnostics),
             remaining,
             |c| {
                 let row = rows::by_record(c, &p.record)?;
@@ -1384,9 +1373,8 @@ impl Store {
                 AuthorityScope::merged(&scopes)
             },
         )?;
-        let mut timing = super::projection::TransactionTiming::new(
-            live.map(|capture| &capture.activation_diagnostics),
-        );
+        let mut timing =
+            super::projection::TransactionTiming::new(Some(&captured.activation_diagnostics));
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -1410,9 +1398,7 @@ impl Store {
         // completed switch-over replays without it, as before.
         // Only a switch-over to Ready rechecks the actor: a stopped candidate
         // settles the known move without granting anything.
-        if let Some(captured) =
-            live.filter(|_| !stopped && row.record.state != OperationState::Completed)
-        {
+        if !stopped && row.record.state != OperationState::Completed {
             let mut binding = captured.attempt.origin.started.attempt.request.clone();
             binding.command = crate::PeerCommand::Binding;
             let (meta, _, _, _) = crate::peer_authority::checked(self, &tx, &binding)?;
@@ -1450,22 +1436,20 @@ impl Store {
         let public_key = serde_json::from_value(descriptor["public_key"].clone())
             .map_err(|_| Error::storage())?;
         if row.record.state == OperationState::Completed {
-            if let Some(captured) = live {
-                super::super::super::public_video::require_completed_public_video(
-                    self,
-                    &tx,
-                    &captured
-                        .attempt
-                        .origin
-                        .started
-                        .attempt
-                        .allocated
-                        .attempt
-                        .prepared,
-                    stopped,
-                    captured.attempt.private_successor.is_some(),
-                )?;
-            }
+            super::super::super::public_video::require_completed_public_video(
+                self,
+                &tx,
+                &captured
+                    .attempt
+                    .origin
+                    .started
+                    .attempt
+                    .allocated
+                    .attempt
+                    .prepared,
+                stopped,
+                captured.attempt.private_successor.is_some(),
+            )?;
             if row
                 .record
                 .result
@@ -1479,26 +1463,18 @@ impl Store {
             if stopped {
                 drop(tx);
                 timing.unchanged();
-                return Ok(PublicationAttempt::Applied(
-                    live.map(|capture| capture.activation().origin().clone()),
-                ));
+                return Ok(PublicationAttempt::Applied(activation.origin().clone()));
             }
             let origin = self.replacement_established_origin(
                 &tx,
                 &p.record,
-                live.ok_or_else(Error::forbidden)?
-                    .attempt
-                    .origin
-                    .started
-                    .attempt
-                    .request
-                    .clone(),
+                captured.attempt.origin.started.attempt.request.clone(),
                 intent,
                 public_key,
             )?;
             drop(tx);
             timing.unchanged();
-            return Ok(PublicationAttempt::Applied(Some(origin)));
+            return Ok(PublicationAttempt::Applied(origin));
         }
         if !matches!(
             row.record.state,
@@ -1507,10 +1483,7 @@ impl Store {
             return Err(conflict());
         }
         if !stopped {
-            self.require_native_replacement_activation(
-                &tx,
-                activation.ok_or_else(Error::forbidden)?,
-            )?;
+            self.require_native_replacement_activation(&tx, activation)?;
         }
         let saved: serde_json::Value = tx
             .query_row(
@@ -1542,7 +1515,6 @@ impl Store {
         crate::scoped_phase_timing::mark("publication-root-activation-result");
         let mut scoped_until = None;
         let permit = if let Some(hint) = hint {
-            let captured = live.ok_or_else(Error::forbidden)?;
             let ready: serde_json::Value =
                 serde_json::from_str(&p.observation).map_err(|_| Error::storage())?;
             let resolved = self
@@ -1578,9 +1550,10 @@ impl Store {
         // retires them before journal emission or commit, so no reader sees Ready.
         // The commit's audience capture, derived before this transaction
         // writes the candidate or retires the source; recorded at the switch-over.
-        let mut final_audience = live
-            .filter(|captured| captured.audience.is_some())
-            .map(|captured| captured.final_ready_audience(self, &tx));
+        let mut final_audience = captured
+            .audience
+            .is_some()
+            .then(|| captured.final_ready_audience(self, &tx));
         // The switch-over: the allocation, start and commit held in memory,
         // already confirmed, written first; the candidate's ownership guards
         // require the recorded commit.
@@ -1631,12 +1604,8 @@ impl Store {
                 return Err(conflict());
             }
         } else {
-            // Successor startup first fences the old epoch and then confirms
-            // retirement, so its terminal source can advance more than once.
-            // Only the exact original retired lifetime and unchanged physical
-            // mapping can supply historical lineage; a newer live source cannot.
             self.require_unclaimed_name(&tx, &target.connection.connection_id)?;
-            tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,?13,1,?8,?9,?10 FROM current_native_connections AS connections WHERE id=?11 AND (generation BETWEEN ?12 AND ?12+1 OR (?14 AND state='retired' AND generation>?12 AND observed_runtime_id IS NULL AND readiness_json IS NULL AND EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_offers m ON m.connection_id=l.connection_id WHERE l.connection_id=connections.id AND l.generation=?12 AND l.runtime_epoch=?15 AND l.retired=1 AND m.runtime_connection_id=?16)))",params![target.connection.connection_id,target.connection.session_id,target.connection.participant_id,target.connection.membership_epoch,target.identity_id,target.connection.endpoint_id,generation,observed_runtime,observed_at,readiness,source,saved["source_generation"].as_u64().ok_or_else(invalid)?,state,live.is_none() && stopped,p.runtime,ready["movement"]["source"].as_str().ok_or_else(invalid)?]).map_err(|_| Error::storage())?;
+            tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,?13,1,?8,?9,?10 FROM current_native_connections AS connections WHERE id=?11 AND generation BETWEEN ?12 AND ?12+1",params![target.connection.connection_id,target.connection.session_id,target.connection.participant_id,target.connection.membership_epoch,target.identity_id,target.connection.endpoint_id,generation,observed_runtime,observed_at,readiness,source,saved["source_generation"].as_u64().ok_or_else(invalid)?,state]).map_err(|_| Error::storage())?;
             tx.execute("INSERT INTO connection_offers(connection_id,runtime_connection_id,operation_id,credential_id,offer_json,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![target.connection.connection_id,target.runtime_connection_id,intent.operation_id,descriptor["credential_id"].as_str().ok_or_else(invalid)?,offer.to_string(),recorded_at]).map_err(|_| Error::storage())?;
         }
         let old_retired: bool = tx
@@ -1663,7 +1632,7 @@ impl Store {
             custody,
         )?;
         // The switch-over's audience capture, after the candidate writes.
-        if let Some(audience) = live.and_then(|captured| captured.audience.as_ref()) {
+        if let Some(audience) = &captured.audience {
             match final_audience.take().ok_or_else(Error::forbidden)? {
                 Ok(Some(exact)) => {
                     tx.execute("INSERT INTO native_replacement_audiences(operation_record_id,phase,effect_id,runtime_epoch,capture_json) VALUES(?1,'commit',?2,?3,?4)",params![p.record,p.effect,p.runtime,exact.json]).map_err(|_|Error::storage())?;
@@ -1762,23 +1731,15 @@ impl Store {
         #[cfg(test)]
         crate::scoped_phase_timing::mark("publication-journal");
         let origin = if stopped {
-            live.map(|capture| capture.activation().origin().clone())
+            activation.origin().clone()
         } else {
-            Some(
-                self.replacement_established_origin(
-                    &tx,
-                    &p.record,
-                    live.ok_or_else(Error::forbidden)?
-                        .attempt
-                        .origin
-                        .started
-                        .attempt
-                        .request
-                        .clone(),
-                    intent,
-                    public_key,
-                )?,
-            )
+            self.replacement_established_origin(
+                &tx,
+                &p.record,
+                captured.attempt.origin.started.attempt.request.clone(),
+                intent,
+                public_key,
+            )?
         };
         if stopped {
             crate::session_participant_lifecycle::reconcile(
@@ -1792,7 +1753,7 @@ impl Store {
         // Acquire only after Store authority/SQL work. Keep this local entry
         // custody through commit; no await or authority acquisition follows it.
         let installation = observation.require(
-            activation.map(AsRef::as_ref),
+            activation,
             &target.runtime_connection_id,
             target.connection.generation,
         )?;
@@ -1805,7 +1766,6 @@ impl Store {
         drop(permit);
         if !stopped {
             let installed = installation.as_ref().ok_or_else(Error::forbidden)?;
-            let captured = live.ok_or_else(Error::forbidden)?;
             // Opted-in Activated is the SAME final transaction, not a later
             // post-Completed append. No-intent path is an effect-free no-op.
             super::super::super::public_video::append_activated_in_publication(

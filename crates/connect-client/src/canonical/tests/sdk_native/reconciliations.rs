@@ -207,6 +207,11 @@ async fn resend(writer: &mut quinn::SendStream, signer: &Sig9421Signer, offer: &
         .unwrap();
     writer.write_all(&bytes).await.unwrap();
 }
+/// The contract requires a notice for each committed change of an operation
+/// this peer has read. The peer reads again only for that notice.
+pub(super) async fn announce(writer: &mut quinn::SendStream, signer: &Sig9421Signer) {
+    sdk_worker::operation_wait::notice(writer, signer, "auto-selection", "completed").await;
+}
 pub(super) async fn emit(
     connection: &quinn::Connection,
     case: Case,
@@ -228,7 +233,21 @@ pub(super) async fn emit(
     let mut released = false;
     let mut sent_next = false;
     let mut started = false;
-    while let Some(request) = selections::maybe_read(reader).await {
+    loop {
+        let release = matches!(case, Case::Delay) && confirmed > 0 && !released;
+        let request = {
+            let next = selections::maybe_read(reader);
+            tokio::pin!(next);
+            tokio::select! {biased;
+                _ = signal.notified(), if release => {
+                    released = true;
+                    announce(writer, signer).await;
+                    next.await
+                }
+                request = &mut next => request,
+            }
+        };
+        let Some(request) = request else { break };
         if matches!(case, Case::NoCaptureRetire) {
             if request.kind() == "connection.offer" {
                 fresh_after_retirement(connection, reader, writer, signer, &request).await;
@@ -269,6 +288,9 @@ pub(super) async fn emit(
             );
             assert_eq!(request.scope(Scope::Operation), Some("auto-selection"));
             assert!(request.expected_revision().is_none());
+            if !matches!(case, Case::Delay) {
+                announce(writer, signer).await;
+            }
             continue;
         }
         if request.kind() == "error" {
@@ -320,9 +342,6 @@ pub(super) async fn emit(
             if matches!(case, Case::ReadRefused) {
                 write(writer,signer,&request,"error",json!({"code":403,"category":"authorization","reason":"current-authority-refused"}),true).await;
                 continue;
-            }
-            if matches!(case, Case::Delay) && confirmed > 0 && !released {
-                tokio::select! {biased;_=signal.notified()=>released=true,_=tokio::time::sleep(Duration::from_millis(1))=>()}
             }
             let completed =
                 routing(case) || confirmed > 0 && (!matches!(case, Case::Delay) || released);
