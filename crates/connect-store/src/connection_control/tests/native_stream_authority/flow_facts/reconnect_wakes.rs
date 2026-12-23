@@ -33,14 +33,15 @@ fn seed_and_later_loss_are_targeted_and_duplicate_wakes_are_read_only() {
     let listener: std::sync::Arc<dyn StoreChangeSignal> = std::sync::Arc::new(Input(send));
     f.store.register_store_changes(&listener).unwrap();
     let wakes = || receive.try_iter().collect::<Vec<_>>();
-    // One wake for the first observed flow, none for a repeated one, and one
-    // for the exact connection's loss.
+    // The service hands a recorded flow straight to the Session owner, so the
+    // Store wakes nobody for it. The exact connection's loss wakes the owner.
     let read = f.store.try_native_media_read(origin, None).unwrap();
-    for expected in [vec![sid.to_owned()], vec![]] {
+    for _ in 0..2 {
         f.store
             .record_native_connection_flow(origin, &read, &observed(origin))
             .unwrap();
-        assert_eq!(wakes(), expected);
+        assert!(wakes().is_empty());
+        assert_eq!(ready(&f).len(), 1);
     }
     drop(read);
     leases[0].retire();

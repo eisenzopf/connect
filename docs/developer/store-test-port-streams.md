@@ -121,7 +121,7 @@ opens the file, or through test-only methods of the owner.
 | `flow_facts::terminal_native_hint_...` | ported | Two tests, `an_ended_read_...`, in `peer_authority/tests/runtime_replacement/lifecycle_reads.rs`. |
 | `flow_facts::session_start_failure_...` | ported, one half already covered | The two tests `a_started_read_...` in the same file read the start. The Session owner writes it: connect-service `participant_join_failure_is_atomic_and_original_facts_survive...` and `session_activation_can_publish_observed_join_before_start...`. |
 | `flow_facts::activation::session_activation_never_reconstructs_...`, `initial_activation_reports_latest_...` | ported | A real restart, and a real codec change. |
-| `flow_facts::reconnect_wakes::seed_and_later_loss_...` | ported | Counts the wakes the Session owner receives. |
+| `flow_facts::reconnect_wakes::seed_and_later_loss_...` | ported, expectation changed | The service hands a recorded flow straight to the Session owner, so the Store sends no wake for it. The loss of the connection sends exactly one. |
 
 `session_activation_reports_each_observed_connection_with_its_own_participant`
 is new. It checks what the Store reports to the owner that starts the Session.
