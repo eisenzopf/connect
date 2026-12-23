@@ -412,6 +412,91 @@ fn audio_rtp(codec: &str) -> std::collections::BTreeSet<crate::EstablishedRtpFor
     [crate::EstablishedRtpFormat::new("audio", codec).unwrap()].into()
 }
 
+/// Both people signed offers for audio only. Adding video to their Session
+/// lets neither of them send or receive video on those connections. Receiving
+/// needs a subscription whose new offer that person has answered, as in
+/// `production_native_video_subscription_negotiates_real_resources_and_routes_vp8`.
+#[test]
+fn an_audio_only_connection_gains_no_video_from_an_upgrade() {
+    use connect_protocol::session_control::{Action, Request};
+    let formats = json!({"audio":["opus"],"video":["vp8"]});
+    let mut f = Fixture::with_session(
+        ["audio", "video"].map(str::to_owned).to_vec(),
+        "voice",
+        formats.clone(),
+        formats,
+    );
+    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("stream.subscribe".into());
+    f.keys[1] = f
+        .store
+        .issue(&identity, scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    let people = [0, 1].map(|actor| {
+        let mut request = f.native_request_for(actor, 600, &format!("person-{actor}"));
+        let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
+            panic!()
+        };
+        offer.offer["streams_offered"] = json!([{"id":"audio","kind":"audio","direction":"sendrecv","codec_preferences":["opus"]}]);
+        super::super::consultation_reads::ready_request(&f, actor, request)
+    });
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    f.engage_session();
+    let vp8 = || {
+        std::collections::BTreeSet::from(
+            [crate::EstablishedRtpFormat::new("video", "vp8").unwrap()],
+        )
+    };
+    let install = |format: std::collections::BTreeSet<_>, source: Option<usize>| {
+        let target = usize::from(source.is_some());
+        f.store.try_install_native_selected_rtp(
+            &people[target],
+            source.map(|source| &*people[source]),
+            &crate::EstablishedRtpFootprint {
+                source: source.map(|_| format.clone()),
+                target: format,
+            },
+            |_| Ok(()),
+        )
+    };
+    // Both directions are checked before asserting, so a failure names each.
+    let video = || {
+        [("send", None), ("receive", Some(0))]
+            .map(|(name, source)| (name, install(vp8(), source).err()))
+    };
+    let refused = [("send", Some("forbidden")), ("receive", Some("forbidden"))];
+    let codes = |results: [(&'static str, Option<crate::Error>); 2]| {
+        results.map(|(name, error)| (name, error.map(|e| e.code)))
+    };
+    let refused = refused.map(|(name, code)| (name, code.map(Into::into)));
+    assert_eq!(codes(video()), refused, "before the upgrade");
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: "live-video-upgrade".into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: "session".into(),
+                    expected_revision: Some(f.runtime_session().session.revision),
+                    by_participant: None,
+                    action: Action::Upgrade {
+                        media: vec!["video".into()],
+                    },
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(f.runtime_session().session.media, ["audio", "video"]);
+    assert_eq!(
+        codes(video()),
+        refused,
+        "video was permitted on a connection that offered only audio"
+    );
+}
+
 #[test]
 fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_receiver_codec() {
     let mut f = Fixture::new();

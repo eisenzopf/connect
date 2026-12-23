@@ -30,7 +30,7 @@ mod wake;
 pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
 mod control_slot;
-pub use control_slot::ControlSlot;
+pub use control_slot::{AnsweredOffer, ControlSlot};
 pub(super) use successor::{SignedRole, Successor};
 
 const PENDING: u8 = 0;
