@@ -18,7 +18,9 @@ struct Earlier {
 
 /// One finished exchange between person 0 and the assistant, person 2.
 fn earlier() -> Earlier {
-    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    earlier_in(fixture())
+}
+fn earlier_in((f, sources, candidate, origin, _, endpoint): ProviderFixture) -> Earlier {
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
     let native = established(&f, &sources, &candidate, &origin);
@@ -171,9 +173,12 @@ impl Earlier {
         proof
     }
     fn share(&self, manager: &str, person: usize) -> String {
+        self.share_as("share-the-line", manager, person)
+    }
+    fn share_as(&self, id: &str, manager: &str, person: usize) -> String {
         let MembershipOutcome::Sharing { sharing_id, .. } = self.membership(
             manager,
-            "share-the-line",
+            id,
             MembershipAction::ShareHistory {
                 resources: vec![ContentRef {
                     kind: ContentKind::Message,
@@ -204,6 +209,17 @@ impl Earlier {
                 },
             )
             .unwrap()
+    }
+    /// Give this person a credential that may reach every other member.
+    fn reaches_everyone(&mut self, person: usize) {
+        let store = &self.f.store;
+        let identity = store.revalidate(&self.f.keys[person]).unwrap().identity_id;
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope
+            .operations
+            .extend(["stream.subscribe".into(), "session.consult".into()]);
+        let issued = store.issue(&identity, scope, crate::now() + 600).unwrap();
+        self.f.keys[person] = issued.id;
     }
     fn may_read(&self, person: usize) -> bool {
         // A removed person's credential still names them.
@@ -337,16 +353,7 @@ fn another_person_consulting_the_same_assistant_never_reads_the_earlier_transcri
     // whether or not they may still read it themselves.
     for original_lost_it in [false, true] {
         let mut e = earlier();
-        let identity = e.f.store.revalidate(&e.f.keys[3]).unwrap().identity_id;
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope
-            .operations
-            .extend(["stream.subscribe".into(), "session.consult".into()]);
-        e.f.keys[3] =
-            e.f.store
-                .issue(&identity, scope, crate::now() + 600)
-                .unwrap()
-                .id;
+        e.reaches_everyone(3);
         e.share(&e.f.keys[0], 3);
         if original_lost_it {
             e.rejoined(0, 1, &[0, 3]);
@@ -363,4 +370,63 @@ fn another_person_consulting_the_same_assistant_never_reads_the_earlier_transcri
         let context = e.again(3, 1, current, &f.keys[2]);
         assert!(!has_line(&e.selected(&context)));
     }
+}
+
+/// The consultation that would read a private line must be of exactly its own
+/// people. A share, or a third person beside them, never changes that.
+#[test]
+fn a_private_line_is_exported_only_for_its_own_two_people() {
+    let e = earlier();
+    e.share(&e.f.keys[0], 3);
+    let names = [0, 1, 2, 3].map(|i| {
+        let store = &e.f.store;
+        store.revalidate(&e.f.keys[i]).unwrap().identity_id
+    });
+    let c = e.f.store.connection().unwrap();
+    let people = |who: &[usize]| -> Vec<_> {
+        who.iter()
+            .map(|&i| crate::audience::member(&c, &names[i], &e.f.cid, true).unwrap())
+            .collect()
+    };
+    let exports = |who: Option<&[usize]>| {
+        let who = who.map(people);
+        crate::messages::journal::exportable(&c, &e.f.cid, &e.message, who.as_deref()).unwrap()
+    };
+    assert!(exports(Some(&[0, 2])) && exports(Some(&[2, 0])));
+    assert!(!exports(None));
+    for others in [&[0, 3][..], &[2, 3], &[0], &[0, 0], &[0, 2, 3]] {
+        assert!(!exports(Some(others)), "{others:?}");
+    }
+}
+
+/// A share is for a person to read. Tasks, public provider memory and the own
+/// view of an assistant or a system stay exactly as they were before it.
+#[test]
+fn a_shared_private_line_reaches_only_the_persons_own_view() {
+    // Person 1 was on hold, person 2 is the assistant and person 3 a system.
+    let mut e = earlier_in(readers::person_on_hold());
+    // Only someone the line was not recorded for needs a share.
+    e.rejoined(2, 0, &[2, 3]);
+    for reader in 1..4 {
+        e.reaches_everyone(reader);
+    }
+    let never = |f: &Fixture| -> Vec<ContextView> {
+        let [_, person, assistant, system, ..] = &f.keys[..] else {
+            unreachable!()
+        };
+        let tasks = [person, assistant, system].map(|key| view(f, key, None, true));
+        let own = [assistant, system].map(|key| view(f, key, None, false));
+        let provider = view(f, person, Some(assistant), false);
+        tasks.into_iter().chain(own).chain([provider]).collect()
+    };
+    let own = |f: &Fixture| view(f, &f.keys[1], None, false);
+    let before = never(&e.f);
+    assert!(!has_line(&own(&e.f)));
+    for reader in 1..4 {
+        e.share_as(&format!("share-with-{reader}"), &e.f.keys[0], reader);
+    }
+    assert!(has_line(&own(&e.f)));
+    let after = never(&e.f);
+    assert!(!after.iter().any(has_line));
+    assert_eq!(after, before);
 }
