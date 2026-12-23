@@ -490,6 +490,7 @@ pub(crate) fn listeners(c: &Connection, cid: &str, record: &str) -> Result<Strin
     if let Some(decision) = &settled {
         decision.apply(&mut root.record, &root.owner, &root.digest)?;
     }
+    let ending = settled.is_none() && native_control::ending(c, record)?;
     let state = writer.private_executions.0.read().map_err(err)?;
     let (origin, runtime, candidate) = state.links.binding(record).ok_or_else(Error::forbidden)?;
     let attempt = state.records.get(record);
@@ -506,6 +507,8 @@ pub(crate) fn listeners(c: &Connection, cid: &str, record: &str) -> Result<Strin
         || candidate.offer.is_none()
         || candidate.sip_policy.is_some()
         || attempt.is_some_and(|a| a.origin != *origin || a.runtime != runtime)
+        || root.record.cancel_requested
+        || ending
         || !allows_context(root.record.state, settled.is_some(), restored)
     {
         return Err(Error::forbidden());

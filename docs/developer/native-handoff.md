@@ -300,10 +300,12 @@ qualification before adding a compatibility edge.
 [Reviewed model identities and directions](../../orchestration/native-handoff-recovery.json)
 
 If a compatible server finds a confirmed physical switch with unfinished Session
-role projection after process death, the signed caller recovers the original as
-`unknown` with the confirmed effect. A reader that cannot interpret the admission
+role projection after process death, the signed caller reads the original as
+`unknown` with the confirmed effect. Nobody is left to report that switch, so the
+result is final. A reader that cannot interpret the admission
 binding returns `unknown` with `problem.code=unsupported-orchestration-model`
-to a currently authorized caller. The unfinished original, its revision and its
+to a currently authorized caller. That is what the caller can read now, not the
+stored result. The unfinished original, its revision and its
 applied observation remain available for a compatible server. This also applies
 to Rust-owned originals whose older admission observation lacks a model pin.
 Retry using the same logical operation ID.

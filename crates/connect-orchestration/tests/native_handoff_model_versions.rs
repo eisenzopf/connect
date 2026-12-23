@@ -23,6 +23,8 @@ const BEFORE_PARTY_GONE_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-party-gone.yaml");
 const BEFORE_CONTACT_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-contact-pairing.yaml");
+const BEFORE_ABORT_APPLIED_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-abort-applied.yaml");
 const BEFORE_MEMBERSHIP_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-membership.yaml");
 const ACTIVE: &[u8] = include_bytes!("../../../orchestration/connect.yaml");
@@ -192,6 +194,8 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let membership_base = sha(BEFORE_MEMBERSHIP_V3);
     let contact_base = sha(BEFORE_CONTACT_V3);
     let party_gone_base = sha(BEFORE_PARTY_GONE_V3);
+    // Two changes started from the same release and are merged here.
+    assert_eq!(BEFORE_ABORT_APPLIED_V3, BEFORE_PARTY_GONE_V3);
     assert_ne!(prior, three);
     assert_ne!(original_three, three);
     assert_ne!(one, two);

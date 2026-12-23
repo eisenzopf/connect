@@ -453,7 +453,9 @@ pub async fn run(adapter: &mut dyn Fixture) -> Report {
         adapter
             .reconcile(&unknown.mutation_id)
             .await
-            .is_ok_and(|v| v.verification == Verification::Reconciliation),
+            .is_ok_and(|v| {
+                v.verification == Verification::Reconciliation && v.external_id.is_some()
+            }),
     );
     r.check(
         "cancel-uncertain-creation",

@@ -108,6 +108,32 @@ explicit request or host recovery. Check the recorded call state after the
 authenticated response arrives. A signal supplies no provider evidence and
 cannot authorize a dial, a hangup or a retry of an uncertain creation.
 
+### Request a message status check on Unix
+
+A message whose provider outcome is unknown stays `uncertain`. Connect does not
+ask the provider on its own and never sends the message again. If a configured
+message connector can report the status of a send, `connect serve` prints
+`message_reconciliation=SIGUSR1 pid=…` at startup. Confirm the PID still belongs
+to that server, then request a check:
+
+```sh
+kill -USR1 "$CONNECT_SERVER_PID"
+```
+
+One signal requests one pass. It asks the provider once about each of up to 64
+uncertain messages, oldest first, and the next pass continues after the last one.
+A signal during a pass starts one more pass after it, however many arrive. An
+unclear, refused or missing answer leaves the message `uncertain`. The pass skips
+messages that another installation sent, so a restored copy of the store does not
+ask about the original's messages. If the server also has a telephone worker, the
+same signal requests its status refresh.
+
+The built-in Telnyx and Vapi message connectors cannot be asked this way. A signed
+Telnyx callback can still settle an SMS that has a recorded provider ID. Otherwise
+an uncertain Telnyx or Vapi message stays `uncertain`: Connect does not yet have a
+command that lets an operator record a decision about it. Do not discard it or
+send it again to find out what happened.
+
 ### Snapshot history after upgrading a store
 
 At activation the server loads earlier operation IDs by owner and conversation,

@@ -5,6 +5,7 @@ use crate::{NativeConsultationRead, NativeConsultationSelection};
 use execution::consultation::{completion, issued, Issued};
 use std::sync::Weak;
 mod preparation;
+pub(super) use preparation::preflight_stopped;
 pub(crate) use preparation::settle_after_provider_closed;
 pub use preparation::NativeConsultationPreparation;
 
@@ -19,6 +20,7 @@ pub struct NativeConsultationLease {
 }
 pub struct NativeConsultationAttempt {
     lease: NativeConsultationLease,
+    reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 pub struct NativeConsultationApplied {
     owner: Weak<crate::InstallationOwnership>,
@@ -29,6 +31,7 @@ pub struct NativeConsultationApplied {
     hash: String,
     observation: String,
     metadata: connect_protocol::native_audience::AudienceMetadata,
+    _reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 impl std::fmt::Debug for NativeConsultationLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -123,6 +126,7 @@ impl NativeConsultationAttempt {
             hash: self.lease.hash,
             observation: encoded,
             metadata,
+            _reporter: self.reporter,
         })
     }
 }
@@ -202,7 +206,14 @@ pub(super) fn recovery_disposition(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<RecoveryDisposition>> {
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::runtime_membership::topology::attempts::reporter::awaited(
+            c,
+            &row.record.record_id,
+        )?
+        || super::private_execution::provider_ending(c, store, &row.record.record_id)?
+    {
         return Ok(None);
     }
     let (started,runtime):(bool,String)=c.query_row("SELECT started,runtime_epoch FROM issued_native_consultations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
@@ -750,12 +761,16 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
+        let reporter = crate::runtime_membership::topology::attempts::reporter::take(
+            &self.require_runtime_owner()?,
+            lease.record_id(),
+        )?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
-        Ok((NativeConsultationAttempt { lease }, read))
+        Ok((NativeConsultationAttempt { lease, reporter }, read))
     }
     /// An engine error after attempt admission is uncertainty, never permission
     /// to call Core again. The caller drops its bounded IO readers first.

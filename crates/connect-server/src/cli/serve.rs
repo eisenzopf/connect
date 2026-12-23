@@ -8,6 +8,10 @@ pub fn report(server: &RunningServer) {
     if server.telephone_worker().is_some() {
         println!("voice_reconciliation=SIGUSR1 pid={}", std::process::id());
     }
+    #[cfg(unix)]
+    if server.message_worker().is_some_and(|w| w.checks_status()) {
+        println!("message_reconciliation=SIGUSR1 pid={}", std::process::id());
+    }
     if let Some(address) = server.webhook_address {
         println!("webhook_only={address}");
     }
@@ -38,7 +42,7 @@ pub(crate) struct Shutdown {
     #[cfg(unix)]
     terminate: tokio::signal::unix::Signal,
     #[cfg(unix)]
-    telephone: Option<tokio::signal::unix::Signal>,
+    reconcile: Option<tokio::signal::unix::Signal>,
 }
 impl Shutdown {
     pub(crate) fn install() -> Result<Self> {
@@ -48,16 +52,16 @@ impl Shutdown {
             #[cfg(unix)]
             terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
             #[cfg(unix)]
-            telephone: None,
+            reconcile: None,
         })
     }
-    // Install the operator signal only when a telephone worker is present.
+    // Install the operator signal only when a worker can act on it.
     pub(crate) fn for_server(server: &RunningServer) -> Result<Self> {
         let shutdown = Self::install()?;
         #[cfg(unix)]
-        if server.telephone_worker().is_some() {
+        if server.telephone_worker().is_some() || server.message_worker().is_some() {
             let mut shutdown = shutdown;
-            shutdown.telephone = Some(tokio::signal::unix::signal(
+            shutdown.reconcile = Some(tokio::signal::unix::signal(
                 tokio::signal::unix::SignalKind::user_defined1(),
             )?);
             return Ok(shutdown);
@@ -87,7 +91,7 @@ impl Shutdown {
                     break;
                 }
                 Some(()) = async {
-                    match self.telephone.as_mut() {
+                    match self.reconcile.as_mut() {
                         Some(signal) => signal.recv().await,
                         None => std::future::pending().await,
                     }
@@ -98,6 +102,7 @@ impl Shutdown {
                             Err(_) => tracing::warn!("Telephone reconciliation is unavailable"),
                         }
                     }
+                    check_messages(server.message_worker());
                 }
             }
         }
@@ -109,6 +114,18 @@ impl Shutdown {
             }
         }
         Ok(())
+    }
+}
+
+/// One operator signal asks for one bounded status pass over uncertain messages.
+#[cfg(unix)]
+fn check_messages(worker: Option<&crate::providers::Worker>) {
+    let Some(worker) = worker else { return };
+    match worker.request_reconciliation() {
+        Ok(()) => tracing::info!("Requested message reconciliation"),
+        Err(error) => {
+            tracing::warn!(reason = %error, "Message reconciliation is unavailable")
+        }
     }
 }
 
@@ -133,8 +150,8 @@ pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> 
         #[cfg(unix)]
         let mut reload=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
         #[cfg(unix)]
-        if server.provider_voice_worker().is_some() {
-            shutdown.telephone = Some(tokio::signal::unix::signal(
+        if server.provider_voice_worker().is_some() || server.provider_message_worker().is_some() {
+            shutdown.reconcile = Some(tokio::signal::unix::signal(
                 tokio::signal::unix::SignalKind::user_defined1(),
             )?);
         }
@@ -142,6 +159,10 @@ pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> 
             std::str::from_utf8(rvoip_uctp::v2::RAW_QUIC_ALPN).unwrap_or("invalid"), server.address, connect_store::SCHEMA_VERSION);
         if let Some(path) = server.ephemeral_operator_config() {
             println!("ephemeral_operator_config={}", path.display());
+        }
+        #[cfg(unix)]
+        if server.provider_message_worker().is_some_and(|w| w.checks_status()) {
+            println!("message_reconciliation=SIGUSR1 pid={}", std::process::id());
         }
         if let Some(address)=server.http_address { println!("http_json={address}"); }
         if let Some(address)=server.mcp_address { println!("mcp_streamable_http=http://{address}/mcp"); }
@@ -157,7 +178,7 @@ pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> 
                 _=shutdown.terminate.recv()=>break,
                 _=server.service.readiness.failed()=>break,
                 Some(()) = async {
-                    match shutdown.telephone.as_mut() {
+                    match shutdown.reconcile.as_mut() {
                         Some(signal) => signal.recv().await,
                         None => std::future::pending().await,
                     }
@@ -168,6 +189,7 @@ pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> 
                             Err(_) => tracing::warn!("Provider voice reconciliation is unavailable"),
                         }
                     }
+                    check_messages(server.provider_message_worker());
                 }
                 _=reload.recv()=>match server.reload_tls_certificates().await {
                     Ok(result)=>println!("tls_reload revision={} changed={}",result.revision,result.changed),
