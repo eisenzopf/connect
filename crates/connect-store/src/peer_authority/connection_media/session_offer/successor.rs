@@ -153,6 +153,10 @@ impl Successor {
             original: self.original.clone(),
         }
     }
+    /// Also before its publication, unlike [`Self::published`].
+    pub(super) fn active(&self) -> &Arc<Active> {
+        &self.active
+    }
     pub(super) fn predecessor(&self) -> &str {
         &self.original.old
     }

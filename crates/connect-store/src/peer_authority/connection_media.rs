@@ -47,6 +47,7 @@ mod lifetime_snapshot;
 pub use lifetime_snapshot::{NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp};
 mod replacement;
 pub(crate) use replacement::NativeReplacementPacketFacts;
+mod lease_rule;
 mod registry;
 mod replacement_activation;
 mod runtime_successor;
