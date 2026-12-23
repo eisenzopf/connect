@@ -914,9 +914,11 @@ where
 /// Slow storage is neither. A busy lock waits for its holder. A failed read
 /// names no holder, so it repeats once and then waits for a commit, which
 /// shows that storage works again. Two failing readers cannot wake each other.
+/// Neither may ever come, so `until` ends the wait with the last failure.
 pub(super) async fn answered<T, F, Fut>(
     store: &connect_store::Store,
     stop: &tokio_util::sync::CancellationToken,
+    until: tokio::time::Instant,
     mut read: F,
 ) -> Result<T>
 where
@@ -931,7 +933,7 @@ where
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        if stop.is_cancelled() {
+        if stop.is_cancelled() || tokio::time::Instant::now() >= until {
             return Err(error);
         }
         let contention = error.code == "authority-busy";
@@ -947,6 +949,7 @@ where
         tokio::select! {
             biased;
             _ = stop.cancelled() => return Err(error),
+            _ = tokio::time::sleep_until(until) => return Err(error),
             _ = events.changed(contention) => {}
         }
     }
