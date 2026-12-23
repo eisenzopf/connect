@@ -14,7 +14,7 @@ mod selection_review;
 mod signing;
 mod sql;
 
-fn open(f: &Fixture) -> Arc<durable::Durable> {
+pub(in crate::connection_control::tests) fn open(f: &Fixture) -> Arc<durable::Durable> {
     if let Some(writer) = f.store.test_writer() {
         return writer;
     }
@@ -343,4 +343,272 @@ fn role(f: &Fixture, revision: u64, role: &str) {
             },
         )
         .unwrap();
+}
+
+/// A Session-held handoff preparation is private to its own target until a
+/// handoff is confirmed. An ordinary public offer is the control.
+struct Prepared {
+    f: Fixture,
+    lease: crate::SessionOfferLease,
+    other: crate::SessionOfferLease,
+}
+/// Whether a member may know about the connection, and may observe it.
+fn discloses(f: &Fixture, index: usize, id: &str) -> (bool, bool) {
+    use crate::connection_control::private_consultation as private;
+    let c = f.store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &f.keys[index]).unwrap();
+    (
+        private::visible(&c, &actor, id).unwrap(),
+        private::observation_allowed(&c, id, &[(f.pids[index].clone(), 1)]).unwrap_or(false),
+    )
+}
+pub(in crate::connection_control::tests) async fn session_ready(
+    f: &mut Fixture,
+    writer: &Arc<durable::Durable>,
+    index: usize,
+    handoff: bool,
+) -> crate::SessionOfferLease {
+    let identity = f.store.revalidate(&f.keys[index]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.extend([
+        "session.handoff".into(),
+        "stream.subscribe".into(),
+        "session.observation.publish".into(),
+    ]);
+    f.keys[index] = f
+        .store
+        .issue(&identity, scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    let owner = f.durable_principal(writer, index).await;
+    f.store
+        .record_identity_durable_keys(&identity, owner.tenant().get(), owner.get())
+        .unwrap();
+    let mut request = f.native_request_for(index, 600, &format!("audience-{index}"));
+    if handoff {
+        let crate::PeerCommand::NativeConnectionOffer(wire) = &mut request.command else {
+            panic!()
+        };
+        wire.offer["handoff_preparation"] =
+            serde_json::json!({"profile":"connect-handoff-preparation-v1"});
+    }
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+    let proof = f.store.admit_session_offer_peer(&request, &wait).unwrap();
+    assert!(proof.admitted_session_offer());
+    let plan = f.store.plan_session_offer(&f.keys[index], &proof).unwrap();
+    assert_eq!(plan.view().handoff_preparation, handoff);
+    assert_eq!(plan.recipients().len() == 1, handoff);
+    let (handle, effect) = try_issue(writer, owner, &plan, false).await.unwrap().value;
+    let dispatch = writer.claim_offer(&handle, effect).unwrap();
+    let lease = f
+        .store
+        .session_offer_lease(&plan, &proof, dispatch)
+        .unwrap();
+    // Admitted, not ready: the target signed it as hidden already.
+    if handoff {
+        assert_eq!(
+            discloses(f, index, lease.origin().connection_id()),
+            (true, true)
+        );
+        for other in (0..f.keys.len()).filter(|other| *other != index) {
+            let seen = discloses(f, other, lease.origin().connection_id());
+            assert_eq!(seen, (false, false), "before readiness");
+        }
+    }
+    drop(proof);
+    let activation = f
+        .store
+        .resume_session_offer(&f.keys[index], &lease, &wait)
+        .unwrap();
+    let body: &'static [u8] = if handoff {
+        br#"{"streams":["audio"],"participant_revision":1,"stream_revision":1,"handoff_preparation":{"profile":"connect-handoff-preparation-v1","prepared_muted":true}}"#
+    } else {
+        br#"{"streams":["audio"],"participant_revision":1,"stream_revision":1}"#
+    };
+    let result = writer
+        .write_retained(move |tx| {
+            tx.settle_effect(effect, durable::Settlement::Confirmed, None)?;
+            tx.finish_kept(&handle, durable::Outcome::Succeeded(Some(body)))
+        })
+        .await
+        .unwrap()
+        .value;
+    lease.publish_ready(&result).unwrap();
+    drop(activation);
+    lease
+}
+async fn prepared(handoff: bool) -> Prepared {
+    let mut f = Fixture::new();
+    let writer = open(&f);
+    f.store.bind_session_writer(&writer).unwrap();
+    f.store.load_runtime_memberships().unwrap();
+    f.store.endpoint_directory().unwrap();
+    let lease = session_ready(&mut f, &writer, 1, handoff).await;
+    let other = session_ready(&mut f, &writer, 2, false).await;
+    Prepared { f, lease, other }
+}
+
+#[tokio::test]
+async fn session_held_handoff_preparation_metadata_and_observations_are_target_only() {
+    use connect_protocol::events::*;
+    for handoff in [false, true] {
+        let Prepared { f, lease, .. } = prepared(handoff).await;
+        let id = lease.origin().connection_id();
+        let publish = |readers: &[String]| {
+            let source = f.store.bind_session_observation_source(
+                &f.keys[1],
+                id,
+                "generic",
+                "audience-route",
+                readers,
+                ObservationCapabilities {
+                    transcript: true,
+                    ..Default::default()
+                },
+            )?;
+            f.store.publish_session_observation(
+                &source,
+                "audience-event",
+                ObservationDraft::Transcript {
+                    text: "said while still muted".into(),
+                    completeness: TranscriptCompleteness::Interim,
+                    turn_id: None,
+                    fragment_id: None,
+                },
+            )
+        };
+        let seen = |index: usize| {
+            let c = f.store.connection().unwrap();
+            let actor = crate::identity::actor_from_connection(&c, &f.keys[index]).unwrap();
+            let selected = [(f.pids[index].clone(), 1)];
+            use crate::connection_control::private_consultation as private;
+            (
+                private::visible(&c, &actor, id).unwrap(),
+                private::observation_allowed(&c, id, &selected).unwrap(),
+            )
+        };
+        assert_eq!(seen(1), (true, true), "the target reads its own");
+        let both = publish(&[f.pids[0].clone(), f.pids[1].clone()]);
+        let page = f
+            .store
+            .session_observations(&f.keys[0], &f.cid, "session", Default::default())
+            .unwrap();
+        println!(
+            "handoff={handoff} other member: seen={:?} publish={} reads={}",
+            seen(0),
+            both.is_ok(),
+            page.observations.len()
+        );
+        assert_eq!(seen(0), (!handoff, !handoff), "handoff={handoff}");
+        // The assistant's context keeps only these members of the roster.
+        let eligible = crate::connection_control::handoff_preparation::observation_audience(
+            &f.store.connection().unwrap(),
+            id,
+        )
+        .unwrap();
+        assert_eq!(eligible, handoff.then(|| vec![(f.pids[1].clone(), 1)]));
+        assert_eq!(both.is_ok(), !handoff);
+        assert_eq!(page.observations.is_empty(), handoff);
+    }
+}
+
+#[tokio::test]
+async fn session_held_handoff_preparation_has_no_media_route_to_another_member() {
+    for handoff in [false, true] {
+        let Prepared { f, lease, other } = prepared(handoff).await;
+        let (target, other) = (lease.origin(), other.origin());
+        assert!(f.store.try_native_media_read(target, None).is_ok());
+        assert!(f.store.try_native_media_read(other, None).is_ok());
+        let out = f.store.try_native_media_read(other, Some(target));
+        let back = f.store.try_native_media_read(target, Some(other));
+        println!(
+            "handoff={handoff} media out={:?} in={:?}",
+            out.as_ref().err(),
+            back.as_ref().err()
+        );
+        assert_eq!(out.is_ok(), !handoff);
+        assert_eq!(back.is_ok(), !handoff);
+    }
+}
+
+#[tokio::test]
+async fn hidden_connection_stays_hidden_after_it_ends() {
+    use crate::connection_control::private_consultation as private;
+    use connect_protocol::events::*;
+    for handoff in [false, true] {
+        let Prepared { f, lease, .. } = prepared(handoff).await;
+        let id = lease.origin().connection_id().to_owned();
+        let source = f
+            .store
+            .bind_session_observation_source(
+                &f.keys[1],
+                &id,
+                "generic",
+                "ended-route",
+                &[f.pids[1].clone()],
+                ObservationCapabilities {
+                    transcript: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        f.store
+            .publish_session_observation(
+                &source,
+                "ended-event",
+                ObservationDraft::Transcript {
+                    text: "said while still muted".into(),
+                    completeness: TranscriptCompleteness::Interim,
+                    turn_id: None,
+                    fragment_id: None,
+                },
+            )
+            .unwrap();
+        let seen = |index: usize| {
+            let reads = f
+                .store
+                .session_observations(&f.keys[index], &f.cid, "session", Default::default())
+                .map(|p| p.observations.len());
+            let c = f.store.connection().unwrap();
+            let actor = crate::identity::actor_from_connection(&c, &f.keys[index]).unwrap();
+            (
+                private::visible(&c, &actor, &id).map_err(|e| e.code),
+                private::observation_allowed(&c, &id, &[(f.pids[index].clone(), 1)])
+                    .map_err(|e| e.code),
+                reads.map_err(|e| e.code),
+            )
+        };
+        println!(
+            "handoff={handoff} live  target={:?} other={:?}",
+            seen(1),
+            seen(0)
+        );
+        lease.retire();
+        let (target, other) = (seen(1), seen(0));
+        println!("handoff={handoff} ended target={target:?} other={other:?}");
+        if handoff {
+            assert_ne!(other.2, Ok(1), "the transcript itself must not leak");
+            assert_ne!(
+                other.0,
+                Ok(true),
+                "an ended hidden connection became visible"
+            );
+            assert_eq!(discloses(&f, 0, &id), (false, false));
+            assert_eq!(discloses(&f, 1, &id), (true, true));
+        }
+    }
+}
+
+/// A published name whose owner cannot be resolved is refused, not public.
+#[tokio::test]
+async fn an_unresolvable_connection_owner_discloses_nothing() {
+    let Prepared { f, lease, .. } = prepared(false).await;
+    let id = lease.origin().connection_id().to_owned();
+    assert_eq!(discloses(&f, 0, &id), (true, true));
+    lease.retire();
+    let owner = f.store.require_runtime_owner().unwrap();
+    owner.session_offers.orphan_for_test(&id);
+    for member in 0..f.keys.len() {
+        assert_eq!(discloses(&f, member, &id), (false, false));
+    }
 }

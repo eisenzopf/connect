@@ -9,6 +9,13 @@ mod publication;
 
 const CORE: &str = "replace-target-exact";
 
+/// What a device needs to take over a call: it always hears it.
+fn listener() -> Scope {
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("stream.subscribe".into());
+    scope
+}
+
 struct Scene {
     f: Fixture,
     source: Arc<NativeMediaOrigin>,
@@ -20,7 +27,7 @@ struct Scene {
 
 impl Scene {
     fn new() -> Self {
-        Self::with_scope(Scope::collaboration(vec!["*".into()]))
+        Self::with_scope(listener())
     }
 
     fn with_scope(scope: Scope) -> Self {
@@ -219,13 +226,11 @@ pub(super) async fn private(
     };
     let endpoint = endpoint(&f, vec!["audio".into()], name);
     let operation = format!("replace-private-{}", source.generation());
-    let mut scope = Scope::collaboration(vec!["*".into()]);
-    scope.operations.push("stream.subscribe".into());
     let mut s = Scene::from_parts(
         f,
         source,
         retained,
-        scope,
+        listener(),
         (controller, endpoint, operation),
         2,
     );
@@ -233,6 +238,19 @@ pub(super) async fn private(
         format!("{CORE}-{}", s.connection.generation);
     let origin = publication::confirm_private(&mut s, seal, parent).await;
     (s.f, origin, s.request)
+}
+
+/// The refusal names only the missing permission: the same scene with it is
+/// admitted by every other test here.
+#[test]
+fn a_target_without_its_own_listen_permission_is_refused() {
+    let scene = Scene::with_scope(Scope::collaboration(vec!["*".into()]));
+    let refused = scene.f.store.admit_runtime_peer(
+        &scene.request,
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        &scene.original,
+    );
+    assert_eq!(refused.err().unwrap().code, "forbidden");
 }
 
 #[test]

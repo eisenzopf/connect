@@ -497,6 +497,56 @@ async fn replace_without_permission_is_refused_and_call_is_untouched() {
     host.finish().await;
 }
 
+/// Hearing the call is the new device's own permission. Without
+/// `stream.subscribe` its signed offer is refused, nothing it hears is
+/// prepared, and the call stays where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_without_listen_permission_cannot_take_over_the_call() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(&host.owner.identity_id, "replace-deaf", &[]);
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-deaf-target", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    let refused = target.allocate(&command, &prepared).await;
+    let Err(connect_client::ClientError::Application(problem)) = refused else {
+        panic!("the offer must be refused, got {:?}", refused.map(|_| ()));
+    };
+    assert_eq!(problem.code, "forbidden", "{problem:?}");
+    controller
+        .http
+        .request_value(
+            "operation.cancel",
+            serde_json::json!({"operation_id":command.operation_id}),
+            connect_client::canonical::CommandScope {
+                operation_id: Some("replace-deaf-cancel".into()),
+                ..source_scope(&call.cid)
+            },
+        )
+        .await
+        .unwrap()
+        .ack()
+        .unwrap();
+    assert_ne!(
+        state_of(&wait_terminal(&mut controller, &command).await),
+        "completed"
+    );
+    assert_eq!(
+        connection_state(&reader, &call.cid, OLD).await,
+        Some(("ready".into(), 1))
+    );
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Revocation mid-operation
 // ---------------------------------------------------------------------------

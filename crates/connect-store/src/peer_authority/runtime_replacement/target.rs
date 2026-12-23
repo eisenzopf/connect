@@ -76,6 +76,9 @@ impl RuntimeTarget {
             return Err(Error::forbidden());
         }
         meta.actor.require("connection.offer")?;
+        // The moved call is audible on this device. Owning the route or
+        // replacing a listener never lends that permission.
+        meta.actor.require("stream.subscribe")?;
         let membership = original
             .original(store, meta)?
             .ok_or_else(Error::forbidden)?;

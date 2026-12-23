@@ -842,6 +842,11 @@ impl Store {
         let result = rows::by_record(&tx, &receipt.record)?.record;
         execution::commit(self, tx, pending)?;
         if let (Some(target), Some(sid)) = (returned, result.session_id.as_deref()) {
+            // The receipt is committed. A repeated receipt withdraws again,
+            // which changes nothing once the leg is retired.
+            if let Err(error) = execution::candidate::withdraw(&owner, &target.source) {
+                tracing::error!(code = %error.code, "Returned private leg was not withdrawn");
+            }
             owner
                 .session_offers
                 .release_private_moves(sid, Some(&target.source));

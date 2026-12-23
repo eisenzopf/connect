@@ -109,6 +109,9 @@ pub(crate) struct Runtime {
     pub(crate) native_session_observe_owner: bool,
     #[cfg(feature = "test-support")]
     pub(crate) catalog_probe: crate::session_runtime::offer_journal::catalog_probe::Slot,
+    /// Handoff switches that must first meet a really held Session model.
+    #[cfg(feature = "test-support")]
+    pub(crate) busy_handoff_cuts: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
@@ -492,6 +495,8 @@ impl Runtime {
             session_update_pilot: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
             catalog_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            busy_handoff_cuts: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]

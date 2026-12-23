@@ -283,9 +283,11 @@ pub const PROBLEMS: &[(&str, u16, &str, &str)] = &[
 ];
 
 /// Server error codes that never reach the public canonical path: client-side
-/// CLI answers, Store open/recovery refusals and test-support fixtures.
+/// CLI answers, Store open/recovery refusals, the media worker's own shutdown
+/// check and test-support fixtures.
 pub const NEVER_PUBLIC: &[&str] = &[
     "session-end-incomplete",
+    "incomplete-drain",
     "configuration",
     "protocol",
     "media-backpressure",

@@ -68,6 +68,17 @@ fn preparation(c: &Connection, connection: &str) -> Result<Option<Preparation>> 
                 runtime: original.runtime_connection_id.clone(),
             }));
     }
+    // A signed Session offer never installs a Store preparation. Its owner
+    // keeps the profile that the target signed, also before readiness and
+    // after the end. An owner that cannot be resolved refuses.
+    if let Some(hidden) = crate::peer_authority::hidden_preparation(c, connection)? {
+        return Ok(Some(Preparation {
+            session: hidden.session,
+            participant: hidden.participant,
+            epoch: hidden.epoch,
+            runtime: hidden.runtime,
+        }));
+    }
     if let Some(index) = crate::participant_routes::bindings::installed(c) {
         return Ok(index.routing.physical.preparation(connection)?.map(
             |(session, participant, epoch, runtime)| Preparation {
@@ -92,8 +103,11 @@ fn preparation(c: &Connection, connection: &str) -> Result<Option<Preparation>> 
 /// Connection metadata only. Original preparation events still have their own
 /// target-only recipients; a captured handoff never republishes those events.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    let Some(source) = preparation(c, connection)? else {
-        return Ok(true);
+    let source = match preparation(c, connection) {
+        Ok(Some(source)) => source,
+        Ok(None) => return Ok(true),
+        Err(error) if error.code == "forbidden" => return Ok(false),
+        Err(error) => return Err(error),
     };
     let view = crate::runtime_membership::adapters::live(c, &source.session)?;
     let member =

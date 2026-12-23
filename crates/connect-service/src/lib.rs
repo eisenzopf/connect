@@ -442,6 +442,17 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .suppress_reconciliation_hints_for_test(connection_id)
     }
+    /// How many further handoff switches meet a busy Session model. Zero
+    /// after a run proves that each one was really refused and retried.
+    #[cfg(feature = "test-support")]
+    pub fn busy_handoff_cuts_for_test(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+        Ok(self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .busy_handoff_cuts
+            .clone())
+    }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
     pub fn canonical_session_metadata_for_test(

@@ -119,7 +119,7 @@ for(const path of ['webtransport','wss-webrtc']){
         abort(peer);await settle();hold.gate.resolve();return true;
     },async({room,f})=>{
         hold.server=f.options.server.key;
-        await assert.rejects(room.history({limit:1},options()),{kind:'authentication',certainty:'refused'});
+        await assert.rejects(room.history({limit:1},options()),{kind:'authentication',certainty:'read-only'});
         await settle();
         await assert.rejects(room.close({reason:'done'},options('never-sent')),{kind:'authentication',certainty:'refused'});
         await assert.rejects(room.history({limit:1},options()),{kind:'authentication',certainty:'refused'});
@@ -131,7 +131,7 @@ for(const path of ['webtransport','wss-webrtc']){
     },async({client,room,f})=>{
         const saved=client.operations.restore({schema:'connect-operation-reference/1',operation_id:'missing',
             command:'conversation.close',scope:{conversation_id:'room'}},client.operationKinds.conversation_close);
-        await assert.rejects(saved.status(options()),{kind:'application',certainty:'refused'});
+        await assert.rejects(saved.status(options()),{kind:'application',certainty:'read-only'});
         // The notice is here, but not yet verified, when the connection ends.
         hold.key=f.options.server.key;await notice(live);await settle();abort(live);
         const unsent=assert.rejects(room.close({reason:'done'},options('never-sent')),error=>{
@@ -162,7 +162,7 @@ for(const path of ['webtransport','wss-webrtc']){
     },async({client})=>{
         const saved=client.operations.restore({schema:'connect-operation-reference/1',operation_id:'missing',
             command:'conversation.close',scope:{conversation_id:'room'}},client.operationKinds.conversation_close);
-        await assert.rejects(saved.status(options()),{kind:'application',certainty:'refused'});
+        await assert.rejects(saved.status(options()),{kind:'application',certainty:'read-only'});
         assert.equal(client.transport.state,'connected');
     }));
 }

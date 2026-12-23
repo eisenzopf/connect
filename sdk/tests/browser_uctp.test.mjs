@@ -111,10 +111,10 @@ test('server replay and unconsumed event overflow retire physical peer',()=>mock
   let client=await BrowserClient.open(options);
   const frame=await transport().emit('conversation.event',{sequence:1},undefined);
   transport().controller.enqueue(encodeEnvelope(frame));
-  await new Promise(r=>setTimeout(r,20));assert.equal(client.closed,true);
+  await transport().closed;assert.equal(client.closed,true);
   client=await BrowserClient.open(options);
   for(let i=0;i<257;i++)await transport().emit('conversation.event',{sequence:i},undefined);
-  await new Promise(r=>setTimeout(r,20));assert.equal(client.closed,true);
+  await transport().closed;assert.equal(client.closed,true);
 }));
 
 test('default actual WebTransport remains immutable when caller edits its construction options',()=>mockClient(async({options})=>{

@@ -49,6 +49,30 @@ pub(crate) fn bind(
     Ok(())
 }
 
+/// An applied return ends the consultant's private leg. Withdraw only that
+/// original. Its adapter then closes the route and records the release that
+/// completion waits for. A telephone leg has no signed offer here.
+pub(crate) fn withdraw(owner: &InstallationOwnership, parent: &str) -> Result<()> {
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(());
+    };
+    let (session, connection, port) = {
+        let state = index.0.read().map_err(err)?;
+        let Some(issued) = state.native_candidates.get(parent) else {
+            return Ok(());
+        };
+        let (control, _, leg) = state.links.binding(parent).ok_or_else(Error::forbidden)?;
+        (
+            control.session.clone(),
+            leg.connection.clone(),
+            issued.port.clone(),
+        )
+    };
+    owner
+        .session_offers
+        .withdraw_private(&session, &connection, &port, parent)
+}
+
 fn matches_port(port: &Value, expected: &str, leg: &links::Candidate) -> bool {
     leg.offer.is_some()
         && leg.sip_policy.is_none()

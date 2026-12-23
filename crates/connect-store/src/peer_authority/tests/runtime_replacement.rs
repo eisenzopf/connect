@@ -10,9 +10,11 @@ fn wait() -> AuthorityWait {
 /// replacement only after both live identities are bound.
 fn unloaded() -> (Fixture, RuntimeReplacement) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
-    scope
-        .operations
-        .extend(["connection.replace".into(), "operation.cancel".into()]);
+    scope.operations.extend([
+        "connection.replace".into(),
+        "operation.cancel".into(),
+        "stream.subscribe".into(),
+    ]);
     let f = Fixture::with_scope(600, scope);
     let original = original_for(&f, "retained");
     (f, original)

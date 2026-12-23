@@ -218,8 +218,9 @@ impl Service {
 impl Service {
     /// Fixture observation through the one operation dispatch: the runtime
     /// replace path (live, else connect-durable) for `credential_id`, with
-    /// the caller built from the credential metadata admission reads. `None`
-    /// when the operation is not a runtime replace.
+    /// the caller built from the credential metadata admission reads. A
+    /// Session command answers first, as it does in production. `None` when
+    /// the operation is neither.
     pub async fn replace_operation_for_test(
         &self,
         credential_id: &str,
@@ -252,6 +253,20 @@ impl Service {
             session_id: None,
             connection_id: None,
         };
+        // The same order as canonical_operation_held: a retained Session
+        // command is not a replacement and has its own reader.
+        if let Some(record) = self
+            .runtime_session_status_held(
+                credential_id,
+                &meta.actor.identity_id,
+                &claim,
+                None,
+                &mut Default::default(),
+            )
+            .await?
+        {
+            return Ok(Some(record));
+        }
         let admission = replacer
             .decision_target(&caller, &claim)?
             .unwrap_or_else(|| claim.clone());

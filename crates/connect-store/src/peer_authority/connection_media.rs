@@ -60,6 +60,7 @@ use session_offer::{
 };
 pub(crate) use session_offer::{
     connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    hidden_preparation,
 };
 pub use session_offer::{
     ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
@@ -756,8 +757,13 @@ fn facts_for_without_connection_dependency_in(
     // publication. They have no original mutable offer lifetime to consult.
     if let Some(active) = origin.session_active() {
         crate::authority_facts::used_process_state();
-        if !origin.credential_matches() || own_unpublished_handoff.is_some() {
+        if !origin.credential_matches() {
             return Err(Error::forbidden());
+        }
+        // The handoff may read its own ports again after a busy switch. Its
+        // caller has checked that exact attempt. No other may be unfinished.
+        if let Some(own) = own_unpublished_handoff {
+            handoff_lifetime::require_no_other(store, c, origin, own)?;
         }
         return active.facts();
     }
