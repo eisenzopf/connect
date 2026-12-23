@@ -364,16 +364,18 @@ impl State {
     }
 
     /// Charge one body to the ordinary table, in the transaction that inserts
-    /// it. Stored bodies are never changed or deleted, so this is the only
-    /// movement; a rollback returns it with the rest of the unit.
+    /// it. No command writes that table now; tests use this to store history.
+    /// Outside a writer the body would go uncounted, so it is refused.
+    #[cfg(test)]
     pub(crate) fn message_body(&self, body: &str) -> Result<()> {
-        self.slot
-            .lock()
-            .map_err(|_| Error::storage())?
-            .debit(Delta {
-                bytes: i128::try_from(body.len()).map_err(|_| Error::storage())?,
-                ..Delta::default()
-            })
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        if slot.owner.is_none() {
+            return Err(Error::storage());
+        }
+        slot.debit(Delta {
+            bytes: i128::try_from(body.len()).map_err(|_| Error::storage())?,
+            ..Delta::default()
+        })
     }
 
     pub(super) fn register_occupancy(self: &Arc<Self>, c: &Connection) -> Result<()> {

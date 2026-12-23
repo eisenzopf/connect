@@ -101,6 +101,17 @@ fn a_charge_without_a_writer_stops_a_debug_build() {
     let _ = charge::journal(&rows.c, 1);
 }
 
+/// A body stored outside a writer would go uncounted, so it is refused.
+#[test]
+fn a_body_without_a_writer_is_refused() {
+    let rows = Rows::new();
+    let boundary = &rows.room.store.authority_writer_boundary;
+    let bytes = rows.room.budget().1;
+    let refused = boundary.message_body("a stored body").unwrap_err();
+    assert_eq!(refused.code, "storage-unavailable");
+    assert_eq!(rows.room.budget().1, bytes);
+}
+
 #[test]
 fn every_operation_change_charges_exactly_what_a_fresh_count_finds() {
     if !isolated("charges::every_operation_change_charges_exactly_what_a_fresh_count_finds") {
