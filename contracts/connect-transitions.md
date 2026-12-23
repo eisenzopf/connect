@@ -366,10 +366,16 @@ retained remote; any other active or uncertain consultation still does. An
 observer hears nothing of the private audience and hears the public call again
 after its return.
 
-Two handoffs that may follow are still refused. They end as `failed` with
-`forbidden` before anything is submitted: any handoff by an agent who
-received the call through a consulted handoff, and a handoff that ends a
-consultation while an observer from an earlier direct handoff is still connected.
+An agent who received the call through a consulted handoff may pass it on. A
+private invitation is spent only for the Connection to which a completed handoff
+gave the call when it ended that very consultation. Until then it still refuses
+every handoff by that Connection, and a consultation that no completed handoff
+ended still holds its remote.
+
+One handoff that may follow is still refused. It ends as `failed` with
+`forbidden` before anything is submitted: a handoff after a consultation that
+took over an earlier handoff's audience, while an observer of that audience is
+connected or once the consultation has returned.
 
 An accepted consultation that is refused before its private audience is
 submitted ends as `failed` with a problem code. Missing the short scheduling

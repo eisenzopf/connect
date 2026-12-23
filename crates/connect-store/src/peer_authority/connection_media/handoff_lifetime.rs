@@ -61,7 +61,7 @@ pub(super) fn require_no_other(
     store: &Store,
     c: &Connection,
     origin: &NativeMediaOrigin,
-    own: &str,
+    own: Option<&str>,
 ) -> Result<()> {
     let ancestors = lineage::predecessors(store, c, origin)?;
     let observed = match occupancy::current(
@@ -69,11 +69,12 @@ pub(super) fn require_no_other(
         store.runtime_epoch(),
         origin.session_id(),
         &ancestors,
-        Some(own),
+        own,
     )? {
         Lookup::Mounted(cut) => cut.map(|cut| cut.observed),
-        Lookup::Historical => historical_cut(c, store.runtime_epoch(), &ancestors, Some(own))?
-            .map(|(cut, _)| cut.observed),
+        Lookup::Historical => {
+            historical_cut(c, store.runtime_epoch(), &ancestors, own)?.map(|(cut, _)| cut.observed)
+        }
     };
     if matches!(observed, Some(None)) {
         return Err(Error::new(

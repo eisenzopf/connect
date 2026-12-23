@@ -407,6 +407,43 @@ pub(crate) fn ended_beside(
     Ok(Lookup::Mounted(ended))
 }
 
+/// Whether a completed handoff ended this private consultation by giving the
+/// call to exactly this physical candidate. Its private invitation is then
+/// spent: the candidate speaks in public by that handoff.
+pub(crate) fn admitted_from(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    consultation: &str,
+    candidate: &str,
+) -> Result<bool> {
+    let found = read(c, runtime, session, |group, records, _| {
+        for (record, audience) in &group.confirmed {
+            if audience.consultation.as_deref() != Some(consultation) {
+                continue;
+            }
+            let attempt = records.by_record.get(record).ok_or_else(Error::storage)?;
+            let plan: Value = serde_json::from_str(&attempt.binding.plan).map_err(err)?;
+            let port = plan["handoff"]["incoming"].as_str();
+            if port.is_some()
+                && audience.selected.iter().any(|slot| {
+                    slot["connection_id"] == candidate
+                        && slot["runtime_connection_id"].as_str() == port
+                })
+            {
+                return Ok(Some(record.clone()));
+            }
+        }
+        Ok(None)
+    })?;
+    let Lookup::Mounted(Some(record)) = found else {
+        return Ok(false);
+    };
+    // The receipts have their own lock. Never read them under the ledger's.
+    Ok(super::super::completed::settled(c, &record)?
+        .is_some_and(|decision| decision.admitted_first(session, candidate)))
+}
+
 pub(crate) fn members(
     c: &Connection,
     runtime: &str,
