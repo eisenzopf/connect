@@ -322,13 +322,22 @@ async fn a_repeated_invitee_is_an_invalid_request_only_for_a_caller_who_may_invi
         )
         .await;
     assert!(matches!(opening, Err(Refusal::InvalidRequest)));
-    // The refused opening left nothing behind that blocks a correct one.
-    first(&w, &d).await;
+    // The refused opening left nothing behind that blocks a correct one. More
+    // people can be invited once the first has accepted.
+    let invited = req("create", None, invite(&["pid3"]));
+    let accepted = req("accept", Some(0), accept());
+    for (admitted, request) in [
+        (admission(&d, 1, true), invited),
+        (admission(&d, 3, false), accepted),
+    ] {
+        let applied = w.execute(admitted, request, || true, |_, _| {}).await;
+        assert!(matches!(applied, Ok(Outcome::Applied { .. })));
+    }
     for (caller, expected) in [(1, "invalid-request"), (3, "forbidden")] {
         let refused = w
             .execute(
                 admission(&d, caller, false),
-                req("again", Some(0), twice()),
+                req("again", Some(1), twice()),
                 || true,
                 |_, _| panic!("published a refused invitation"),
             )
