@@ -864,12 +864,43 @@
       "origin": "normalized-control-input",
       "source": "consult.applied"
     },
+    "consult.applied:parties-present": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.applied:parties-present"
+    },
+    "consult.applied:party-gone": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.applied:party-gone"
+    },
     "consult.cancel": {
       "fields": {
         "custody": "token"
       },
       "origin": "normalized-control-input",
       "source": "consult.cancel"
+    },
+    "consult.candidate-isolated": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.candidate-isolated"
+    },
+    "consult.candidate-isolation-failed": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.candidate-isolation-failed"
     },
     "consult.connection-ended": {
       "fields": {
@@ -937,6 +968,52 @@
       "origin": "normalized",
       "source": "consult.handoff-unpublished:consultant-fenced"
     },
+    "consult.handoff-unpublished:parties-present": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "consult.handoff-unpublished:parties-present"
+    },
+    "consult.handoff-unpublished:party-gone": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "consult.handoff-unpublished:party-gone"
+    },
+    "consult.hold-end-failed": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.hold-end-failed"
+    },
+    "consult.hold-ended": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.hold-ended"
+    },
+    "consult.hold-ended:remote-alone": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.hold-ended:remote-alone"
+    },
+    "consult.move-settled:remote-alone": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.move-settled:remote-alone"
+    },
     "consult.party-fenced": {
       "fields": {
         "binding": "token",
@@ -944,6 +1021,20 @@
       },
       "origin": "normalized",
       "source": "consult.party-fenced"
+    },
+    "consult.party-gone": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.party-gone"
+    },
+    "consult.party-gone:before-switch": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "consult.party-gone:before-switch"
     },
     "consult.prepare-deadline": {
       "fields": {
@@ -986,6 +1077,14 @@
       },
       "origin": "normalized",
       "source": "consult.reservation-absent"
+    },
+    "consult.reserve-refused": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "consult.reserve-refused"
     },
     "consult.reserved": {
       "fields": {
@@ -1916,6 +2015,38 @@
       "origin": "normalized-control-input",
       "source": "return.applied"
     },
+    "return.applied:remote-alone": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "return.applied:remote-alone"
+    },
+    "return.applied:remote-alone-consultant-gone": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "return.applied:remote-alone-consultant-gone"
+    },
+    "return.applied:with-agent": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "return.applied:with-agent"
+    },
+    "return.applied:with-agent-consultant-gone": {
+      "fields": {
+        "appliedWitness": "bool",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "return.applied:with-agent-consultant-gone"
+    },
     "return.refused": {
       "fields": {
         "custody": "token",
@@ -1923,6 +2054,22 @@
       },
       "origin": "normalized",
       "source": "return.refused"
+    },
+    "return.refused:parties-present": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "return.refused:parties-present"
+    },
+    "return.refused:party-gone": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized",
+      "source": "return.refused:party-gone"
     },
     "return.unknown": {
       "fields": {
@@ -2295,9 +2442,12 @@
   "facts": {
     "allAcceptedReady": "bool",
     "allowedOverlap": "bool",
+    "anyoneGone": "bool",
     "audienceAndReplyValid": "bool",
     "binding": "token",
     "compatible": "bool",
+    "consultantGone": "bool",
+    "consultantPresent": "bool",
     "credentialCurrent": "bool",
     "currentAuthority": "bool",
     "custody": "token",
@@ -2309,6 +2459,7 @@
     "graceDeadline": "u64",
     "graceTimer": "token",
     "hasInvitees": "bool",
+    "holdEndedHere": "bool",
     "idleDeadline": "u64",
     "idleTimer": "token",
     "invitationDeadline": "u64",
@@ -2319,6 +2470,7 @@
     "noEligibleOrPending": "bool",
     "noOtherEligibleConnection": "bool",
     "noSubmission": "bool",
+    "notRemoteAlone": "bool",
     "noticeDeadline": "u64",
     "noticeTimer": "token",
     "offset": "u64",
@@ -2333,6 +2485,8 @@
     "pairingOwner": "bool",
     "pairingPeer": "bool",
     "pairingSlot": "bool",
+    "partiesPresent": "bool",
+    "partyGone": "bool",
     "possibleSubmission": "bool",
     "prepareDeadline": "u64",
     "prepareTimer": "token",
@@ -2340,6 +2494,7 @@
     "publication": "token",
     "readinessDeadline": "u64",
     "recipientReceiptAllowed": "bool",
+    "remoteAlone": "bool",
     "requiredTracks": "trackSet",
     "reservedCapacity": "bool",
     "revision": "u64",
@@ -2363,6 +2518,12 @@
       "operator": "true",
       "right": null
     },
+    "anyoneGone": {
+      "left": "fact.anyoneGone",
+      "meaning": "partyGone, asked for the agent, the consultant and the remote.",
+      "operator": "true",
+      "right": null
+    },
     "appliedWitness": {
       "left": "event.appliedWitness",
       "meaning": "Native or journal owner supplied an attributed witness of this exact effect.",
@@ -2378,6 +2539,18 @@
     "compatible": {
       "left": "fact.compatible",
       "meaning": "Whole proposed scene/parameter batch is compatible and inside current permissions.",
+      "operator": "true",
+      "right": null
+    },
+    "consultantGone": {
+      "left": "fact.consultantGone",
+      "meaning": "partyGone, asked for the consultant alone.",
+      "operator": "true",
+      "right": null
+    },
+    "consultantPresent": {
+      "left": "fact.consultantPresent",
+      "meaning": "The opposite of consultantGone, read in the same turn.",
       "operator": "true",
       "right": null
     },
@@ -2489,6 +2662,12 @@
       "operator": "true",
       "right": null
     },
+    "holdEndedHere": {
+      "left": "fact.holdEndedHere",
+      "meaning": "This consultation had applied and put the remote on hold, its hold has ended, and the application hasn't been told since that the remote is alone.",
+      "operator": "true",
+      "right": null
+    },
     "idleExpired": {
       "left": "event.now",
       "meaning": "Conversation idle expiry for unchanged generation.",
@@ -2564,6 +2743,12 @@
     "notApplied": {
       "left": "event.definitelyNotApplied",
       "meaning": "Original adapter supplies positive evidence the requested effect did not apply. This includes definite protocol refusal after submission.",
+      "operator": "true",
+      "right": null
+    },
+    "notRemoteAlone": {
+      "left": "fact.notRemoteAlone",
+      "meaning": "The opposite of remoteAlone, read in the same turn.",
       "operator": "true",
       "right": null
     },
@@ -2675,6 +2860,18 @@
       "operator": "ge",
       "right": "fact.pairingDeadline"
     },
+    "partiesPresent": {
+      "left": "fact.partiesPresent",
+      "meaning": "The opposite of partyGone, read in the same turn.",
+      "operator": "true",
+      "right": null
+    },
+    "partyGone": {
+      "left": "fact.partyGone",
+      "meaning": "Read now, not from the report: the agent or the consultant has no authority any more, or the end of their current connection is confirmed and no device move protects them. A move protects a person until its own deadline, and not when its result is unknown.",
+      "operator": "true",
+      "right": null
+    },
     "possibleSubmission": {
       "left": "fact.possibleSubmission",
       "meaning": "An attempt was handed to an adapter, or an external effect may have been submitted, applied or committed; the original cannot be closed without its outcome.",
@@ -2720,6 +2917,12 @@
     "remainingSessionEmpty": {
       "left": "fact.noEligibleOrPending",
       "meaning": "No current eligible Connection or authorized in-flight reconnection exists.",
+      "operator": "true",
+      "right": null
+    },
+    "remoteAlone": {
+      "left": "fact.remoteAlone",
+      "meaning": "Read now: the agent is gone in the sense of partyGone, and the remote has authority and either a live connection or a device move that isn't settled, unknown included.",
       "operator": "true",
       "right": null
     },
@@ -2796,7 +2999,7 @@
       "right": null
     }
   },
-  "model_sha256": "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
+  "model_sha256": "e529d43b785f7c6b561db222ba61fcbe148bc0d6a54023e795a650b94c7912d2",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -3001,7 +3204,9 @@
         "uncertain",
         "reserving",
         "committing",
-        "abandoned"
+        "abandoned",
+        "closing",
+        "lifting"
       ]
     },
     "Session.engagement": {
@@ -10300,6 +10505,590 @@
       ],
       "id": "ORCH-OPERATION/contact-revoke",
       "on": "contact.revoke",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "reserving"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "id": "ORCH-CONSULT/reservation-refused",
+      "on": "consult.reserve-refused",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "abandoned"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.settleOriginal"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "reserving"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "anyoneGone"
+      ],
+      "id": "ORCH-CONSULT/anyone-gone-reserving",
+      "on": "consult.party-gone:before-switch",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "adapter.discardCandidate",
+        "executor.releaseOriginalReservation",
+        "journal.settleOriginal"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "preparing"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "anyoneGone"
+      ],
+      "id": "ORCH-CONSULT/anyone-gone-preparing",
+      "on": "consult.party-gone:before-switch",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "private"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.recordConsult"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "publishing",
+          "uncertain"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "partiesPresent"
+      ],
+      "id": "ORCH-CONSULT/applied-parties-present",
+      "on": "consult.applied:parties-present",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "closing"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.recordConsult",
+        "authority.fenceCandidate",
+        "adapter.discardCandidate"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "publishing",
+          "uncertain"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "partyGone"
+      ],
+      "id": "ORCH-CONSULT/applied-party-gone",
+      "on": "consult.applied:party-gone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "closing"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "private"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "partyGone"
+      ],
+      "id": "ORCH-CONSULT/party-gone",
+      "on": "consult.party-gone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "private"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "committing"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied",
+        "partiesPresent"
+      ],
+      "id": "ORCH-CONSULT/handoff-unpublished-parties-present",
+      "on": "consult.handoff-unpublished:parties-present",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "closing"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "committing"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied",
+        "partyGone"
+      ],
+      "id": "ORCH-CONSULT/handoff-unpublished-party-gone",
+      "on": "consult.handoff-unpublished:party-gone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {},
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceConnection"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "closing",
+          "lifting"
+        ]
+      },
+      "guards": [
+        "correlated"
+      ],
+      "id": "ORCH-CONSULT/remote-fenced-closing",
+      "on": "consult.remote-fenced",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "lifting"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "core.restoreExactGraph"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "closing"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness"
+      ],
+      "id": "ORCH-CONSULT/candidate-isolated",
+      "on": "consult.candidate-isolated",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.recordConsultEnded"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "lifting"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "notRemoteAlone"
+      ],
+      "id": "ORCH-CONSULT/hold-ended",
+      "on": "consult.hold-ended",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.recordConsultEnded",
+        "notify.remoteAlone"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "lifting"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "remoteAlone"
+      ],
+      "id": "ORCH-CONSULT/hold-ended-remote-alone",
+      "on": "consult.hold-ended:remote-alone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.engagement": "ending"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceSession",
+        "executor.joinSession"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "closing"
+        ],
+        "Session.engagement": [
+          "negotiating",
+          "active",
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated"
+      ],
+      "id": "ORCH-CONSULT/isolation-failed",
+      "on": "consult.candidate-isolation-failed",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.engagement": "ending"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceSession",
+        "executor.joinSession"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "lifting"
+        ],
+        "Session.engagement": [
+          "negotiating",
+          "active",
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated"
+      ],
+      "id": "ORCH-CONSULT/hold-end-failed",
+      "on": "consult.hold-end-failed",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {},
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "notify.remoteAlone"
+      ],
+      "family": "ORCH-CONSULT",
+      "from": {
+        "Session.consultation": [
+          "public"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "holdEndedHere",
+        "remoteAlone"
+      ],
+      "id": "ORCH-CONSULT/move-settled-remote-alone",
+      "on": "consult.move-settled:remote-alone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "private"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.settleOriginal"
+      ],
+      "family": "ORCH-RETURN",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied",
+        "partiesPresent"
+      ],
+      "id": "ORCH-RETURN/refused-parties-present",
+      "on": "return.refused:parties-present",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "closing"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.settleOriginal",
+        "authority.fenceCandidate",
+        "adapter.discardCandidate"
+      ],
+      "family": "ORCH-RETURN",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied",
+        "partyGone"
+      ],
+      "id": "ORCH-RETURN/refused-party-gone",
+      "on": "return.refused:party-gone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "adapter.joinPrivateCandidate",
+        "journal.recordReturn"
+      ],
+      "family": "ORCH-RETURN",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "consultantPresent",
+        "notRemoteAlone"
+      ],
+      "id": "ORCH-RETURN/restored-with-agent",
+      "on": "return.applied:with-agent",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate",
+        "journal.recordReturn"
+      ],
+      "family": "ORCH-RETURN",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "consultantGone",
+        "notRemoteAlone"
+      ],
+      "id": "ORCH-RETURN/restored-with-agent-consultant-gone",
+      "on": "return.applied:with-agent-consultant-gone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "adapter.joinPrivateCandidate",
+        "journal.recordReturn",
+        "notify.remoteAlone"
+      ],
+      "family": "ORCH-RETURN",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "consultantPresent",
+        "remoteAlone"
+      ],
+      "id": "ORCH-RETURN/restored-remote-alone",
+      "on": "return.applied:remote-alone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.consultation": "public"
+      },
+      "contract_paths": [
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate",
+        "journal.recordReturn",
+        "notify.remoteAlone"
+      ],
+      "family": "ORCH-RETURN",
+      "from": {
+        "Session.consultation": [
+          "restoring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness",
+        "consultantGone",
+        "remoteAlone"
+      ],
+      "id": "ORCH-RETURN/restored-remote-alone-consultant-gone",
+      "on": "return.applied:remote-alone-consultant-gone",
       "proof": "COS-T02"
     }
   ],
