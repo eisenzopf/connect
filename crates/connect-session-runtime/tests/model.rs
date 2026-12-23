@@ -369,6 +369,46 @@ fn projection_advances_exactly_one_session_and_invalidates_a_stale_cut() {
     );
 }
 
+/// Somebody joins or leaves after the cut was issued and before its outcome is
+/// known. The outcome keeps that later topology and moves the media only once.
+#[test]
+fn a_late_cut_outcome_keeps_a_later_topology_and_switches_once() {
+    for projected in [false, true] {
+        let (mut s, mut request) = fixture();
+        let id = request.original.clone();
+        let track = request.required[0].clone();
+        s.project_topology("conversation", 17).unwrap();
+        request.expected_revision = 17;
+        s.admit_replacement(request.clone()).unwrap();
+        let fx = s.reserved(&id);
+        let [Effect::Prepare { generation, .. }] = fx.as_slice() else {
+            panic!("{fx:?}")
+        };
+        s.observe_ready(&id, &track, *generation);
+        let attempt = s.begin_cut(&id, 2).unwrap().attempt;
+        if projected {
+            s.follow_store_cut(&attempt).unwrap();
+            s.project_topology("conversation", 18).unwrap();
+        }
+        // The later change neither ends the issued cut nor issues another.
+        s.project_topology("conversation", 25).unwrap();
+        assert_eq!(s.issued_cut(&id), Some(&attempt));
+        s.complete_cut(&attempt, CutOutcome::Published, 3).unwrap();
+        // A cut whose revision was already projected adds none of its own.
+        let settled = if projected { 25 } else { 26 };
+        assert_eq!(s.topology_revision(), settled);
+        assert_eq!((s.work().cut_attempts, s.work().publications), (1, 1));
+        // Learning the same outcome again, or asking again, changes nothing.
+        assert!(s.complete_cut(&attempt, CutOutcome::Published, 4).is_err());
+        assert!(matches!(
+            s.admit_replacement(request),
+            Ok(AdmitOutcome::Replay(_))
+        ));
+        assert_eq!(s.topology_revision(), settled);
+        assert_eq!((s.work().cut_attempts, s.work().publications), (1, 1));
+    }
+}
+
 #[test]
 fn physical_publication_advances_topology_once_without_rewriting_the_original() {
     use connect_session_runtime::Withdrawal;
