@@ -123,16 +123,31 @@ connection. The Session branch that replaced it narrowed this to devices.
 
 ### Dependency on the phone audio fix
 
-This part builds on draft PR 23 (branch `claude/project-thread-54zfd5`, head
-e795623a8 when this was written; not read here). Today
-`canonical_consultation.rs` takes the private seal only when both private
-members are on devices. With a phone in the pair the lock-free private route is
-never installed. Every phone packet then asks the Store, and audio stops while
-the Writer or SQL is held (OPS-001). The fix always takes the seal and reads
-the phone facts before the Core cut.
+This part builds on draft PR 23 (branch `claude/project-thread-54zfd5`, read at
+e795623a8). Without it, `canonical_consultation.rs` takes the private seal only
+when both private members are on devices. With a phone in the pair the lock-free
+private route is never installed. Every phone packet then asks the Store, and
+audio stops while the Writer or SQL is held (OPS-001).
 
-**Both kinds of phone get the lock-free private route.** Neither falls back to
-asking the Store per packet, on hold or in the private pair.
+With the fix:
+
+- The seal is always taken, once the preparation has started and before the
+  Core cut.
+- It reads the facts of each private pair of a phone and a device on one
+  snapshot. The cut then installs the pair without SQL and without the Writer.
+- The pair is checked again against the held read, in both directions.
+
+**What it covers, and what this design adds.** The fix covers a phone in the
+private pair, for the two kinds the Store already knows (`SipCutPeer::Initial`
+and `Established`). A phone that began the call is one of these, so it gets the
+lock-free route as soon as `register` accepts it. A phone that moved in is
+neither. It needs a third `SipCutPeer` kind whose facts come from the installed
+origin, prepared by the same seal.
+
+**A phone on hold is not in the private pair,** so it has no private route. It
+must hear the hold treatment, and its own packets must be refused from memory,
+without asking the Store. At the return it must get its public lock-free routes
+back in the same cut. PR 23 does not change the return, so this needs its own test.
 
 Until that fix is merged, this work does not edit:
 
