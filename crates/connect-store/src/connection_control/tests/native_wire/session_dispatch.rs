@@ -619,6 +619,21 @@ async fn demoting_a_prepared_speaker_ends_their_queued_packets_and_queued_silenc
     live.stop();
 }
 
+/// Silence belongs to one publication of its route. When that publication is
+/// taken back, queued silence ends although the connection and Session live on.
+#[tokio::test]
+async fn queued_silence_ends_with_the_publication_of_its_route() {
+    let Prepared { f, lease, .. } = prepared(true).await;
+    let f = Arc::new(f);
+    set_role(&f, lease.origin(), "observer");
+    let live = Published::new(&f, lease.origin());
+    let silence = live.read(true).handoff_silence_epoch().unwrap();
+    assert!(silence.current());
+    live.stop();
+    assert_eq!(lease.origin().session_offer_live(), Some(true));
+    assert!(!silence.current());
+}
+
 #[tokio::test]
 async fn an_ordinary_connection_has_no_handoff_silence() {
     let Prepared { f, lease, .. } = prepared(false).await;

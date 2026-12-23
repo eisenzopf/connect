@@ -695,6 +695,17 @@ impl NativeSessionOwner {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn receiver_revisions_for_test(&self) -> BTreeMap<String, u64> {
+        self.endpoints()
+            .map(|e| {
+                (
+                    e.source.runtime_connection_id().to_owned(),
+                    e.stream_revision,
+                )
+            })
+            .into()
+    }
     pub(crate) fn eligible(&self) -> bool {
         self.live()
     }
