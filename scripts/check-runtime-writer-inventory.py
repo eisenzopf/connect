@@ -564,7 +564,7 @@ def participant_schema(store, binding, digest):
                 require(re.fullmatch(r'\w+',name),f'Invalid schema name {name}')
                 db.execute(f'DROP {kind} main."{name}"')
                 db.execute(changed)
-        require(db.execute('PRAGMA main.user_version').fetchone()==(165,), 'Unexpected participant schema version')
+        require(db.execute('PRAGMA main.user_version').fetchone()==(162,), 'Unexpected participant schema version')
         # Record the runtime-generated guards distinctly from migration SQL.
         # Their registration and query boundaries are audited under WR-036.
         def reference(target, name, marker):
