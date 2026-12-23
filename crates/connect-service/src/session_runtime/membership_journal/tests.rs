@@ -305,6 +305,47 @@ async fn one_session_reinvite_writes_one_fact_and_one_audience_without_the_old_t
         .any(|r| r.recipient_k == 2 && r.membership_epoch == Some(1)));
 }
 
+/// Signed admission leaves a repeated person to this owner. It answers
+/// `invalid-request` only after it knows that the caller may invite.
+#[tokio::test]
+async fn a_repeated_invitee_is_an_invalid_request_only_for_a_caller_who_may_invite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("session.sqlite"));
+    let d = room();
+    let twice = || invite(&["id2", "pid2"]);
+    let opening = w
+        .execute(
+            admission(&d, 1, true),
+            req("twice", None, twice()),
+            || true,
+            |_, _| panic!("published a refused opening"),
+        )
+        .await;
+    assert!(matches!(opening, Err(Refusal::InvalidRequest)));
+    // The refused opening left nothing behind that blocks a correct one. More
+    // people can be invited once the first has accepted.
+    let invited = req("create", None, invite(&["pid3"]));
+    let accepted = req("accept", Some(0), accept());
+    for (admitted, request) in [
+        (admission(&d, 1, true), invited),
+        (admission(&d, 3, false), accepted),
+    ] {
+        let applied = w.execute(admitted, request, || true, |_, _| {}).await;
+        assert!(matches!(applied, Ok(Outcome::Applied { .. })));
+    }
+    for (caller, expected) in [(1, "invalid-request"), (3, "forbidden")] {
+        let refused = w
+            .execute(
+                admission(&d, caller, false),
+                req("again", Some(1), twice()),
+                || true,
+                |_, _| panic!("published a refused invitation"),
+            )
+            .await;
+        assert_eq!(refused.unwrap_err().code(), expected);
+    }
+}
+
 #[tokio::test]
 async fn revoke_at_writer_rolls_back_before_publication_and_same_original_can_retry() {
     let tmp = tempfile::tempdir().unwrap();

@@ -160,6 +160,74 @@ fn identity_invitation_peer_proof_seals_original_reference_and_current_projectio
         .is_err());
 }
 
+/// The Session owner refuses the repeat as `invalid-request`. Admission must
+/// let it get there only for a caller who may invite everyone named.
+#[test]
+fn a_repeated_invitee_passes_signed_admission_only_with_authority_over_every_name() {
+    let (f, mut command, _writer) = installed();
+    let members = f
+        .store
+        .membership_snapshot(&f.user, &command.conversation_id)
+        .unwrap()
+        .participants;
+    let own = members
+        .iter()
+        .find(|m| m.identity_id == f.identity)
+        .unwrap();
+    let target = members
+        .iter()
+        .find(|m| m.identity_id != f.identity)
+        .unwrap();
+    let twice = [target.identity_id.clone(), target.participant_id.clone()];
+    let name = |command: &mut Request, names: &[String]| {
+        if let Action::Invite { participants, .. } = &mut command.action {
+            *participants = names.to_vec();
+        }
+        command.normalize().unwrap();
+    };
+    name(&mut command, &twice);
+    let mut signed = f.request.clone();
+    signed.command = PeerCommand::SessionControl(command.clone());
+    let proof = f.admit(&signed).unwrap();
+    let admitted = f
+        .store
+        .admit_runtime_session(&f.user, &command, Some(&proof))
+        .unwrap();
+    assert_eq!(admitted.resolved_request(&command).unwrap(), command);
+    drop((admitted, proof));
+
+    let outsider = f.store.create_identity("outsider").unwrap().id;
+    for extra in [&own.identity_id, &own.participant_id, &outsider] {
+        name(
+            &mut command,
+            &[twice[0].clone(), twice[1].clone(), extra.clone()],
+        );
+        signed.command = PeerCommand::SessionControl(command.clone());
+        assert!(matches!(f.admit(&signed), Err(e) if e.code == "forbidden"));
+    }
+
+    for refused in ["session.invite", "recipient"] {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        if refused == "recipient" {
+            scope.recipients = vec![f.identity.clone()];
+        } else {
+            scope.operations.retain(|held| held != refused);
+        }
+        let limited = f
+            .store
+            .issue(&f.identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        name(&mut command, &twice);
+        signed.credentials = vec![f.user.clone(), limited];
+        signed.command = PeerCommand::SessionControl(command.clone());
+        assert!(
+            matches!(f.admit(&signed), Err(e) if e.code == "forbidden"),
+            "{refused}"
+        );
+    }
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_after_key_revocation() {

@@ -1,9 +1,10 @@
-//! TX-013 / YAML-006..011. The group writer reserves the receipt and all
+//! TX-013 / YAML-006..011 and YAML-140. The group writer reserves the receipt and all
 //! addressed deliveries before admission. Only a correlated committed first
 //! fact permits publication of the proposed appearance and its notifications.
+//! Every invitation the same decision moves is in [`invitation_rule`].
 use super::{
-    conflict, index, storage, Decision, Entry, Fact, MembershipAction, MembershipOutcome, Phase,
-    State as Grants, SUBJECT_MEMBERSHIP,
+    conflict, index, invitation_rule, storage, Decision, Entry, Fact, MembershipAction,
+    MembershipOutcome, Phase, Room, State as Grants, SUBJECT_MEMBERSHIP,
 };
 use connect_orchestration::{
     typed::{
@@ -23,10 +24,21 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy)]
 struct Route {
     request: Event,
+    effect: Effect,
     applied: Event,
     active: bool,
 }
 
+/// Departures stay available after the conversation closed.
+fn departs(change: &MembershipAction) -> bool {
+    matches!(
+        change,
+        MembershipAction::Remove { .. } | MembershipAction::Leave {}
+    )
+}
+
+/// The appearance this decision changes. A join is returned here for its
+/// appearance checks, but the invitation row moves both regions in one step.
 fn route(d: &Decision) -> Result<Option<Route>> {
     // A durable refusal is an idempotency receipt, never an applied mutation.
     if d.result.is_err() {
@@ -44,7 +56,12 @@ fn route(d: &Decision) -> Result<Option<Route>> {
         MembershipAction::Add { .. }
             | MembershipAction::UpdateRole { .. }
             | MembershipAction::Remove { .. }
+            | MembershipAction::Leave {}
+            | MembershipAction::Join { .. }
     ) {
+        if d.delta.member.is_some() {
+            return Err(Error::storage());
+        }
         return Ok(None);
     }
     let Ok(MembershipOutcome::Participant {
@@ -56,7 +73,7 @@ fn route(d: &Decision) -> Result<Option<Route>> {
         return Err(Error::storage());
     };
     let change = d.delta.member.as_ref().ok_or_else(Error::storage)?;
-    let (request, applied) = match &d.request.change {
+    let (request, effect, applied) = match &d.request.change {
         MembershipAction::Add {
             identity_id,
             kind,
@@ -69,7 +86,26 @@ fn route(d: &Decision) -> Result<Option<Route>> {
         {
             (
                 Event::ConversationParticipantAdd,
+                Effect::JournalChangeMembership,
                 Event::MembershipAddApplied,
+            )
+        }
+        MembershipAction::Join { .. }
+            if m.active && m.identity_id == d.issuer && change.joined == d.at =>
+        {
+            (
+                Event::MembershipJoin,
+                Effect::JournalJoinMembershipInvitation,
+                Event::MembershipJoinApplied,
+            )
+        }
+        MembershipAction::Leave {}
+            if !m.active && m.identity_id == d.issuer && m.removal_reason.is_none() =>
+        {
+            (
+                Event::MembershipLeave,
+                Effect::JournalLeaveMembership,
+                Event::MembershipRemoveApplied,
             )
         }
         MembershipAction::UpdateRole {
@@ -77,6 +113,7 @@ fn route(d: &Decision) -> Result<Option<Route>> {
             role,
         } if m.active && m.participant_id == *participant_id && m.role == *role => (
             Event::ConversationParticipantUpdate,
+            Effect::JournalChangeMembership,
             Event::MembershipUpdateApplied,
         ),
         MembershipAction::Remove {
@@ -84,6 +121,7 @@ fn route(d: &Decision) -> Result<Option<Route>> {
             reason,
         } if !m.active && m.participant_id == *participant_id && m.removal_reason == *reason => (
             Event::ConversationParticipantRemove,
+            Effect::JournalChangeMembership,
             Event::MembershipRemoveApplied,
         ),
         _ => return Err(Error::storage()),
@@ -105,12 +143,14 @@ fn route(d: &Decision) -> Result<Option<Route>> {
     }
     Ok(Some(Route {
         request,
+        effect,
         applied,
         active: m.active,
     }))
 }
 
-fn snapshot(state: &Grants, d: &Decision) -> Result<(Membership, u64)> {
+/// The exact room this decision names and its revision before the decision.
+fn parent<'a>(state: &'a Grants, d: &Decision) -> Result<(&'a Room, u64)> {
     let room = state
         .rooms
         .get(&d.request.conversation_id)
@@ -118,13 +158,22 @@ fn snapshot(state: &Grants, d: &Decision) -> Result<(Membership, u64)> {
     let info = room.parent.as_ref().ok_or_else(Error::storage)?;
     if info.key != d.conversation
         || info.tenant != d.tenant_id
-        || (info.closed && !matches!(d.request.change, MembershipAction::Remove { .. }))
+        || (info.closed && !departs(&d.request.change))
     {
         return Err(Error::storage());
     }
+    let revision = info
+        .revision
+        .checked_add(room.advances)
+        .ok_or_else(Error::storage)?;
+    Ok((room, revision))
+}
+
+/// The changed appearance's state before the decision.
+fn prior(state: &Grants, room: &Room, d: &Decision) -> Result<Membership> {
     let next = d.delta.member.as_ref().ok_or_else(Error::storage)?;
     let m = &next.member;
-    let prior = match room.members.get(&m.identity_id) {
+    Ok(match room.members.get(&m.identity_id) {
         None if m.membership_epoch == 1 && !state.participants.contains_key(&m.participant_id) => {
             Membership::Absent
         }
@@ -144,13 +193,7 @@ fn snapshot(state: &Grants, d: &Decision) -> Result<(Membership, u64)> {
             }
         }
         _ => return Err(Error::storage()),
-    };
-    Ok((
-        prior,
-        info.revision
-            .checked_add(room.advances)
-            .ok_or_else(Error::storage)?,
-    ))
+    })
 }
 
 fn select(
@@ -180,9 +223,7 @@ fn select(
         Refusal::GuardRejected("currentRevision") | Refusal::OutOfState => conflict(),
         _ => Error::storage(),
     })?;
-    if state.participant_membership != Membership::Changing
-        || row.effects != [Effect::JournalChangeMembership]
-    {
+    if state.participant_membership != Membership::Changing || row.effects != [route.effect] {
         return Err(Error::storage());
     }
     Ok(state)
@@ -210,7 +251,8 @@ fn settle(state: State, route: Route, correlated: bool, seq: i64) -> Result<()> 
 /// issuer, recipients and result. No second decode or database read is needed.
 pub(crate) struct Proposal {
     decision: Box<Decision>,
-    route: Route,
+    route: Option<Route>,
+    invitations: Vec<invitation_rule::Move>,
     body: [u8; 32],
 }
 
@@ -249,22 +291,60 @@ pub(super) fn correlated(d: &Decision, f: &Fact) -> bool {
 }
 
 pub(super) fn prepare(fact: &Fact, decision: Decision) -> Result<Option<Proposal>> {
-    let Some(route) = route(&decision)? else {
+    let route = route(&decision)?;
+    let invitations = invitation_rule::route(&decision)?;
+    if route.is_none() && invitations.is_empty() {
         return Ok(None);
-    };
+    }
     if !correlated(&decision, fact) {
         return Err(Error::storage());
     }
     Ok(Some(Proposal {
         decision: Box::new(decision),
         route,
+        invitations,
         body: Sha256::digest(&fact.body).into(),
     }))
 }
 
 pub(crate) struct Changing {
     proposal: Proposal,
-    state: State,
+    /// The appearance between its request and its applied fact.
+    member: Option<State>,
+    invitations: Vec<invitation_rule::Moving>,
+}
+
+/// Facts the admitting turn resolved for every row of one decision.
+#[derive(Clone, Copy)]
+pub(super) struct Facts {
+    pub(super) revision: u64,
+    pub(super) current: bool,
+    pub(super) reserved: bool,
+    pub(super) now: i64,
+}
+
+fn begin(
+    state: &Grants,
+    d: &Decision,
+    route: Option<Route>,
+    moves: &[invitation_rule::Move],
+    facts: Facts,
+) -> Result<(Option<State>, Vec<invitation_rule::Moving>)> {
+    let (room, _) = parent(state, d)?;
+    let membership = route.map(|_| prior(state, room, d)).transpose()?;
+    let invitations = invitation_rule::begin(state, room, d, moves, membership, facts)?;
+    let member = match (route, membership) {
+        (Some(route), Some(prior)) if route.request != Event::MembershipJoin => Some(select(
+            route,
+            prior,
+            d.request.expected_revision,
+            facts.revision,
+            facts.current,
+            facts.reserved,
+        )?),
+        _ => None,
+    };
+    Ok((member, invitations))
 }
 
 pub(crate) fn admit(
@@ -277,30 +357,35 @@ pub(crate) fn admit(
         return Ok(None);
     };
     let d = &proposal.decision;
-    let grants = index(c).ok_or_else(Error::storage)?;
-    let (prior, mut revision) = {
-        let state = grants.0.read().map_err(storage)?;
-        snapshot(&state, d)?
-    };
     // Explicit close has a separate owner. It advances the public revision
     // once and permits withdrawals, while idle closure is in the room index.
-    if let Some(close) = crate::session_media::conversation_close(c, &d.request.conversation_id)? {
-        if proposal.route.request != Event::ConversationParticipantRemove {
+    let close = crate::session_media::conversation_close(c, &d.request.conversation_id)?;
+    let grants = index(c).ok_or_else(Error::storage)?;
+    let state = grants.0.read().map_err(storage)?;
+    let (_, mut revision) = parent(&state, d)?;
+    if let Some(close) = close {
+        if !departs(&d.request.change) {
             return Err(conflict());
         }
         if let crate::RuntimeConversationClose::Closed { revision: at, .. } = close {
             revision = crate::session_media::closed_revision(revision, at)?;
         }
     }
-    let state = select(
-        proposal.route,
-        prior,
-        d.request.expected_revision,
+    let facts = Facts {
         revision,
         current,
         reserved,
-    )?;
-    Ok(Some(Changing { proposal, state }))
+        // The decision may have waited for the writer. Never move its clock
+        // back, or an invitation it already found expired could reappear.
+        now: crate::now().max(d.at),
+    };
+    let (member, invitations) = begin(&state, d, proposal.route, &proposal.invitations, facts)?;
+    drop(state);
+    Ok(Some(Changing {
+        proposal,
+        member,
+        invitations,
+    }))
 }
 
 impl Changing {
@@ -310,8 +395,24 @@ impl Changing {
             correlated(&original.decision, fact)
                 && <[u8; 32]>::from(Sha256::digest(&fact.body)) == original.body
         });
-        settle(self.state, original.route, same, seq)
+        finish(original.route, self.member, self.invitations, same, seq)
     }
+}
+
+fn finish(
+    route: Option<Route>,
+    member: Option<State>,
+    invitations: Vec<invitation_rule::Moving>,
+    correlated: bool,
+    seq: i64,
+) -> Result<()> {
+    if let (Some(route), Some(state)) = (route, member) {
+        settle(state, route, correlated, seq)?;
+    }
+    for moving in invitations {
+        moving.commit(correlated, seq)?;
+    }
+    Ok(())
 }
 
 /// Replay the admission against the preceding appearance and revision.
@@ -330,12 +431,15 @@ pub(super) fn restore(
     if env.seal != decision.seal(writer)? {
         return Err(Error::storage());
     }
-    let Some(route) = route(decision)? else {
+    let route = route(decision)?;
+    let moves = invitation_rule::route(decision)?;
+    if route.is_none() && moves.is_empty() {
         return Ok(());
-    };
-    let (prior, mut revision) = snapshot(grants, decision)?;
+    }
+    let departs = departs(&decision.request.change);
+    let (room, mut revision) = parent(grants, decision)?;
     if let Some(at) = closed_at {
-        if route.request != Event::ConversationParticipantRemove {
+        if !departs {
             return Err(Error::storage());
         }
         revision = crate::session_media::closed_revision(revision, at)?;
@@ -347,11 +451,7 @@ pub(super) fn restore(
     // to receive a delivery. Reconstruct survivors at this journal position.
     // Revocations are folded as appearance withdrawals in the same ordering,
     // so today's credential state must not erase an earlier recipient.
-    if route.request == Event::ConversationParticipantRemove {
-        let room = grants
-            .rooms
-            .get(&decision.request.conversation_id)
-            .ok_or_else(Error::storage)?;
+    if departs {
         let withdrawn = &decision
             .delta
             .member
@@ -386,22 +486,22 @@ pub(super) fn restore(
             }
         }
     }
+    // An administrator can invite into a room with nobody left to notify.
+    let addressed = route.is_none() || departs || !entry.fact.deliveries.is_empty();
     let reserved = entry.seq > 0
-        && (route.request == Event::ConversationParticipantRemove
-            || !entry.fact.deliveries.is_empty())
+        && addressed
         && entry.fact.deliveries.len() <= connect_durable::session_journal::MAX_DELIVERIES;
-    let changing = select(
-        route,
-        prior,
-        decision.request.expected_revision,
+    let facts = Facts {
         revision,
-        bound,
+        current: bound,
         reserved,
-    )
-    .map_err(storage)?;
-    settle(
-        changing,
+        now: decision.at,
+    };
+    let (member, invitations) = begin(grants, decision, route, &moves, facts).map_err(storage)?;
+    finish(
         route,
+        member,
+        invitations,
         correlated(decision, &entry.fact),
         entry.seq,
     )

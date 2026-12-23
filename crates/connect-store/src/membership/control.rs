@@ -83,7 +83,7 @@ fn participant(c: &Connection, request: &MembershipRequest, id: &str) -> Result<
     }
     Ok(who)
 }
-fn invitation_issuer(
+pub(super) fn invitation_issuer(
     c: &Connection,
     request: &MembershipRequest,
     invitation_id: &str,

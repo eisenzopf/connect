@@ -1132,7 +1132,7 @@ const handingOff = await session.handoff({
     candidate: preparedCandidateId, // optional; otherwise the host selects admission
     policyRef: targetCompletedOffer.snapshot.recordId,
     outgoing: 'leave', // or 'observe'
-    role: { scope: 'conversation', expectedConversationRevision },
+    role: { scope: 'session' }, // this call only
     expectedTopologyRevision,
     consultation: originalConsultation, // optional original Operation
 }, { timeoutMs: 5000, operationId: savedHandoffId });
@@ -1152,7 +1152,9 @@ const moved = (await replacing.wait({ timeoutMs: 5000 })).value;
 
 Save full mutation intent and each original logical ID before IO. Session role
 handoff uses `role: { scope: 'session' }`; Conversation role handoff also requires
-its distinct Conversation revision. Topology and Conversation assertions must be
+its distinct Conversation revision. A Conversation role handoff changes roles for
+later calls too, so the host refuses it as `forbidden` unless the caller is the
+Conversation's creator, a member with the `manager` role or an administrator. Topology and Conversation assertions must be
 below the maximum safe integer. Source and target Participants differ, primary
 and retained Connections differ, and a prepared candidate differs from both.
 Device movement chooses exactly one nominal Endpoint or Connection target.
