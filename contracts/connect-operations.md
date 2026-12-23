@@ -95,11 +95,13 @@ uncertain transport failure rather than generating a new mutation ID.
 | ready | committing, cancelled, failed, interrupted |
 | committing | completed, failed, interrupted, unknown |
 | interrupted | preparing (proven safe), completed, cancelled, failed, unknown |
-| unknown | completed, cancelled, failed after attributed reconciliation |
+| unknown | same terminal state only |
 | completed / cancelled / failed | same terminal state only |
 
 `failed` requires known failure. A possibly submitted effect without a definitive
-outcome is `unknown`. Retain conflicting reservations across interruption and
+outcome is `unknown`. That finish is final. Reconciliation can still record a
+later observation as evidence about the operation; it does not change its state.
+Retain conflicting reservations across interruption and
 uncertainty until safe reconciliation. Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
 
