@@ -90,6 +90,8 @@ fn captured_private_source_keeps_exact_pair_and_closes_without_retiring_native_m
 #[test]
 fn private_source_requires_committed_exact_receipt_and_reuses_interval_before_waiting_writer() {
     let (f, sources, candidate, origin, _, endpoint) = fixture();
+    // Each immediate read refuses when it crosses a whole second.
+    let _clock = crate::test_clock::Clock::at(crate::now());
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     created(&f, &context, "captured-private");
     let applied = Arc::new(export_attempt(&f, &context).delivered());
