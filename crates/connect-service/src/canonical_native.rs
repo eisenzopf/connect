@@ -271,7 +271,6 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: String,
     ) -> Result<Reply> {
-        self.require_unreserved_name(&a)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let runtime = self.clone();
         let ordinary = a.envelope().original()["payload"]

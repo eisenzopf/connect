@@ -25,7 +25,7 @@ async fn an_ordinary_connection_cannot_take_the_name_reserved_for_a_move() {
     controller.http.transition(command.clone()).await.unwrap();
     let prepared = wait_preparing(&mut controller, &command).await;
     let name = reserved(&prepared);
-    refused(&host, &call.cid, &name, "during").await;
+    name_refused(&host, &call.cid, &name, "during").await;
 
     let (done, _) = while_talking(&mut call.remote, &mut call.old, async {
         target
@@ -39,7 +39,7 @@ async fn an_ordinary_connection_cannot_take_the_name_reserved_for_a_move() {
     .await;
     assert_eq!(state_of(&done), "completed");
     assert_eq!(target.connection_id(), name);
-    refused(&host, &call.cid, &name, "after").await;
+    name_refused(&host, &call.cid, &name, "after").await;
     let mut moved = target.party();
     talking(&mut call.remote, &mut moved, "after the move").await;
     let _ = early.shutdown().await;
@@ -80,7 +80,7 @@ async fn an_ordinary_connection_cannot_take_the_name_of_a_cancelled_move() {
         .unwrap();
     let done = wait_terminal(&mut controller, &command).await;
     assert_eq!(state_of(&done), "cancelled");
-    refused(&host, &call.cid, &reserved(&prepared), "cancelled").await;
+    name_refused(&host, &call.cid, &reserved(&prepared), "cancelled").await;
     talking(&mut call.remote, &mut call.old, "after the cancel").await;
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;
@@ -90,58 +90,4 @@ async fn an_ordinary_connection_cannot_take_the_name_of_a_cancelled_move() {
 fn reserved(operation: &OperationUpdated) -> String {
     let record = operation.record_id.as_ref().unwrap();
     format!("replacement_{}", record.as_str())
-}
-
-/// Both people's other devices get the refusal that any name in use gets.
-async fn refused(host: &Host, cid: &str, name: &str, when: &str) {
-    for (person, who) in [
-        (&host.owner.identity_id, "same-person"),
-        (&host.peer.identity_id, "other-person"),
-    ] {
-        let tag = format!("{who}-{when}");
-        let (config, _) = host.device(person, &tag, &["stream.subscribe"]);
-        let mut client = CanonicalClient::open(config).await.unwrap();
-        let used = offer_audio(&mut client, cid, &format!("{tag}-used"), REMOTE).await;
-        assert_eq!(used, Err("operation_conflict".into()), "{tag}");
-        let reply = offer_audio(&mut client, cid, &tag, name).await;
-        assert_eq!(reply, used, "{tag}");
-        let _ = client.shutdown().await;
-    }
-}
-
-/// The kind of the first answer to one ordinary audio offer, or the reason of
-/// its refusal.
-async fn offer_audio(
-    client: &mut CanonicalClient,
-    cid: &str,
-    operation: &str,
-    connection: &str,
-) -> Result<String, String> {
-    let scope = CommandScope {
-        conversation_id: Some(cid.into()),
-        session_id: Some(SESSION.into()),
-        connection_id: Some(connection.into()),
-        operation_id: Some(operation.into()),
-        expected_revision: Some(0),
-    };
-    let offer = serde_json::json!({
-        "substrate": "quic",
-        "capabilities": pcmu_capabilities(),
-        "streams_offered": [{
-            "id": "other-voice", "kind": "audio", "direction": "sendrecv",
-            "codec_preferences": ["g.711-mu"],
-        }],
-    });
-    client
-        .send_value("connection.offer", offer, scope)
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    let reply = receive_control(client)
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    if reply.kind() == "error" {
-        let error = &reply.original()["payload"];
-        return Err(error["reason"].as_str().unwrap().into());
-    }
-    Ok(reply.kind().into())
 }

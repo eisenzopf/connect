@@ -629,6 +629,60 @@ pub async fn join_audio_in(
     first_handle(&answer)
 }
 
+/// Both people's other devices get the refusal that any name in use gets.
+pub async fn name_refused(host: &Host, cid: &str, name: &str, when: &str) {
+    for (person, who) in [
+        (&host.owner.identity_id, "same-person"),
+        (&host.peer.identity_id, "other-person"),
+    ] {
+        let tag = format!("{who}-{when}");
+        let (config, _) = host.device(person, &tag, &["stream.subscribe"]);
+        let mut client = CanonicalClient::open(config).await.unwrap();
+        let used = offer_audio(&mut client, cid, &format!("{tag}-used"), REMOTE).await;
+        assert_eq!(used, Err("operation_conflict".into()), "{tag}");
+        let reply = offer_audio(&mut client, cid, &tag, name).await;
+        assert_eq!(reply, used, "{tag}");
+        let _ = client.shutdown().await;
+    }
+}
+
+/// The kind of the first answer to one ordinary audio offer, or the reason of
+/// its refusal.
+pub async fn offer_audio(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    connection: &str,
+) -> Result<String, String> {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: Some(0),
+    };
+    let offer = json!({
+        "substrate": "quic",
+        "capabilities": pcmu_capabilities(),
+        "streams_offered": [{
+            "id": "other-voice", "kind": "audio", "direction": "sendrecv",
+            "codec_preferences": ["g.711-mu"],
+        }],
+    });
+    client
+        .send_value("connection.offer", offer, scope)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    let reply = receive_control(client)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    if reply.kind() == "error" {
+        let error = &reply.original()["payload"];
+        return Err(error["reason"].as_str().unwrap().into());
+    }
+    Ok(reply.kind().into())
+}
+
 /// Subscribe `connection` to the audio of `stream` and wait for completion,
 /// answering any parameter re-offer on the way.
 pub async fn subscribe(

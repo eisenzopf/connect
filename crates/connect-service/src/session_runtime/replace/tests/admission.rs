@@ -119,3 +119,28 @@ async fn target_resolves_the_accepted_record_only_during_its_live_window() {
     );
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn a_chosen_connection_name_stays_reserved_until_its_move_completes() {
+    for completes in [false, true] {
+        let r = rig();
+        let mut command = submit("chosen", 60_000);
+        command.scope.candidate = Some("my-device".into());
+        r.replacer.submit(r.slot, &grant(), command).unwrap();
+        assert!(r.replacer.reserves_connection("my-device"));
+        assert!(!r.replacer.reserves_connection("another-device"));
+        prepared(&r, "chosen").await;
+        if completes {
+            let plan = ready_and_cut(&r, "chosen").await;
+            publish_observation(&r, &plan.attempt);
+        } else {
+            r.replacer.cancel(r.slot, &o("chosen"));
+        }
+        eventually("settled", || finished(&r, "chosen").is_some()).await;
+        // The new connection holds the name itself once the move completed.
+        assert_eq!(r.replacer.reserves_connection("my-device"), !completes);
+        r.replacer.forget(&o("chosen"));
+        assert!(!r.replacer.reserves_connection("my-device"));
+        r.stop.cancel();
+    }
+}
