@@ -138,6 +138,15 @@ impl Store {
             .ok_or_else(Error::forbidden)?
             .0)
     }
+
+    /// The credential that signs for a held connection now, and its stream
+    /// revision. It needs no media selection, which a private member may
+    /// never have made.
+    pub fn held_signer_for_test(&self, origin: &NativeMediaOrigin) -> Result<(String, u64)> {
+        let active = origin.session_active().ok_or_else(Error::forbidden)?;
+        let (metadata, _) = origin.current_selector_signer(self)?;
+        Ok((metadata.actor.credential_id, active.revision()?))
+    }
 }
 
 /// Who uses a connection of this Session, whichever of the two keeps it.
