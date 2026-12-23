@@ -625,7 +625,7 @@ async fn expiry_before_admission_never_opens_a_session() {
             |_, _| panic!()
         )
         .await,
-        Err(Refusal::Unavailable)
+        Err(Refusal::Deadline)
     ));
     assert!(w
         .runtime

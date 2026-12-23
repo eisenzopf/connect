@@ -66,6 +66,17 @@ pub(crate) fn next(c: &Connection, now: i64) -> Result<Option<i64>> {
         s.deadlines.first().map(|(at, _)| *at)
     })
 }
+/// The first deadline after this second of a record without a pending job.
+pub(crate) fn later(c: &Connection, after: i64) -> Result<Option<i64>> {
+    let Some(v) = installed(c) else {
+        return Ok(None);
+    };
+    let s = v.state.read().map_err(err)?;
+    Ok(s.deadlines
+        .range((after.saturating_add(1), String::new())..)
+        .find(|(_, id)| !s.jobs.contains_key(id))
+        .map(|(at, _)| *at))
+}
 pub(crate) fn pending(c: &Connection, limit: usize) -> Result<Vec<String>> {
     let Some(v) = installed(c) else {
         return Ok(vec![]);
@@ -204,6 +215,26 @@ pub(crate) fn event(
     m: &MemberView,
     seq: i64,
 ) -> Result<Option<JournalEvent>> {
+    notice_event(c, actor, m, seq, false)
+}
+/// Context keeps naming a record whose content is gone, so its absence is
+/// explained. The caller projects the current state, never this notice. A
+/// redacted record has its own later notice and is not named twice.
+pub(crate) fn context_event(
+    c: &Connection,
+    actor: &crate::Actor,
+    m: &MemberView,
+    seq: i64,
+) -> Result<Option<JournalEvent>> {
+    notice_event(c, actor, m, seq, true)
+}
+fn notice_event(
+    c: &Connection,
+    actor: &crate::Actor,
+    m: &MemberView,
+    seq: i64,
+    gone: bool,
+) -> Result<Option<JournalEvent>> {
     let vault = installed(c).ok_or_else(Error::storage)?;
     let notice = vault
         .state
@@ -222,10 +253,14 @@ pub(crate) fn event(
                 && r.epoch == m.membership_epoch
                 && r.participant == m.participant_id
         })
-        || read::availability(c, actor, &scope.conversation_id, &scope.session_id)?
-            != Some(notice.value())
     {
         return Ok(None);
+    }
+    // None is a refusal. Any other answer describes a permitted record.
+    match read::availability(c, actor, &scope.conversation_id, &scope.session_id)? {
+        Some(RecordAvailability::Unavailable { .. }) if gone => (),
+        Some(current) if current == notice.value() => (),
+        _ => return Ok(None),
     }
     let name = Sha256::digest(
         serde_json::to_vec(&(

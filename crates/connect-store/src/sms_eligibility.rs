@@ -89,6 +89,7 @@ impl Store {
         if let Some(index) = bindings::installed(&tx) {
             return index.routing.expire();
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         tx.execute("UPDATE sms_authorities SET valid_until=0", [])
             .map_err(|_| Error::storage())?;
         tx.commit().map_err(|_| Error::storage())
@@ -197,6 +198,7 @@ impl Store {
                 "SMS evidence capacity exceeded",
             ));
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         tx.execute("UPDATE sms_grants SET active=0 WHERE source=?1", [source])
             .map_err(|_| Error::storage())?;
         for grant in &snapshot.grants {

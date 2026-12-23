@@ -108,9 +108,10 @@ fn stage(
             owner.accepted.remove(&h.outgoing);
         }
         // This command still holds its writer, so nothing here may wait for
-        // another reader. A role change also withdraws the member directory.
-        // The Conversation owner republishes against the next one later.
-        if let Some(directory) = owner._directory.as_ref().filter(|d| d.current()) {
+        // another reader. As in the service, the roster is published from the
+        // directory that was pinned before the commit, even when a role change
+        // has withdrawn it. The Store confirms the roles only against that.
+        if let Some(directory) = owner._directory.as_ref() {
             store.publish_runtime_roster(owner.published(directory, at.div_euclid(1000))?)?;
         }
         Ok(())

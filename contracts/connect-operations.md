@@ -169,6 +169,20 @@ expiry and request deadlines. On expiry perform only a permitted final read
 or return uncertainty. No periodic status reads or retry ticks. A local wait
 timeout never cancels a durable operation.
 
+**A refused journal write.** The server keeps the original and its selected
+result when the installation writer refuses to record a settled offer or end.
+
+- If another connection holds the database, wait for its release.
+- For any other storage fault, wait for a newer commit. A read that succeeds
+  does not prove that writes work again.
+- Each deadline still ahead earns one attempt: the offer's expiry, and the
+  deadline of a `connection.end` that waits for this record.
+- After the last deadline the result is uncertain. Only a newer commit, an
+  orderly shutdown or the next start-up can settle it. There is no timed retry.
+- A `connection.end` that is not yet recorded at its deadline answers
+  `reconciliation-required`. The caller reads the original operation again.
+  The end itself is never repeated.
+
 **The one timed repeat.** The owner approved one exception on December 22, 2026:
 the signed `connection.ready` that carries `receiver_video_release` for a
 published replacement. [Decision 018, VC-D04](../docs/decisions/018-orchestration-handoff-and-file-contracts.md)

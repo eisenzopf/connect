@@ -79,12 +79,16 @@ fn total(view: &ContextView) -> u64 {
 fn shows(view: &ContextView, text: &str) -> bool {
     view.items.iter().any(|item| item.body.contains(text))
 }
-/// The position a client could read from an ordinary receipt cursor.
-fn position(cursor: &str) -> i64 {
-    let bytes = hex::decode(cursor.split_once('.').unwrap().0).unwrap();
-    serde_json::from_slice::<Value>(&bytes).unwrap()["sequence"]
-        .as_i64()
-        .unwrap()
+/// The position sealed in one member's receipt cursor.
+fn position(f: &Fixture, actor: usize, cursor: &str) -> i64 {
+    let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
+    crate::cursor::decode(
+        &f.store.connection().unwrap(),
+        &identity,
+        &format!("context-deliveries:{}", f.cid),
+        Some(cursor),
+    )
+    .unwrap()
 }
 /// One ordinary Session receipt of this member, from the same journal.
 fn ordinary(f: &Fixture, actor: usize, id: &str) {
@@ -278,7 +282,10 @@ fn private_receipts_page_in_order_with_ordinary_ones_for_the_original_pair_only(
     // positions are the same as if no private consultation had taken place.
     let (_, cursors) = walk(&f.store, &f.cid, &f.keys[1], 1);
     assert_eq!(
-        cursors.iter().map(|c| position(c)).collect::<Vec<_>>(),
+        cursors
+            .iter()
+            .map(|c| position(&f, 1, c))
+            .collect::<Vec<_>>(),
         [6, 5]
     );
     // A private position is bound to its reader.

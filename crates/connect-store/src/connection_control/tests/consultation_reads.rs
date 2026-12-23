@@ -403,3 +403,109 @@ fn native_consultation_planning_clips_a_separate_controller_credential_expiry() 
     assert!(read.current());
     assert!(read.expires_at() <= expiry);
 }
+
+/// A cursor's position counts the whole installation. A member who is not
+/// consulted must not be able to read from it that others consult privately.
+#[test]
+fn a_member_cursor_does_not_show_that_others_consult_privately() {
+    let mut f = Fixture::new();
+    grant_consultation_scopes(&mut f, false);
+    let sources = (0..3).map(|i| ready(&f, i)).collect::<Vec<_>>();
+    let outsider = f.keys[3].clone();
+    let send = |id: &str| {
+        f.store
+            .execute(
+                &f.keys[1],
+                &Operation::Send {
+                    request_id: id.into(),
+                    conversation_id: f.cid.clone(),
+                    message: connect_protocol::messages::MessageDraft::text_all(id),
+                },
+            )
+            .unwrap();
+    };
+    let inbox = |key: &str, mut cursor: Option<String>| loop {
+        let Outcome::Inbox {
+            events,
+            cursor: next,
+        } = f
+            .store
+            .execute(
+                key,
+                &Operation::Inbox {
+                    cursor: cursor.clone(),
+                    limit: 100,
+                    wait_ms: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        if events.is_empty() {
+            return cursor;
+        }
+        cursor = next;
+    };
+    let actor = f.store.revalidate(&outsider).unwrap();
+    let other = f.store.revalidate(&f.keys[1]).unwrap();
+    let position =
+        |cursor: &Option<String>| position_of(&f.store.connection().unwrap(), &actor, cursor);
+    send("first");
+    let start = inbox(&outsider, None);
+    send("second");
+    let quiet = inbox(&outsider, start.clone());
+    admit_consultation(&f, &sources, None);
+    send("third");
+    let after = inbox(&outsider, quiet.clone());
+    // The position itself does move past the private work.
+    assert!(position(&after) - position(&quiet) > position(&quiet) - position(&start));
+
+    // Nothing in the token shows that.
+    let tokens = [&start, &quiet, &after].map(|v| v.clone().unwrap());
+    for token in &tokens {
+        let raw = token.split('.').next().unwrap();
+        assert!(hex::decode(raw).is_err(), "a readable cursor");
+        assert!(token.starts_with("ev1_"));
+        assert_eq!(token.len(), 212);
+    }
+    // A repeated read gets the same token. Another reader's differs.
+    let c = f.store.connection().unwrap();
+    let again = |resource: &str| {
+        crate::cursor::encode(
+            &c,
+            &actor.identity_id,
+            resource,
+            position_of(&c, &actor, &after),
+        )
+        .unwrap()
+    };
+    assert_eq!(Some(again("inbox")), after);
+    let theirs = position_of(&c, &actor, &after);
+    assert_ne!(
+        crate::cursor::encode(&c, &other.identity_id, "inbox", theirs).ok(),
+        after
+    );
+    // It belongs to this list and this reader only.
+    for (identity, resource) in [
+        (&actor.identity_id, format!("history:{}", f.cid)),
+        (&other.identity_id, "inbox".to_owned()),
+    ] {
+        assert_eq!(
+            crate::cursor::decode(&c, identity, &resource, after.as_deref())
+                .unwrap_err()
+                .code,
+            "invalid-request"
+        );
+    }
+    let history = again(&format!("history:{}", f.cid));
+    assert_eq!(
+        crate::cursor::decode(&c, &actor.identity_id, "history:another", Some(&history))
+            .unwrap_err()
+            .code,
+        "invalid-request"
+    );
+}
+fn position_of(c: &rusqlite::Connection, actor: &crate::Actor, cursor: &Option<String>) -> i64 {
+    crate::cursor::decode(c, &actor.identity_id, "inbox", cursor.as_deref()).unwrap()
+}
