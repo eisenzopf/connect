@@ -1,5 +1,4 @@
 use super::*;
-use crate::changed_rows::Changed as _;
 use crate::{EndpointDirectory, VerifiedEndpoint};
 use std::{cell::Cell, sync::Arc};
 use EndpointTransport::{Quic, Webrtc, Webtransport};
@@ -94,53 +93,67 @@ fn a_second_verification_or_revocation_cannot_temporarily_expose_a_unique_siblin
             &select(&directory, &independent).unwrap()
         ))
     };
-    for commit in [false, true] {
-        let mut writer = f.change_fixture();
-        let tx = writer.transaction().unwrap();
-        tx.execute(
-            "UPDATE endpoints SET verification_state='verified', verified_at=1,
-             verification_evidence='fixture',revision=revision+1 WHERE id=?1",
-            [&other],
-        )
-        .changed();
-        assert!(Arc::ptr_eq(&original, &first().unwrap()));
-        if !commit {
-            tx.rollback().unwrap();
-            drop(writer);
-            assert!(Arc::ptr_eq(&original, &first().unwrap()));
-            assert!(directory.verified(&other).is_none());
-            continue;
-        }
-        tx.commit().unwrap();
-        // The commit hook has run. The SQL unit still holds the writer
-        // and has yet to reproject the newly verified ID.
-        assert_eq!(refusal(first()), "authority-busy");
+    let change = |command| f.store.execute_provisioning(&f.admin, command);
+    let revoke = |id: &str| {
+        change(ProvisioningCommand::RevokeEndpoint {
+            operation_id: format!("revoke-{id}"),
+            endpoint_id: id.into(),
+            expected_revision: 1,
+        })
+    };
+    // Neither change is visible when it cannot be recorded.
+    let outage = |sql: &str| f.store.connection().unwrap().execute_batch(sql).unwrap();
+    outage(
+        "CREATE TRIGGER fixture_endpoint_outage BEFORE INSERT ON durable_journal_facts
+         BEGIN SELECT RAISE(ABORT,'controlled outage'); END;",
+    );
+    let refused = change(ProvisioningCommand::VerifyEndpoint {
+        operation_id: "refused-verification".into(),
+        endpoint_id: other.clone(),
+        expected_revision: 0,
+        evidence_ref: "native-directory-fixture".into(),
+    });
+    assert!(refused.is_err());
+    assert!(revoke(&original.id).is_err());
+    outage("DROP TRIGGER fixture_endpoint_outage");
+    assert!(Arc::ptr_eq(&original, &first().unwrap()));
+    assert!(directory.verified(&other).is_none());
+    // A reader running through each change sees the one endpoint, the
+    // pending or completed ambiguity, or nothing after a revocation. It never
+    // sees the sibling as the only choice.
+    let watched = |run: &dyn Fn(), allowed: &[&str]| {
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (started, ready) = std::sync::mpsc::channel();
+            let (directory, original, done) = (&directory, &original, &done);
+            let reader = scope.spawn(move || {
+                let mut last = false;
+                loop {
+                    match select(directory, original) {
+                        Ok(found) => assert!(Arc::ptr_eq(&found, original)),
+                        Err(error) => assert!(allowed.contains(&&*error.code), "{}", error.code),
+                    }
+                    let _ = started.send(());
+                    if last {
+                        break;
+                    }
+                    last = done.load(std::sync::atomic::Ordering::Acquire);
+                }
+            });
+            ready.recv().unwrap();
+            run();
+            done.store(true, std::sync::atomic::Ordering::Release);
+            reader.join().unwrap();
+        });
         unchanged();
-        drop(writer);
-    }
+    };
+    watched(&|| verify(&f, &other), &["authority-busy", "conflict"]);
     let sibling = directory.verified(&other).unwrap();
     assert_eq!(refusal(first()), "conflict");
-    let revoke = |id: &str| {
-        let mut writer = f.change_fixture();
-        let tx = writer.transaction().unwrap();
-        tx.execute(
-            "UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id=?1",
-            [id],
-        )
-        .changed();
-        tx.commit().unwrap();
-        writer
-    };
-    let writer = revoke(&other);
+    watched(&|| drop(revoke(&other).unwrap()), &["conflict"]);
     assert!(sibling.withdrawn());
-    assert_eq!(refusal(first()), "conflict");
-    unchanged();
-    drop(writer);
     assert!(Arc::ptr_eq(&first().unwrap(), &original));
-    let writer = revoke(&original.id);
-    assert_eq!(refusal(first()), "not-ready");
-    unchanged();
-    drop(writer);
+    watched(&|| drop(revoke(&original.id).unwrap()), &["not-ready"]);
     assert_eq!(refusal(first()), "not-ready");
 }
 
@@ -159,7 +172,7 @@ fn charge(sql: &str) {
 }
 
 #[test]
-fn only_verification_executes_the_additional_profile_callback_in_provisioning() {
+fn provisioning_an_endpoint_runs_no_endpoint_trigger() {
     let f = Fixture::new();
     let directory = f.store.endpoint_directory().unwrap();
     let original = directory.verified(&f.endpoints[0]).unwrap();
@@ -184,7 +197,7 @@ fn only_verification_executes_the_additional_profile_callback_in_provisioning() 
     let revoke = reset();
     f.store.connection().unwrap().trace(None);
     eprintln!("native endpoint (programs, statements) create={create:?} verify={verify:?} revoke={revoke:?}");
-    assert_eq!((create, verify, revoke), ((1, 0), (1, 1), (1, 0)));
+    assert_eq!((create, verify, revoke), ((0, 0), (0, 0), (0, 0)));
     assert!(Arc::ptr_eq(
         &select(&directory, &original).unwrap(),
         &original
