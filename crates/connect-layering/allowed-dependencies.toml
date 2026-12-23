@@ -73,7 +73,7 @@ dev = ["connect-durable", "rusqlite"]
 "dev:rusqlite" = "Its tests open the file directly (tests/boundaries.rs, tests/op_index.rs) to check schema rules and indexes."
 
 [crate.connect-store]
-normal = ["connect-connector-api", "connect-durable", "connect-orchestration", "connect-protocol", "rusqlite"]
+normal = ["connect-call-settlement", "connect-connector-api", "connect-durable", "connect-orchestration", "connect-protocol", "rusqlite"]
 dev = ["connect-session-runtime", "connect-store"]
 [crate.connect-store.why]
 "normal:rusqlite" = "Legacy persistence being retired by the migration (D6). Remove with the crate."

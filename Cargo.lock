@@ -1061,6 +1061,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-call-settlement",
  "connect-connector-api",
  "connect-durable",
  "connect-orchestration",

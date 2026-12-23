@@ -1,6 +1,8 @@
 use super::*;
 use connect_protocol::{membership::MemberView, provisioning::IdentityKind, session_control};
 
+mod custody;
+
 fn member(id: &str) -> MemberView {
     MemberView {
         participant_id: id.into(),
@@ -89,6 +91,7 @@ fn invitation() -> Start {
             runtime: "boot".into(),
             origin,
         }),
+        ring_limit: None,
     }
 }
 fn apply(state: &mut State, action: Action) -> Result<Fact> {
