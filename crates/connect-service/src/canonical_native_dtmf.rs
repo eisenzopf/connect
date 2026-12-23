@@ -72,6 +72,18 @@ struct Capture {
     candidates: Vec<NativeDtmfRecipient>,
     gateways: Vec<connect_store::NativeDtmfGatewayRecipient>,
     batch: Mutex<Option<NativeDtmfBatch>>,
+    /// Why the Store refused. The adapter's own error cannot tell a busy
+    /// Store, which recorded nothing, from an append of unknown outcome.
+    refused: Mutex<Option<Error>>,
+}
+impl Capture {
+    fn refusal(&self) -> Error {
+        self.refused
+            .lock()
+            .ok()
+            .and_then(|mut e| e.take())
+            .unwrap_or_else(Error::storage)
+    }
 }
 impl NativeDtmfPolicy for Capture {
     fn authorize(
@@ -158,6 +170,9 @@ impl NativeDtmfSink for Capture {
             )
             .map_err(|e| {
                 if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") {
+                    if let Ok(mut refused) = self.refused.lock() {
+                        *refused = Some(e);
+                    }
                     DispatchError::StorageUnavailable
                 } else {
                     DispatchError::Authority
@@ -505,6 +520,7 @@ impl Runtime {
                 candidates,
                 gateways,
                 batch: Mutex::new(None),
+                refused: Mutex::new(None),
             };
             let runtime = self.clone();
             let original = a.clone();
@@ -525,13 +541,15 @@ impl Runtime {
                                 "Native DTMF source capture refused"
                             );
                             match error {
-                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady
-                                | rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
+                                rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
                                     DispatchError::StorageUnavailable,
-                                ) => Error::new(
-                                    "authority-busy",
-                                    "Native signal source capture is busy",
-                                ),
+                                ) => capture.refusal(),
+                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady => {
+                                    Error::new(
+                                        "authority-busy",
+                                        "Native signal source capture is busy",
+                                    )
+                                }
                                 _ => Error::forbidden(),
                             }
                         })

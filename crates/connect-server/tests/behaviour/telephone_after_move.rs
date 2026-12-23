@@ -457,6 +457,39 @@ async fn tones_reach_the_phone_after_the_call_moved_to_it() {
     m.finish().await;
 }
 
+/// The server recorded the tone but never learned that it did. It must say
+/// that the outcome is unknown, and not that it was only busy. The same
+/// operation never sends the tone, and a restarted server still has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later() {
+    let mut m = Moved::new().await;
+    let store = &m.host.server().store;
+    store.lose_next_signal_receipt_for_test().unwrap();
+    for attempt in ["first", "repeated"] {
+        let refused = tone(&m.host, &mut m.call, "tone-lost").await.unwrap_err();
+        observe(attempt, &refused);
+        assert!(refused.contains("storage-unavailable"), "{refused}");
+    }
+    no_tone(&m.route.phone, "unknown outcome").await;
+
+    m.host.restart().await;
+    let mut http = CanonicalHttpClient::open(m.host.http_config(&m.call.remote_config.credential))
+        .await
+        .unwrap();
+    let scope = CommandScope {
+        conversation_id: Some(m.call.cid.clone()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(REMOTE.into()),
+        ..Default::default()
+    };
+    let original = http.operation_get("tone-lost", scope).await.unwrap();
+    observe("after the restart", shown(&original));
+    assert!(shown(&original).contains("tone-lost"));
+    assert_ne!(state_of(&original), "completed");
+    no_tone(&m.route.phone, "restarted").await;
+    m.finish().await;
+}
+
 /// While the phone has been answered but the move is not confirmed, the
 /// owner's device is still their place in the call and gets the tone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
