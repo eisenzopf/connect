@@ -307,6 +307,47 @@ fn native_consultation_origin_cannot_cross_kernels_or_cancelled_roots() {
         .is_err());
 }
 
+/// Whatever stopped the worker, an original that reached no engine ends with
+/// that reason. The issuer's credential may be gone by then.
+#[test]
+fn an_unstarted_consultation_ends_with_its_reason_after_its_credential_is_gone() {
+    let (f, _, command, origin) = fixture();
+    let record = origin.record_id();
+    let state = || {
+        let c = f.store.connection().unwrap();
+        crate::runtime_membership::topology::attempts::control::parent(&c, record)
+            .unwrap()
+            .unwrap()
+            .progress
+            .state
+    };
+    let fail = |record: &str, command: &TransitionCommand, code: &str| {
+        f.store
+            .fail_native_consultation_preflight(record, command, code)
+            .map_err(|error| error.code)
+    };
+    let mut other = command.clone();
+    other.operation_id = "another".into();
+    assert_eq!(fail(record, &other, "conflict"), Err("forbidden".into()));
+    assert_eq!(fail(record, &command, "Free text"), Err("forbidden".into()));
+    assert_eq!(state(), OperationState::Accepted);
+    f.revoke_key(&origin.credential);
+    // The issuer may list the same people in any order.
+    let mut command = command;
+    let TransitionIntent::Consult {
+        private_participants,
+        ..
+    } = &mut command.intent
+    else {
+        unreachable!()
+    };
+    private_participants.sort();
+    private_participants.reverse();
+    assert_eq!(fail(record, &command, "preflight-timeout"), Ok(true));
+    assert_eq!(state(), OperationState::Failed);
+    assert_eq!(fail(record, &command, "conflict"), Ok(false), "once only");
+}
+
 #[test]
 fn native_consultation_origin_and_native_metadata_do_not_keep_a_predecessor_runtime_alive() {
     let (f, sources, command, origin) = fixture();

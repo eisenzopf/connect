@@ -407,7 +407,8 @@ impl Runtime {
         let previous = if previous.is_some() {
             previous
         } else {
-            self.handoffs
+            let last = self
+                .handoffs
                 .lock()
                 .map_err(|_| Error::storage())?
                 .values()
@@ -418,7 +419,23 @@ impl Runtime {
                         ))
                 })
                 .max_by_key(|a| a.audience_revision)
-                .map(|a| a.handle.audience().clone())
+                .map(|a| {
+                    (
+                        a.receipt.record_id().to_owned(),
+                        a.handle.audience().clone(),
+                    )
+                });
+            // A private consultation that returned left no closed audience in
+            // place of the one that this handoff had issued.
+            match last {
+                Some((handoff, audience))
+                    if !store
+                        .native_handoff_audience_replaced(&handoff, remote.connection_id())? =>
+                {
+                    Some(audience)
+                }
+                _ => None,
+            }
         };
         let request = AudioHandoffRequest {
             operation_id: record.to_owned(),

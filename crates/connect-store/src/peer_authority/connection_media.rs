@@ -790,7 +790,7 @@ fn facts_for_without_connection_dependency_in(
         // The handoff may read its own ports again after a busy switch. Its
         // caller has checked that exact attempt. No other may be unfinished.
         if let Some(own) = own_unpublished_handoff {
-            handoff_lifetime::require_no_other(store, c, origin, own)?;
+            handoff_lifetime::require_no_other(store, c, origin, Some(own))?;
         }
         return active.facts();
     }
