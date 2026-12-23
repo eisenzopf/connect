@@ -154,6 +154,8 @@ struct Calls {
     times: BTreeMap<i64, i64>,
     /// When a provider read last found a call live. Never durable.
     live: BTreeMap<String, std::time::Instant>,
+    /// When an end of such a call was first refused for want of that read.
+    asked: BTreeMap<String, std::time::Instant>,
 }
 #[derive(Default)]
 pub(crate) struct Index(RwLock<Calls>);
@@ -763,13 +765,16 @@ pub(super) fn seen_live(c: &Connection, captured: &ProviderSessionVoiceCapture) 
     rows.live.insert(captured.origin.id.clone(), captured.began);
     Ok(())
 }
+/// Whether a read made for this end found the call live. Uses the read up.
 pub(super) fn take_live(c: &Connection, id: &str) -> Result<bool> {
     let index = installed(c).ok_or_else(Error::storage)?;
     let mut rows = index.0.write().map_err(err)?;
-    Ok(rows
-        .live
-        .remove(id)
-        .is_some_and(|at| at.elapsed() < crate::LIVE_READ))
+    let live = rows.live.remove(id);
+    let asked = *rows
+        .asked
+        .entry(id.into())
+        .or_insert_with(std::time::Instant::now);
+    Ok(live.is_some_and(|read| crate::proves_live(read, asked)))
 }
 pub(super) fn observe(
     store: &Store,

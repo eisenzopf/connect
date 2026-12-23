@@ -118,8 +118,9 @@ incoming call as temporarily unavailable before anything is stored or anyone is
 invited, and never end it. An operator can record in a stopped copy that it takes over,
 stating that the original is stopped for good. Nothing else, no timeout included,
 transfers the account. The copy then takes calls that ring from that moment. It may
-also end a call that another copy accepted, once per provider read that finds the call
-live after the end was requested. It still never submits what another copy queued.
+also end a call that another copy accepted, once per provider read that starts after the
+end was requested and finds the call live. The read counts for ten seconds. The copy
+still never submits what another copy queued.
 
 ## External effects
 
