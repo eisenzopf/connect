@@ -510,7 +510,7 @@ fn backup_connection(source: &Connection, destination: &Path) -> Result<Snapshot
         .map_err(|_| Error::storage())?;
     // Earlier state has no such name. This binary copies it but never opens it.
     if schema >= 164 {
-        crate::authority_writer_boundary::rename_offline_copy(&target)?;
+        crate::authority_writer_boundary::rename_offline_copy(&target, schema)?;
     }
     let info = inspect(&target)?;
     target.close().map_err(|_| Error::storage())?;

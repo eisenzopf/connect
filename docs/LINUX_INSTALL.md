@@ -173,8 +173,15 @@ does not replay calls or create replacement logical operation IDs.
 
 Use only `connect backup` and `connect restore` to copy an installation. They mark
 each copy, so messages still queued at the backup become uncertain in the restored
-copy instead of being sent twice. A plain file copy (`cp`, `rsync`, a disk snapshot)
-put back over the original carries no such mark and can send them again.
+copy instead of being sent twice. A plain file copy (`cp`, `rsync`) put back over the
+original carries no such mark and can send them again. Connect also cannot tell a
+cloned disk or virtual machine from the original after a reboot, and a plain copy to
+another disk can by chance look the same. If such a copy runs while the original runs,
+it sends, dials and hangs up as the original. Start it only when the original is
+stopped for good.
+
+Never restore a hidden `.connect-incomplete-backup-*` file. A crash during a backup or
+restore can leave one behind. It can still carry the mark of the original. Delete it.
 
 A restored copy never dials, cancels or hangs up a phone call that the original
 accepted, because the original may still be running it:
@@ -187,11 +194,16 @@ accepted, because the original may still be running it:
 - A SIP leg already dialled at the backup becomes `uncertain`. Connect cannot ask
   about it, so it keeps blocking its Conversation.
 
-If the original server is gone for good, nobody can hang up those live calls through
-Connect: an end request to the copy is refused with `provider-uncertain`. The person
-on the phone can hang up. Otherwise end the call with the voice provider or the SIP
-carrier directly. A provider call is then released by the next status read. A SIP
-leg has no such release yet.
+At start the server logs how many unfinished calls and SIP legs another copy accepted.
+
+A restored copy shares the voice provider and SIP carrier accounts with the original,
+so it takes **no incoming calls**. It does not search the provider, does not register
+the SIP trunk and answers a SIP call with 503. Browser calls and messages work.
+`connect restore`, the server log and `connect health` say this (`restored-copy`).
+
+If the original server is gone for good, nobody can hang up its live calls through
+Connect: an end request to the copy is refused with `provider-uncertain`. End the call
+with the voice provider or the SIP carrier directly.
 
 To upgrade, stop and take a verified backup, then run the **new** package's
 installer without `--initialize`. It installs a new version and atomically selects

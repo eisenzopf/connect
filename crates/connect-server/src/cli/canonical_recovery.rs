@@ -429,5 +429,6 @@ pub fn restore(backup: &Path, directory: &Path) -> Result<()> {
         directory.display(),
         manifest.snapshot.schema
     );
+    println!("{}", crate::restored_copy::NOTICE);
     Ok(())
 }

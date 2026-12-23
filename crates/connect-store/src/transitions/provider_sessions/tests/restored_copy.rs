@@ -109,3 +109,87 @@ fn an_ordinary_reopen_still_hangs_up_its_own_provider_call() {
     assert!(same.begin(Action::End).unwrap().is_some());
     drop(dir);
 }
+
+const KNOWN: &str = "12345678-1234-1234-1234-123456789016";
+const RANG_LATER: &str = "12345678-1234-1234-1234-123456789015";
+#[test]
+fn a_restored_copy_never_adopts_an_incoming_call_of_the_original() {
+    let f = Fixture::incoming();
+    let w = f.worker();
+    let p = incoming_policy(&f, &w, "incoming");
+    incoming_import(&f, &w, &p, KNOWN, "in-progress");
+    let path = f._dir.path().join("copy.sqlite3");
+    f.store.backup(&path).unwrap();
+    // This one rings after the backup, so nothing in the copy names it.
+    let later = incoming_import(&f, &w, &p, RANG_LATER, "in-progress")
+        .calls
+        .remove(0);
+    let copy = Copy::open(&path);
+    assert!(!copy.store.takes_incoming_calls());
+    copy.store
+        .configure_provider_voice_ingress(&copy.worker, p.clone())
+        .unwrap();
+    // A result of a search is refused too, wherever it came from.
+    let since = journal::test_latest_since(&f.store.connection().unwrap()).unwrap();
+    let foreign = f
+        .store
+        .begin_provider_voice_scan(&w, &p, &manifest())
+        .unwrap()
+        .capture(vec![incoming_receipt(since, RANG_LATER, "in-progress")])
+        .unwrap();
+    assert_eq!(
+        copy.store
+            .record_provider_voice_scan(&foreign)
+            .err()
+            .unwrap()
+            .code,
+        "authority-unavailable"
+    );
+    let refused = copy
+        .store
+        .begin_provider_voice_scan(&copy.worker, &p, &manifest())
+        .err()
+        .unwrap();
+    assert_eq!(refused.code, "authority-unavailable");
+    assert_eq!(
+        journal::counts(&copy.store.connection().unwrap())
+            .unwrap()
+            .0,
+        1
+    );
+    // Reading the known call goes on, ending it does not.
+    assert!(copy.begin(Action::Status).unwrap().is_some());
+    assert!(copy.begin(Action::End).unwrap().is_none());
+    // A backup of the copy is no holder either.
+    let second = f._dir.path().join("second.sqlite3");
+    copy.store.backup(&second).unwrap();
+    assert!(!Copy::open(&second).store.takes_incoming_calls());
+    // The original goes on as before.
+    f.begin(&w, &later, Action::End);
+}
+#[test]
+fn an_ordinary_reopen_still_takes_incoming_calls() {
+    let f = Fixture::incoming();
+    let w = f.worker();
+    let p = incoming_policy(&f, &w, "incoming");
+    incoming_import(&f, &w, &p, KNOWN, "in-progress");
+    let path = f.store.path().to_owned();
+    let Fixture {
+        _dir: dir,
+        store,
+        _mounted: mounted,
+        ..
+    } = f;
+    drop(w);
+    drop(mounted);
+    drop(store);
+    let same = Copy::open(&path);
+    same.store
+        .configure_provider_voice_ingress(&same.worker, p.clone())
+        .unwrap();
+    assert!(same
+        .store
+        .begin_provider_voice_scan(&same.worker, &p, &manifest())
+        .is_ok());
+    drop(dir);
+}

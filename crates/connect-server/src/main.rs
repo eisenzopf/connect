@@ -633,6 +633,7 @@ async fn main() -> Result<()> {
             let mut client =
                 ApplicationClient::open(ApplicationClientConfig::load(&config)?).await?;
             let result = client.health().await?;
+            connect_server::cli::explain_restored_copy(&result);
             println!(
                 "{}",
                 serde_json::to_string_pretty(

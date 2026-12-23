@@ -399,7 +399,9 @@ impl Store {
         ingress_authority(&tx, &actor, &r)?;
         self.telephone()?.configure(self, tx, &actor, &r, phone)
     }
+    /// The routes to search for incoming calls. A restored copy has none.
     pub fn voice_ingresses(&self) -> Result<Vec<VoiceIngress>> {
+        self.require_provider_account()?;
         let c = self.connection()?;
         let mut result = Vec::new();
         for entry in self.telephone()?.bindings()? {

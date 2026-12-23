@@ -292,6 +292,14 @@ impl Index {
         out.sort_unstable_by(|a, b| a.route.cmp(&b.route));
         Ok(out)
     }
+    pub(crate) fn unfinished_elsewhere(&self) -> Result<usize> {
+        let rows = self.read()?;
+        Ok(rows
+            .calls
+            .values()
+            .filter(|row| !row.terminal() && row.foreign(&self.copy))
+            .count())
+    }
     pub(crate) fn busy(&self, cid: &str) -> Result<bool> {
         Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0 || self.sip.busy(cid)?)
     }

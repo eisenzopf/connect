@@ -368,6 +368,7 @@ impl Store {
         manifest: &Manifest,
     ) -> Result<ProviderVoiceScan> {
         role.require(self)?;
+        self.require_provider_account()?;
         role.before_dispatch()?;
         manifest.validate().map_err(|_| invalid())?;
         if manifest.name != p.policy.provider
@@ -422,6 +423,7 @@ impl Store {
         captured: &ProviderVoiceScanCapture,
         issue: bool,
     ) -> Result<ProviderVoiceImport> {
+        self.require_provider_account()?;
         let scan = &captured.scan;
         scan.worker.require(self)?;
         // Resolve before taking the Store connection. Installation identity

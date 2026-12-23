@@ -137,6 +137,23 @@ impl OperationalReadiness {
                 },
             );
     }
+    /// Work that this installation deliberately refuses. The reason stays
+    /// visible, but everything else is unaffected, so the aggregate is too.
+    pub fn refused(&self, component: &'static str, reason: &'static str) {
+        self.components
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                component,
+                ComponentReadiness {
+                    component: component.into(),
+                    state: ReadinessState::Degraded,
+                    reason: reason.into(),
+                    observed_at: chrono::Utc::now().timestamp(),
+                    configured: false,
+                },
+            );
+    }
     /// A worker cannot continue safely. Wake supervision without replaying effects.
     pub fn fail(&self, component: &'static str) {
         self.set(component, ReadinessState::Unavailable, "worker-exited");

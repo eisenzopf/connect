@@ -240,6 +240,9 @@ impl Worker {
         for incoming in &ingress {
             store.configure_provider_voice_ingress(&role, incoming.clone())?;
         }
+        if !ingress.is_empty() && !store.takes_incoming_calls() {
+            crate::restored_copy::refuse(&service.readiness, "provider-voice-discovery");
+        }
         let pending = store.pending_provider_session_voice(&role)?;
         let host = Arc::new(Host {
             capacity: store.limits().connections,
@@ -1153,6 +1156,9 @@ async fn scan_loop(
     loop {
         if stop.is_cancelled() {
             return Ok(());
+        }
+        if !store.takes_incoming_calls() {
+            tracing::warn!(ingress=%ingress.id,"Incoming provider calls not searched. {}",crate::restored_copy::NOTICE);
         }
         let s = store.clone();
         let r = role.clone();

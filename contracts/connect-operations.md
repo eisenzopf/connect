@@ -111,6 +111,12 @@ in the backup keeps its reservation until a provider read shows that it ended, o
 where no read exists, until an attested release. A provider read is allowed because
 it changes nothing at the provider.
 
+The original and its copies share one provider account. Only the installation that
+holds the account may search for incoming calls, register for them, or adopt one. A new
+installation holds it. A backup, a restore and a plain copy do not. They refuse an
+incoming call as temporarily unavailable before anything is stored or anyone is
+invited, and never end it.
+
 ## External effects
 
 Record each effect's provider correlation key, submission attempt, known state,

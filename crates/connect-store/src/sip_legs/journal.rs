@@ -448,6 +448,14 @@ impl Index {
             .cloned()
             .ok_or_else(Error::forbidden)
     }
+    pub(crate) fn unfinished_elsewhere(&self) -> Result<usize> {
+        let rows = self.read()?;
+        Ok(rows
+            .legs
+            .values()
+            .filter(|row| !row.terminal() && row.foreign(&rows.copy))
+            .count())
+    }
     pub(crate) fn busy(&self, cid: &str) -> Result<bool> {
         Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0)
     }

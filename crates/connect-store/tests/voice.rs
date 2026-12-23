@@ -898,3 +898,44 @@ fn an_ordinary_reopen_still_dials_and_ends_accepted_calls() {
         VoiceAction::End
     );
 }
+
+/// A provider notice for a call that this state has never seen.
+fn unknown_call(f: &Fixture, created_at: i64) -> connect_connector_api::InboundVoiceReceipt {
+    use connect_connector_api::lifecycle::Verification;
+    let mut receipt = incoming_receipt(&connect_store::InboundCall {
+        provider_id: uuid::Uuid::new_v4().to_string(),
+        assistant_id: f.route.assistant_id.clone(),
+        phone_number_id: f.route.phone_number_id.clone(),
+        caller: f.route.destinations[0].clone(),
+        created_at,
+        state: "in-progress".into(),
+        control_url: None,
+        ended_reason: None,
+    });
+    receipt.verification = Verification::VerifiedCallback;
+    receipt
+}
+#[test]
+fn a_restored_copy_refuses_an_unknown_incoming_call() {
+    let f = fixture();
+    f.store
+        .configure_voice_ingress(&f.operator, &f.route.id, &f.route.phone_number_id)
+        .unwrap();
+    let (copy, _writer) = restored(&f, "copy.sqlite3");
+    let now = chrono::Utc::now().timestamp();
+    let notice = unknown_call(&f, now);
+    assert_eq!(
+        copy.import_voice_call(&f.route.id, &notice)
+            .unwrap_err()
+            .code,
+        "authority-unavailable"
+    );
+    assert_eq!(
+        copy.voice_ingresses().err().unwrap().code,
+        "authority-unavailable"
+    );
+    assert!(copy.voice_calls_for_test().unwrap().is_empty());
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    // The original takes it.
+    assert!(f.store.import_voice_call(&f.route.id, &notice).unwrap());
+}

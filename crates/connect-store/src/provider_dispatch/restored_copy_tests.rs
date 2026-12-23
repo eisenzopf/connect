@@ -133,8 +133,8 @@ fn a_claim_in_a_backup_put_back_is_uncertain_not_known_unsent() {
 }
 
 #[test]
-fn a_restart_or_a_rename_still_sends_what_was_queued() {
-    for renamed in [false, true] {
+fn a_restart_a_rename_or_a_new_device_number_still_sends_what_was_queued() {
+    for (renamed, new_device) in [(false, false), (true, false), (false, true)] {
         let f = Fixture::new();
         f.send("queued-before-the-stop");
         let Fixture { dir, store, .. } = f;
@@ -145,6 +145,13 @@ fn a_restart_or_a_rename_still_sends_what_was_queued() {
             let moved = parent.with_extension("moved");
             fs::rename(&parent, &moved).unwrap();
             path = moved.join(path.file_name().unwrap());
+        }
+        if new_device {
+            let moved = fs::canonicalize(&path).unwrap();
+            crate::authority_fences::MOVED_DEVICES
+                .lock()
+                .unwrap()
+                .push(moved);
         }
         let restarted = open(&path);
         restarted.recover_provider_jobs().unwrap();

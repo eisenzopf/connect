@@ -39,9 +39,25 @@ pub(crate) const MESSAGE_BIRTH_FUNCTION: &str = "connect_store_message_birth_v1"
 pub(crate) const PARENT_BIRTH_FUNCTION: &str = "connect_store_parent_birth_v1";
 
 /// Give a private, unpublished copy of the database its own name. Nothing else
-/// can hold its file yet, so the whole installation is exclusively ours. This
-/// connection may write the installation row and no other guarded one.
-pub(crate) fn rename_offline_copy(copy: &Connection) -> Result<()> {
+/// can hold its file yet, so the whole installation is exclusively ours.
+pub(crate) fn rename_offline_copy(copy: &Connection, schema: u32) -> Result<()> {
+    own_offline(copy)?;
+    // The new copy takes no incoming calls until an operator says so.
+    let sql = if schema >= 165 {
+        "UPDATE installation SET copy_id=lower(hex(randomblob(16))),
+         provider_account_copy='',provider_account_at=0"
+    } else {
+        "UPDATE installation SET copy_id=lower(hex(randomblob(16)))"
+    };
+    let named = copy.execute(sql, []).map_err(|_| Error::storage())?;
+    if named != 1 {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+/// The caller holds the whole stopped installation. Let this connection write
+/// the installation row and no other guarded one.
+pub(crate) fn own_offline(copy: &Connection) -> Result<()> {
     copy.create_scalar_function(
         FUNCTION,
         2,
@@ -51,17 +67,7 @@ pub(crate) fn rename_offline_copy(copy: &Connection) -> Result<()> {
             _ => Err(rusqlite::Error::InvalidQuery),
         },
     )
-    .map_err(|_| Error::storage())?;
-    let named = copy
-        .execute(
-            "UPDATE installation SET copy_id=lower(hex(randomblob(16)))",
-            [],
-        )
-        .map_err(|_| Error::storage())?;
-    if named != 1 {
-        return Err(Error::storage());
-    }
-    Ok(())
+    .map_err(|_| Error::storage())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

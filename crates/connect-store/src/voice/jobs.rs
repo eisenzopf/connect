@@ -223,6 +223,7 @@ impl Index {
         control: Option<String>,
         projection: Projection,
     ) -> Result<()> {
+        store.require_provider_account()?;
         let mut row = Row::new(&tx, actor, call)?;
         row.control = control;
         row.projection = Some(projection);

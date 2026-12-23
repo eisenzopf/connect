@@ -119,6 +119,7 @@ async fn connect_restore_never_sends_what_the_original_had_queued() {
         };
         recovery::restore(&backup, &target, bind, None).unwrap();
         let copy = serve(&target).await;
+        assert!(!copy.store.takes_incoming_calls());
         assert!(copy.store.claim_provider_job().unwrap().is_none());
         assert_eq!(states(&copy, &human, &room.id), ["uncertain"]);
         send(&copy, &human, &room.id, "queued-in-the-copy");
