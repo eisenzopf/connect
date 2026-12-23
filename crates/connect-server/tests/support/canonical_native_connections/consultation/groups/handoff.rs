@@ -418,6 +418,29 @@ async fn verify_signed_handoff_trial(mode: &str) {
     }
 }
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    /// Set by one test on its own current-thread runtime.
+    static BUSY_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The switch meets a really held Session model after the durable Begin. The
+/// same attempt must read its scene again and complete once.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_handoff_retries_its_own_switch_after_a_busy_session_model() {
+    for busy in [1, 3] {
+        for (outgoing, scope) in [
+            (OutgoingDisposition::Observe, RoleScope::Session),
+            (OutgoingDisposition::Leave, RoleScope::Session),
+        ] {
+            BUSY_CUTS.set(busy);
+            handoff_case_with_sdk(outgoing, scope, false, Some("EdDSA")).await;
+            assert_eq!(BUSY_CUTS.get(), 0, "the case armed the server");
+        }
+    }
+}
+
 async fn handoff_case_with_pilot(
     disposition: OutgoingDisposition,
     role_scope: RoleScope,
@@ -472,6 +495,12 @@ async fn handoff_case_with_pilot(
         sh,
         th,
     } = running;
+    #[cfg(feature = "test-support")]
+    let busy_cuts = {
+        let left = f.server.service.busy_handoff_cuts_for_test().unwrap();
+        left.store(BUSY_CUTS.take(), std::sync::atomic::Ordering::Release);
+        left
+    };
     // Hold the actual projection mutex of a disjoint Session through the direct
     // native handoff and the subsequent decoded audio probes.
     #[cfg(feature = "test-support")]
@@ -1397,6 +1426,12 @@ async fn handoff_case_with_pilot(
     assert_eq!(
         status(&f, &key.id, "native-public-handoff").await.effects[0].attempt,
         1
+    );
+    #[cfg(feature = "test-support")]
+    assert_eq!(
+        busy_cuts.load(std::sync::atomic::Ordering::Acquire),
+        0,
+        "every armed switch met the held model"
     );
     for p in peers {
         p.client.shutdown().await.unwrap();

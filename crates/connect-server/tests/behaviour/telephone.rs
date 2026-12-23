@@ -792,6 +792,47 @@ async fn transfer_to_a_phone_that_never_answers_does_not_complete_and_the_call_c
     host.finish().await;
 }
 
+/// The telephone hears the call through its own route account. Without
+/// `stream.subscribe` on that account no one is dialled; the same account
+/// with it is dialled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_account_without_listen_permission_is_never_dialled() {
+    for may_listen in [false, true] {
+        let mut host = Host::start("EdDSA").await;
+        let mut account = connect_store::Scope::collaboration(vec!["*".into()]);
+        account.operations.push("admin".into());
+        if may_listen {
+            account.operations.push("stream.subscribe".into());
+        }
+        let route = configure_phone_as(&mut host, Phone::new(false).await, account).await;
+        let mut call = establish_call(&host).await;
+        let (reader, _) = host.device(&host.owner.identity_id, "deaf-phone-reader", &[]);
+        let revision = topology_revision(&reader, &call.cid).await;
+        let command = replace_command("deaf-phone", &call.cid, revision, &route.endpoint);
+        let mut controller = Controller::open(&host, REPLACE_OPS).await;
+        let submitted = controller.http.transition(command.clone()).await;
+        if may_listen {
+            submitted.unwrap();
+            route.phone.wait_for_call(Duration::from_secs(10)).await;
+            cancel(&mut controller, &command, "deaf-phone-cancel").await;
+            settle(&mut controller, &command).await;
+        } else {
+            let Err(connect_client::ClientError::Application(problem)) = submitted else {
+                panic!(
+                    "a phone that may not listen must be refused, got {:?}",
+                    submitted.map(|r| state_of(&r))
+                );
+            };
+            assert_eq!(problem.code, "forbidden", "{problem:?}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(route.phone.calls(), 0, "nobody may be dialled");
+        }
+        natives_still_talk(&mut call, "after the refused or cancelled move").await;
+        close(call).await;
+        host.finish().await;
+    }
+}
+
 /// Contract: a transfer that runs out of time is a known outcome, failed with
 /// problem code `expired` (operations have no Expired state), never
 /// `unknown`; and status reads never fail while it settles.

@@ -131,6 +131,10 @@ async fn mutate(client: &Client) -> sdk::Error {
 }
 
 async fn mutate_with(client: &Client, text: String) -> sdk::Error {
+    mutate_as(client, "original-send", text).await
+}
+
+async fn mutate_as(client: &Client, operation: &str, text: String) -> sdk::Error {
     let sent = client
         .conversation_by_id("conv_one".parse().unwrap())
         .send(
@@ -141,7 +145,7 @@ async fn mutate_with(client: &Client, text: String) -> sdk::Error {
             },
             text,
             MutationOptions {
-                operation_id: "original-send".parse().unwrap(),
+                operation_id: operation.parse().unwrap(),
                 request: options(),
                 extensions: None,
             },
@@ -442,4 +446,51 @@ async fn a_write_that_expires_before_its_first_byte_is_not_submitted() {
         "original-send"
     );
     finish(client, host).await;
+}
+
+/// The worker is still busy with an earlier write when the connection ends, so
+/// this mutation never leaves the queue. It was not sent, and says so.
+async fn queued(case: Case) -> sdk::Error {
+    let (mut peer, host, second_held) = controlled(Fault::SdkWorker(Traffic::Retired(case))).await;
+    let connection = peer.connection.clone();
+    let pause = Arc::new(WritePause::default());
+    peer.write_pause = Some(pause.clone());
+    pause.arm();
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let close = async {
+        pause.held().await;
+        // Let the read go out, and hold the first mutation after it.
+        pause.arm();
+        pause.let_go();
+        pause.held().await;
+        second_held.notify_one();
+        connection.closed().await;
+        pause.let_go();
+    };
+    // Polled in this order, all three are queued before the worker runs.
+    let (_, _, error, ()) = tokio::join!(
+        biased;
+        read(&client),
+        mutate(&client),
+        mutate_as(&client, "queued-send", "never written".into()),
+        close
+    );
+    assert_eq!(
+        error.operation.as_ref().unwrap().operation_id.as_str(),
+        "queued-send"
+    );
+    finish(client, host).await;
+    error
+}
+#[tokio::test]
+async fn a_mutation_still_queued_when_the_authority_ends_is_refused_without_doubt() {
+    let error = queued(Case::UnsentThenNotice).await;
+    assert_eq!(error.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(error.certainty, sdk::Certainty::Refused);
+}
+#[tokio::test]
+async fn a_mutation_still_queued_when_the_connection_is_lost_is_not_submitted() {
+    let error = queued(Case::UnsentThenClosed).await;
+    assert_eq!(error.kind, sdk::ErrorKind::TransportUncertain);
+    assert_eq!(error.certainty, sdk::Certainty::NotSubmitted);
 }

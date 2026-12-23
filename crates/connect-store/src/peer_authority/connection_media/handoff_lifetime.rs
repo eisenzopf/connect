@@ -55,6 +55,35 @@ pub(super) fn current(
 ) -> Result<Option<Current>> {
     current_except(store, c, origin, None, Use::Programme)
 }
+/// The live Session owner supplies the ports' current grants. This checks only
+/// that the latest other handoff over the same device has a recorded outcome.
+pub(super) fn require_no_other(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    own: &str,
+) -> Result<()> {
+    let ancestors = lineage::predecessors(store, c, origin)?;
+    let observed = match occupancy::current(
+        c,
+        store.runtime_epoch(),
+        origin.session_id(),
+        &ancestors,
+        Some(own),
+    )? {
+        Lookup::Mounted(cut) => cut.map(|cut| cut.observed),
+        Lookup::Historical => historical_cut(c, store.runtime_epoch(), &ancestors, Some(own))?
+            .map(|(cut, _)| cut.observed),
+    };
+    if matches!(observed, Some(None)) {
+        return Err(Error::new(
+            "handoff-pending",
+            "Another native handoff on this connection is unfinished",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn current_except(
     store: &Store,
     c: &Connection,
