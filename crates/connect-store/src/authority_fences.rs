@@ -577,6 +577,14 @@ pub(crate) struct Manager {
     #[cfg(test)]
     admission_attempts: std::sync::atomic::AtomicU64,
 }
+/// Who keeps the requests to media readers when an immediate admission of a
+/// writer is refused. Without one they end with the attempt.
+enum Requests<'a> {
+    /// Only the request for the refused Conversation.
+    Assistant(&'a mut Option<crate::media_authorization::WriterNotice>),
+    /// Every request up to and including the refused scope.
+    Waiting(&'a mut Vec<crate::media_authorization::WriterNotice>),
+}
 impl Manager {
     pub(crate) fn native_recovery_release(&self) -> event_listener::EventListener {
         self.released.listen()
@@ -810,7 +818,8 @@ impl Manager {
         notice: Option<&mut Option<crate::media_authorization::WriterNotice>>,
     ) -> (Result<Arc<AuthorityGuardSet>>, Option<Refused>) {
         let mut diagnostic = Admission::new(None);
-        let result = self.acquire_with_diagnostic(scopes, None, &mut diagnostic, notice);
+        let requests = notice.map(Requests::Assistant);
+        let result = self.acquire_with_diagnostic(scopes, None, &mut diagnostic, requests);
         let refused = diagnostic.immediate_cause().and_then(|cause| match cause {
             ImmediateBusy::KernelAdmission | ImmediateBusy::KernelResource => {
                 diagnostic.refused_lock.take().map(Refused::Lock)
@@ -821,6 +830,35 @@ impl Manager {
             ImmediateBusy::ReaderRegistry => Some(Refused::Publication),
         });
         (result, refused)
+    }
+    /// An immediate admission that stays asked for. Each scope admits a
+    /// writer only after media readers let go of it. A refused try would drop
+    /// its requests, and a reader that starts just then keeps the scope until
+    /// its own renewal. Here the caller keeps the requests of a refused try,
+    /// and nothing else: no file, lock, authority or SQL handle.
+    #[track_caller]
+    pub(crate) fn try_acquire_asking(
+        self: &Arc<Self>,
+        scopes: &[AuthorityScope],
+        requests: &mut Vec<crate::media_authorization::WriterNotice>,
+    ) -> Result<Arc<AuthorityGuardSet>> {
+        let mut diagnostic = Admission::new(None);
+        let result = self.acquire_with_diagnostic(
+            scopes,
+            None,
+            &mut diagnostic,
+            Some(Requests::Waiting(requests)),
+        );
+        match &result {
+            // An assistant reader that comes now waits for this writer once.
+            Err(error) if error.code == "authority-busy" => {
+                for request in std::mem::take(requests) {
+                    requests.push(request.defer_for_retry());
+                }
+            }
+            _ => requests.clear(),
+        }
+        result
     }
     /// The release to wait for. `None` means that nothing is held.
     pub(crate) fn refused_signal(&self, refused: &Refused) -> Option<Arc<crate::wake::Signal>> {
@@ -912,7 +950,7 @@ impl Manager {
         scopes: &[AuthorityScope],
         wait: Option<&AuthorityWait>,
         diagnostic: &mut Admission,
-        mut notice: Option<&mut Option<crate::media_authorization::WriterNotice>>,
+        requests: Option<Requests<'_>>,
     ) -> Result<Arc<AuthorityGuardSet>> {
         #[cfg(test)]
         self.admission_attempts.fetch_add(1, Ordering::Relaxed);
@@ -950,7 +988,15 @@ impl Manager {
         };
         // Drop acquired file guards before their publication exclusions, also
         // when a later scope fails to acquire.
-        let mut media_writers = Vec::new();
+        let mut own = Vec::new();
+        let (media_writers, mut assistant) = match requests {
+            Some(Requests::Waiting(kept)) => {
+                kept.clear();
+                (kept, None)
+            }
+            Some(Requests::Assistant(slot)) => (&mut own, Some(slot)),
+            None => (&mut own, None),
+        };
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut external_writer = None;
         let mut held = Vec::with_capacity(ordered.len());
@@ -1029,7 +1075,7 @@ impl Manager {
                             && ordered.len() == 1
                             && key.0 == Kind::Conversation
                         {
-                            if let Some(slot) = notice.take() {
+                            if let Some(slot) = assistant.take() {
                                 *slot = media_writers.pop().map(|notice| notice.defer_for_retry());
                             }
                         }
@@ -1075,7 +1121,7 @@ impl Manager {
             _held: held,
             _released: crate::wake::Released(self.released.clone()),
             _timing: AuthorityTiming::capture(wait.is_some()),
-            _media_writers: media_writers,
+            _media_writers: std::mem::take(media_writers),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             _external_writer: external_writer,
         }))
