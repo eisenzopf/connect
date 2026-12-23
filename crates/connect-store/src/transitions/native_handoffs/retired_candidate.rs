@@ -17,6 +17,13 @@ impl Store {
         if !origin.owner_current(self)? || reservation.was_published() {
             return Ok(false);
         }
+        // The Session owner holds the connections it admitted, and no table or
+        // view lists them. Ask the exact connection reserved with this
+        // original: a later or earlier device proves nothing about it.
+        let ended = match lease.selection.reserved_candidate_ended() {
+            Some(false) => return Ok(false),
+            owned => owned.is_some(),
+        };
         let actor = origin.owner_actor.as_ref().ok_or_else(Error::forbidden)?;
         let scopes = admission::scopes(&actor.identity_id, Some(&origin.request.conversation_id))?;
         let held = self.acquire_authority(
@@ -34,12 +41,13 @@ impl Store {
             "SELECT EXISTS(SELECT 1
              FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id
              JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
-             JOIN current_native_lifetimes l ON l.operation_record_id=json_extract(o.intent_json,'$.payload_extensions.policy_ref')
-                AND l.connection_id=json_extract(o.intent_json,'$.intent.candidate_connid')
-             JOIN handoff_connections p ON p.operation_record_id=o.record_id AND p.connection_id=l.connection_id AND p.generation=l.generation
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.runtime_epoch=?4
                AND n.plan_digest=?5 AND n.original_digest=?6 AND n.credential_id=?7 AND n.started=0 AND n.applied_json IS NULL
-               AND l.runtime_epoch=n.runtime_epoch AND l.retired=1
+               AND (?11=1 OR EXISTS(SELECT 1 FROM current_native_lifetimes l
+                 JOIN handoff_connections p ON p.operation_record_id=o.record_id AND p.connection_id=l.connection_id AND p.generation=l.generation
+                 WHERE l.operation_record_id=json_extract(o.intent_json,'$.payload_extensions.policy_ref')
+                   AND l.connection_id=json_extract(o.intent_json,'$.intent.candidate_connid')
+                   AND l.runtime_epoch=n.runtime_epoch AND l.retired=1))
                AND e.provider='native-handoff' AND e.correlation_key=o.record_id AND e.idempotency_mode='none'
                AND e.state='prepared' AND e.attempt=0 AND e.submission_generation=0 AND e.observation_json IS NULL AND e.provider_ref IS NULL
                AND n.operation_state='preparing' AND o.command_type='session.handoff' AND o.ledger_version=1
@@ -47,7 +55,7 @@ impl Store {
                AND n.lease_expires_at=?9 AND n.lease_expires_at>?10 AND o.expires_at>?10
                AND o.cancel_requested=0 AND o.tombstoned=0)",
             params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash,origin.digest,
-                origin.credential,self.transition_runtime,lease.expires_at,crate::now()],
+                origin.credential,self.transition_runtime,lease.expires_at,crate::now(),ended],
             |r|r.get(0),
         ).map_err(|_|Error::storage())?;
         if !exact {

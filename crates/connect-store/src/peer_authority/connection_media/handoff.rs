@@ -96,6 +96,18 @@ impl NativeHandoffRead {
     }
 }
 impl NativeHandoffSelection {
+    /// Whether the reserved candidate's own connection has ended for good.
+    /// `None` when the Session owner did not admit it. The selection keeps the
+    /// connection itself, so no lookup can answer for another incarnation.
+    pub(crate) fn reserved_candidate_ended(&self) -> Option<bool> {
+        let request = self.origin.request();
+        let offer = request.payload_extensions.get("policy_ref")?.as_str()?;
+        let candidate = self
+            .sources
+            .iter()
+            .find(|source| source.offer_record_id() == offer)?;
+        Some(candidate.session_active()?.retired())
+    }
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         let mut sources = self.sources.iter().collect::<Vec<_>>();
         sources.sort_by_key(|s| s.connection_id());

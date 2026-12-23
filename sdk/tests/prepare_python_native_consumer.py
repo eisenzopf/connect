@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import venv
 
 from check_python_helper import ROOT, digest
 
@@ -33,8 +34,17 @@ def prepare(output, build_python=Path(sys.executable)):
         assert child.returncode==0,'Installed Python package preparation failed; private log retained'
     installation=json.loads((evidence/'summary.json').read_text())
     assert installation['passed'] and installation['source_inputs_unchanged']
-    project=evidence.with_name(evidence.name+'-private')/'external-project'
+    # The installation check deletes its own external project. Install the
+    # same verified wheel into a project that outlives this preparation.
+    wheel=ROOT/'dist/sdk/python'/evidence.name/installation['wheel_name']
+    assert digest(wheel)==installation['wheel_sha256']
+    project=output/'project';project.mkdir(mode=0o700)
+    venv.EnvBuilder(with_pip=False,symlinks=True).create(project/'venv')
     python=project/'venv/bin/python'
+    with (output/'install.log').open('wb') as log:
+        subprocess.run([sys.executable,'-m','pip','--python',str(python),'install','--no-cache-dir',
+            '--disable-pip-version-check','--no-index','--no-deps',str(wheel)],cwd=project,env=environment,
+            stdout=log,stderr=subprocess.STDOUT,check=True,timeout=60)
     observed=json.loads(subprocess.check_output([str(python),'-I','-c',
         'import connect_sdk,json,sys; print(json.dumps({"path":connect_sdk.__path__[0],"version":sys.version.split()[0]}))'],
         cwd=project,env=environment,text=True,timeout=10))

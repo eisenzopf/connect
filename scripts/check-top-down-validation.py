@@ -51,6 +51,18 @@ def strings(text):
 def brief(data):
     return data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, separators=(', ', ' = '))
 
+# Current place of a cited contract line, and the line its number was issued for.
+CITED_AS = {
+    'contracts/connect-uctp.md:199': 185,
+    'contracts/connect-uctp.md:216': 202,
+    'contracts/connect-uctp.md:218': 204,
+    'contracts/connect-uctp.md:219': 205,
+    'contracts/connect-uctp.md:224': 210,
+    'contracts/connect-uctp.md:229': 215,
+    'contracts/connect-uctp.md:437': 423,
+    'contracts/connect-control-v1.md:212': 204,
+}
+
 
 class Numbers:
     def __init__(self, allocate):
@@ -425,12 +437,9 @@ def build(numbers):
             edge(src,docs[path],'Governing documents','VoIP 3 action')
             if ref not in citations:
                 title = (ROOT/path).read_text().splitlines()[int(line)-1].strip()
-                # C014 numbers identify the same language after insertion of
-                # the public problem table. Display the current source line.
-                original = ref
-                if path == 'contracts/connect-uctp.md':
-                    moved = {199: 185, 216: 202, 218: 204, 219: 205, 224: 210, 229: 215, 437: 423}
-                    original = f'{path}:{moved.get(int(line), line)}'
+                # A number identifies the same language after text above it
+                # changes. Display the current source line.
+                original = f'{path}:{CITED_AS.get(ref, line)}'
                 citations[ref] = add('contracts', docs[path], 'Citation/'+original, title or path, 'Governing text', ref)
                 edge(citations[ref],docs[path],'Document','Citations')
                 for key, record in rows.items():
@@ -808,6 +817,9 @@ def build(numbers):
         ('crates/connect-service/src/canonical_session_codecs/runtime.rs#Runtime::issue_codec_jobs',
          'crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs#Runtime::issue_codec_jobs',
          'Moved to the codec aggregate coordinator.'),
+        ('crates/connect-session-runtime/src/connection/signal.rs#select',
+         'crates/connect-orchestration/src/typed/signal.rs#select',
+         'Moved to the shared chart crate, so the Store and the runtime make one signal decision.'),
         ('crates/connect-durable/src/session_journal.rs#crate::Durable::append_confirmed_movement',
          'crates/connect-durable/src/movement.rs#Durable::append_confirmed_movement',
          'Moved to the shared movement sequence and transaction implementation.'),

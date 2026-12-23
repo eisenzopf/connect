@@ -125,3 +125,31 @@ pub(crate) async fn verify(prefix: &Path, frequency: f64, high: [bool; 3]) -> Va
     }
     json!({"identified_audio_hz":frequency,"decoded_audio_samples":samples.len(),"audio_rms":rms,"source_energy_ratio":expected/other,"identified_video_high_channels":high,"decoded_video_frames":6,"decoded_rgb_bytes":rgb.len(),"decoder_children_joined":2})
 }
+
+/// Every 64 KiB payload that the language journey sent and returned over data
+/// streams, read from durable storage rather than from either SDK.
+pub(crate) fn stored_data(f: &Fixture, language: &str, cid: &str, source: &str, target: &str) {
+    use crate::sdk_handles::journal;
+    for format in ["text", "json", "binary"] {
+        let expected = match format {
+            "text" => format!("🦀{}", "x".repeat(65532)).into_bytes(),
+            "json" => serde_json::to_vec(&json!({"data":"x".repeat(65536 - 11)})).unwrap(),
+            _ => (0..65536).map(|i| i as u8).collect::<Vec<_>>(),
+        };
+        assert_eq!(expected.len(), 65536);
+        let name = |suffix: &str| format!("{language}-data-{format}-{suffix}");
+        for (credential, operation, connection, message) in [
+            (source, "send", "source", "message"),
+            (target, "return", "target", "return-message"),
+        ] {
+            journal::native_data(
+                f,
+                credential,
+                cid,
+                (&name(operation), &name(connection), &name(message)),
+                &expected,
+            );
+        }
+        journal::message_absent(f, &name("changed"));
+    }
+}
