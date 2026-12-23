@@ -3,12 +3,12 @@
 Second part of `old-device-move-test-review.md` (PR 15 branch), in the same
 format. One reader read 168 of the other 203 old tests, each body against
 the tests said to cover it, at 69386a82c. No validator has reviewed it. Nothing
-is deleted. Every covering test must pass on the head that deletes anything;
-the tests named ..._at_each_step, revoking_the_old_device_..., sound_queued_by_...,
-a_late_phone_success_... and phone_endpoint_revoked_... are new on this branch.
+is deleted. Every covering test must pass on the head that deletes anything.
+The 77 covers that existed before this branch passed at 69386a82c, and the new
+ones passed when they were added, except as said under Hold.
 
-- **Hold (7):** no test checks the rule on the new path, or its cover is still open.
-- **Delete (161):** covered elsewhere, or only about retired locks, rows or waits.
+- **Hold (2):** no test checks the rule on the new path, or its cover is still open.
+- **Delete (166):** covered elsewhere, or only about retired locks, rows or waits.
 - **Already removed (21) or moved (1):** by c828b1f22 and 41b714f35, not compared again here.
 - **Not read (13):** the C_PRIV tests in `commit/private_successor.rs`; the builder has them.
 
@@ -17,27 +17,13 @@ Groups are those of the first part.
 
 ## Hold
 
-### `allocation.rs`
-
-- first_allocation_reply_revalidates_original_retained_source_after_capture [C_ONCE]: the other person loses access during a move. New test the_other_persons_credential_is_revoked_at_each_step must pass first
-
-### `candidate.rs`
-
-- candidate_retirement_uncertainty_cannot_accept_operator_asserted_replacement_completion [C_ONCE]: an operator may not declare an unknown move completed. The new path refuses reconcile (canonical_operations/runtime.rs:226, by reading); no test
-
 ### `commit/scene_unary/runtime_parity.rs`
 
 - the_owner_cut_touches_exactly_the_store_replacement_audience [C_MEDIA]: who a cut affects when a third person is in the call: waits for N2
 
 ### `custody.rs`
 
-- replacement_preparation_begins_once_and_unknown_never_authorizes_another_attempt [C_ONCE]: same gap: refused operator reconcile of an unknown move. Its once-only part is covered by restart_after_issue and retry_with_the_same_operation
-- replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel [C_ONCE]: an ordinary offer may not take the name replacement_<record> reserved by a move, before or after its cancel; no cover found
-- replacement_telephone_reservation_requires_explicit_valid_configured_digits_without_dialing [C_MEDIA]: empty, 17 or non-dial confirmation digits are refused. The route check still runs at load (telephone_replacement.rs:79); no test gives it bad digits
-
-### `telephone.rs`
-
-- telephone_replacement_policy_binds_verified_destination_trunk_and_configured_confirmation [C_PHONE]: confirmation digits never reach the database or a backup in the clear. The new path keeps them in memory (by reading); no test. Destination and trunk are covered by the_route_resolves_the_target
+- replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel [C_ONCE]: an ordinary offer may not take the name replacement_<record> reserved by a move. The new test an_ordinary_connection_cannot_take_the_name_reserved_for_a_move fails: the server accepts the offer. After a cancel is not tested
 
 ## Delete
 
@@ -55,6 +41,7 @@ Groups are those of the first part.
 
 - first_allocation_reply_refuses_durable_cancel_before_any_runtime_token [C_ONCE]: operation_scope_survives_eviction_but_target_admission_ends_on_cancel
 - first_allocation_reply_requires_exact_current_captured_target_descriptor [C_TARGET]: the_same_signed_target_replays_and_another_conflicts
+- first_allocation_reply_revalidates_original_retained_source_after_capture [C_ONCE]: the_other_persons_credential_is_revoked_at_each_step
 - positive_allocation_capture_preserves_original_queued_epoch_and_replay [D1]: lock or packet epoch of the retired path
 - replacement_allocation_begins_once_under_independent_target_and_original_grants_without_io [C_ONCE]: allocation_is_dispatched_once_and_rechecked_after_core_returns; an_allocation_is_uncertain_unless_every_check_holds
 - replacement_allocation_planning_contention_has_no_effect_and_begin_remains_once_only [D1]: SQL waits, rows or counts of the retired path
@@ -84,6 +71,7 @@ Groups are those of the first part.
 - a_replacement_status_with_nothing_to_recover_takes_no_writer [D1]: SQL waits, rows or counts of the retired path
 - candidate_retirement_cancel_finishes_only_after_known_original_cleanup_without_a_ticket [C_ONCE]: a_pending_candidate_is_retired_once_then_activated_under_its_public_id; loss_while_preparing_only_discards_the_candidate_and_settles_once
 - candidate_retirement_sql_contention_preserves_original_attempt_and_allows_metadata_only_retry [D1]: SQL waits, rows or counts of the retired path
+- candidate_retirement_uncertainty_cannot_accept_operator_asserted_replacement_completion [C_ONCE]: an_operator_cannot_declare_an_unfinished_transfer_completed (unknown after a restart)
 - fresh_candidate_reservation_never_holds_authority_writers_waiting_for_sql [D1]: SQL waits, rows or counts of the retired path
 - known_candidate_retirement_metadata_survives_revocation_without_granting_fresh_preparation [C_REVOKE]: a_pending_candidate_is_retired_once_then_activated_under_its_public_id; loss_while_preparing_only_discards_the_candidate_and_settles_once
 - ordinary_ready_binding_cannot_be_claimed_as_private_replacement_preparation [C_TARGET]: only_the_exact_signed_admission_can_project; b4_readiness_needs_the_start_and_its_gate
@@ -150,12 +138,14 @@ Groups are those of the first part.
 - replacement_local_stop_cannot_assert_cleanup_after_target_allocation_started [C_ONCE]: loss_while_preparing_only_discards_the_candidate_and_settles_once; start_cancellation_rejects_*
 - replacement_preflight_refusal_is_exact_and_cannot_close_a_reserved_attempt [C_ONCE]: refused_without_permission_writes_nothing; retry_with_the_same_operation
 - replacement_preflight_retry_requires_the_exact_unreserved_original_and_is_read_only [C_ONCE]: refused_without_permission_writes_nothing; retry_with_the_same_operation
+- replacement_preparation_begins_once_and_unknown_never_authorizes_another_attempt [C_ONCE]: an_operator_cannot_declare_an_unfinished_transfer_completed; restart_after_issue; retry_with_the_same_operation
 - replacement_preparation_cancel_before_begin_preserves_original_and_tombstones_candidate [C_ONCE]: cancellation_queued_before_the_worker_starts_prevents_private_attach
 - replacement_preparation_current_policy_loss_prevents_begin_and_capture_is_not_execution [C_REVOKE]: an_admission_refused_before_the_begin_records_nothing; the_controllers_credential_is_revoked_at_each_step
 - replacement_preparation_refuses_forged_ticket_fields_and_ready_claims [C_TARGET]: target_requires_the_signed_device_bound_endpoint; b4_readiness
 - replacement_reservation_is_exact_idempotent_and_does_not_allocate_or_claim_readiness [C_ONCE]: one_move_is_one_admission_one_attempt; retry_with_the_same_operation_is_one_replace_and_another_intent_conflicts
 - replacement_restart_fences_unstarted_started_and_captured_preparation_without_reexecution [C_RESTART]: a_restart_closes_unfinished_replaces; restart_after_issue
 - replacement_status_recovery_releases_original_read_before_exact_writer [D1]: SQL waits, rows or counts of the retired path
+- replacement_telephone_reservation_requires_explicit_valid_configured_digits_without_dialing [C_MEDIA]: a_phone_route_needs_one_to_sixteen_dialable_confirmation_digits
 - reservation_metadata_respects_a_real_queued_revocation [C_REVOKE]: refused_without_permission_writes_nothing; the_controllers_credential_is_revoked_at_each_step
 - reservation_mixed_scope_retains_identity_policy_fences_and_rechecks_current_selection [D1]: lock or packet epoch of the retired path
 - reservation_mixed_scope_still_excludes_same_conversation_readers [D1]: lock or packet epoch of the retired path
@@ -207,6 +197,7 @@ Groups are those of the first part.
 
 ### `telephone.rs`
 
+- telephone_replacement_policy_binds_verified_destination_trunk_and_configured_confirmation [C_PHONE]: the_confirmation_digits_never_reach_the_disk; the_route_resolves_the_target (destination and trunk)
 - telephone_replacement_policy_cannot_be_applied_to_a_native_endpoint [C_PHONE]: every_route_check_refuses_on_its_own; a_missing_snapshot_fact_refuses_and_never_defaults
 - telephone_replacement_rejects_missing_policy_and_cross_trunk_without_effects [C_PHONE]: every_route_check_refuses_on_its_own; a_missing_snapshot_fact_refuses_and_never_defaults
 - telephone_replacement_requires_independent_current_dial_permission [C_PHONE]: the_transfer_rule_is_sip_dial_and_this_route; a_telephone_transfer_needs_sip_dial_and_the_matching_secret_ref
