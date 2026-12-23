@@ -193,6 +193,28 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
         let mut cfg = canonical_http_config(&f);
         cfg.credential = key.token.clone();
         let mut controller = CanonicalHttpClient::open(cfg).await.unwrap();
+        if ai_source && role_scope == RoleScope::Conversation {
+            // The assistant did not create the conversation. Only someone who
+            // manages it hands over its roles.
+            let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
+            let now = f.server.store.membership_snapshot(&admin, &cid).unwrap();
+            let change = connect_protocol::membership::MembershipAction::UpdateRole {
+                participant_id: primary_pid.clone(),
+                role: "manager".into(),
+            };
+            f.server
+                .store
+                .execute_membership(
+                    &admin,
+                    connect_protocol::membership::MembershipRequest {
+                        operation_id: "assistant-manages".into(),
+                        conversation_id: cid.clone(),
+                        expected_revision: now.revision,
+                        change,
+                    },
+                )
+                .unwrap();
+        }
         let before = clients[1]
             .list_conversations(Default::default())
             .await

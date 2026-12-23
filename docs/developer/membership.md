@@ -34,9 +34,9 @@ Changing roles, adding people and inviting them also needs the `manager`
 Conversation role, the creator's own membership or administrator permission.
 Those same people can cancel any invitation, and the person who sent one can
 cancel it while still a member. The owner chose this rule on December 23, 2026.
-A handoff for the whole Conversation gives a member the `manager` role, or takes
-it away, only when the caller could change roles that way. A handoff within one
-Session leaves Conversation roles alone.
+A handoff for the whole Conversation changes roles too, so it needs the same
+people unless both members already have the roles it would give them. A handoff
+within one Session leaves Conversation roles alone and needs none of this.
 
 Anyone with the removal permission may leave or remove themselves. Removing
 someone else also needs the `manager` Conversation role. The Conversation's

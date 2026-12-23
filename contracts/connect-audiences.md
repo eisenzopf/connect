@@ -18,8 +18,8 @@ they are a member, a member with the `manager` role, or administrator permission
 Only administrator permission removes the creator. Anyone may leave, and a sender
 may cancel their own invitation. The `manager` role is a condition added to the
 credential's scope. It never replaces that scope, so the label alone still grants
-nothing. A Conversation-scoped handoff that gives or takes the `manager` role needs
-the same authority. When a sender stops being a member or loses the `manager` role,
+nothing. A Conversation-scoped handoff that changes either person's Conversation role
+needs the same authority. When a sender stops being a member or loses the `manager` role,
 their pending invitations are cancelled. The creator keeps theirs while a member.
 
 Effective access requires an authenticated, unexpired, unrevoked principal; an
