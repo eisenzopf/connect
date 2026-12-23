@@ -57,6 +57,29 @@ pub(super) fn offer_transport(
 }
 
 impl Runtime {
+    /// Only a device move's own target, whose signed offer names the move, may
+    /// use the name the move reserves. Asked before an offer registers a
+    /// worker or reserves anything; the live moves answer from memory.
+    pub(crate) fn require_unreserved_name(&self, a: &AuthorizedEnvelope) -> Result<()> {
+        let payload = &a.envelope().original()["payload"];
+        let connection = a
+            .envelope()
+            .scope(Scope::Connection)
+            .ok_or_else(Error::forbidden)?;
+        if payload.get("replacement_preparation").is_none()
+            && self
+                .replacer
+                .get()
+                .is_some_and(|replacer| replacer.reserves_connection(connection))
+        {
+            return Err(Error::new(
+                "conflict",
+                "Connection name is reserved for a device move",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn start_attempt(
         self: &Arc<Self>,
         a: &Arc<AuthorizedEnvelope>,
