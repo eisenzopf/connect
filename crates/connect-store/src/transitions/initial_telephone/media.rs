@@ -32,6 +32,7 @@ pub struct InitialTelephoneMediaOrigin {
     codec: String,
     observation: String,
 }
+#[derive(Clone)]
 pub struct InitialTelephoneAnswerRecorded {
     pub media: Option<Arc<InitialTelephoneMediaOrigin>>,
     pub problem: Option<String>,

@@ -4244,6 +4244,12 @@
       "path": "patches/rvoip/connect-operation-release-wire.patch",
       "sha256": "55ac00bbce00172aed7a07db71210e62b89f16e43221d9171c5acca620cf3dc7",
       "source": "Let operation.reconcile end what the server holds for a telephone call lost in a restart, with an attestation in place of evidence and without changing the outcome. Report that custody in operation.updated."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-hold-initial-invite-answer.patch",
+      "sha256": "b0a7e7fb8617ea9dab2049781345744cd5202a5a560d6f988cf77072ceee1b3d",
+      "source": "Let the host hold back the ACK of every 2xx to one initial INVITE until it recorded the answer. No worker waits. Without a release within 64*T1, send one BYE to each fork and no ACK."
     }
   ]
 }

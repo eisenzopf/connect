@@ -59,6 +59,21 @@ pub(in super::super) fn submitting(db: &Connection, call: &str) -> bool {
         && rows.iter().rev().find(|row| &row["origin"] == origin) == Some(attempt)
 }
 
+/// How many answers of this wire call are recorded.
+pub(in super::super) fn answers(db: &Connection, call: &str) -> usize {
+    let rows = evidence(db);
+    let Some(origin) = rows
+        .iter()
+        .find(|row| row["action"]["allocated"][1] == call)
+        .map(|row| &row["origin"])
+    else {
+        return 0;
+    };
+    rows.iter()
+        .filter(|row| &row["origin"] == origin && row["action"]["observe"].is_object())
+        .count()
+}
+
 pub(super) struct Admission {
     room: String,
     session: String,

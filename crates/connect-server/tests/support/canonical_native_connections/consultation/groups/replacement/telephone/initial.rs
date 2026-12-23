@@ -2,6 +2,8 @@
 use super::*;
 #[path = "initial/activation.rs"]
 mod activation;
+#[path = "initial/answer.rs"]
+mod answer;
 #[path = "initial/dtmf.rs"]
 mod dtmf;
 #[path = "initial/gateways.rs"]

@@ -108,7 +108,16 @@ async fn production_sigkill_sip_submission_keeps_external_uncertainty_without_re
     submitted("ES256").await;
 }
 
-async fn submitted(algorithm: &str) {
+/// A server process that has dialled one ringing phone.
+struct Victim {
+    child: Child,
+    peer: PeerSip,
+    prepared: Prepared,
+    workspace: std::path::PathBuf,
+    // Last: the files outlive the process that uses them.
+    temp: Scratch,
+}
+async fn dialled(algorithm: &str) -> Victim {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -157,6 +166,78 @@ async fn submitted(algorithm: &str) {
     *peer.ledger.lock().unwrap() = Some(prepared.config.database.clone());
     std::fs::write(temp.path().join("proceed"), b"go").unwrap();
     until(|| peer.unique() == 1 && temp.path().join("submitted.json").exists()).await;
+    Victim {
+        child,
+        peer,
+        prepared,
+        workspace: workspace.to_owned(),
+        temp,
+    }
+}
+
+fn operation_of(prepared: &Prepared, peer: &PeerSip) -> (rusqlite::Connection, String) {
+    let db = rusqlite::Connection::open_with_flags(
+        &prepared.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let call = peer.calls.lock().unwrap()[0].clone();
+    (db, call)
+}
+
+/// The phone picked up, the store was busy, and the server died. The phone was
+/// never acknowledged, so it gives up, and the journal shows no answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_a_server_killed_before_the_answer_is_stored_sent_no_ack() {
+    let mut victim = dialled("EdDSA").await;
+    let (db, call) = operation_of(&victim.prepared, &victim.peer);
+    victim
+        .peer
+        .acks_need_record
+        .store(true, std::sync::atomic::Ordering::Release);
+    let lock = rusqlite::Connection::open(&victim.prepared.config.database).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    victim.peer.answer("phone").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    victim.peer.answer("phone").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    victim.child.0.kill().unwrap();
+    victim.child.0.wait().unwrap();
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(victim.peer.count(Method::Ack), 0);
+    assert_eq!(victim.peer.count(Method::Bye), 0);
+    assert_eq!(journal::answers(&db, &call), 0);
+}
+
+/// Killed after the ACK: the answer is in the journal, always.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_a_server_killed_after_the_ack_has_the_answer_in_its_journal() {
+    let mut victim = dialled("EdDSA").await;
+    let (db, call) = operation_of(&victim.prepared, &victim.peer);
+    victim
+        .peer
+        .acks_need_record
+        .store(true, std::sync::atomic::Ordering::Release);
+    victim.peer.answer("phone").await;
+    victim.peer.wait_method(Method::Ack).await;
+    victim.child.0.kill().unwrap();
+    victim.child.0.wait().unwrap();
+    assert!(
+        !victim.peer.task.is_finished(),
+        "external SIP fixture failed"
+    );
+    assert_eq!(journal::answers(&db, &call), 1);
+}
+
+async fn submitted(algorithm: &str) {
+    let Victim {
+        temp,
+        mut child,
+        peer,
+        prepared,
+        workspace,
+    } = dialled(algorithm).await;
+    let workspace = workspace.as_path();
     assert!(!peer.task.is_finished(), "external SIP fixture failed");
     let db = rusqlite::Connection::open_with_flags(
         &prepared.config.database,
