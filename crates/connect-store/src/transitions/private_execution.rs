@@ -29,7 +29,7 @@ pub(crate) mod links;
 pub(crate) mod provider;
 pub(crate) mod sip;
 pub(crate) use control::{
-    awaits_provider, bind_return, hydrate, issued_return, physical, prepare_parent,
+    awaits_provider, bind_return, hydrate, initializing, issued_return, physical, prepare_parent,
     provider_ending, IssuedReturn, Physical, Return,
 };
 mod readers;
