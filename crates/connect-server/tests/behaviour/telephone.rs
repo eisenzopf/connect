@@ -1443,7 +1443,7 @@ async fn consultation_holding_a_phone_party_is_admitted_without_disturbing_the_p
             let service = &host.server().service;
             service.live_consultation_for_test(SESSION, record).unwrap()
         };
-        let (at, people) = live(&original.record_id).unwrap();
+        let (at, people) = live(original.record_id.as_ref().unwrap().as_str()).unwrap();
         assert_eq!(at, "preparing");
         let phone_person = &call.owner_participant;
         let expected = [
