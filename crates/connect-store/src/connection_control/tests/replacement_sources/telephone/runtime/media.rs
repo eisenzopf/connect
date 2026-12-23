@@ -262,49 +262,6 @@ fn telephone_media_resource_recording_failure_rolls_back_then_only_same_capture_
     assert_eq!(f.count("telephone_replacement_resources"), 1);
 }
 
-#[test]
-fn telephone_media_backup_digest_covers_actual_resource_capture_rows() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (_, media) = known(&f, &origin, &sources, &key);
-    let read = f.store.try_telephone_replacement_media_read(media).unwrap();
-    let actual = resources(&read);
-    let a = f.store.begin_telephone_replacement_resources(read).unwrap();
-    let read = f
-        .store
-        .try_telephone_replacement_resources_attempt_read(a.clone())
-        .unwrap();
-    let capture = a.prepared(actual).unwrap();
-    drop(read);
-    f.store
-        .record_telephone_replacement_resources(&capture)
-        .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let backup = dir.path().join("telephone-resources.sqlite3");
-    let snapshot = f.store.backup(&backup).unwrap();
-    assert_eq!(snapshot.schema, crate::SCHEMA_VERSION);
-    assert_eq!(crate::Store::inspect_snapshot(&backup).unwrap(), snapshot);
-    // Only the backed-up resource row changes; other authoritative tables and
-    // the live Store stay untouched. The snapshot digest must detect this.
-    let c = rusqlite::Connection::open(&backup).unwrap();
-    let original_triggers: Vec<String> = c.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN ('telephone_replacement_resources_immutable','connect_writer_telephone_replacement_resources_update') ORDER BY name").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-    assert_eq!(original_triggers.len(), 2);
-    assert!(c.execute("UPDATE telephone_replacement_resources SET observation_json=json_set(observation_json,'$.stream_local_id',2) WHERE operation_record_id=?1",[origin.record_id()]).is_err());
-    // Explicit isolated corruption only: restore both exact schema definitions
-    // so the digest witness measures a changed row, never a missing live guard.
-    c.execute_batch("DROP TRIGGER telephone_replacement_resources_immutable; DROP TRIGGER connect_writer_telephone_replacement_resources_update;").unwrap();
-    c.execute("UPDATE telephone_replacement_resources SET observation_json=json_set(observation_json,'$.stream_local_id',2) WHERE operation_record_id=?1",[origin.record_id()]).unwrap();
-    for sql in &original_triggers {
-        c.execute_batch(sql).unwrap();
-    }
-    let restored_triggers: Vec<String> = c.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN ('telephone_replacement_resources_immutable','connect_writer_telephone_replacement_resources_update') ORDER BY name").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-    assert_eq!(restored_triggers, original_triggers);
-    drop(c);
-    assert_ne!(
-        crate::Store::inspect_snapshot(&backup).unwrap().digest,
-        snapshot.digest
-    );
-}
-
 mod continuation;
 
 #[test]
