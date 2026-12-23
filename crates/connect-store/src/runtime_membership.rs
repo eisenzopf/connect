@@ -66,7 +66,7 @@ struct Member {
 }
 
 /// What the conversation's owner still does for a roster that it published.
-/// Only its next publication starts this again.
+/// Only a finished activation starts this again. Any other publication keeps it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {
     /// It watches for the change that retires this generation.
