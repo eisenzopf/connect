@@ -120,6 +120,7 @@ impl Receipt {
             problem,
             effects,
             causal_event_ids: vec![],
+            custody: None,
             events_omitted: 0,
         })
     }

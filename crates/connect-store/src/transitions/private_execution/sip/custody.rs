@@ -3,7 +3,7 @@
 //! this file binds it to the signed chain of the original call.
 use super::*;
 use connect_call_settlement::{self as settlement, Attestation, Call as Facts, Custody, Refused};
-use connect_protocol::transitions::{CustodyRelease, ReconcileOutcome};
+use connect_protocol::transitions::{CallCustody, CustodyRelease, ReconcileOutcome};
 
 pub(crate) const COMMAND: &str = "operation.reconcile";
 const DISPOSITION: &str = "custody_released";
@@ -119,6 +119,25 @@ impl Child {
             Err(Error::storage())
         }
     }
+}
+
+/// What a reader of the call may know about it. None unless it was lost.
+pub(in crate::transitions) fn state(c: &Connection, id: &str) -> Result<Option<CallCustody>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    let Some(child) = read(c, |d| d.children.get(d.records.get(id)?).cloned())? else {
+        return Ok(None);
+    };
+    crate::authority_facts::used_process_state();
+    let Some(facts) = child.facts() else {
+        return Ok(None);
+    };
+    let custody = settlement::restart(&facts, owner.runtime_epoch()).map_err(err)?;
+    Ok(custody.map(|custody| match custody {
+        Custody::Held => CallCustody::Held,
+        Custody::Released => CallCustody::Released,
+    }))
 }
 
 /// Build the decision for one lost call and say precisely why it is refused.

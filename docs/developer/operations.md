@@ -51,6 +51,18 @@ Current authorization applies before replay, status and duplicate handling.
   current target authority. A body cannot create evidence. Local completion also
   requires a verified local-state result, current source epochs and matching local
   revisions. A late contradictory terminal outcome conflicts.
+- `reconcile` with the outcome `unresolved`: release a telephone call that the
+  server lost in a restart. It takes `release` instead of `evidence_id`, with the
+  target's `expected_revision` and an `attestation`: what the caller knows about
+  the call, in 1 to 512 bytes. It requires `operation.observe` as well. The
+  receipt says `custody_released`. The recorded outcome never changes and nothing
+  is sent to the phone. Until ringing must be over it answers
+  `reconciliation-required` with the time from which it can succeed. A call that
+  was dialled without a ring limit also needs `without_ring_limit: true`.
+
+A record shows `custody` only for such a lost call: `held` while the server keeps
+its connection slot and its Session from ending, then `released`. See
+[the design](telephone-unknown-settlement.md).
 
 A cancel/reconcile response is a completed **decision receipt**. Inspect
 `result.disposition` and `result.state_at_decision`; this does not claim that its

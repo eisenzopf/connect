@@ -319,6 +319,8 @@ pub struct OperationSnapshot {
     pub cancel_requested: Option<bool>,
     pub expires_at: Option<i64>,
     pub problem: Option<Value>,
+    /// Present only for a telephone call that the server lost in a restart.
+    pub custody: Option<CallCustody>,
 }
 impl std::fmt::Debug for OperationSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -529,6 +531,14 @@ impl<T> Operation<T> {
                     revision: update.revision,
                     record_id,
                     cancel_requested: None,
+                    custody: update.custody.map(|custody| match custody {
+                        crate::canonical::payloads::OperationUpdatedCustody::Held => {
+                            CallCustody::Held
+                        }
+                        crate::canonical::payloads::OperationUpdatedCustody::Released => {
+                            CallCustody::Released
+                        }
+                    }),
                     expires_at: None,
                     problem: update.problem.clone(),
                 },

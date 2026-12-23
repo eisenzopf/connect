@@ -1975,6 +1975,7 @@ pub(crate) fn decision_row(
     r.expected_revision = None;
     r.cancel_requested = false;
     r.effects.clear();
+    r.custody = None;
     r.result = Some(d.result);
     r.problem = None;
     if events {

@@ -391,6 +391,20 @@ pub struct OperationRecord {
     pub effects: Vec<OperationEffect>,
     pub causal_event_ids: Vec<String>,
     pub events_omitted: u64,
+    /// What the server still holds for a telephone call lost in a restart.
+    /// Absent for every other operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody: Option<CallCustody>,
+}
+/// It says nothing about the outcome or about the phone.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallCustody {
+    /// A connection slot, and the Session cannot finish.
+    Held,
+    /// Someone released it. The slot is free again.
+    Released,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +498,12 @@ pub struct CustodyRelease {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_ring_limit: bool,
 }
+impl CustodyRelease {
+    pub fn well_formed(&self) -> bool {
+        (1..=512).contains(&self.attestation.len())
+            && !self.attestation.chars().any(char::is_control)
+    }
+}
 impl OperationAction {
     /// A reconcile names recorded evidence or releases a lost call, never both.
     pub fn well_formed(&self) -> bool {
@@ -497,9 +517,7 @@ impl OperationAction {
                 Some(release) => {
                     *outcome == ReconcileOutcome::Unresolved
                         && evidence_id.is_empty()
-                        && !release.attestation.is_empty()
-                        && release.attestation.len() <= 512
-                        && !release.attestation.chars().any(char::is_control)
+                        && release.well_formed()
                 }
                 None => *outcome != ReconcileOutcome::Unresolved && !evidence_id.is_empty(),
             },

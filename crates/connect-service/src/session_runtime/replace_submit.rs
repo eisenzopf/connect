@@ -415,6 +415,7 @@ pub(crate) fn live_record(
         problem,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     }
 }
@@ -442,6 +443,7 @@ pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> Operatio
         problem,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     }
 }
@@ -514,6 +516,7 @@ pub(crate) fn decision_record(
         problem: None,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     })
 }

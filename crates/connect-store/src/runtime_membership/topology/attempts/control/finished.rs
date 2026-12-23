@@ -134,6 +134,7 @@ impl Finished {
                 problem: None,
                 effects: vec![],
                 causal_event_ids: self.room.iter().map(|_| self.event()).collect(),
+                custody: None,
                 events_omitted: 0,
             },
             tenant: self.tenant.clone(),

@@ -4238,6 +4238,12 @@
       "path": "patches/rvoip/connect-installed-publication-release.patch",
       "sha256": "8f4273b7695ab0578fc4f028c391bb8fbdc6461fa82b14576a6a9124833693bc",
       "source": "Record exact installed publication refusals for Core control and retirement, UCTP and WebRTC activation. Wait only on real contention, preserving terminal cancellation, generation and authority checks."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-operation-release-wire.patch",
+      "sha256": "55ac00bbce00172aed7a07db71210e62b89f16e43221d9171c5acca620cf3dc7",
+      "source": "Let operation.reconcile end what the server holds for a telephone call lost in a restart, with an attestation in place of evidence and without changing the outcome. Report that custody in operation.updated."
     }
   ]
 }

@@ -4,7 +4,7 @@ mod replacement;
 mod runtime;
 use crate::{Service, StoreInvocationAuthority};
 use connect_protocol::{
-    transitions::{OperationAction, OperationRecord, ReconcileOutcome},
+    transitions::{CustodyRelease, OperationAction, OperationRecord, ReconcileOutcome},
     Error, Result,
 };
 use rvoip_uctp::v2::{payloads::OperationReconcileOutcome, Envelope, Payload, Scope};
@@ -54,9 +54,17 @@ pub(crate) fn action(request: &Envelope) -> Result<Option<OperationAction>> {
                 OperationReconcileOutcome::Completed => ReconcileOutcome::Completed,
                 OperationReconcileOutcome::Cancelled => ReconcileOutcome::Cancelled,
                 OperationReconcileOutcome::Failed => ReconcileOutcome::Failed,
+                OperationReconcileOutcome::Unresolved => ReconcileOutcome::Unresolved,
             },
-            evidence_id: input.evidence_id.as_str().into(),
-            release: None,
+            evidence_id: input
+                .evidence_id
+                .as_ref()
+                .map_or_else(String::new, |id| id.as_str().into()),
+            release: input.release.as_ref().map(|release| CustodyRelease {
+                expected_revision: release.expected_revision,
+                attestation: release.attestation.clone(),
+                without_ring_limit: release.without_ring_limit.unwrap_or(false),
+            }),
         },
         _ => return Ok(None),
     }))
@@ -76,6 +84,9 @@ pub(crate) fn project_outcome(payload: &mut serde_json::Value, record: Operation
     }
     if let Some(problem) = record.problem {
         payload["problem"] = problem;
+    }
+    if let Some(custody) = record.custody {
+        payload["custody"] = serde_json::json!(custody);
     }
 }
 

@@ -96,6 +96,7 @@ export interface OperationSnapshot {
     readonly cancelRequested?: boolean;
     readonly expiresAt?: number;
     readonly problem?: Json;
+    readonly custody?: "held" | "released";
 }
 export interface Completion<T> {
     readonly snapshot: OperationSnapshot;
@@ -119,6 +120,14 @@ export interface Operation<T> {
         input: {
             outcome: "completed" | "cancelled" | "failed";
             evidenceId: string;
+        },
+        options: MutationOptions,
+    ): Promise<Operation<DecisionReceipt>>;
+    releaseLostCall(
+        input: {
+            expectedRevision: number;
+            attestation: string;
+            withoutRingLimit?: boolean;
         },
         options: MutationOptions,
     ): Promise<Operation<DecisionReceipt>>;

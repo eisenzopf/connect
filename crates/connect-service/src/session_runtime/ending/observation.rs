@@ -96,6 +96,7 @@ impl Observation {
             ),
             effects: Vec::new(),
             causal_event_ids: vec![format!("rt-{}-{}-0", scope.record, row.accepted_revision)],
+            custody: None,
             events_omitted: 0,
         };
         Ok(Box::new(Self { scope, record }))

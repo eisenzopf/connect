@@ -239,6 +239,7 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
         row.lease_until = None;
         row.runtime = None;
     }
+    row.record.custody = private_execution::sip::custody::state(c, id)?;
     if render_causal_page {
         let record = &mut row.record;
         if let Some(ids) = if row.initial_telephone {
@@ -488,6 +489,7 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
             problem,
             effects,
             causal_event_ids: Vec::new(),
+            custody: None,
             events_omitted: 0,
         },
         tenant,

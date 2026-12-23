@@ -6,7 +6,7 @@ use crate::connection_control::occupied_connections;
 use connect_protocol::{
     connection_control::{OfferIntent, PrepareRequest},
     provisioning::EndpointTransport,
-    transitions::{CustodyRelease, OperationRecord, ReconcileOutcome},
+    transitions::{CallCustody, CustodyRelease, OperationRecord, ReconcileOutcome},
 };
 use session_control::Action;
 
@@ -235,6 +235,7 @@ fn a_lost_dial_keeps_its_connection_slot_and_its_session_after_every_restart() {
         store.execute_operation_action(key, release(id, &dials[0], revision))
     };
     let lost = read(&store, key, &dials[0]);
+    assert_eq!(lost.custody, Some(CallCustody::Held));
     let early = ask(&store, key, "early", lost.revision).unwrap_err();
     assert_eq!(early.code, "reconciliation-required");
     let clock = crate::test_clock::Clock::at(crate::now() + 180 + 32 + 32);
@@ -259,8 +260,10 @@ fn a_lost_dial_keeps_its_connection_slot_and_its_session_after_every_restart() {
     // The same request gets the same answer, and a new one is refused.
     let again = ask(&store, key, "release", lost.revision).unwrap();
     assert_eq!(again.record_id, answer.record_id);
+    assert_eq!(answer.custody, None);
     let now = read(&store, key, &dials[0]);
     assert_eq!(now.state, OperationState::Unknown);
+    assert_eq!(now.custody, Some(CallCustody::Released));
     let twice = ask(&store, key, "twice", now.revision).unwrap_err();
     assert_eq!(twice.code, "conflict");
 
@@ -270,8 +273,13 @@ fn a_lost_dial_keeps_its_connection_slot_and_its_session_after_every_restart() {
         let saved = host.stop_for_restart();
         store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         host = store.restored_session_host_for_test(saved, key);
-        let kept = [&dials[0], &dials[1]].map(|dial| state(&store, key, dial));
-        assert_eq!(kept, [OperationState::Unknown; 2], "restart {restart}");
+        let kept = [&dials[0], &dials[1]].map(|dial| {
+            let now = read(&store, key, dial);
+            assert_eq!(now.state, OperationState::Unknown, "restart {restart}");
+            now.custody
+        });
+        let custody = [CallCustody::Released, CallCustody::Held].map(Some);
+        assert_eq!(kept, custody, "restart {restart}");
         let again = ask(&store, key, "release", lost.revision).unwrap();
         assert_eq!(again.record_id, answer.record_id, "restart {restart}");
         // Only the call that was released stopped holding its Session.

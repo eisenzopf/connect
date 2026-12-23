@@ -263,6 +263,10 @@ pub enum OperationAction {
         evidence_id: String,
         mutation: Mutation,
     },
+    ReleaseLostCall {
+        release: decisions::CustodyRelease,
+        mutation: Mutation,
+    },
 }
 
 /// A request never restores a grant. Every observation and decision goes through
@@ -589,6 +593,10 @@ async fn run<T>(
             .reconcile(outcome, evidence_id, mutation.options(options))
             .await?
             .reference_json()),
+        OperationAction::ReleaseLostCall { release, mutation } => Ok(operation
+            .release_lost_call(release, mutation.options(options))
+            .await?
+            .reference_json()),
     }
 }
 fn decision_json(value: DecisionReceipt) -> Value {
@@ -601,9 +609,14 @@ pub fn key_json(key: &OperationKey) -> Value {
         "connectionId":key.scope.connection_id}})
 }
 pub fn snapshot_json(snapshot: &OperationSnapshot) -> Value {
-    json!({"key":key_json(&snapshot.key),"state":snapshot.state,"revision":snapshot.revision,
+    let mut value = json!({"key":key_json(&snapshot.key),"state":snapshot.state,"revision":snapshot.revision,
         "recordId":snapshot.record_id,"cancelRequested":snapshot.cancel_requested,
-        "expiresAt":snapshot.expires_at,"problem":snapshot.problem})
+        "expiresAt":snapshot.expires_at,"problem":snapshot.problem});
+    // A lost call is rare, so only its snapshot has the field.
+    if let Some(custody) = snapshot.custody {
+        value["custody"] = json!(custody);
+    }
+    value
 }
 /// Preserve safe SDK distinctions and recorded observations, never Debug/raw
 /// transport bodies, command text, stderr, or credentials.
