@@ -582,3 +582,57 @@ fn each_missing_fact_or_statement_keeps_an_own_leg_held() {
     refused(|_| {}, |r| r.names_other_server = true, NamesOtherServer);
     refused(|_| {}, |r| r.call_over = false, CallMayRun);
 }
+
+fn dial() -> Dial<'static> {
+    Dial {
+        call: call(Outcome::Unknown),
+        answered: false,
+        answer_stored_first: true,
+        dialled_by: Some("copy-here"),
+        switched_on: true,
+    }
+}
+
+#[test]
+fn the_server_frees_an_unanswered_dial_from_the_exact_second_ringing_must_be_over() {
+    let decide = |now| release_unanswered(&dial(), "copy-here", NOW, now);
+    assert_eq!(decide(0), Err(Held::Until(RINGING_OVER)));
+    assert_eq!(decide(RINGING_OVER - 1), Err(Held::Until(RINGING_OVER)));
+    let decided = decide(RINGING_OVER).unwrap();
+    assert_eq!((decided.at(), decided.ring_limit()), (RINGING_OVER, 180));
+}
+
+#[test]
+fn each_missing_fact_keeps_a_dial_held_for_a_person() {
+    type Break = fn(&mut Dial<'static>);
+    let broken: [(Held, Break); 11] = [
+        (Held::SwitchedOff, |d| d.switched_on = false),
+        (Held::MayBeAnswered, |d| d.answered = true),
+        // A dial from before the rule about the ACK.
+        (Held::MayBeAnswered, |d| d.answer_stored_first = false),
+        (Held::MayBeAnswered, |d| d.call.outcome = Outcome::Completed),
+        (Held::NoRingLimit, |d| d.call.ring_limit = None),
+        (Held::NotDialledHere, |d| d.dialled_by = Some("copy-before")),
+        (Held::NotDialledHere, |d| d.dialled_by = None),
+        (Held::NotLost, |d| d.call.retired = true),
+        (Held::NotLost, |d| d.call.sent_at = None),
+        (Held::NotLost, |d| d.call.runtime = NOW),
+        (Held::AlreadyReleased, |d| d.call.released = true),
+    ];
+    for (held, change) in broken {
+        let mut dial = dial();
+        change(&mut dial);
+        assert_eq!(
+            release_unanswered(&dial, "copy-here", NOW, u64::MAX),
+            Err(held)
+        );
+    }
+    // A copy that does not know its own name frees nothing, also not a dial
+    // that names nothing.
+    let mut unnamed = dial();
+    unnamed.dialled_by = Some("");
+    assert_eq!(
+        release_unanswered(&unnamed, "", NOW, u64::MAX),
+        Err(Held::NotDialledHere)
+    );
+}

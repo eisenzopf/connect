@@ -384,6 +384,15 @@ carrier can keep the call up without the server. It assigns no
 The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
 checks every guard, and that neither release accepts the other's facts.
 
+Row 273, `custody-release-unanswered`, is the only release that no person
+decides. Jonathan allowed it on December 23 for unanswered calls only. It needs a
+lost call, the end of its ringing time, no recorded answer under the rule that an
+answer is stored before its ACK (`unanswered`), and a dial made by this very copy
+(`dialledHere`). It has its own event, so no person's statement stands in for a
+missing fact. `currentAuthority` and `attributedEvidence` are missing on purpose.
+The [design](../../docs/developer/telephone-unanswered-release.md) keeps it
+switched off for each phone line until a check on that line passed.
+
 The [previous release](v3-before-copied-calls.yaml) keeps its first 271
 transition rows intact. Original handoff records for its SHA-256
 `ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8`

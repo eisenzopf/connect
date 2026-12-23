@@ -1145,6 +1145,14 @@
       "origin": "normalized",
       "source": "custody.release:copy"
     },
+    "custody.release:unanswered": {
+      "fields": {
+        "custody": "token",
+        "now": "u64"
+      },
+      "origin": "normalized",
+      "source": "custody.release:unanswered"
+    },
     "decoder-ready": {
       "fields": {
         "binding": "token",
@@ -2348,6 +2356,7 @@
     "credentialCurrent": "bool",
     "currentAuthority": "bool",
     "custody": "token",
+    "dialledHere": "bool",
     "drainDeadline": "u64",
     "drainTimer": "token",
     "effectDeadline": "u64",
@@ -2399,6 +2408,7 @@
     "subscription": "token",
     "targetAuthorized": "bool",
     "transferScope": "bool",
+    "unanswered": "bool",
     "uploadDeadline": "u64",
     "uploadGeneration": "token",
     "uploadTimer": "token",
@@ -2477,6 +2487,12 @@
       "meaning": "Expected resource revision matches the immutable scoped snapshot.",
       "operator": "eq",
       "right": "fact.revision"
+    },
+    "dialledHere": {
+      "left": "fact.dialledHere",
+      "meaning": "The dial names the copy of the installation that made it, and this is that copy. A takeover never satisfies this guard: the original may have recorded an answer after the backup.",
+      "operator": "true",
+      "right": null
     },
     "drainExpired": {
       "left": "event.now",
@@ -2844,6 +2860,12 @@
       "operator": "true",
       "right": null
     },
+    "unanswered": {
+      "left": "fact.unanswered",
+      "meaning": "The journal records no answer, and the dial recorded that its answer is stored before the ACK, so no call without a recorded answer was ever acknowledged. A dial from before that rule never satisfies this guard.",
+      "operator": "true",
+      "right": null
+    },
     "uploadExpired": {
       "left": "event.now",
       "meaning": "Original upload grant and generation expiry.",
@@ -2881,7 +2903,7 @@
       "right": null
     }
   },
-  "model_sha256": "f722d86a83182f4d0ead091c34b6b30a8adca12ef75dddbc6f47147344533631",
+  "model_sha256": "06f9602f3c3f600e7043906b07a656c35f6a0026171bf56ce7717e7389b6bb6e",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -10569,6 +10591,37 @@
       ],
       "id": "ORCH-OPERATION/custody-release-copy",
       "on": "custody.release:copy",
+      "proof": "COS-T09"
+    },
+    {
+      "assign": {
+        "Capacity.hold": "released"
+      },
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.recordCustodyRelease"
+      ],
+      "family": "ORCH-OPERATION",
+      "from": {
+        "Capacity.hold": [
+          "unknown"
+        ],
+        "Operation.effect": [
+          "unknown"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "lostCall",
+        "ringingOver",
+        "unanswered",
+        "dialledHere"
+      ],
+      "id": "ORCH-OPERATION/custody-release-unanswered",
+      "on": "custody.release:unanswered",
       "proof": "COS-T09"
     }
   ],

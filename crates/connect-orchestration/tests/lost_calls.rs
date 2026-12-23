@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Rules for a telephone call lost in a restart (ALIGN-029). Its outcome and
-//! what it holds are separate facts, and only an attributed decision ends the
-//! hold.
+//! what it holds are separate facts. Only a person's decision ends the hold, or
+//! the server's own for a dial that nobody answered.
 use std::collections::BTreeSet;
 
 use connect_orchestration::{
@@ -37,10 +37,10 @@ fn leaves(chart: &Value, hold: &str) -> BTreeSet<(String, String)> {
 }
 
 /// This covers paths of any length: if the only steps out of `unknown` are the
-/// attributed releases, and `released` has no step out, then no sequence of
+/// three releases, and `released` has no step out, then no sequence of
 /// events reaches another value by another way.
 #[test]
-fn an_unknown_hold_ends_only_through_an_attributed_release() {
+fn an_unknown_hold_ends_only_through_a_release() {
     let chart: Value = serde_json::from_str(CHART).unwrap();
     assert_eq!(
         leaves(&chart, "unknown"),
@@ -48,6 +48,7 @@ fn an_unknown_hold_ends_only_through_an_attributed_release() {
             [
                 "ORCH-OPERATION/custody-release",
                 "ORCH-OPERATION/custody-release-copy",
+                "ORCH-OPERATION/custody-release-unanswered",
             ]
             .map(|row| (row.to_owned(), "released".to_owned()))
         )
@@ -230,4 +231,61 @@ fn a_copied_call_needs_the_original_stopped_and_never_a_time() {
     // Neither release accepts the statement made for the other.
     assert!(step(state, Event::CustodyRelease, &copied()).is_err());
     assert!(step(state, Event::CustodyReleaseCopy, &allowed()).is_err());
+}
+
+/// Every fact that ends the hold of a dial that nobody answered.
+fn unanswered() -> GuardValues {
+    GuardValues {
+        event_custody_matches_fact_custody: true,
+        fact_lost_call: true,
+        event_now: Some(RINGING_OVER),
+        fact_ringing_deadline: Some(RINGING_OVER),
+        fact_unanswered: true,
+        fact_dialled_here: true,
+        ..GuardValues::default()
+    }
+}
+
+#[test]
+fn the_servers_own_release_needs_a_dial_that_nobody_answered() {
+    type Break = fn(&mut GuardValues);
+    let broken: [(&str, Break); 6] = [
+        ("correlated", |g| {
+            g.event_custody_matches_fact_custody = false
+        }),
+        ("lostCall", |g| g.fact_lost_call = false),
+        ("ringingOver", |g| g.event_now = Some(RINGING_OVER - 1)),
+        ("ringingOver", |g| g.fact_ringing_deadline = None),
+        ("unanswered", |g| g.fact_unanswered = false),
+        ("dialledHere", |g| g.fact_dialled_here = false),
+    ];
+    let state = lost(OperationEffect::Unknown, CapacityHold::Unknown);
+    let event = Event::CustodyReleaseUnanswered;
+    let (next, row) = step(state, event, &unanswered()).unwrap();
+    assert_eq!(next, lost(OperationEffect::Unknown, CapacityHold::Released));
+    assert_eq!(row.effects, [Effect::JournalRecordCustodyRelease]);
+    for (guard, change) in broken {
+        // No statement of a person stands in for a missing fact.
+        let mut facts = GuardValues {
+            fact_current_authority: true,
+            event_attributed_evidence: true,
+            event_original_stopped: true,
+            event_call_over: true,
+            ..unanswered()
+        };
+        change(&mut facts);
+        assert_eq!(
+            step(state, event, &facts).unwrap_err(),
+            Refusal::GuardRejected(guard)
+        );
+    }
+    // A connected call is never freed this way, and a person's release still
+    // needs the person.
+    let connected = lost(OperationEffect::Applied, CapacityHold::Unknown);
+    assert_eq!(
+        step(connected, event, &unanswered()).unwrap_err(),
+        Refusal::OutOfState
+    );
+    assert!(step(state, Event::CustodyRelease, &unanswered()).is_err());
+    assert!(step(state, Event::CustodyReleaseCopy, &unanswered()).is_err());
 }

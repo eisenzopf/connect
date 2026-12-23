@@ -2049,6 +2049,14 @@
         "callOver": "bool",
         "attributedEvidence": "bool"
       }
+    },
+    "custody.release:unanswered": {
+      "origin": "normalized",
+      "source": "custody.release:unanswered",
+      "fields": {
+        "custody": "token",
+        "now": "u64"
+      }
     }
   },
   "guards": {
@@ -2525,6 +2533,18 @@
       "left": "event.originalStopped",
       "right": null,
       "meaning": "The deciding person stated in a field of its own that the original server is stopped or no longer has the call, or an operator recorded the provider takeover for this exact copy. Time passing never satisfies this guard."
+    },
+    "unanswered": {
+      "operator": "true",
+      "left": "fact.unanswered",
+      "right": null,
+      "meaning": "The journal records no answer, and the dial recorded that its answer is stored before the ACK, so no call without a recorded answer was ever acknowledged. A dial from before that rule never satisfies this guard."
+    },
+    "dialledHere": {
+      "operator": "true",
+      "left": "fact.dialledHere",
+      "right": null,
+      "meaning": "The dial names the copy of the installation that made it, and this is that copy. A takeover never satisfies this guard: the original may have recorded an answer after the backup."
     }
   },
   "effects": {
@@ -10510,6 +10530,37 @@
         "contracts/connect-transitions.md"
       ],
       "proof": "COS-T09"
+    },
+    {
+      "id": "ORCH-OPERATION/custody-release-unanswered",
+      "family": "ORCH-OPERATION",
+      "on": "custody.release:unanswered",
+      "from": {
+        "Operation.effect": [
+          "unknown"
+        ],
+        "Capacity.hold": [
+          "unknown"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "lostCall",
+        "ringingOver",
+        "unanswered",
+        "dialledHere"
+      ],
+      "assign": {
+        "Capacity.hold": "released"
+      },
+      "emit": [
+        "journal.recordCustodyRelease"
+      ],
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "proof": "COS-T09"
     }
   ],
   "facts": {
@@ -10576,7 +10627,9 @@
     "pairingLatestDeadline": "u64",
     "lostCall": "bool",
     "ringingDeadline": "u64",
-    "acceptedElsewhere": "bool"
+    "acceptedElsewhere": "bool",
+    "unanswered": "bool",
+    "dialledHere": "bool"
   },
   "wire_bindings": {
     "codegen_target": "crates/connect-orchestration",

@@ -118,6 +118,7 @@ fn no_transition_leaves_the_terminal_unknown_operation() {
             "ORCH-OPERATION/restart-unknown-released",
             "ORCH-OPERATION/custody-release",
             "ORCH-OPERATION/custody-release-copy",
+            "ORCH-OPERATION/custody-release-unanswered",
         ]
     );
 

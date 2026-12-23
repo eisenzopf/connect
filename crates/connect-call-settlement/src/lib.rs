@@ -13,11 +13,13 @@ mod own;
 mod release;
 #[cfg(test)]
 mod tests;
+mod unanswered;
 
 pub use copied::{release_copied, CopiedCall, CopyRefused, CopyRelease, CopyRequest};
 pub use evidence::{Attestation, InvalidAttestation};
 pub use own::{release_own, OwnLeg, OwnRefused, OwnRequest};
 pub use release::{release, Refused, Release, Request};
+pub use unanswered::{release_unanswered, Dial, Held, Unanswered};
 
 use connect_orchestration::typed::connection_selection::{
     step, CapacityHold, Event, GuardValues, OperationEffect, State,
