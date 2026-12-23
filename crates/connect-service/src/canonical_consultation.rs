@@ -1,6 +1,7 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
 mod consultant;
+pub(crate) mod live;
 #[cfg(test)]
 mod movement_wait_tests;
 #[cfg(test)]
@@ -12,6 +13,7 @@ use crate::{
     canonical_runtime::Runtime,
 };
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
+use connect_session_runtime::ConsultationReport as Report;
 use connect_store::ConsultationMediaOrigin;
 use rvoip_core::{
     ids::{ConnectionId, SessionId},
@@ -103,6 +105,15 @@ impl Drop for Job {
 }
 
 impl Runtime {
+    /// What Core did is a fact. The Session may only have left the step that
+    /// waited for it.
+    pub(crate) fn tell_session(&self, session: &str, consultation: &str, report: Report) {
+        if let Err(error) = self.report_consultation(session, consultation, report) {
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %consultation, code = %error.code,
+                "The Session did not wait for this answer");
+        }
+    }
     pub(crate) fn carry_audio_audience_commit(
         &self,
         commit: &rvoip_core::staged_streams::audience::AudioAudienceCommit,
@@ -173,6 +184,7 @@ impl Runtime {
         Option<(
             connect_store::NativeConsultationRead,
             rvoip_core::staged_streams::consultation::PrivateConsultationPlan,
+            connect_session_runtime::ConsultationLeg,
         )>,
     > {
         let all = self
@@ -237,6 +249,7 @@ impl Runtime {
         let primary = take(primary_id)?;
         let remote = take(retained)?;
         let consultant = take(candidate.connection_id())?;
+        let leg = live::leg(&consultant)?;
         let selected = vec![primary.clone(), consultant];
         let mut outside = vec![];
         let mut outside_sip = vec![];
@@ -307,7 +320,7 @@ impl Runtime {
                 .plan_private_consultation(&sid, request)
                 .map_err(crate::canonical_runtime::participant_observation_error)?
         };
-        Ok(Some((read, plan)))
+        Ok(Some((read, plan, leg)))
     }
     async fn apply_consultation(
         self: &Arc<Self>,
@@ -383,7 +396,7 @@ impl Runtime {
                 return Err(error);
             }
         }
-        let Some((read, plan)) = job
+        let Some((read, plan, leg)) = job
             .plan_candidate(self, || self.plan_consultation(&origin))
             .await?
         else {
@@ -421,6 +434,8 @@ impl Runtime {
                 std::future::ready(self.media.store.native_consultation_attempt_read(&lease))
             })
             .await?;
+            // The Session agrees before the record can say that it began.
+            self.consultation_prepared(sid.as_str(), &record, leg)?;
             let store = self.media.store.clone();
             store_call(move || store.begin_native_consultation(lease, read)).await
         }
@@ -441,6 +456,8 @@ impl Runtime {
                 if let Err(refusal) = settled {
                     tracing::debug!(target:"connect_service::canonical_consultation",code=%refusal.code,"Unstarted native consultation settlement deferred");
                 }
+                // Core was never asked.
+                self.tell_session(sid.as_str(), &record, Report::Refused);
                 return Err(error);
             }
         };
@@ -465,6 +482,7 @@ impl Runtime {
                         remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
                         "Started private consultation could not confirm its audience");
                     drop(read);
+                    self.tell_session(sid.as_str(), &record, Report::Unknown);
                     let store = self.media.store.clone();
                     store_call(move || store.native_consultation_uncertain(attempt)).await?;
                     return Err(error);
@@ -473,6 +491,18 @@ impl Runtime {
         } else {
             None
         };
+        // The begin is confirmed. It may have come too late, or for people who
+        // changed while it was written.
+        if !self.consultation_may_switch(sid.as_str(), &record) {
+            drop(read);
+            drop(private_seal);
+            // PR 20 brings the record "Core was never asked". Until it is
+            // merged this ends as every begun attempt without an answer.
+            self.tell_session(sid.as_str(), &record, Report::Refused);
+            let store = self.media.store.clone();
+            store_call(move || store.native_consultation_uncertain(attempt)).await?;
+            return Err(preflight_timeout());
+        }
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
         // A telephone consultant holds no credential that can be revoked.
         let consultant = read
@@ -525,11 +555,14 @@ impl Runtime {
                     original = %record, phase = "core-private-audience", ?reason,
                     "Started private consultation could not confirm its audience");
                 drop(invocation);
+                self.tell_session(sid.as_str(), &record, Report::Unknown);
                 let store = self.media.store.clone();
                 store_call(move || store.native_consultation_uncertain(attempt)).await?;
                 return Err(denied(error));
             }
         };
+        // Core has switched. A failed record cannot undo that.
+        self.tell_session(sid.as_str(), &record, Report::Applied);
         let (outcome, handle) = applied;
         let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
         let receipt = Arc::new(attempt.applied(
@@ -972,7 +1005,7 @@ impl crate::Service {
             .get()
             .ok_or_else(|| Error::new("not-ready", "Canonical native runtime is not installed"))?;
         let origin = self.store.native_consultation_origin(credential, command)?;
-        let (read, _) = runtime.plan_consultation(&origin)?.ok_or_else(|| {
+        let (read, _, _) = runtime.plan_consultation(&origin)?.ok_or_else(|| {
             Error::new("not-ready", "Fresh private native candidate is not ready")
         })?;
         self.store

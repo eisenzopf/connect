@@ -7,6 +7,7 @@ use crate::{
     canonical_runtime::Runtime,
 };
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
+use connect_session_runtime::ConsultationReport as Report;
 use rvoip_core::ids::SessionId;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -410,6 +411,8 @@ impl Runtime {
             read: AudienceRead::Return(Arc::new(read)),
             cancel: self.stop.child_token(),
         };
+        let id = crate::canonical_consultation::live::original(origin.record_id())?;
+        let (applied, unknown) = (Report::ReturnApplied(id.clone()), Report::ReturnUnknown(id));
         let actual = self
             .core
             .change_staged_audio_audience_with_held(
@@ -425,6 +428,7 @@ impl Runtime {
             Err(error) => {
                 tracing::debug!(target:"connect_service::canonical_consultation",stage="return-core",?error,"Actual native return did not complete");
                 drop(invocation);
+                self.tell_session(sid.as_str(), origin.consultation_record_id(), unknown);
                 let attempt = Arc::new(attempt);
                 settle_return_recording(MovementWait::new(&self.media.store), &self.stop, || {
                     let store = self.media.store.clone();
@@ -440,6 +444,8 @@ impl Runtime {
                 ));
             }
         };
+        // Core has restored the call. A failed record cannot undo that.
+        self.tell_session(sid.as_str(), origin.consultation_record_id(), applied);
         let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
         let receipt = AppliedReturn {
             receipt: Arc::new(attempt.applied(
