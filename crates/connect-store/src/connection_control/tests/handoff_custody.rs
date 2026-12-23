@@ -29,20 +29,7 @@ pub(super) fn plan(
     origin: &NativeHandoffOrigin,
     disposition: OutgoingDisposition,
 ) -> serde_json::Value {
-    let (old, remote, new) = (
-        sources[0].runtime_connection_id(),
-        sources[1].runtime_connection_id(),
-        sources[2].runtime_connection_id(),
-    );
-    let mut group = BTreeSet::from([remote, new]);
-    let outgoing = if disposition == OutgoingDisposition::Observe {
-        group.insert(old);
-        vec![remote, new]
-    } else {
-        vec![]
-    };
     let c = f.store.connection().unwrap();
-    let incoming_role = role(&c, sources[0].participant_id());
     let revisions = sources
         .iter()
         .map(|s| {
@@ -58,7 +45,7 @@ pub(super) fn plan(
                 .unwrap()
                 // A signed Session offer has no row. Its first grant is 1.
                 .unwrap_or(1);
-            (s.runtime_connection_id(), revision)
+            (s.runtime_connection_id().to_owned(), revision)
         })
         .collect::<BTreeMap<_, _>>();
     let prepared: bool = c
@@ -72,6 +59,32 @@ pub(super) fn plan(
         .optional()
         .unwrap()
         .unwrap_or(false);
+    drop(c);
+    plan_with(f, sources, origin, disposition, revisions, prepared)
+}
+/// The same plan for ports whose receiver revisions the caller already knows,
+/// such as Session-held ports, which have no Store connection row.
+fn plan_with(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    origin: &NativeHandoffOrigin,
+    disposition: OutgoingDisposition,
+    revisions: BTreeMap<String, u64>,
+    prepared: bool,
+) -> serde_json::Value {
+    let (old, remote, new) = (
+        sources[0].runtime_connection_id(),
+        sources[1].runtime_connection_id(),
+        sources[2].runtime_connection_id(),
+    );
+    let mut group = BTreeSet::from([remote, new]);
+    let outgoing = if disposition == OutgoingDisposition::Observe {
+        group.insert(old);
+        vec![remote, new]
+    } else {
+        vec![]
+    };
+    let incoming_role = role(&f.store.connection().unwrap(), sources[0].participant_id());
     json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":group,"receivers":{old:outgoing,remote:[new],new:[remote]},"activate_muted":if prepared {Some(new)} else {None},"expected_receiver_revisions":revisions,"handoff":{"outgoing":old,"incoming":new,"retained":remote,"participant_revision":1,"incoming_role":incoming_role,"disposition":disposition}})
 }
 pub(super) fn prepare(

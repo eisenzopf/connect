@@ -31,7 +31,7 @@ impl Change {
                 };
                 f.session_control(0, "other-role", 3, action).unwrap();
             }
-            Self::Endpoint => revoke_endpoint(f, 1),
+            Self::Endpoint => withdraw_endpoint(f, 1),
             Self::Credential => f.revoke_key(&f.keys[1]),
             Self::SigningKey => {
                 f.store
@@ -50,17 +50,9 @@ impl Change {
     }
 }
 
-fn revoke_endpoint(f: &Fixture, actor: usize) {
-    f.store
-        .execute_provisioning(
-            &f.admin,
-            ProvisioningCommand::RevokeEndpoint {
-                operation_id: format!("revoke-endpoint-{actor}"),
-                endpoint_id: f.endpoints[actor].clone(),
-                expected_revision: 1,
-            },
-        )
-        .unwrap();
+/// The installation owner withdraws an endpoint through its real command.
+fn withdraw_endpoint(f: &Fixture, n: usize) {
+    crate::provisioning::endpoint_fixture::withdraw(&f.store, &f.admin, &f.endpoints[n]);
 }
 
 async fn sign(
@@ -100,7 +92,7 @@ async fn check(change: Change) {
         _=&mut armed=>panic!("premature wake"),
         _=tokio::task::yield_now()=>{},
     }
-    revoke_endpoint(&f, 0);
+    withdraw_endpoint(&f, 0);
     assert!(lease.current());
     tokio::select! {biased;
         _=&mut armed=>panic!("foreign endpoint woke this offer"),

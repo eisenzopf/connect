@@ -215,6 +215,41 @@ pub(crate) fn require_session_writer(connection: &Connection) -> Result<()> {
         })
 }
 
+/// These tables hold only history recorded before an owner was mounted. With
+/// no owner nothing can record the decision; a mounted owner records it in the
+/// journal. Neither may write a second way, so every such write is refused.
+/// Replays and reads of that history are answered before this call.
+pub(crate) fn refuse_retired_write(connection: &Connection) -> Result<()> {
+    #[cfg(test)]
+    if retired_history::importing() {
+        return crate::identity::directory::require_unmounted(connection);
+    }
+    require_session_writer(connection)?;
+    Err(Error::storage())
+}
+
+/// Tests stand in for an earlier installation that did write these tables.
+#[cfg(test)]
+pub(crate) mod retired_history {
+    use std::cell::Cell;
+    thread_local! {
+        static IMPORTING: Cell<bool> = const { Cell::new(false) };
+    }
+    pub(super) fn importing() -> bool {
+        IMPORTING.get()
+    }
+    pub(crate) fn import<T>(record: impl FnOnce() -> T) -> T {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IMPORTING.set(self.0);
+            }
+        }
+        let _reset = Reset(IMPORTING.replace(true));
+        record()
+    }
+}
+
 /// Read a group exactly once against a single SQLite snapshot.
 pub(crate) fn steady<T>(
     connection: &Connection,

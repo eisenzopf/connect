@@ -614,9 +614,19 @@ impl Owner {
         let capabilities = match &resolved.action {
             Action::Invite {
                 participants,
+                medium,
                 capabilities,
                 ..
             } if self.invitation.is_none() && request.expected_revision.is_none() => {
+                // As the service host does: at least one kind of the medium
+                // must name a codec this installation carries.
+                let kinds = connect_protocol::session_control::media(medium)?;
+                if !crate::session_control::supports(capabilities, capabilities, &kinds) {
+                    return Err(Error::new(
+                        "unsupported-feature",
+                        "Session media profile is unavailable",
+                    ));
+                }
                 self.created = now;
                 let invited = participants
                     .iter()
@@ -691,6 +701,12 @@ impl Owner {
                 reason_code,
                 reason,
             } if self.phone.is_none() => {
+                // The Store's own End admission: the caller must reach
+                // everyone that this ending affects.
+                store
+                    .require_runtime_owner()?
+                    .memberships
+                    .session_end(&proof.actor, request)?;
                 let membership::EndDispatch::Join { ticket, effects } = self
                     .roster
                     .begin_end(
@@ -1404,6 +1420,16 @@ impl Store {
         let media: Arc<dyn crate::RuntimeSessionMedia> = host.owners.clone();
         self.install_runtime_media(Arc::downgrade(&media)).unwrap();
         host
+    }
+
+    /// Session history for a store no second reader can open, such as an
+    /// ephemeral one. It has no Sessions and serves no command. Hold it
+    /// while the fixture reads.
+    pub(crate) fn empty_session_history_for_test(&self) -> Arc<dyn crate::RuntimeSessionMedia> {
+        let media: Arc<dyn crate::RuntimeSessionMedia> =
+            Arc::new(HostedSessions(Mutex::new(Default::default())));
+        self.install_runtime_media(Arc::downgrade(&media)).unwrap();
+        media
     }
 
     /// The same host as `task_media_host_for_test`, keeping its Session

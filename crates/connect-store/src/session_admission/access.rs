@@ -143,6 +143,7 @@ impl RuntimeSessionDirectory {
         match &request.action {
             Action::Invite { participants, .. } => {
                 let mut invited = HashSet::new();
+                let mut duplicate = false;
                 for target in participants {
                     let Target::Member(name) = Target::parse(target)? else {
                         return Err(Error::new(
@@ -153,10 +154,18 @@ impl RuntimeSessionDirectory {
                     let resolved = &self.resolve(&name)?.member;
                     if resolved.identity_id == actor.identity_id
                         || !actor.permits_recipient(&resolved.identity_id)
-                        || !invited.insert(&resolved.participant_id)
                     {
                         return Err(Error::forbidden());
                     }
+                    duplicate |= !invited.insert(&resolved.participant_id);
+                }
+                // Every target is authorized first, so a repeated name never
+                // hides a target this issuer may not reach.
+                if duplicate {
+                    return Err(Error::new(
+                        "invalid-request",
+                        "An invitation names one Participant more than once",
+                    ));
                 }
             }
             Action::Role { participant_id, .. } | Action::Leave { participant_id } => {

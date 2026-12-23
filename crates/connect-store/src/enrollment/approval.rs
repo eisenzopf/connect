@@ -184,6 +184,7 @@ impl Store {
                 proofs = journal::approve(&tx, &actor, &row)?;
                 row
             } else {
+                crate::authority_facts::refuse_retired_write(&tx)?;
                 tx.execute("INSERT INTO client_enrollments(id,tenant_id,issuer_identity_id,issuer_credential_id,identity_id,device_id,key_id,endpoint_id,approve_operation_id,complete_operation_id,request_json,intent_digest,challenge_hash,challenge_expires_at,credential_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",params![id,tenant,actor.identity_id,issuer,request.identity_id,request.device.id,request.key_id,endpoint,request.operation_id,request.completion_operation_id,crate::provisioning::canonical_json(&serde_json::to_value(&request).map_err(|_|Error::storage())?)?,saved_digest,digest(&challenge),request.challenge_expires_at,request.credential_expires_at]).map_err(|_|conflict())?;
                 journal(
                     &tx,

@@ -304,6 +304,7 @@ fn decision_depth_and_cycle_are_bounded_before_rendering_or_publishing_a_page() 
     store.import_prior_room_for_test(&cid, &alice, &bob);
     let f = Fixture {
         session_host: Default::default(),
+        offers: Default::default(),
         dir,
         store,
         ids: vec![alice, bob],
@@ -388,8 +389,8 @@ fn journal_originals_share_snapshot_order_and_stay_in_the_issuer_and_room() {
         .issue(&bob, Scope::operator(), crate::now() + 600)
         .unwrap()
         .id;
-    let _writer = crate::artifacts::bind_test_writer(&store, &[&alice, &bob]);
-    store.load_runtime_memberships().unwrap();
+    // Snapshots of a mounted installation need its Session history reader.
+    let _host = store.session_host_for_test();
     let create = |id: &str| {
         let cmd = Operation::Create {
             request_id: id.into(),
