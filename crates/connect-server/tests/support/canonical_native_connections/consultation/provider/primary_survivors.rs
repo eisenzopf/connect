@@ -42,15 +42,12 @@ pub(super) async fn prove(
         .unwrap()
         .participant_id
         .clone();
-    let revision = |connection: &str| -> u64 {
-        rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[connection],|r|r.get(0)).unwrap()
-    };
     stream_control(
         &mut peers[1],
         cid,
         "codec-source",
         "surviving-remote-selects-public-ai",
-        revision("codec-source"),
+        connection_stream_revision(f, "codec-source"),
         "stream.subscribe",
         json!({"subscriptions":[{"from_participant":ai,"kinds":["audio"]}]}),
     )
@@ -63,7 +60,7 @@ pub(super) async fn prove(
         cid,
         "public-consultant",
         "public-ai-selects-surviving-remote",
-        revision("public-consultant"),
+        connection_stream_revision(f, "public-consultant"),
         "stream.subscribe",
         json!({"subscriptions":[{"from_participant":remote,"kinds":["audio"]}]}),
     )
@@ -77,15 +74,12 @@ pub(super) async fn prove(
     assert!(!serde_json::to_string(&history.messages)
         .unwrap()
         .contains("private provider transcript marker"));
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let dead:u64=c.query_row("SELECT COUNT(*) FROM connections WHERE id='codec-target' AND state IN ('retired','failed')",[],|r|r.get(0)).unwrap();
-    assert_eq!(dead, 1);
-    let attempts: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM native_consultation_returns WHERE started=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    assert!(!live::shown_live(f, cid, "codec-target"));
+    let attempts: u64 = live::row(
+        f,
+        "SELECT COUNT(*) FROM issued_native_returns WHERE started=1",
+        [],
+        |r| r.get(0),
+    );
     assert_eq!(attempts, 1);
 }

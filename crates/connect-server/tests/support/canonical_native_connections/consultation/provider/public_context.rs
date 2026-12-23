@@ -1,5 +1,6 @@
 //! Actual public context HTTP/WS delivery on the existing signed native source.
 use super::*;
+use connect_protocol::ContextDeliveryProblem as Problem;
 use connect_server::assistant_vapi::*;
 use futures_util::SinkExt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,8 +311,18 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str) {
         } else {
             assert!(result.is_err());
         }
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let (state,problem,reference,closed,end_unknown):(String,Option<String>,Option<String>,bool,bool)=c.query_row("SELECT d.state,p.problem,p.provider_ref,p.closed_at IS NOT NULL,p.end_uncertain FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1",[&delivery],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        // This credential stays current after the child's revocation.
+        let cid = selection(f, key, endpoint)
+            .await
+            .target()
+            .connection
+            .conversation_id
+            .clone();
+        let receipts = live::deliveries(f, &cid).await;
+        let receipt = receipts.iter().find(|d| d.id == delivery).unwrap();
+        let lifecycle = receipt.lifecycle.as_ref().unwrap();
+        let (state, problem, closed) = (receipt.state.as_str(), receipt.problem, lifecycle.closed);
+        let reference = receipt.provider_ref.as_deref();
         match mode {
             Mode::Ack | Mode::Revoked => {
                 assert_eq!(state, "delivered");
@@ -320,17 +331,17 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str) {
             }
             Mode::Truncated => {
                 assert_eq!(state, "failed");
-                assert_eq!(problem.as_deref(), Some("truncated"));
+                assert_eq!(problem, Some(Problem::Truncated));
                 assert!(closed);
             }
             Mode::Missing => {
                 assert_eq!(state, "uncertain");
-                assert_eq!(problem.as_deref(), Some("unknown"));
+                assert_eq!(problem, Some(Problem::Unknown));
                 assert!(closed);
             }
             Mode::Rejected => {
                 assert_eq!(state, "failed");
-                assert_eq!(problem.as_deref(), Some("rejected"));
+                assert_eq!(problem, Some(Problem::Rejected));
                 assert!(reference.is_none());
                 assert!(!closed);
             }
@@ -348,46 +359,23 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str) {
             }
             Mode::EndedBeforeAck => {
                 assert_eq!(state, "uncertain");
-                assert_eq!(problem.as_deref(), Some("incomplete"));
+                assert_eq!(problem, Some(Problem::Incomplete));
                 assert!(closed);
                 assert_eq!(provider.ends.load(Ordering::SeqCst), 0);
             }
             Mode::SocketLost => {
                 assert_eq!(state, "uncertain");
                 assert!(!closed);
-                assert!(end_unknown);
             }
         }
         assert_eq!(provider.requests.load(Ordering::SeqCst), 1);
         assert!(provider.ends.load(Ordering::SeqCst) <= 1);
-        drop(c);
-        // Read the same observation through the public named HTTP API using a
-        // current original owner credential, including after child revocation.
-        let mut api =
-            connect_client::application::ApplicationClient::open(canonical_http_config(f))
-                .await
-                .unwrap();
-        let receipt_operation = connect_client::application::ApplicationOperation::try_from(
-            connect_protocol::Operation::ContextDeliveries {
-                conversation_id: selection(f, key, endpoint)
-                    .await
-                    .target()
-                    .connection
-                    .conversation_id
-                    .clone(),
-                before: None,
-                limit: 100,
-            },
-        )
-        .unwrap();
-        let connect_protocol::Outcome::ContextDeliveries(page) =
-            api.execute(receipt_operation).await.unwrap()
-        else {
-            panic!("HTTP context receipts")
-        };
-        let receipt = page.deliveries.iter().find(|d| d.id == delivery).unwrap();
-        assert_eq!(receipt.state, state);
-        assert_eq!(receipt.provider_ref, reference);
+        assert_eq!(lifecycle.delivery_confirmed, state == "delivered");
+        assert_eq!(
+            lifecycle.cleanup_uncertain,
+            Some(mode == Mode::SocketLost),
+            "{mode:?}"
+        );
         let destination = receipt.destination.as_ref().unwrap();
         assert_eq!(destination.connection_id, "public-consultant");
         assert_eq!(destination.generation, 1);
@@ -395,18 +383,6 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str) {
             destination.purpose,
             connect_protocol::ContextDeliveryPurpose::PublicSession
         );
-        let expected = problem.as_deref().map(|p| match p {
-            "rejected" => connect_protocol::ContextDeliveryProblem::Rejected,
-            "truncated" => connect_protocol::ContextDeliveryProblem::Truncated,
-            "incomplete" => connect_protocol::ContextDeliveryProblem::Incomplete,
-            "unknown" => connect_protocol::ContextDeliveryProblem::Unknown,
-            _ => panic!("unexpected problem"),
-        });
-        assert_eq!(receipt.problem, expected);
-        let lifecycle = receipt.lifecycle.as_ref().unwrap();
-        assert_eq!(lifecycle.delivery_confirmed, state == "delivered");
-        assert_eq!(lifecycle.closed, closed);
-        assert_eq!(lifecycle.cleanup_uncertain, Some(end_unknown));
         let json = serde_json::to_string(receipt).unwrap();
         for hidden in [
             "secret_ref",
