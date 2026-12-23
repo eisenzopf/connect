@@ -11,6 +11,7 @@ mod artifacts;
 mod availability;
 mod connector_observations;
 mod connector_registry;
+mod copied_calls;
 mod contacts;
 mod context;
 mod discovery;

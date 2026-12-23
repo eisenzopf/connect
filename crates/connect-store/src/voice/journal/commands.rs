@@ -153,6 +153,21 @@ fn prepare(
             });
             Ok((row, true))
         }
+        Operation::CallRelease {
+            conversation_id,
+            call_id,
+            release,
+            ..
+        } => {
+            let mut row = index.row(call_id)?;
+            if row.scope.cid != *conversation_id {
+                return Err(Error::forbidden());
+            }
+            // The original audience of the call was checked before this.
+            crate::copied_calls::decide(actor, true, &row.copied(), &index.copy, release)?;
+            row.released = true;
+            Ok((row, false))
+        }
         _ => Err(Error::storage()),
     }
 }
@@ -166,6 +181,10 @@ pub(crate) fn stage(
     task: Option<&crate::artifact_links::TaskLinkContext>,
 ) -> Result<OperationCommit> {
     let index = required(c)?;
+    let releases = matches!(op, Operation::CallRelease { .. });
+    if releases && task.is_some() {
+        return Err(Error::forbidden());
+    }
     let cid = op.conversation_id().ok_or_else(Error::storage)?;
     let member = crate::audience::member(c, &actor.identity_id, cid, true)?;
     let scope = Scope::new(c, cid, &actor.identity_id)?;
@@ -177,11 +196,17 @@ pub(crate) fn stage(
             let call = row.call.clone();
             (Change::Call(Box::new(row)), Ok(call), announce)
         }
+        // A refused release is not recorded, so the same request can be made
+        // again once it is right.
         Err(e)
-            if matches!(
-                e.code.as_str(),
-                "forbidden" | "conversation-closed" | "provider-uncertain" | "capacity-exceeded"
-            ) =>
+            if !releases
+                && matches!(
+                    e.code.as_str(),
+                    "forbidden"
+                        | "conversation-closed"
+                        | "provider-uncertain"
+                        | "capacity-exceeded"
+                ) =>
         {
             (Change::Rejection, Err(e), false)
         }
@@ -194,6 +219,10 @@ pub(crate) fn stage(
         task: task.cloned(),
         participant: (member.participant_id, member.membership_epoch),
         outcome: outcome.clone(),
+        released_by: releases.then(|| Releaser {
+            copy: index.copy.clone(),
+            credential: actor.credential_id.clone(),
+        }),
     };
     let originals = crate::operations::application::installed(c).ok_or_else(unavailable)?;
     let (decision, fact) = index.prepare(store, scope, change, Some(command), announce)?;

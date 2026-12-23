@@ -1067,3 +1067,89 @@ fn after_a_takeover_a_failed_read_ends_nothing_and_is_not_repeated() {
         VoiceAction::End
     );
 }
+
+fn release(f: &Fixture, id: &str, request: &str, original_stopped: bool) -> Operation {
+    Operation::CallRelease {
+        request_id: request.into(),
+        conversation_id: f.conversation.clone(),
+        call_id: id.into(),
+        release: connect_protocol::transitions::CopiedCallRelease {
+            attestation: "The old machine is switched off".into(),
+            original_stopped,
+            accepted_by_unknown: false,
+        },
+    }
+}
+#[test]
+fn a_person_releases_a_copied_call_once_and_it_stays_uncertain_and_released() {
+    let f = fixture();
+    let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
+    f.store.claim_voice_job().unwrap().unwrap();
+    let (copy, writer) = restored(&f, "copy.sqlite3");
+    copy.recover_voice_calls().unwrap();
+    let held = copy.voice_evidence(&id).unwrap().0;
+    let refused = |key: &str, op: &Operation| copy.execute(key, op).unwrap_err().code;
+    let asked = release(&f, &id, "release", true);
+    // This credential may end calls but not decide about lost ones.
+    assert_eq!(refused(&f.key, &asked), "forbidden");
+    assert_eq!(
+        refused(&f.operator, &release(&f, &id, "release", false)),
+        "reconciliation-required"
+    );
+    assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
+
+    let answer = copy.execute(&f.operator, &asked).unwrap();
+    assert_eq!(call(answer.clone()), held);
+    assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
+    assert_eq!(copy.execute(&f.operator, &asked).unwrap(), answer);
+    assert_eq!(
+        refused(&f.operator, &release(&f, &id, "again", true)),
+        "conflict"
+    );
+    assert_eq!(
+        refused(&f.operator, &end(&f, &id, "end")),
+        "provider-uncertain"
+    );
+    assert!(copy.claim_voice_job().unwrap().is_none());
+
+    let first = copy.path().to_owned();
+    let second = f._dir.path().join("second.sqlite3");
+    copy.backup(&second).unwrap();
+    drop(writer);
+    drop(copy);
+    // Two more starts, then a copy of the copy.
+    for path in [&first, &first, &second] {
+        let copy = Store::open_owned_for_test(path, Limits::default()).unwrap();
+        let _writer = copy.telephone_fixture().unwrap();
+        copy.recover_voice_calls().unwrap();
+        assert!(copy.claim_voice_job().unwrap().is_none());
+        assert_eq!(copy.voice_evidence(&id).unwrap().0, held);
+        assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
+    }
+}
+#[test]
+fn a_call_the_provider_can_report_on_or_this_server_accepted_is_not_released() {
+    let f = fixture();
+    let own = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
+    f.store.claim_voice_job().unwrap().unwrap();
+    f.store.recover_voice_calls().unwrap();
+    assert_eq!(f.store.voice_evidence(&own).unwrap().0.state, "uncertain");
+    let refused = |store: &Store, id: &str| {
+        store
+            .execute(&f.operator, &release(&f, id, "release", true))
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(refused(&f.store, &own), "reconciliation-required");
+    assert!(f.store.telephone_holds_for_test(&f.conversation).unwrap());
+
+    let f = fixture();
+    let id = ready_call(&f).id;
+    let (copy, _writer) = restored(&f, "copy.sqlite3");
+    copy.recover_voice_calls().unwrap();
+    let error = copy
+        .execute(&f.operator, &release(&f, &id, "release", true))
+        .unwrap_err();
+    assert_eq!(error.code, "reconciliation-required");
+    assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
+}

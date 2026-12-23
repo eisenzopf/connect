@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used)]
-use super::*;
+use super::{
+    journal::{Change, Command, Mutation},
+    *,
+};
 use crate::{append_budget::measure, Scope};
 use connect_protocol::{conversations::CreateRequest, Limits, Operation, Outcome};
 
@@ -439,4 +442,229 @@ fn an_ordinary_reopen_still_dials_an_accepted_leg() {
     store.recover_sip_legs().unwrap();
     assert_eq!(store.claim_sip_leg_job().unwrap().unwrap().leg.id, leg.id);
     drop(dir);
+}
+
+fn release(f: &Fixture, leg: &str, request: &str) -> Operation {
+    Operation::SipRelease {
+        request_id: request.into(),
+        conversation_id: f.cid.clone(),
+        sip_leg_id: leg.into(),
+        release: connect_protocol::transitions::CopiedCallRelease {
+            attestation: "The old machine is switched off".into(),
+            original_stopped: true,
+            accepted_by_unknown: false,
+        },
+    }
+}
+fn change(
+    mut op: Operation,
+    f: impl Fn(&mut connect_protocol::transitions::CopiedCallRelease),
+) -> Operation {
+    let Operation::SipRelease { release, .. } = &mut op else {
+        panic!("a release")
+    };
+    f(release);
+    op
+}
+fn refused(store: &Store, key: &str, op: &Operation) -> String {
+    store.execute(key, op).unwrap_err().code
+}
+/// A leg the original dialled, in a server opened from its backup.
+fn copied(f: &Fixture) -> (Store, SipLeg) {
+    let leg = f.invoke();
+    f.store.claim_sip_leg_job().unwrap().unwrap();
+    let copy = restored(f);
+    copy.recover_sip_legs().unwrap();
+    assert!(copy.telephone().unwrap().busy(&f.cid).unwrap());
+    let held = copy.telephone().unwrap().sip.row(&leg.id).unwrap().leg;
+    (copy, held)
+}
+
+#[test]
+fn a_person_releases_a_copied_leg_once_and_it_stays_uncertain_and_released() {
+    let f = Fixture::new();
+    let (copy, held) = copied(&f);
+    let asked = release(&f, &held.id, "release");
+    let answer = copy.execute(&f.caller, &asked).unwrap();
+    assert_eq!(answer, Outcome::SipLeg(held.clone()));
+    let index = copy.telephone().unwrap();
+    assert!(!index.busy(&f.cid).unwrap());
+    // The same request reads the same answer, another one finds nothing held.
+    assert_eq!(copy.execute(&f.caller, &asked).unwrap(), answer);
+    let other = release(&f, &held.id, "again");
+    assert_eq!(refused(&copy, &f.peer, &other), "conflict");
+    assert!(!index.busy(&f.cid).unwrap());
+    // The release dials nothing and ends nothing, and gives no right to.
+    assert!(copy.claim_sip_leg_job().unwrap().is_none());
+    assert_eq!(
+        refused(&copy, &f.caller, &f.end(&held.id, "end")),
+        "provider-uncertain"
+    );
+    // The original, still running after all, changes nothing here.
+    f.store
+        .execute(&f.caller, &f.end(&held.id, "original-end"))
+        .unwrap();
+    assert!(copy.claim_sip_leg_job().unwrap().is_none());
+
+    let first = copy.path().to_owned();
+    let second = f._dir.path().join("second.sqlite3");
+    copy.backup(&second).unwrap();
+    drop(index);
+    drop(copy);
+    // Two more starts, then a copy of the copy.
+    for path in [&first, &first, &second] {
+        let copy = Store::open_owned_for_test(path, Limits::default()).unwrap();
+        copy.recover_sip_legs().unwrap();
+        let index = copy.telephone().unwrap();
+        assert!(!index.busy(&f.cid).unwrap());
+        let row = index.sip.row(&held.id).unwrap();
+        assert!(row.released);
+        assert_eq!(row.leg, held);
+        assert!(copy.claim_sip_leg_job().unwrap().is_none());
+    }
+}
+
+#[test]
+fn a_refused_release_of_a_copied_leg_changes_nothing_and_can_be_made_again() {
+    let f = Fixture::new();
+    let (copy, held) = copied(&f);
+    let identity = copy.revalidate(&f.caller).unwrap().identity_id;
+    let issue = |identity: &str, operations: &[&str]| {
+        let scope = Scope {
+            operations: operations.iter().map(|v| (*v).to_owned()).collect(),
+            recipients: vec!["*".into()],
+        };
+        copy.issue(identity, scope, crate::now() + 600).unwrap().id
+    };
+    let outsider = copy.create_identity("outsider").unwrap().id;
+    let asked = release(&f, &held.id, "release");
+    for key in [
+        issue(&identity, &["sip_end", "sip_status", "operation.observe"]),
+        issue(&identity, &["sip_end", "sip_status", "operation.reconcile"]),
+        issue(&outsider, &["*"]),
+    ] {
+        assert_eq!(refused(&copy, &key, &asked), "forbidden");
+    }
+    for (op, code) in [
+        (
+            change(asked.clone(), |r| r.original_stopped = false),
+            "reconciliation-required",
+        ),
+        (
+            change(asked.clone(), |r| r.accepted_by_unknown = true),
+            "invalid-request",
+        ),
+        (
+            change(asked.clone(), |r| r.attestation = String::new()),
+            "invalid-request",
+        ),
+        (release(&f, "no-such-leg", "release"), "forbidden"),
+    ] {
+        assert_eq!(refused(&copy, &f.caller, &op), code);
+    }
+    let index = copy.telephone().unwrap();
+    assert!(index.busy(&f.cid).unwrap());
+    assert!(!index.sip.row(&held.id).unwrap().released);
+    // None of them used up the request's name.
+    copy.execute(&f.caller, &asked).unwrap();
+    assert!(!index.busy(&f.cid).unwrap());
+}
+
+#[test]
+fn a_server_does_not_release_a_leg_it_accepted_itself() {
+    let f = Fixture::new();
+    let leg = f.invoke();
+    let asked = release(&f, &leg.id, "release");
+    assert_eq!(
+        refused(&f.store, &f.caller, &asked),
+        "reconciliation-required"
+    );
+    f.store.claim_sip_leg_job().unwrap().unwrap();
+    f.store.recover_sip_legs().unwrap();
+    let index = f.store.telephone().unwrap();
+    assert_eq!(index.sip.row(&leg.id).unwrap().leg.state, "uncertain");
+    assert_eq!(
+        refused(&f.store, &f.caller, &asked),
+        "reconciliation-required"
+    );
+    assert!(index.busy(&f.cid).unwrap());
+}
+
+#[test]
+fn a_leg_that_names_no_server_is_released_only_when_the_person_accepts_that() {
+    let f = Fixture::new();
+    let (copy, held) = copied(&f);
+    let index = copy.telephone().unwrap();
+    index
+        .sip
+        .write()
+        .unwrap()
+        .legs
+        .get_mut(&held.id)
+        .unwrap()
+        .installation_copy = None;
+    let asked = release(&f, &held.id, "release");
+    assert_eq!(refused(&copy, &f.caller, &asked), "reconciliation-required");
+    let explicit = change(asked, |r| r.accepted_by_unknown = true);
+    let running = change(explicit.clone(), |r| r.original_stopped = false);
+    assert_eq!(
+        refused(&copy, &f.caller, &running),
+        "reconciliation-required"
+    );
+    assert!(index.busy(&f.cid).unwrap());
+    copy.execute(&f.caller, &explicit).unwrap();
+    assert!(!index.busy(&f.cid).unwrap());
+}
+
+/// The same check runs for every signed release that is read back.
+#[test]
+fn a_recorded_release_that_does_not_fit_its_leg_is_refused() {
+    let f = Fixture::new();
+    let (copy, held) = copied(&f);
+    let index = copy.telephone().unwrap();
+    let row = index.sip.row(&held.id).unwrap();
+    let here = index.sip.read().unwrap().copy.clone();
+    let accepted = row.installation_copy.clone().unwrap();
+    let peer = row
+        .audience
+        .iter()
+        .find(|m| m.identity == row.scope.actor)
+        .map(|m| (m.participant.clone(), m.epoch))
+        .unwrap();
+    let plan = |decided_by: &str, op: Operation, actor: &str| {
+        let mut scope = row.scope.clone();
+        scope.actor = actor.into();
+        index
+            .sip
+            .prepare(
+                &copy,
+                scope,
+                held.id.clone(),
+                Change::Command(Box::new(Command {
+                    op,
+                    credential: "cred".into(),
+                    digest: "digest".into(),
+                    resources: vec![],
+                    participant: peer.clone(),
+                    task: None,
+                    decision: Ok(Mutation::Release {
+                        decided_by: decided_by.into(),
+                    }),
+                })),
+            )
+            .is_ok()
+    };
+    let asked = release(&f, &held.id, "release");
+    let actor = row.scope.actor.clone();
+    assert!(plan(&here, asked.clone(), &actor));
+    assert!(!plan(&accepted, asked.clone(), &actor));
+    assert!(!plan("", asked.clone(), &actor));
+    assert!(!plan(&here, asked.clone(), "someone-else"));
+    assert!(!plan(&here, release(&f, "another-leg", "release"), &actor));
+    assert!(!plan(
+        &here,
+        change(asked, |r| r.original_stopped = false),
+        &actor
+    ));
+    assert!(!plan(&here, f.end(&held.id, "end"), &actor));
 }

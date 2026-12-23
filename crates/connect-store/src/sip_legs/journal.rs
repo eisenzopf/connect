@@ -55,8 +55,9 @@ pub(super) struct Row {
     pub audience: Vec<Member>,
     pub end: Option<Intent>,
     pub installation_copy: Option<String>,
-    /// Still queued when this state was copied, so this copy never sent it
-    /// and holds nothing for it. What the original did with it is unknown.
+    /// Nothing is held for this leg. Either it was still queued when this state
+    /// was copied, so this copy never sent it, or a person released it. What
+    /// the original did with it is unknown.
     pub released: bool,
     // Never reconstructed from a journal claim. Only this installation may dispatch.
     pub claimed_here: bool,
@@ -68,6 +69,14 @@ impl Row {
     pub fn terminal(&self) -> bool {
         matches!(self.leg.state.as_str(), "ended" | "failed" | "cancelled")
     }
+    /// What a release of this leg is decided on.
+    pub fn copied(&self) -> connect_call_settlement::CopiedCall<'_> {
+        connect_call_settlement::CopiedCall {
+            accepted_by: self.installation_copy.as_deref(),
+            uncertain: self.leg.state == "uncertain",
+            released: self.released,
+        }
+    }
     pub fn foreign(&self, copy: &str) -> bool {
         self.installation_copy.as_deref() != Some(copy)
     }
@@ -76,6 +85,10 @@ impl Row {
     }
     pub fn ready(&self) -> bool {
         self.leg.state == "pending" || (self.leg.state == "active" && self.leg.end_requested)
+    }
+    /// The issuer and the other side of the Session may end or release a leg.
+    pub fn may_end(&self, identity: &str) -> bool {
+        identity == self.scope.actor || identity == self.peer
     }
     pub fn generation(&self) -> Option<&str> {
         match self.leg.state.as_str() {
@@ -139,6 +152,11 @@ pub(super) enum Mutation {
     End {
         generation: String,
         cancel: bool,
+    },
+    /// A person ended the hold. The command carries what they stated.
+    Release {
+        /// The installation copy that decided, never the one that accepted.
+        decided_by: String,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -254,7 +272,12 @@ impl Rows {
             if cmd.credential.is_empty()
                 || cmd.participant.1 == 0
                 || cmd.op.conversation_id() != Some(d.scope.cid.as_str())
-                || !matches!(cmd.op, Operation::SipDial { .. } | Operation::SipEnd { .. })
+                || !matches!(
+                    cmd.op,
+                    Operation::SipDial { .. }
+                        | Operation::SipEnd { .. }
+                        | Operation::SipRelease { .. }
+                )
                 || self
                     .requests
                     .contains_key(&(d.scope.actor.clone(), request.into()))

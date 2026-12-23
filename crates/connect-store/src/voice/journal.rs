@@ -123,8 +123,9 @@ pub(super) struct Row {
     /// Absent means unknown, so not this copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     installation_copy: Option<String>,
-    /// Still queued when this state was copied, so this copy never sent it
-    /// and holds nothing for it. What the original did with it is unknown.
+    /// Nothing is held for this call. Either it was still queued when this
+    /// state was copied, so this copy never sent it, or a person released it.
+    /// What the original did with it is unknown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     released: bool,
     #[serde(skip)]
@@ -172,6 +173,15 @@ impl Row {
             "ended" | "failed" | "cancelled" | "forbidden"
         )
     }
+    /// What a release of this call is decided on. With a provider ID a read can
+    /// still settle the call.
+    fn copied(&self) -> connect_call_settlement::CopiedCall<'_> {
+        connect_call_settlement::CopiedCall {
+            accepted_by: self.installation_copy.as_deref(),
+            uncertain: self.call.state == "uncertain" && self.call.provider_id.is_none(),
+            released: self.released,
+        }
+    }
     fn foreign(&self, copy: &str) -> bool {
         self.installation_copy.as_deref() != Some(copy)
     }
@@ -216,6 +226,15 @@ struct Command {
     task: Option<crate::artifact_links::TaskLinkContext>,
     participant: (String, u64),
     outcome: Result<Call>,
+    /// For a release: the installation copy that decided and its credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    released_by: Option<Releaser>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Releaser {
+    copy: String,
+    credential: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -383,6 +402,46 @@ impl Decision {
         })
     }
 }
+impl Decision {
+    /// A hold ends when this copy finds a call it never sent, or when a person
+    /// releases it. Such a release changes nothing else, and no hold returns.
+    fn keeps_or_ends_hold(&self, old: Option<&Row>, new: &Row) -> Result<bool> {
+        let command = self.command.as_ref();
+        if let Some(Command {
+            operation:
+                Operation::CallRelease {
+                    call_id, release, ..
+                },
+            released_by: Some(by),
+            task: None,
+            ..
+        }) = command
+        {
+            let Some(old) = old.filter(|old| *call_id == old.call.id) else {
+                return Ok(false);
+            };
+            crate::copied_calls::replay(&by.credential, &old.copied(), &by.copy, release)?;
+            let released = Row {
+                released: true,
+                ..old.clone()
+            };
+            return Ok(!self.announce
+                && serde_json::to_vec(&released).map_err(err)?
+                    == serde_json::to_vec(new).map_err(err)?);
+        }
+        Ok(match (old.is_some_and(|r| r.released), new.released) {
+            (before, after) if before == after => true,
+            (false, true) => {
+                command.is_none()
+                    && new.call.state == "uncertain"
+                    && old.is_some_and(|r| r.call.state == "pending")
+            }
+            _ => false,
+        } && command.is_none_or(|c| {
+            c.released_by.is_none() && !matches!(c.operation, Operation::CallRelease { .. })
+        }))
+    }
+}
 impl Rows {
     fn validate(&self, d: &Decision) -> Result<()> {
         let head = self.heads.get(&d.name()?);
@@ -406,7 +465,9 @@ impl Rows {
                 || command.operation.conversation_id() != Some(d.scope.cid.as_str())
                 || !matches!(
                     command.operation,
-                    Operation::CallStart { .. } | Operation::CallEnd { .. }
+                    Operation::CallStart { .. }
+                        | Operation::CallEnd { .. }
+                        | Operation::CallRelease { .. }
                 )
                 || command.participant.1 == 0
             {
@@ -468,6 +529,9 @@ impl Rows {
                         .as_ref()
                         .is_some_and(|v| v.outcome.as_ref().ok() != Some(call))
                 {
+                    return Err(conflict());
+                }
+                if !d.keeps_or_ends_hold(self.calls.get(&call.id), r)? {
                     return Err(conflict());
                 }
                 if let Some(old) = self.calls.get(&call.id) {

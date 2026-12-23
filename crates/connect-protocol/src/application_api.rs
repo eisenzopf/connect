@@ -51,6 +51,8 @@ pub fn response_kind(operation: &Operation) -> Option<&'static str> {
         | SessionControl { .. }
         | CallStart { .. }
         | CallEnd { .. }
+        | CallRelease { .. }
+        | SipRelease { .. }
         | SipDial { .. }
         | SipEnd { .. }
         | Create { .. }

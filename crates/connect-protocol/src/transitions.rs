@@ -498,6 +498,26 @@ pub struct CustodyRelease {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_ring_limit: bool,
 }
+/// Ends the hold on a call that another copy of this installation accepted, in
+/// a server opened from its backup. The call stays `uncertain`, nothing is sent,
+/// and this server never dials or ends the call because of it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopiedCallRelease {
+    /// What the caller knows about the call: 1 to 512 bytes, no control
+    /// characters. It is kept as the caller's claim and not shown to others.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 512)))]
+    pub attestation: String,
+    /// The original server is stopped or no longer has the call. Without this
+    /// the release is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original_stopped: bool,
+    /// The caller knows that the call does not say which server accepted it,
+    /// and `original_stopped` speaks for every server that may have.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted_by_unknown: bool,
+}
 impl CustodyRelease {
     pub fn well_formed(&self) -> bool {
         (1..=512).contains(&self.attestation.len())
