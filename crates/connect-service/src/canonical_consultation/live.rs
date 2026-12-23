@@ -261,12 +261,7 @@ impl Owner {
     fn report(&self, turn: &ConsultationTurn, report: Report) -> Result<()> {
         let runtime = self.runtime.upgrade().ok_or_else(Error::forbidden)?;
         let owner = runtime.live_session()?;
-        report_to(
-            &owner,
-            self.slot(&owner, turn)?,
-            &turn.consultation,
-            report,
-        )
+        report_to(&owner, self.slot(&owner, turn)?, &turn.consultation, report)
     }
 
     fn note(&self, turn: &ConsultationTurn, report: Report) {
