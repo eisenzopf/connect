@@ -9,7 +9,6 @@ mod queries;
 mod removal_tests;
 use crate::{audience, identity::actor_from_connection, now, Actor, Store};
 use connect_protocol::{membership::*, Error, Result};
-use connect_session_runtime::membership::Role;
 use rusqlite::{params, Connection, OptionalExtension};
 
 fn conflict() -> Error {
@@ -56,7 +55,7 @@ fn manages(c: &Connection, actor: &Actor, cid: &str) -> Result<bool> {
     manage(c, actor, cid)?;
     Ok(actor.permits("admin")
         || journal::room(c, cid)?.creator.as_ref() == Some(&actor.identity_id)
-        || audience::member(c, &actor.identity_id, cid, true)?.role == Role::MANAGER)
+        || audience::member(c, &actor.identity_id, cid, true)?.role == MANAGER_ROLE)
 }
 fn require_manager(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
     manages(c, actor, cid)?

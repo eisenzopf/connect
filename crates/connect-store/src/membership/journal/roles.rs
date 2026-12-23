@@ -2,7 +2,7 @@
 //! Both notices are in the same ordered append and share its frozen audience.
 use super::*;
 use crate::ConfirmedHandoff;
-use connect_session_runtime::membership::Role;
+use connect_protocol::membership::MANAGER_ROLE;
 
 pub(crate) struct RoleChange {
     index: Arc<Index>,
@@ -97,7 +97,7 @@ pub(crate) fn prepare_roles(
 /// Whether this role change ends the member's right to manage. The creator
 /// manages whatever their role says.
 pub(super) fn stands_down(creator: Option<&String>, before: &MemberView, role: &str) -> bool {
-    before.role == Role::MANAGER && role != Role::MANAGER && creator != Some(&before.identity_id)
+    before.role == MANAGER_ROLE && role != MANAGER_ROLE && creator != Some(&before.identity_id)
 }
 /// The open invitations this role change cancels, in the order they were sent.
 fn ends(room: &Room, before: &MemberView, role: &str) -> Vec<String> {
