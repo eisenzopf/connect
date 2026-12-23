@@ -162,6 +162,30 @@ impl Runtime {
         ask().unwrap_or(false)
     }
 
+    /// The state in which the live Session holds a consultation, and its three
+    /// people: on hold, agent, consultant. `None` once it is over.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn live_consultation_for_test(
+        &self,
+        session: &str,
+        consultation: &str,
+    ) -> Result<Option<(&'static str, [String; 3])>> {
+        let owner = self.live_session()?;
+        let slot = owner
+            .resolve(&self.consultation_session(session)?)
+            .map_err(denied)?;
+        let id = original(consultation)?;
+        owner
+            .read(slot, |s| {
+                let people = s.consultation_people(&id)?;
+                Some((
+                    s.consultation(&id)?.name(),
+                    people.map(|p| p.as_str().into()),
+                ))
+            })
+            .map_err(denied)
+    }
+
     fn consultation_session(&self, session: &str) -> Result<SessionKey> {
         let installation = self.media.store.installation_id()?;
         crate::session_runtime::session_key(Some(&installation), session)

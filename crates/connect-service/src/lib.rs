@@ -410,6 +410,20 @@ impl Service {
             .private_audio_endpoints_for_test()
     }
 
+    /// Where the live Session has this consultation, by its chart name, and
+    /// who is in it: on hold, agent, consultant.
+    #[cfg(feature = "test-support")]
+    pub fn live_consultation_for_test(
+        &self,
+        session: &str,
+        consultation: &str,
+    ) -> Result<Option<(&'static str, [String; 3])>> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .live_consultation_for_test(session, consultation)
+    }
+
     /// Observe the installed private route epochs without acquiring authority
     /// or retaining their owners. Called only between fixture control steps.
     #[cfg(feature = "test-support")]

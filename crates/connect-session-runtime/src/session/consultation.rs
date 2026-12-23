@@ -772,6 +772,12 @@ impl Session {
         self.consultations.get(original).map(Consultation::at)
     }
 
+    /// Who is in it: the one on hold, the agent and the consultant.
+    pub fn consultation_people(&self, original: &OriginalId) -> Option<[&ParticipantId; 3]> {
+        let own = self.consultations.get(original)?;
+        Some(own.parties().map(|p| &p.participant))
+    }
+
     /// Whether Core may still be asked for the switch that was decided: the
     /// confirmed record may have come too late, or for people who changed.
     pub fn consultation_may_switch(&self, original: &OriginalId) -> bool {
