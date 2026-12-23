@@ -706,3 +706,24 @@ async fn a_restart_reopens_a_moved_consultation_neither_privately_nor_publicly()
     // A return would put the moved device back with the caller.
     assert!(store.admit_transition_command(&key, command).is_err());
 }
+
+/// Moving a private consultation gives the new device nothing it may not hear.
+#[tokio::test]
+async fn a_moved_consultation_is_heard_only_while_the_new_device_may_listen() {
+    let (m, parent) = mounted::signed_scene().await;
+    let (m, target) = complete(m, &parent).await;
+    let _watch = m.f.store.start_media_authorization_watcher().unwrap();
+    assert_private(&m, &target);
+    m.f.drop_operation(&m.credential, "stream.subscribe");
+    let store = &m.f.store;
+    let consultant = &m.sources[1];
+    assert!(store
+        .try_native_media_read(&target, Some(consultant))
+        .is_err());
+    // Losing the private audio opens no public one.
+    for outside in &m.sources[2..] {
+        for (to, from) in [(&target, outside), (outside, &target)] {
+            assert!(store.try_native_media_read(to, Some(from)).is_err());
+        }
+    }
+}
