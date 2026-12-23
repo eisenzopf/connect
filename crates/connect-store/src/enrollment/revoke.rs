@@ -123,6 +123,7 @@ impl Store {
                         .stage_provisioning("signing-key", &row.request.key_id)?;
                 }
             } else {
+                crate::authority_facts::refuse_retired_write(&tx)?;
                 if let Some(credential) = &row.credential {
                     tx.execute(
                         "UPDATE main.credentials SET revoked=1 WHERE id=?1",

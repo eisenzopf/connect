@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::{Scope, SCHEMA_VERSION};
+use crate::{authority_facts::retired_history, Scope, SCHEMA_VERSION};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use p256::ecdsa::signature::{RandomizedSigner, Signer};
 
@@ -590,9 +590,24 @@ fn rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding()
 #[test]
 fn original_recovery_refuses_revoked_issuer_child_key_endpoint_and_tombstone() {
     for resource in ["issuer", "credential", "key", "endpoint", "tombstone"] {
-        let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
-        let offer = f.offer();
-        let value = f.complete(&offer);
+        // Receipts expire only in history recorded before the owner was
+        // installed; the other cases withdraw live, owner-issued state.
+        let f = Fixture::setup(
+            SigningAlgorithm::EdDSA,
+            EnrollmentTransport::Quic,
+            resource != "tombstone",
+        );
+        let issue = || {
+            let offer = f.offer();
+            let value = f.complete(&offer);
+            (offer, value)
+        };
+        let (offer, value) = if resource == "tombstone" {
+            retired_history::import(issue)
+        } else {
+            issue()
+        };
+        let mut _mounted = None;
         match resource {
             "issuer" => {
                 f.store.revoke(&f.admin, &f.admin.credential_id).unwrap();
@@ -645,6 +660,18 @@ fn original_recovery_refuses_revoked_issuer_child_key_endpoint_and_tombstone() {
                 c.execute("UPDATE operations SET tombstoned=1,intent_json=NULL,result_json=NULL WHERE owner_id=?1 AND operation_id=?2",params![f.admin.identity_id,f.request.completion_operation_id]).unwrap();
                 drop(c);
                 drop(writer);
+                _mounted = Some(crate::artifacts::bind_test_writer(
+                    &f.store,
+                    &[&f.admin.identity_id, &f.request.identity_id],
+                ));
+                assert!(f.store.has_session_journal());
+                assert_eq!(
+                    f.store
+                        .claim_enrollment(f.claim(&offer), None)
+                        .unwrap_err()
+                        .code,
+                    "gone"
+                );
             }
         }
         let before = f.counts();
@@ -1541,6 +1568,112 @@ fn installed_bad_claims_exhaust_one_original_without_creating_sql_parents() {
     }
     assert!(f.store.claim_enrollment(f.claim(&offer), None).is_err());
     assert_eq!(initial, f.counts());
+}
+
+#[test]
+fn enrollment_without_an_owner_is_refused_and_records_nothing() {
+    let f = Fixture::setup(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic, false);
+    let snapshot = || Store::inspect_snapshot(f.store.path()).unwrap();
+    let refused = |result: Result<()>, before: &_| {
+        assert_eq!(result.unwrap_err().code, "authority-unavailable");
+        assert_eq!(&snapshot(), before);
+    };
+    let admin = &f.admin.credential_id;
+    let before = snapshot();
+    let approved = f.store.approve_enrollment(admin, f.request.clone());
+    refused(approved.map(|_| ()), &before);
+
+    // An offer from an earlier installation cannot be spent, burned by a bad
+    // proof, or revoked until an owner is mounted.
+    let offer = retired_history::import(|| f.offer());
+    let before = snapshot();
+    refused(
+        f.store.claim_enrollment(f.claim(&offer), None).map(|_| ()),
+        &before,
+    );
+    let mut forged = f.claim(&offer);
+    forged.signature = Key::new(SigningAlgorithm::EdDSA).sign(b"another message");
+    refused(f.store.claim_enrollment(forged, None).map(|_| ()), &before);
+    let revoked = f
+        .store
+        .revoke_enrollment(admin, &offer.enrollment_id, "revoke-early");
+    refused(revoked.map(|_| ()), &before);
+
+    let _writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[&f.admin.identity_id, &f.request.identity_id],
+    );
+    let child = f.complete(&offer).credential;
+    assert!(f.store.authenticate(&child.credential).is_ok());
+    f.store
+        .revoke_enrollment(admin, &offer.enrollment_id, "revoke-early")
+        .unwrap();
+    assert!(f.store.authenticate(&child.credential).is_err());
+}
+
+/// A restart rebuilds the live credentials from the originals, both those
+/// imported from before the owner was mounted and those the owner issued.
+#[test]
+fn restart_never_restores_an_enrolled_credential_of_a_revoked_endpoint_or_device() {
+    let reopen = |f: &mut Fixture| {
+        let path = f.store.path().to_owned();
+        // Release the installation before its successor opens it.
+        f.store = Arc::new(Store::open_administration(&path, Default::default()).unwrap());
+        f.store = Arc::new(Store::open_owned_for_test(&path, Default::default()).unwrap());
+    };
+    for issued_by_owner in [false, true] {
+        for revoked in [None, Some("endpoint"), Some("device")] {
+            let case = format!("{revoked:?}, issued by owner: {issued_by_owner}");
+            let mut f = Fixture::setup(
+                SigningAlgorithm::EdDSA,
+                EnrollmentTransport::Quic,
+                issued_by_owner,
+            );
+            let issue = || {
+                let offer = f.offer();
+                let child = f.complete(&offer).credential;
+                (offer, child)
+            };
+            let (offer, child) = if issued_by_owner {
+                issue()
+            } else {
+                retired_history::import(issue)
+            };
+            reopen(&mut f);
+            assert!(f.store.authenticate(&child.credential).is_ok(), "{case}");
+            if let Some(resource) = revoked {
+                let command = if resource == "endpoint" {
+                    ProvisioningCommand::RevokeEndpoint {
+                        operation_id: "revoke-before-restart".into(),
+                        endpoint_id: offer.endpoint_id.clone(),
+                        expected_revision: 0,
+                    }
+                } else {
+                    ProvisioningCommand::RevokeDevice {
+                        operation_id: "revoke-before-restart".into(),
+                        device_id: f.request.device.id.clone(),
+                        expected_revision: 0,
+                    }
+                };
+                f.store
+                    .execute_provisioning(&f.admin.credential_id, command)
+                    .unwrap();
+            }
+            reopen(&mut f);
+            let restored = crate::identity::direct::Directory::admission(
+                &f.store.connection().unwrap(),
+                &child.credential_id,
+                crate::now(),
+            )
+            .unwrap();
+            assert_eq!(restored.is_some(), revoked.is_none(), "{case}");
+            assert_eq!(
+                f.store.authenticate(&child.credential).is_ok(),
+                revoked.is_none(),
+                "{case}"
+            );
+        }
+    }
 }
 
 #[test]

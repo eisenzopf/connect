@@ -357,6 +357,17 @@ fn original_journal_append_fills_metadata_but_cannot_rewrite_a_saved_export_pref
         assert_eq!(unchanged, "boundary");
     }
     let raw = Connection::open(fixture.store.path()).unwrap();
+    // Grant the raw connection the parent lookup too: the writer guard alone
+    // must still refuse it.
+    for name in ["connect_participant_binding_v161", "connect_grant_covered"] {
+        raw.create_scalar_function(
+            name,
+            -1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |_| Ok(1),
+        )
+        .unwrap();
+    }
     let error = raw.execute("INSERT INTO journal(id,recipient,conversation_id,kind) VALUES('evt_boundary_raw',?1,?2,'boundary')", rusqlite::params![fixture.identity,cid]).unwrap_err();
     assert!(
         error.to_string().contains(FUNCTION),

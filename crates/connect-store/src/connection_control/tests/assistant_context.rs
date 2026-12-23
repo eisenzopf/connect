@@ -1231,3 +1231,72 @@ async fn session_held_preparation_context_is_exported_to_its_target_only() {
         }
     }
 }
+
+/// A live connection's own grants cover the Conversation and the members of
+/// its Session. The memory an assistant reads belongs to the whole
+/// Conversation, so its read must also hold off a change to a member who is
+/// not in the Session, until it is dropped.
+#[tokio::test]
+async fn a_session_held_assistant_context_read_excludes_writers_of_the_whole_conversation() {
+    use crate::{AuthorityMode, AuthorityScope};
+    use native_wire::session_dispatch as held;
+    let (mut f, endpoint, target) = setup_without_offer(true);
+    let outsider = f.store.create_identity("outside-the-session").unwrap().id;
+    f.change_member(
+        &f.admin,
+        "add-outside-the-session".into(),
+        connect_protocol::membership::MembershipAction::Add {
+            identity_id: outsider.clone(),
+            kind: IdentityKind::Human,
+            role: "participant".into(),
+        },
+    );
+    f.republish_session();
+    let writer = held::open(&f);
+    let _ = f.store.bind_session_writer(&writer);
+    let _ = f.store.load_runtime_memberships();
+    let _ = f.store.endpoint_directory();
+    let lease = held::session_ready(&mut f, &writer, target, false).await;
+    let identity = |n: usize| f.store.revalidate(&f.keys[n]).unwrap().identity_id;
+    // Neither the context owner (0) nor the assistant (target).
+    let other = identity(3 - target);
+    assert!(![identity(0), identity(target)].contains(&other));
+    let scopes = [
+        (
+            "Conversation",
+            AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap(),
+        ),
+        (
+            "other Session member",
+            AuthorityScope::identity(&other, AuthorityMode::Write).unwrap(),
+        ),
+        (
+            "member outside the Session",
+            AuthorityScope::identity(&outsider, AuthorityMode::Write).unwrap(),
+        ),
+    ];
+    for (name, scope) in &scopes {
+        drop(
+            f.store
+                .try_acquire_authority(std::slice::from_ref(scope))
+                .unwrap_or_else(|e| panic!("{name} is already held: {e:?}")),
+        );
+    }
+    let read = f
+        .store
+        .try_native_assistant_context_read(lease.origin(), &f.keys[0], &endpoint)
+        .unwrap();
+    for (name, scope) in &scopes {
+        let refused = f.store.try_acquire_authority(std::slice::from_ref(scope));
+        assert_eq!(
+            refused.err().map(|e| e.code).as_deref(),
+            Some("authority-busy"),
+            "{name}"
+        );
+    }
+    drop(read);
+    for (name, scope) in &scopes {
+        let free = f.store.try_acquire_authority(std::slice::from_ref(scope));
+        assert!(free.is_ok(), "{name}: {:?}", free.err());
+    }
+}

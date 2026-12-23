@@ -575,9 +575,10 @@ pub(crate) fn ledger_result(
 
 /// Import parents produced by an earlier installation. This test setup
 /// cannot run after mounting, or create live work for an unbound command.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Store {
-    pub(crate) fn import_provisioning_for_test(
+    #[doc(hidden)]
+    pub fn import_provisioning_for_test(
         &self,
         credential_id: &str,
         mut command: ProvisioningCommand,
@@ -602,7 +603,11 @@ impl Store {
         let intent = canonical_json(&intent)?;
         let digest = hex::encode(Sha256::digest(intent.as_bytes()));
         let outcome = match &command {
-            ProvisioningCommand::Endpoint { .. } | ProvisioningCommand::SigningKey { .. } => {
+            ProvisioningCommand::Endpoint { .. }
+            | ProvisioningCommand::SigningKey { .. }
+            | ProvisioningCommand::Identity { .. }
+            | ProvisioningCommand::RevokeCredential { .. }
+            | ProvisioningCommand::RevokeEndpoint { .. } => {
                 apply(&tx, &actor, &tenant, &command, self)?
             }
             ProvisioningCommand::RevokeIdentity {

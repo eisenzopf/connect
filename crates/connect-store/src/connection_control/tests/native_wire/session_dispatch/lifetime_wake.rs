@@ -16,10 +16,10 @@ enum Change {
 
 impl Change {
     fn apply(self, f: &Fixture, lease: &crate::SessionOfferLease) {
-        let (sql, key) = match self {
-            Self::Retirement => return lease.retire(),
+        match self {
+            Self::Retirement => lease.retire(),
             // Session membership is owned by the runtime host.
-            Self::Member => return f.leave_session(1),
+            Self::Member => f.leave_session(1),
             Self::OtherRole => {
                 let participant_id = f.pids[2].clone();
                 let role = "observer".into();
@@ -28,17 +28,19 @@ impl Change {
                     role,
                 };
                 f.session_control(0, "other-role", 3, action).unwrap();
-                return;
             }
-            Self::Endpoint => (
-                "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
-                &f.endpoints[1],
-            ),
-            Self::Credential => ("UPDATE credentials SET revoked=1 WHERE id=?1", &f.keys[1]),
-        };
-        let c = f.change_fixture();
-        assert_eq!(c.execute(sql, [key]).unwrap(), 1);
+            Self::Endpoint => withdraw_endpoint(f, 1),
+            Self::Credential => {
+                let operator = f.store.revalidate(&f.admin).unwrap();
+                f.store.revoke(&operator, &f.keys[1]).unwrap();
+            }
+        }
     }
+}
+
+/// The installation owner withdraws an endpoint through its real command.
+fn withdraw_endpoint(f: &Fixture, n: usize) {
+    crate::provisioning::endpoint_fixture::withdraw(&f.store, &f.admin, &f.endpoints[n]);
 }
 
 async fn sign(
@@ -78,16 +80,7 @@ async fn check(change: Change) {
         _=&mut armed=>panic!("premature wake"),
         _=tokio::task::yield_now()=>{},
     }
-    let c = f.change_fixture();
-    assert_eq!(
-        c.execute(
-            "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
-            [&f.endpoints[0]]
-        )
-        .unwrap(),
-        1
-    );
-    drop(c);
+    withdraw_endpoint(&f, 0);
     assert!(lease.current());
     tokio::select! {biased;
         _=&mut armed=>panic!("foreign endpoint woke this offer"),

@@ -223,8 +223,12 @@ pub(crate) fn inbox(
     enum Source<T> {
         OrdinaryOrCall(T),
         Message(i64),
+        HiddenReceipt,
     }
     let mut rows = Vec::new();
+    // The rank where a stream reached its scan bound. Nothing later may join
+    // this page, or the cursor would pass events that were never looked at.
+    let mut stop: Option<i64> = None;
     if installed {
         let deliveries = crate::voice::journal::inbox(connection, actor, prefix, limit as usize)?;
         if !deliveries.is_empty() {
@@ -247,25 +251,43 @@ pub(crate) fn inbox(
                 ));
             }
         }
-        for seq in
-            crate::messages::journal::inbox_positions(connection, actor, prefix, limit as usize)?
-        {
+        let found =
+            crate::messages::journal::inbox_positions(connection, actor, prefix, limit as usize)?;
+        for (seq, hidden) in found.positions {
             let rank = crate::events::order::session_rank(connection, seq)?;
-            rows.push((rank, Source::Message(seq)));
+            let source = if hidden {
+                Source::HiddenReceipt
+            } else {
+                Source::Message(seq)
+            };
+            rows.push((rank, source));
+            if found.stopped {
+                stop = Some(rank);
+            }
         }
     }
     // The next ordinary allocation is a lower bound even when a conflicting
     // ID consumed a slot. Count only addressed candidates strictly before
-    // that boundary. As on a merged page, a hidden candidate consumes its
-    // position and advances the caller's cursor without revealing content.
+    // that boundary. As on a merged page, a candidate outside the reader's
+    // scope consumes its position and advances the caller's cursor without
+    // revealing content. A receipt hidden by a preference or by the reader's
+    // recipient ceiling takes no slot: the read goes on past it, up to a fixed
+    // scan bound, and the cursor still advances.
     let ordinary_limit = if ordinary_after >= ordinary_end {
         0
     } else if rows.is_empty() {
         limit as usize
     } else {
         let first = crate::events::order::ordinary_rank(connection, ordinary_after + 1)?;
-        let earlier = rows.iter().filter(|(rank, _)| *rank < first).count();
-        (limit as usize).saturating_sub(earlier)
+        if stop.is_some_and(|rank| rank < first) {
+            0
+        } else {
+            let earlier = rows
+                .iter()
+                .filter(|(rank, source)| *rank < first && !matches!(source, Source::HiddenReceipt))
+                .count();
+            (limit as usize).saturating_sub(earlier)
+        }
     };
     // The mounted caller holds its generation across this read. Open a
     // deferred snapshot only when historical authorization and projection
@@ -290,7 +312,7 @@ pub(crate) fn inbox(
                 params![
                     actor.identity_id,
                     ordinary_after,
-                    ordinary_limit,
+                    ordinary_limit + crate::messages::journal::HIDDEN_RECEIPT_SCAN,
                     serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?
                 ],
                 |row| {
@@ -310,19 +332,45 @@ pub(crate) fn inbox(
                 },
             )
             .map_err(|_| Error::storage())?;
+        let (mut slots, mut hidden) = (0, 0);
         for row in ordinary {
-            let (sequence, event) = row.map_err(|_| Error::storage())?;
+            let (sequence, mut event) = row.map_err(|_| Error::storage())?;
+            if let Source::OrdinaryOrCall((_, conversation, .., data)) = &event {
+                if hidden_receipt(connection, actor, conversation, data.as_deref())? {
+                    event = Source::HiddenReceipt;
+                }
+            }
             let rank = if installed {
                 crate::events::order::ordinary_rank(connection, sequence)?
             } else {
                 sequence
             };
+            if matches!(event, Source::HiddenReceipt) {
+                hidden += 1;
+            } else {
+                slots += 1;
+            }
             rows.push((rank, event));
+            if slots == ordinary_limit {
+                break;
+            }
+            if hidden == crate::messages::journal::HIDDEN_RECEIPT_SCAN {
+                stop = Some(stop.map_or(rank, |other| other.min(rank)));
+                break;
+            }
         }
     }
     if installed {
         rows.sort_unstable_by_key(|v| v.0);
-        rows.truncate(limit as usize);
+        if let Some(stop) = stop {
+            rows.retain(|(rank, _)| *rank <= stop);
+        }
+        let mut slots = 0;
+        rows.retain(|(_, source)| {
+            let open = slots < limit;
+            slots += u32::from(!matches!(source, Source::HiddenReceipt));
+            open
+        });
     }
     let mut events = Vec::new();
     let mut next = after.map(str::to_owned);
@@ -330,6 +378,10 @@ pub(crate) fn inbox(
     for (sequence, source) in rows {
         let token = cursor::encode(connection, &actor.identity_id, "inbox", sequence)?;
         let event = match source {
+            Source::HiddenReceipt => {
+                next = Some(token);
+                continue;
+            }
             Source::Message(seq) => {
                 let Some(mut event) =
                     crate::messages::journal::inbox_event(connection, actor, seq)?
@@ -368,18 +420,6 @@ pub(crate) fn inbox(
                         .transpose()
                         .map(Option::flatten)
                 };
-                if let Some(raw) = data.as_deref() {
-                    let envelope: serde_json::Value =
-                        serde_json::from_str(raw).map_err(|_| Error::storage())?;
-                    if let Some(value) = envelope.get("receipt").filter(|v| !v.is_null()) {
-                        let report =
-                            serde_json::from_value(value.clone()).map_err(|_| Error::storage())?;
-                        if !crate::messages::journal::report_allowed(connection, actor, &report)? {
-                            next = Some(token);
-                            continue;
-                        }
-                    }
-                }
                 if !crate::audience::event_visible(
                     connection,
                     actor,
@@ -443,6 +483,31 @@ pub(crate) fn inbox(
         events,
         cursor: next,
     })
+}
+
+/// Whether this ordinary row is a receipt that the reader may not see now.
+fn hidden_receipt(
+    connection: &Connection,
+    actor: &Actor,
+    conversation: &str,
+    data: Option<&str>,
+) -> Result<bool> {
+    let Some(raw) = data else {
+        return Ok(false);
+    };
+    let envelope: serde_json::Value = serde_json::from_str(raw).map_err(|_| Error::storage())?;
+    let Some(value) = envelope.get("receipt").filter(|v| !v.is_null()) else {
+        return Ok(false);
+    };
+    match authorized_conversation(connection, actor, conversation) {
+        Ok(_) => {}
+        Err(error) if error.code == "forbidden" => return Ok(true),
+        Err(error) => return Err(error),
+    }
+    let report = serde_json::from_value(value.clone()).map_err(|_| Error::storage())?;
+    Ok(!crate::messages::journal::report_allowed(
+        connection, actor, &report,
+    )?)
 }
 
 fn decode_optional<T: serde::de::DeserializeOwned>(value: Option<String>) -> Result<Option<T>> {

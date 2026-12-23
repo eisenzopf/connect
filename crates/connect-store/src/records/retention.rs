@@ -193,6 +193,7 @@ impl Store {
                     .configure(&mut c, &owner, &writer, policy);
             }
         }
+        crate::authority_facts::refuse_retired_write(&c)?;
         write_policy(&c, policy, self.is_ephemeral())?;
         self.refresh_runtime_record_retention(&c)
     }
@@ -305,6 +306,7 @@ impl Store {
             tx.commit()?;
             return Ok(Some(operation));
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         tx.execute(
             "INSERT INTO record_retention_jobs VALUES(?1,?2,?3,?4,?5,?6,'pending')",
             params![
@@ -422,6 +424,7 @@ impl Store {
         if state != "pending" {
             return Ok(false);
         }
+        crate::authority_facts::refuse_retired_write(&tx)?;
         let expected: RecordHandle =
             serde_json::from_str(&expected).map_err(|_| Error::storage())?;
         let decision: Decision = serde_json::from_str(&decision).map_err(|_| Error::storage())?;

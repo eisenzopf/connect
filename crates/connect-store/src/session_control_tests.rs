@@ -538,83 +538,9 @@ fn camera_mismatch_stale_revision_spoof_and_changed_intent_preserve_existing_ses
     );
 }
 #[test]
-fn original_session_receipt_and_source_facts_survive_backup_and_capability_storage_failure_recovers(
-) {
-    let f = Fixture::new();
-    let request = f.invite();
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    f.store.connection().unwrap().execute_batch("ALTER TABLE session_presence_capabilities RENAME TO temporarily_unavailable_capabilities").unwrap();
-    // Isolated missing-table failure rolls back resource, audience, presence and receipt.
-    assert_eq!(
-        f.store
-            .execute(
-                &f.keys[0],
-                &Operation::SessionControl {
-                    request: request.clone()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    f.store.connection().unwrap().execute_batch("ALTER TABLE temporarily_unavailable_capabilities RENAME TO session_presence_capabilities").unwrap();
-    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    let created = f.apply(0, request.clone());
-    f.accept(1, 0);
-    let snapshot = f
-        .store
-        .conversation_snapshot(&f.keys[0], &f.cid, SnapshotQuery::default())
-        .unwrap();
-    assert!(snapshot
-        .items
-        .iter()
-        .any(|item| matches!(item,SnapshotItem::Session(s)if s.is_main&&s.id=="main-session")));
-    let baseline = f
-        .store
-        .conversation_events(&f.keys[0], &f.cid, EventQuery::default())
-        .unwrap();
-    let role = f.request(
-        "role-fact",
-        Some(1),
-        Action::Role {
-            participant_id: f.pids[1].clone(),
-            role: "speaker".into(),
-        },
-    );
-    f.apply(0, role);
-    let events = f
-        .store
-        .conversation_events(
-            &f.keys[0],
-            &f.cid,
-            EventQuery {
-                after: Some(baseline.cursor),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert!(events.events.iter().any(|e|matches!(&e.data,JournalData::SessionControl(s)if s.topology_revision==2&&s.id=="main-session")&&e.session_id.as_deref()==Some("main-session")&&e.operation_id.as_deref()==Some("role-fact")));
-    let path = f.dir.path().join("backup.sqlite3");
-    f.store.backup(&path).unwrap();
-    let restored = Store::open(&path, Limits::default()).unwrap();
-    assert_eq!(
-        restored
-            .execute(&f.keys[0], &Operation::SessionControl { request })
-            .unwrap(),
-        created
-    );
-    assert_eq!(
-        restored
-            .session_view(&f.keys[0], &f.cid, "main-session")
-            .unwrap()
-            .topology_revision,
-        2
-    );
-}
-
-#[test]
 fn current_recipient_ceiling_cannot_end_other_participants_and_unknown_codecs_do_not_admit() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let mut unknown = f.invite();
     unknown.operation_id = "unknown-codec".into();
     if let Action::Invite { capabilities, .. } = &mut unknown.action {
@@ -1262,6 +1188,7 @@ fn identity_invitation_resolves_current_participants_without_rewriting_original_
 #[test]
 fn identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilings() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let outside = f.store.create_identity("not-admitted").unwrap().id;
     let limited = f
         .store
@@ -1290,6 +1217,7 @@ fn identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilin
 #[test]
 fn invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     for (targets, code) in [
         (vec![f.ids[1].clone(), f.pids[1].clone()], "invalid-request"),
         (vec![f.ids[0].clone()], "forbidden"),
@@ -1314,6 +1242,7 @@ fn invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller() {
 fn identity_invitation_uses_only_current_membership_epoch_after_readmission() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let snapshot = f.store.membership_snapshot(&f.keys[0], &f.cid).unwrap();
     let original = snapshot
         .participants

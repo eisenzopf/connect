@@ -54,7 +54,7 @@ fn fixture_with_reference(
     let origin = f.store.native_handoff_origin(&f.keys[0], command).unwrap();
     (f, sources, origin)
 }
-fn command(
+pub(super) fn command(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     disposition: OutgoingDisposition,
