@@ -43,7 +43,10 @@ async fn people_coming_and_going_never_hang_up_a_dialled_phone() {
             capabilities: json!({"audio":["g.711-mu"]}),
         },
     };
+    let admission = journal::Admission::arm(&f, &room.id, &invite.session_id);
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
     client.session_command(invite).await.unwrap();
+    admission.wait(&database, false).await;
     let answer = crate::canonical_native_connections::negotiate_av(&mut client, &room.id, "steady-offer", "steady-native", json!([
         {"id":"steady-voice","kind":"audio","direction":"sendonly","codec_preferences":["g.711-mu"]}
     ])).await;

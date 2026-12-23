@@ -486,6 +486,9 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
                 .code,
             "forbidden"
         );
+        // This fixture has no conversation owner to publish the roster without
+        // the removed member. Its refusal ends the wait of those who remain.
+        f.store.refuse_awaited_rosters(&f.cid, None).unwrap();
         f.retire_offer(b);
         assert!(f.store.try_native_connection_current(b).is_err());
         assert_eq!(observe_until_settled().unwrap_err().code, "forbidden");
