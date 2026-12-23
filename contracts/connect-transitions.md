@@ -57,9 +57,11 @@ and retired connection IDs. A model action request is merely intent.
 `expected_conversation_revision` and atomically update the Conversation role
 defaults and selected Session's responsibility. Explicit `session` scope changes
 only that live engagement. Other active Sessions retain their admitted role
-assignments. `leave` retires the source's Session presence, not its Conversation
-membership or historical access. Ordinary message arrival advances journal order,
-not these topology/membership revisions.
+assignments. Giving or taking the Conversation's `manager` role this way needs the
+authority in `connect-audiences.md`, "Membership and effective access"; otherwise
+the handoff is refused as `forbidden`. `leave` retires the source's Session
+presence, not its Conversation membership or historical access. Ordinary message
+arrival advances journal order, not these topology/membership revisions.
 
 Both AI-to-human and human-to-AI use the same operation. The outgoing observer
 has no automatic access to private streams or historical content. Failed target
