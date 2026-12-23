@@ -1176,7 +1176,7 @@ fn roles_do_not_grant_scope_or_rewrite_session_snapshots() {
             .memberships
             .installed_role_for_test(&session.id, &bob.participant_id)
     };
-    let roster = host.roster_before_removal(&f.keys[0], &f.cid, &session.id);
+    let mut roster = host.roster_before_removal(&f.keys[0], &f.cid, &session.id);
     let original_role = session_role();
     assert_ne!(original_role, "admin");
     f.apply(
@@ -1189,6 +1189,13 @@ fn roles_do_not_grant_scope_or_rewrite_session_snapshots() {
     );
     assert_eq!(f.member(1).role, "admin");
     assert_eq!(session_role(), original_role);
+    // The host names the new conversation role beside Bob's unchanged call role.
+    let listed = roster
+        .members
+        .iter_mut()
+        .find(|m| m.member.participant_id == bob.participant_id)
+        .unwrap();
+    listed.member = f.member(1);
     f.publish(roster);
     assert_eq!(session_role(), original_role);
     let key = f
