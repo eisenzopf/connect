@@ -2,6 +2,7 @@
 mod catalog;
 pub(crate) mod control;
 pub(crate) mod end;
+mod engine;
 mod selection;
 #[cfg(feature = "test-support")]
 pub(crate) mod selection_probe;
@@ -47,11 +48,15 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: String,
     ) -> Result<crate::canonical_native::Reply> {
-        if physical.binding.transport() == rvoip_core::Transport::WebSocket
-            && !(a.envelope().kind() == "connection.end"
-                && proof(&a).is_ok_and(|proof| proof.offer_record().is_some()))
-        {
-            return self.webrtc_stream(a, physical, credential).await;
+        if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+            // The signed grant names the connection's one owner, for the first
+            // attempt and for every repeat. An ICE restart keeps its private
+            // journal under either owner.
+            let session = proof(&a).is_ok_and(|proof| proof.offer_record().is_some());
+            if !session || intent(a.envelope())?.is_ice_restart() {
+                return self.webrtc_stream(a, physical, credential).await;
+            }
+            Self::rtc_command_installed(&a)?;
         }
         if a.envelope().original()["payload"]["action"] == "ice-restart" {
             return Err(Error::new(

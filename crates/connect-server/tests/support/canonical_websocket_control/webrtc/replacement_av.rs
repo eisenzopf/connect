@@ -30,7 +30,11 @@ async fn target_av(f: &Fixture, may_end: bool) -> (CanonicalClientConfig, String
         .operations
         .extend(["connection.replace".into(), "stream.subscribe".into()]);
     if may_end {
-        scope.operations.push("connection.end".into());
+        for name in ["connection.end", "connection.update", "capability.advertise"] {
+            if !scope.operations.iter().any(|known| known == name) {
+                scope.operations.push(name.into());
+            }
+        }
     }
     let issued = f
         .server

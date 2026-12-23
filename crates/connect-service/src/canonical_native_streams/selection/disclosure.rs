@@ -71,7 +71,8 @@ impl Selection<'_> {
             .session_control_replay(authority.binding().credential_id(), plan.intent())?
             .ok_or_else(Error::forbidden)?;
         let binding = self
-            .native
+            .engine
+            .native()?
             .physical_source(&self.id)
             .map_err(|_| Error::forbidden())?;
         if !Arc::ptr_eq(&binding, &self.physical.binding)

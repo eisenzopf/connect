@@ -27,6 +27,8 @@ async fn a_signed_owner_cancels_after_old_video_seal_and_resumes_the_same_receiv
 #[cfg(feature = "test-support")]
 #[path = "owner/cancellation.rs"]
 mod cancellation;
+#[path = "owner/commands.rs"]
+mod commands;
 #[path = "owner/end.rs"]
 mod end;
 #[cfg(feature = "test-support")]
@@ -58,6 +60,7 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
         host,
         cid,
         initiator,
+        recipient,
         mut first,
         mut second,
         peers,
@@ -285,7 +288,19 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
         )
         .await;
         eprintln!("after replacement: retained decoded 660Hz/red, B decoded fresh 1230Hz/green from the same original source, 2 live routes and 3 total allocations");
-        if let Some(control) = control {
+        if let Some(mut control) = control {
+            control.revision = commands::run(
+                &f,
+                &target_config,
+                &mut target_peer,
+                &cid,
+                &candidate,
+                &recipient,
+                control.revision,
+                &mut b,
+                &mut c,
+            )
+            .await;
             control
                 .issue(&f, &host, &mut target_peer, &mut second, &initiator)
                 .await;

@@ -35,6 +35,7 @@ mod retirement;
 mod streams;
 mod witness;
 pub use reserved_replacement::ReservedReplacementVideo;
+pub(crate) use streams::engine_error as rtc_engine_error;
 pub use witness::OfferWitness;
 
 /// One original reservation. The host takes physical custody synchronously.

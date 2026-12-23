@@ -26,7 +26,7 @@ fn reply(record: connect_protocol::transitions::OperationRecord) -> Reply {
         answered: false,
     }
 }
-fn engine_error(error: ParticipantControlError) -> Error {
+pub(crate) fn engine_error(error: ParticipantControlError) -> Error {
     tracing::debug!(target: "connect_service::canonical_webrtc", ?error, "RTC original stream engine outcome");
     use rvoip_core::stream_lifecycle::MediaTransitionError;
     match error {
@@ -83,12 +83,13 @@ impl Runtime {
         }
         Ok((id, source))
     }
-    fn rtc_subscription_plan(
+    /// Read only this peer's confirmed ports. Asking for another medium is
+    /// refused here, before a control reserves or records anything.
+    pub(crate) fn rtc_selection_request(
         &self,
         a: &AuthorizedEnvelope,
         id: &ConnectionId,
-        source: &NativeStreamProjection,
-    ) -> Result<MediaSubscriptionPlan> {
+    ) -> Result<MediaSelectionChange> {
         let member = proof(a)?.native_member().ok_or_else(Error::forbidden)?.0;
         let controller = self
             .webrtc
@@ -114,7 +115,7 @@ impl Runtime {
         }
         // Select only media on the original confirmed ports. ParticipantAll
         // includes their actual negotiated kinds, never an implicit new port.
-        let input = match a.envelope().payload() {
+        Ok(match a.envelope().payload() {
             Payload::StreamSubscribe(input) => {
                 if input
                     .by_participant
@@ -180,12 +181,21 @@ impl Runtime {
                     "RTC stream command is not installed",
                 ))
             }
-        };
+        })
+    }
+    pub(crate) fn rtc_subscription_plan(
+        &self,
+        a: &AuthorizedEnvelope,
+        id: &ConnectionId,
+        session: &str,
+        stream_revision: u64,
+    ) -> Result<MediaSubscriptionPlan> {
+        let input = self.rtc_selection_request(a, id)?;
         let expected = a
             .envelope()
             .expected_revision()
             .ok_or_else(Error::forbidden)?;
-        if expected != source.stream_revision {
+        if expected != stream_revision {
             return Err(Error::new(
                 "conflict",
                 "RTC durable stream revision conflicts",
@@ -194,7 +204,7 @@ impl Runtime {
         let plan = self
             .core
             .plan_staged_media_selection_on_existing_ports(
-                &SessionId::from_string(source.connection.connection.session_id.clone()),
+                &SessionId::from_string(session),
                 id,
                 expected,
                 &input,
@@ -320,11 +330,18 @@ impl Runtime {
                 let plan = if ending {
                     None
                 } else if a.envelope().kind() == "connection.update" {
-                    Some(Plan::RtcGates(self.rtc_gate_plan(&a, &id, &source)?))
+                    Some(Plan::RtcGates(self.rtc_gate_plan(
+                        &a,
+                        &id,
+                        source.stream_revision,
+                    )?))
                 } else {
-                    Some(Plan::RtcSubscriptions(
-                        self.rtc_subscription_plan(&a, &id, &source)?,
-                    ))
+                    Some(Plan::RtcSubscriptions(self.rtc_subscription_plan(
+                        &a,
+                        &id,
+                        &source.connection.connection.session_id,
+                        source.stream_revision,
+                    )?))
                 };
                 if matches!(a.envelope().payload(), Payload::StreamSubscribe(_)) {
                     store.validate_native_subscription_sources_with_peer(
