@@ -5,11 +5,11 @@ use super::*;
 use crate::{canonical_webtransport_media::tone_packet, canonical_webtransport_mixed as native};
 use connect_client::canonical::{CanonicalHttpClient, CommandScope};
 use connect_protocol::{
+    connection_control::OfferIntent,
     events::{SessionActiveConnection, SessionStarted},
     provisioning::IdentityKind,
     transitions::{
-        HoldTreatment, OfferIntent, OutgoingDisposition, RoleScope, TransitionCommand,
-        TransitionIntent,
+        HoldTreatment, OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
     },
 };
 
@@ -68,8 +68,10 @@ impl Browser {
         cid: &str,
         i: usize,
     ) -> Self {
-        let peer = connect(f, ws, config, cid, i, "sendrecv").await;
+        let peer = connect(ws, cid, i).await;
         let sender = publish(&peer, if i == 0 { 0x80 } else { 0x00 });
+        // Admission itself waits for the first packet this browser sends.
+        completed(f, config, &format!("rtc-offer-{i}")).await;
         Self { peer, sender }
     }
     async fn leave(self) {
@@ -79,15 +81,7 @@ impl Browser {
     }
 }
 
-/// A connected browser that has sent no packet yet.
-async fn connect(
-    f: &Fixture,
-    ws: &mut Peer,
-    config: &CanonicalClientConfig,
-    cid: &str,
-    i: usize,
-    direction: &str,
-) -> Arc<RvoipPeerConnection> {
+async fn proposal(cid: &str, i: usize, direction: &str) -> (Arc<RvoipPeerConnection>, Value) {
     let peer = RvoipPeerConnection::new(&audio_config(), PeerRole::Offerer)
         .await
         .unwrap();
@@ -99,24 +93,28 @@ async fn connect(
     value["operation_id"] = json!(format!("rtc-offer-{i}"));
     value["payload"]["streams_offered"][0]["id"] = json!(format!("rtc-audio-{i}"));
     value["payload"]["streams_offered"][0]["direction"] = json!(direction);
+    (peer, value)
+}
+
+/// A connected browser that has sent no packet yet.
+async fn connect(ws: &mut Peer, cid: &str, i: usize) -> Arc<RvoipPeerConnection> {
+    let (peer, value) = proposal(cid, i, "sendrecv").await;
     ws.send(value, true).await;
-    answered(f, ws, config, i, &peer).await;
+    answered(ws, &peer).await;
     peer
 }
 
-async fn answered(
-    f: &Fixture,
-    ws: &mut Peer,
-    config: &CanonicalClientConfig,
-    i: usize,
-    peer: &RvoipPeerConnection,
-) {
+async fn answered(ws: &mut Peer, peer: &Arc<RvoipPeerConnection>) {
     let answer = ws.read().await;
-    assert_eq!(answer.kind(), "connection.answer", "{answer:?}");
+    assert_eq!(
+        answer.kind(),
+        "connection.answer",
+        "{:?}",
+        answer.original()
+    );
     let sdp = answer.original()["payload"]["substrate_setup"]["sdp"].clone();
     peer.set_remote_answer(sdp.as_str().unwrap()).await.unwrap();
     peer.wait_connected(Duration::from_secs(5)).await.unwrap();
-    completed(f, config, &format!("rtc-offer-{i}")).await;
 }
 
 async fn listen(
@@ -143,14 +141,19 @@ async fn host(f: &Fixture) -> Arc<SignalingHost> {
     host
 }
 
-/// Every notice this peer saw, after its socket has answered once more.
+/// The one start notice this peer gets, and any wrong second one.
 async fn starts(ws: &mut Peer, cid: &str, participant: &str) -> Vec<Value> {
-    session_role_snapshot(ws, cid, participant).await;
-    ws.notices
-        .iter()
-        .filter(|n| n["type"] == "session.started")
-        .cloned()
-        .collect()
+    for left in (0..30).rev() {
+        session_role_snapshot(ws, cid, participant).await;
+        let mut seen = ws.notices.iter();
+        let seen = seen.by_ref().filter(|n| n["type"] == "session.started");
+        let seen = seen.cloned().collect::<Vec<_>>();
+        if left == 0 || seen.len() > 1 {
+            return seen;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    unreachable!()
 }
 
 struct Call {
@@ -298,10 +301,46 @@ async fn a_call_between_a_browser_and_a_native_app_starts_from_both_real_flows()
     f.server.shutdown().await.unwrap();
 }
 
+/// Joins like any browser, then sends no packet until told to go on.
+fn pausable(
+    peer: &Arc<RvoipPeerConnection>,
+    marker: u8,
+) -> (
+    Arc<AtomicU8>,
+    (CancellationToken, tokio::task::JoinHandle<u64>),
+) {
+    let track = peer.local_audio_track().unwrap();
+    let ssrc = peer.local_audio_ssrc().unwrap();
+    let speaking = Arc::new(AtomicU8::new(1));
+    let (flag, stop) = (speaking.clone(), CancellationToken::new());
+    let cancel = stop.clone();
+    let task = tokio::spawn(async move {
+        let (mut sequence, mut sent) = (1u16, 0);
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        while cancel.run_until_cancelled(tick.tick()).await.is_some() {
+            if flag.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let timestamp = u32::from(sequence) * 160;
+            let mut packet =
+                rvoip_webrtc::media::opus_rtp_packet_for_ssrc(ssrc, sequence, timestamp);
+            packet.header.payload_type = 0;
+            packet.payload = vec![marker; 160].into();
+            if track.write_rtp_with_extensions(packet, &[]).await.is_err() {
+                break;
+            }
+            sequence = sequence.wrapping_add(1);
+            sent += 1;
+        }
+        sent
+    });
+    (speaking, (stop, task))
+}
+
 /// A muted microphone that still sends silence is ordinary media. This person
-/// sends no packet at all, so nobody hears or is heard until their first one.
+/// stops sending altogether, so the other one hears nothing until they resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_waits_for_a_joiner_who_sends_nothing_and_starts_with_their_first_packet() {
+async fn a_call_waits_for_a_joiner_who_fell_silent_and_starts_when_they_are_heard() {
     let f = configured_end_scope("EdDSA", 12, None, true).await;
     let _host = host(&f).await;
     let other = canonical_webtransport_media::other(&f);
@@ -311,17 +350,20 @@ async fn a_call_waits_for_a_joiner_who_sends_nothing_and_starts_with_their_first
     let mut first = Peer::open(&f).await;
     let mut second = Peer::open_config(&f, &other).await;
     let a = Browser::join(&f, &mut first, &f.client, &cid, 0).await;
-    let quiet = connect(&f, &mut second, &other, &cid, 1, "sendrecv").await;
+    let peer = connect(&mut second, &cid, 1).await;
+    let (speaking, sender) = pausable(&peer, 0x00);
+    let b = Browser { peer, sender };
+    completed(&f, &other, "rtc-offer-1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    speaking.store(0, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(200)).await;
     listen(&f, &mut first, &f.client, &cid, 0, &recipient).await;
     listen(&f, &mut second, &other, &cid, 1, &initiator).await;
-    let (_b, mut hears_b) = receiver(&quiet, 1).await;
+    let (_b, mut hears_b) = receiver(&b.peer, 1).await;
     audible(&mut hears_b, 1).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(observed(&f, &cid, &[], "accepted").await.is_none());
-    let b = Browser {
-        sender: publish(&quiet, 0x00),
-        peer: quiet,
-    };
+    let hears = [(BROWSER[1], "websocket+webrtc")];
+    assert!(observed(&f, &cid, &hears, "accepted").await.is_none());
+    speaking.store(1, Ordering::Relaxed);
     let both = BROWSER.map(|id| (id, "websocket+webrtc"));
     observed(&f, &cid, &both, "active").await.unwrap();
     assert_eq!(starts(&mut first, &cid, &initiator).await.len(), 1);
@@ -330,36 +372,59 @@ async fn a_call_waits_for_a_joiner_who_sends_nothing_and_starts_with_their_first
     f.server.shutdown().await.unwrap();
 }
 
-/// A listener flows once they hear someone. The speaker negotiated both ways
-/// and hears nobody, so their own half is not complete.
+/// A browser that negotiated sending and never sends a packet is not admitted,
+/// so it holds no Connection that could flow or start anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_listener_flows_from_what_they_hear_and_never_needs_to_send() {
+async fn a_browser_that_never_sends_its_negotiated_audio_is_not_admitted() {
     let f = configured_end_scope("EdDSA", 12, None, true).await;
     let _host = host(&f).await;
     let other = canonical_webtransport_media::other(&f);
     provision_config(&f, &f.client, 0).await;
     provision_config(&f, &other, 1).await;
-    let (cid, initiator, _) = canonical_webtransport_media::accepted(&f, &other).await;
-    let mut first = Peer::open(&f).await;
-    let mut second = Peer::open_config(&f, &other).await;
-    let quiet = connect(&f, &mut first, &f.client, &cid, 0, "sendrecv").await;
-    let listener = connect(&f, &mut second, &other, &cid, 1, "recvonly").await;
-    listen(&f, &mut second, &other, &cid, 1, &initiator).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (cid, _, _) = canonical_webtransport_media::accepted(&f, &other).await;
+    let mut ws = Peer::open(&f).await;
+    let silent = connect(&mut ws, &cid, 0).await;
+    let ended = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let row = record(&f, &f.client, "rtc-offer-0");
+            if !matches!(
+                row.state,
+                OperationState::Accepted | OperationState::Preparing
+            ) {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the unadmitted offer ends at its own deadline");
+    assert_eq!(ended.state, OperationState::Failed, "{ended:?}");
     assert!(observed(&f, &cid, &[], "accepted").await.is_none());
-    let a = Browser {
-        sender: publish(&quiet, 0x80),
-        peer: quiet,
-    };
-    let hears = [(BROWSER[1], "websocket+webrtc")];
-    assert!(observed(&f, &cid, &hears, "accepted").await.is_none());
-    a.leave().await;
-    listener.close().await.unwrap();
+    silent.close().await.unwrap();
+    f.server.shutdown().await.unwrap();
+}
+
+/// The browser profile has no listen-only audio, so nobody can wait forever
+/// for a browser that negotiated only one direction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listen_only_browser_offer_is_refused() {
+    let f = configured_end_scope("EdDSA", 12, None, true).await;
+    let _host = host(&f).await;
+    let other = canonical_webtransport_media::other(&f);
+    provision_config(&f, &f.client, 0).await;
+    let (cid, _, _) = canonical_webtransport_media::accepted(&f, &other).await;
+    let mut ws = Peer::open(&f).await;
+    let (peer, value) = proposal(&cid, 0, "recvonly").await;
+    ws.send(value, true).await;
+    let refused = ws.read().await;
+    assert_eq!(refused.kind(), "error", "{:?}", refused.original());
+    assert_eq!(refused.original()["payload"]["category"], "unsupported");
+    peer.close().await.unwrap();
     f.server.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cameras_that_stay_off_do_not_hold_up_a_call_that_is_heard_both_ways() {
+async fn cameras_that_go_off_do_not_hold_up_a_call_that_is_heard_both_ways() {
     let f = configured_end_scope("EdDSA", 12, None, true).await;
     let _host = SignalingHost::new(av::config(), 2).unwrap();
     f.server
@@ -387,9 +452,15 @@ async fn cameras_that_stay_off_do_not_hold_up_a_call_that_is_heard_both_ways() {
         peer.add_local_video_track().await.unwrap();
         let sdp = peer.create_offer_and_gather().await.unwrap();
         ws.send(av::request(&cid, i, &sdp), true).await;
-        answered(&f, ws, configs[i], i, &peer).await;
-        // Only the microphone: video is negotiated both ways and never sent.
+        answered(ws, &peer).await;
         let sender = opus::producer(&peer, 440.0);
+        // One tiny key frame header admits the camera, which then goes off.
+        // Nobody selects it, so no video ever leaves the server either.
+        let picture = vec![0x10, 0x02, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00];
+        let camera = av::video_producer(&peer, picture);
+        completed(&f, configs[i], &format!("rtc-offer-{i}")).await;
+        camera.0.cancel();
+        assert!(camera.1.await.unwrap() > 0);
         browsers.push(Browser { peer, sender });
     }
     listen(&f, &mut sockets[0], configs[0], &cid, 0, &recipient).await;
@@ -423,34 +494,29 @@ async fn speak<T>(
     }
 }
 
-async fn settled(f: &Fixture, credential: &str, operation: &str, wanted: OperationState) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let row = f
-                .server
-                .store
-                .execute_operation_action(
-                    credential,
-                    OperationAction::Get {
-                        operation_id: operation.into(),
-                    },
-                )
-                .unwrap();
-            if row.state == wanted {
-                return;
+/// Reads one operation as its issuer would until it completes.
+async fn settled(http: &mut CanonicalHttpClient, cid: &str, operation: &str) -> String {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        ..Default::default()
+    };
+    let mut last = None;
+    for _ in 0..400 {
+        if let Ok(row) = http.operation_get(operation, scope.clone()).await {
+            if row.state == rvoip_uctp::v2::OperationState::Completed {
+                return row.record_id.unwrap().as_str().to_owned();
             }
-            assert!(
-                matches!(
-                    row.state,
-                    OperationState::Accepted | OperationState::Preparing
-                ),
-                "{row:?}"
+            let pending = !matches!(
+                row.state,
+                rvoip_uctp::v2::OperationState::Failed | rvoip_uctp::v2::OperationState::Unknown
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(pending, "{row:?}");
+            last = Some(row);
         }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{operation} did not settle"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{operation} did not complete: {last:?}");
 }
 
 fn request(cid: &str, operation: &str, revision: u64, action: Action) -> Request {
@@ -609,11 +675,10 @@ async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_
     let callback = native::next(&mut consultant).await;
     assert_eq!(callback.kind(), "connection.offer", "{callback:?}");
     let handle = native::answer(&mut consultant, &callback, &offered, &id).await;
-    let own = store
-        .authenticate(&config.credential)
-        .unwrap()
-        .credential_id;
-    settled(f, &own, "offer-private-leg", OperationState::Completed).await;
+    let mut http = canonical_http_config(f);
+    http.credential = config.credential.clone();
+    let mut own = CanonicalHttpClient::open(http).await.unwrap();
+    let policy = settled(&mut own, &cid, "offer-private-leg").await;
     controller.transition(consult.clone()).await.unwrap();
 
     let both = BROWSER.map(|id| (id, "websocket+webrtc"));
@@ -622,15 +687,6 @@ async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_
         tokio::time::sleep(Duration::from_secs(1)).await;
         let seen = observed(f, &cid, &both, "active").await.unwrap();
         assert_eq!(seen, call.started);
-        let policy = store
-            .execute_operation_action(
-                &own,
-                OperationAction::Get {
-                    operation_id: "offer-private-leg".into(),
-                },
-            )
-            .unwrap()
-            .record_id;
         let (revision, _) =
             session_role_snapshot(&mut call.sockets[0], &cid, &call.initiator).await;
         let handoff = TransitionCommand {
@@ -652,7 +708,7 @@ async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_
             ..consult
         };
         controller.transition(handoff).await.unwrap();
-        settled(f, &key.id, "browser-hands-off", OperationState::Completed).await;
+        settled(&mut controller, &cid, "browser-hands-off").await;
     });
     handoff.await;
     // The customer never heard of the private connection.
