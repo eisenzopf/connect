@@ -164,13 +164,17 @@ async fn a_read_dropped_after_its_turn_does_not_wake_the_wait() {
     assert!(parked >= 2, "the wait spun on its own dropped read");
 }
 
+fn later() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(30)
+}
+
 /// The Store gives up on a lock after two seconds. A reader that others wait
 /// for does not: its holder's release answers it, however late.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_others_wait_for_outlasts_the_wait_limit_of_the_store() {
     let (_directory, store, runtime) = fixture();
     let holder = hold(&store, "shared");
-    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, || {
+    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, later(), || {
         let store = store.clone();
         store_call(move || {
             let wait = connect_store::AuthorityWait::new(Duration::from_millis(50));
@@ -195,7 +199,7 @@ async fn a_failed_read_repeats_once_and_then_waits_for_a_commit() {
     let key = store.issue(&person.id, operator, expiry).unwrap();
     let actor = store.authenticate(&key.token).unwrap();
     let calls = std::cell::Cell::new(0);
-    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, || {
+    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, later(), || {
         calls.set(calls.get() + 1);
         std::future::ready(match calls.get() {
             1..=2 => Err(connect_protocol::Error::storage()),
@@ -217,11 +221,11 @@ async fn a_failed_read_repeats_once_and_then_waits_for_a_commit() {
 #[tokio::test]
 async fn a_refusal_or_a_stopping_server_ends_the_wait_at_once() {
     let (_directory, store, runtime) = fixture();
-    let refused = super::answered(&store, &runtime.stop, || {
+    let refused = super::answered(&store, &runtime.stop, later(), || {
         std::future::ready(Err::<(), _>(connect_protocol::Error::forbidden()))
     });
     assert_eq!(refused.await.unwrap_err().code, "forbidden");
-    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, || {
+    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, later(), || {
         std::future::ready(Err::<(), _>(connect_protocol::Error::storage()))
     }));
     let quiet = Duration::from_millis(60);
@@ -229,4 +233,21 @@ async fn a_refusal_or_a_stopping_server_ends_the_wait_at_once() {
     runtime.stop.cancel();
     let answer = tokio::time::timeout(Duration::from_secs(2), read).await;
     assert!(answer.expect("the stop was lost").is_err());
+}
+
+/// On a quiet server no commit follows a short fault, and nobody may ask.
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_that_nothing_repeats_ends_at_its_limit() {
+    let (_directory, store, runtime) = fixture();
+    for code in ["storage-unavailable", "authority-busy"] {
+        let until = later();
+        let calls = std::cell::Cell::new(0);
+        let read = super::answered(&store, &runtime.stop, until, || {
+            calls.set(calls.get() + 1);
+            std::future::ready(Err::<(), _>(connect_protocol::Error::new(code, "fault")))
+        });
+        assert_eq!(read.await.unwrap_err().code, code);
+        assert_eq!(tokio::time::Instant::now(), until);
+        assert_eq!(calls.get(), 2);
+    }
 }

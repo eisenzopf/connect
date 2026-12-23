@@ -16,6 +16,9 @@ pub(super) struct Activated {
     pub(super) provision: Provisioning,
     pub(super) directory: Arc<Directory>,
 }
+/// How long the people in a call may wait, without hearing each other, for
+/// storage to show who still belongs to it. After that their access is gone.
+const RENEWAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 type Room = Arc<AsyncMutex<Option<Activated>>>;
 
 #[derive(Default)]
@@ -818,11 +821,14 @@ impl Server {
     /// Replace provisioning that a committed change retired. A further change
     /// can retire the replacement before it is installed. That change has no
     /// owner of its own yet, so this one follows it. Each pass needs another
-    /// commit. A slow or failed read is not an answer: the people in the call
-    /// wait for it instead of being hung up. Every other failure is final.
+    /// commit. A slow or failed read is not an answer yet: the people in the
+    /// call wait for it, up to one limit for the whole renewal, instead of being
+    /// hung up. A request of theirs that reads the conversation meanwhile
+    /// publishes the next roster itself. Every other failure is final.
     async fn renew_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<()> {
+        let until = tokio::time::Instant::now() + RENEWAL_LIMIT;
         loop {
-            let provision = answered(&self.media.store, &self.stop, || {
+            let provision = answered(&self.media.store, &self.stop, until, || {
                 let store = self.media.store.clone();
                 let cid = conversation.to_owned();
                 store_call(move || store.runtime_session_directory(&cid))
