@@ -209,6 +209,27 @@ impl Credentials {
         Arc::make_mut(grant).revoked = true;
         Ok(())
     }
+    /// Change only what the mounted owner observes of one grant. The issue
+    /// fact stays as written. There is no command that narrows recipients
+    /// or moves an expiry, so a fixture cannot use a real one.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn observe_for_test(
+        &self,
+        id: &str,
+        identity: &str,
+        scope: Option<Scope>,
+        expires: Option<i64>,
+    ) -> Result<()> {
+        let mut state = self.0.write().map_err(err)?;
+        let grant = state.ids.get_mut(id).ok_or_else(Error::storage)?;
+        if grant.identity != identity {
+            return Err(Error::forbidden());
+        }
+        let grant = Arc::make_mut(grant);
+        grant.scope = scope.unwrap_or_else(|| grant.scope.clone());
+        grant.expires = expires.unwrap_or(grant.expires);
+        Ok(())
+    }
     pub(crate) fn withdraw_bootstrap(&self, id: &str, identity: &str) -> Result<()> {
         let mut state = self.0.write().map_err(err)?;
         if id.is_empty()

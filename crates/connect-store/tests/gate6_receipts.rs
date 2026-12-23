@@ -1,5 +1,6 @@
 //! Recipient evidence cannot be forged by a sender, a route or a stale epoch.
 #![allow(clippy::unwrap_used)]
+use connect_durable::session_journal::SUBJECT_RECEIPT_STATE;
 use connect_protocol::{membership::*, messages::*, receipts::*, Limits, Operation, Outcome};
 use connect_store::{Route, Scope, Store};
 struct Fixture {
@@ -186,7 +187,9 @@ fn two_receipt_hints_fit_together_or_leave_no_partial_acknowledgement() {
         let path = f.dir.path().join("state.sqlite3");
         let c = rusqlite::Connection::open(&path).unwrap();
         let used: u64 = c
-            .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM durable_journal_deliveries", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         drop(f.store);
         f.store = Store::open_owned_for_test(
@@ -200,22 +203,41 @@ fn two_receipt_hints_fit_together_or_leave_no_partial_acknowledgement() {
         let request = f.report(1, "report", &message, ClientReceiptState::Read);
         let result = f.store.execute(&f.keys[1], &request);
         assert_eq!(result, f.store.execute(&f.keys[1], &request));
-        let recipients: Vec<String> = c.prepare(
-            "SELECT recipient FROM journal WHERE kind='message_receipt' AND json_extract(data_json,'$.receipt.message_id')=?1 ORDER BY sequence",
-        ).unwrap().query_map([&message], |r| r.get(0)).unwrap()
-            .collect::<rusqlite::Result<_>>().unwrap();
-        let reports: u64 = c.query_row(
-            "SELECT count(*) FROM message_receipts WHERE message_id=?1 AND provenance='client_reported'",
-            [&message], |r| r.get(0),
-        ).unwrap();
+        // One signed fact carries the report and both of its hints.
+        let mut reports = c
+            .prepare(
+                "SELECT f.body,(SELECT count(*) FROM durable_journal_deliveries d WHERE d.seq=f.seq)
+                 FROM durable_journal_facts f WHERE f.subject_kind=?1 ORDER BY f.seq",
+            )
+            .unwrap();
+        let reports: Vec<(serde_json::Value, usize)> = reports
+            .query_map([SUBJECT_RECEIPT_STATE], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?))
+            })
+            .unwrap()
+            .map(|row| {
+                let (body, hints) = row.unwrap();
+                let mut body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                (body["change"].take(), hints)
+            })
+            .collect();
+        assert!(reports
+            .iter()
+            .all(|(change, _)| change.to_string().contains(&message)));
+        let recipients: Vec<&str> = reports
+            .iter()
+            .flat_map(|(change, _)| change["recipients"].as_array().unwrap())
+            .map(|r| r["identity"].as_str().unwrap())
+            .collect();
         if available == 1 {
             assert_eq!(result.unwrap_err().code, "capacity-exceeded");
             assert!(recipients.is_empty());
-            assert_eq!(reports, 0);
+            assert_eq!(reports.len(), 0);
         } else {
             assert!(matches!(result, Ok(Outcome::ReceiptAcknowledged(_))));
-            assert_eq!(recipients, [f.ids[1].clone(), f.ids[0].clone()]);
-            assert_eq!(reports, 1);
+            assert_eq!(recipients, [&f.ids[1], &f.ids[0]]);
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].1, 2);
         }
     }
 }
@@ -678,7 +700,7 @@ fn failed_receipt_journal_rolls_back_facts_and_same_id_can_retry_after_recovery(
     let f = Fixture::new();
     let m = f.private();
     let c = rusqlite::Connection::open(f.dir.path().join("state.sqlite3")).unwrap();
-    c.execute_batch("CREATE TRIGGER deny_receipt BEFORE INSERT ON journal WHEN NEW.kind='message_receipt' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;").unwrap();
+    c.execute_batch(&format!("CREATE TRIGGER deny_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind={SUBJECT_RECEIPT_STATE} BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")).unwrap();
     let op = f.report(1, "recoverable-report", &m, ClientReceiptState::Delivered);
     assert_eq!(
         f.store.execute(&f.keys[1], &op).unwrap_err().code,
