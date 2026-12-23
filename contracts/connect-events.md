@@ -32,11 +32,24 @@ flow under its original installed lifetime; provisional readiness JSON and
 negotiation alone cannot satisfy it. Private candidates, retired generations,
 foreign runtime rows and sources without current authority do not supply public
 readiness. A browser (WebRTC) source is the first authenticated RTP that really
-crossed its activated ports in every negotiated direction; a completed offer, a
-connected ICE or DTLS state and a client's own report cannot satisfy it. SIP additionally requires the actual owned connected observation and
-current independent Endpoint/route authority. Pending invitees do not count as
-accepted Participants. The bounded lifecycle worker rechecks accepted Sessions
+crossed its activated audio ports in every negotiated direction. Video decides
+only for a Connection without audio, because a camera may stay off. Silence
+that is sent counts. A completed offer, a connected ICE or DTLS state and a
+client's own report cannot satisfy it. SIP additionally requires the actual
+owned connected observation and current independent Endpoint/route authority.
+Pending invitees do not count as accepted Participants. The bounded lifecycle worker rechecks accepted Sessions
 after membership/public-scope changes without another media submission.
+
+Known limits of browser and native readiness, which both require media in every
+negotiated direction:
+
+- A Participant whose client sends no packet at all keeps the Session accepted
+  until the first one. The Browser SDK's mute still sends silence and counts.
+- A listen-only client flows from what it hears, but a speaker who negotiated
+  both directions and hears nobody does not. That Session stays accepted.
+
+Telephone readiness differs: it follows the owned connected dialog and guarded
+media admission and waits for no packet in either direction.
 
 Commit the last required readiness observation, Active phase, observed start
 time and immutable `session_started` fact together. Record the ready public
