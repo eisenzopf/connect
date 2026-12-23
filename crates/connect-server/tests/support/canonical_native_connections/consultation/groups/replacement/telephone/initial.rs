@@ -446,6 +446,10 @@ async fn initial_selected_signal_case(
     let handoff = handoff::case(signal);
     let named = match handoff {
         Some((_, handoff::Way::ToALaterGuest)) => vec![],
+        Some((_, handoff::Way::BesideOthers)) => vec![
+            ("phone-handoff-listener", IdentityKind::Human),
+            ("phone-handoff-person", IdentityKind::Human),
+        ],
         Some((handoff::From::Agent, _)) => vec![("phone-handoff-person", IdentityKind::Human)],
         Some((handoff::From::Ai, _)) => vec![
             ("phone-handoff-ai", IdentityKind::Ai),

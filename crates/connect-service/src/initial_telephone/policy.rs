@@ -155,6 +155,16 @@ impl Leg {
             return Err(StreamControlError::Authority);
         }
         self.owner(read)?;
+        self.observe_commit(commit, previous)
+    }
+
+    /// A fact of the finished switch. It asks for no permission, which may
+    /// have changed since, and grants none.
+    pub(crate) fn observe_commit(
+        &self,
+        commit: &rvoip_core::staged_streams::audience::AudioAudienceCommit,
+        previous: u64,
+    ) -> ControlResult<()> {
         let controller = self
             .controller
             .get()
@@ -573,6 +583,12 @@ impl MediaPolicy for Leg {
                 return Err(StreamControlError::Authority);
             }
             return i.initial_control(self, scope, intent);
+        }
+        if let Some(i) = held.downcast_ref::<crate::canonical_media::handoff::HandoffInvocation>() {
+            if !std::ptr::eq(self.runtime()?.media.as_ref(), i.policy.as_ref()) {
+                return Err(StreamControlError::Authority);
+            }
+            return i.audience().initial_control(self, scope, intent);
         }
         let i = held
             .downcast_ref::<MediaInvocation>()

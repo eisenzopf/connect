@@ -307,6 +307,8 @@ impl Runtime {
                         | "invalid-request"
                         | "forbidden"
                         | "conflict"
+                        | "telephone-agent-unsupported"
+                        | "telephone-audience-unsupported"
                 ) {
                     let recorded = retry_metadata(&runtime.media.store, &runtime.stop, || {
                         let store = runtime.media.store.clone();
@@ -363,12 +365,19 @@ impl Runtime {
                 .scene_origins(&command.session_id)
                 .map_err(denied)?
         };
+        let phones = if session_owner.is_some() {
+            Vec::new()
+        } else {
+            self.media
+                .scene_sip_origins(&command.session_id)
+                .map_err(denied)?
+        };
         let store = &self.media.store;
         let initial_read = || {
             if let Some(owner) = session_owner {
                 return owner.planning_read(store, origin, &sources, wait);
             }
-            store.native_handoff_planning_read(origin, &sources, wait)
+            store.native_handoff_planning_read(origin, &sources, &phones, wait)
         };
         let read = preflight_read(record, "initial-scene-read", initial_read())?;
         let actor = read.caller().actor.identity_id.clone();
@@ -381,9 +390,16 @@ impl Runtime {
             .iter()
             .find(|s| Some(s.connection_id()) == ctx.target_connection_id.as_deref())
             .ok_or_else(Error::forbidden)?;
+        // Only the caller may be on a phone. The two agents are on devices.
         let remote = sources
             .iter()
-            .find(|s| s.connection_id() == ctx.retained_connection_id)
+            .map(|s| (s.connection_id(), s.runtime_connection_id()))
+            .chain(
+                phones
+                    .iter()
+                    .map(|p| (p.connection_id(), p.runtime_connection_id())),
+            )
+            .find_map(|(id, runtime)| (id == ctx.retained_connection_id).then_some(runtime))
             .ok_or_else(Error::forbidden)?;
         let desired = read
             .media(source.connection_id(), None)
@@ -429,8 +445,10 @@ impl Runtime {
             // place of the one that this handoff had issued.
             match last {
                 Some((handoff, audience))
-                    if !store
-                        .native_handoff_audience_replaced(&handoff, remote.connection_id())? =>
+                    if !store.native_handoff_audience_replaced(
+                        &handoff,
+                        &ctx.retained_connection_id,
+                    )? =>
                 {
                     Some(audience)
                 }
@@ -441,7 +459,7 @@ impl Runtime {
             operation_id: record.to_owned(),
             expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
             old: ConnectionId::from_string(source.runtime_connection_id().to_owned()),
-            retained: ConnectionId::from_string(remote.runtime_connection_id().to_owned()),
+            retained: ConnectionId::from_string(remote.to_owned()),
             admitted: ConnectionId::from_string(incoming.runtime_connection_id().to_owned()),
             old_disposition: if ctx.outgoing == OutgoingDisposition::Observe {
                 OldHandoffDisposition::Observer
@@ -699,6 +717,14 @@ impl Runtime {
             .private_connections
             .clone();
         let request = plan.media().request();
+        // The plan moves into the switch. A phone has no confirmation of its
+        // own, so its receiver is compared with the revision planned here.
+        let kept_revision = plan
+            .media()
+            .audience()
+            .expected_receiver_revisions()
+            .get(&request.retained)
+            .copied();
         let followed_pair = (
             request.old.as_str().to_owned(),
             request.admitted.as_str().to_owned(),
@@ -708,6 +734,7 @@ impl Runtime {
         let parties = Arc::new(parties::Parties::capture(
             self,
             [&request.admitted, &request.old, &request.retained],
+            read.keeps_phone(),
         )?);
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
@@ -886,13 +913,20 @@ impl Runtime {
         )?);
         let mut carry_failed = cleanup.is_err();
         for id in handle.audience().commit().connections() {
-            if !outcome.retiring.contains(id)
-                && self
-                    .observe_native_audio_audience_commit(id, handle.audience().commit())
-                    .is_err()
-            {
-                carry_failed = true;
+            if outcome.retiring.contains(id) {
+                continue;
             }
+            let commit = handle.audience().commit();
+            carry_failed |= match self
+                .media
+                .observe_phone_handoff_commit(id, commit, kept_revision)
+            {
+                Ok(Some(())) => false,
+                Ok(None) => self
+                    .observe_native_audio_audience_commit(id, commit)
+                    .is_err(),
+                Err(_) => true,
+            };
         }
         self.handoffs.lock().map_err(|_| Error::storage())?.insert(
             record,

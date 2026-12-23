@@ -14,6 +14,11 @@ pub(super) enum Way {
     /// Direct, to a person who joined after the phone was called.
     ToALaterGuest,
     AfterPrivateTalk,
+    /// Direct, and the agent leaves the call instead of staying to listen.
+    AndTheAgentLeaves,
+    /// Direct, while two others are in the call: one who hears the phone, and
+    /// one who came after it was called and may not.
+    BesideOthers,
 }
 
 /// The cases of the shared phone fixture, by the name of their signal.
@@ -22,6 +27,8 @@ pub(super) fn case(signal: Option<&str>) -> Option<(From, Way)> {
         "handoff-agent-direct" => (From::Agent, Way::Direct),
         "handoff-agent-later-guest" => (From::Agent, Way::ToALaterGuest),
         "handoff-agent-consulted" => (From::Agent, Way::AfterPrivateTalk),
+        "handoff-agent-leaves" => (From::Agent, Way::AndTheAgentLeaves),
+        "handoff-agent-beside-others" => (From::Agent, Way::BesideOthers),
         "handoff-ai-direct" => (From::Ai, Way::Direct),
         "handoff-ai-consulted" => (From::Ai, Way::AfterPrivateTalk),
         _ => return None,
@@ -58,6 +65,14 @@ async fn production_phone_caller_is_handed_from_an_ai_directly_to_a_person() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_phone_caller_is_handed_from_an_ai_to_the_person_it_asked_in_private() {
     run("handoff-ai-consulted").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_is_handed_on_by_an_agent_who_leaves() {
+    run("handoff-agent-leaves").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_is_handed_on_while_others_are_in_the_call() {
+    run("handoff-agent-beside-others").await;
 }
 
 pub(super) fn scope() -> Scope {
@@ -122,6 +137,64 @@ async fn person_speaks(
 async fn accept(f: &Fixture, peer: &mut Peer, cid: &str) {
     let capabilities = json!({"audio":["g.711-mu"]});
     original_receiver::accept_later(f, peer, cid, capabilities).await;
+}
+
+/// Ask to hear the phone, and say whether that is allowed.
+async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str) -> bool {
+    let operation = format!("{}-asks-at-{}", peer.id, stream_revision(f, &peer.id));
+    let response = peer
+        .client
+        .request_value(
+            "stream.subscribe",
+            json!({"subscriptions":[{"from_participant":phone,"kinds":["audio"]}]}),
+            CommandScope {
+                operation_id: Some(operation),
+                conversation_id: Some(cid.into()),
+                session_id: Some("native-session".into()),
+                connection_id: Some(peer.id.clone()),
+                expected_revision: Some(stream_revision(f, &peer.id)),
+            },
+        )
+        .await
+        .unwrap();
+    let refused = response.frames.iter().any(|frame| {
+        let payload = &frame.original()["payload"];
+        payload["state"] == "failed" && payload["problem"]["code"] == "forbidden"
+    });
+    !refused
+}
+
+/// Two more people in the running call. Only the first was named by the
+/// invitation that called the phone.
+async fn others_join(
+    f: &Fixture,
+    agent: &mut Peer,
+    mut listener: Peer,
+    cid: &str,
+    phone: &str,
+) -> [Peer; 2] {
+    accept(f, &mut listener, cid).await;
+    let credential = listener.config.as_ref().unwrap().credential.clone();
+    let id = listener.id.clone();
+    listener.handle = offer_public_audio(f, &mut listener.client, cid, &id, &credential).await;
+    assert!(asks_for_the_phone(f, &mut listener, cid, phone).await);
+    let mut late = enroll_kind_with_scope(
+        f,
+        &mut agent.client,
+        cid,
+        "phone-handoff-came-late",
+        156,
+        true,
+        false,
+        IdentityKind::Human,
+        Some(scope()),
+    )
+    .await;
+    assert!(
+        !asks_for_the_phone(f, &mut late, cid, phone).await,
+        "someone who came after the phone was called may hear it"
+    );
+    [listener, late]
 }
 
 async fn prepare(f: &Fixture, peer: &mut Peer, cid: &str) {
@@ -207,6 +280,11 @@ pub(super) async fn exercise(
             .await
         }
     };
+    let mut beside = Vec::new();
+    if way == Way::BesideOthers {
+        let listener = others.pop().unwrap();
+        beside.extend(others_join(&f, &mut agent, listener, cid, phone_participant).await);
+    }
     let gives = match from {
         From::Agent => agent,
         From::Ai => {
@@ -222,6 +300,7 @@ pub(super) async fn exercise(
         |r| r.get(0),
     );
     let mut peers = vec![gives, takes];
+    peers.append(&mut beside);
 
     // Before the switch. The phone never hears the person who is prepared.
     let consultation = if way != Way::AfterPrivateTalk {
@@ -232,6 +311,10 @@ pub(super) async fn exercise(
             "the call goes on beside the preparation: {heard:?}"
         );
         assert_eq!(heard[TAKES], 0, "the prepared person hears the phone");
+        if let [_, _, listener, late] = heard[..] {
+            assert!(listener > 10, "the listener lost the phone: {heard:?}");
+            assert_eq!(late, 0, "someone who came late hears the phone");
+        }
         let heard = person_speaks(&peer, &mut peers, GIVES, &[], "gives-while-prepared").await;
         assert!(heard > 10, "the phone lost its agent: {heard}");
         let heard = person_speaks(&peer, &mut peers, TAKES, &[], "prepared-speaks").await;
@@ -293,7 +376,11 @@ pub(super) async fn exercise(
             target_participant: peers[TAKES].participant.clone(),
             retained_connid: phone.clone(),
             candidate_connid: Some(peers[TAKES].id.clone()),
-            outgoing: OutgoingDisposition::Observe,
+            outgoing: if way == Way::AndTheAgentLeaves {
+                OutgoingDisposition::Leave
+            } else {
+                OutgoingDisposition::Observe
+            },
             role_scope: RoleScope::Session,
             expected_conversation_revision: None,
         },
@@ -315,16 +402,35 @@ pub(super) async fn exercise(
         json!([peers[TAKES].id.clone()])
     );
 
-    // After it. The former agent listens and is heard by nobody.
+    // After it. A former agent who stays listens and is heard by nobody. One
+    // who leaves is gone in both directions.
+    let stays = way != Way::AndTheAgentLeaves;
+    peers[GIVES].live = stays;
     let heard = phone_speaks(&peer, &mut peers).await;
     assert!(
-        heard.iter().all(|n| *n > 10),
-        "the phone after the handoff: {heard:?}"
+        heard[TAKES] > 10,
+        "the new agent hears the phone: {heard:?}"
     );
-    let heard = person_speaks(&peer, &mut peers, TAKES, &[GIVES], "new-agent").await;
+    if stays {
+        assert!(
+            heard[GIVES] > 10,
+            "the former agent listens to the phone: {heard:?}"
+        );
+    }
+    if let [_, _, _, late] = heard[..] {
+        assert_eq!(late, 0, "someone who came late hears the phone");
+        assert!(
+            !asks_for_the_phone(&f, &mut peers[3], cid, phone_participant).await,
+            "a handoff between others lets someone who came late hear the phone"
+        );
+    }
+    let hears_the_new_agent: &[usize] = if stays { &[GIVES] } else { &[] };
+    let heard = person_speaks(&peer, &mut peers, TAKES, hears_the_new_agent, "new-agent").await;
     assert!(heard > 10, "the phone does not hear its new agent: {heard}");
-    let heard = person_speaks(&peer, &mut peers, GIVES, &[], "former-agent").await;
-    assert_eq!(heard, 0, "the phone still hears its former agent");
+    if stays {
+        let heard = person_speaks(&peer, &mut peers, GIVES, &[], "former-agent").await;
+        assert_eq!(heard, 0, "the phone still hears its former agent");
+    }
     assert_eq!(peer.unique(), 1, "the phone was called again");
     assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
 
