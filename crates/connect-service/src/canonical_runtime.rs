@@ -24,7 +24,7 @@ mod listeners;
 mod packet_observers;
 pub(crate) mod role_scopes;
 use crate::StoreInvocationAuthority;
-pub(crate) use audience_metadata::capture_audience_metadata;
+pub(crate) use audience_metadata::{capture_audience_metadata, changed_gates};
 use connect_protocol::{Error, Result};
 use connect_store::PeerSessionProjection;
 use rvoip_core::peer_admission::PeerAdmission;

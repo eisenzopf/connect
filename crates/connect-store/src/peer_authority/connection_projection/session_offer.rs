@@ -101,6 +101,7 @@ pub(crate) struct Plan {
     pub(in crate::peer_authority) generation: crate::runtime_membership::Generation,
     pub(in crate::peer_authority) public_key: Vec<u8>,
     pub(super) memberships: Arc<[(String, u64)]>,
+    pub(super) once_public: Arc<[(String, u64)]>,
     pub(super) reconnect_deadline: Option<i64>,
 }
 
@@ -262,6 +263,7 @@ impl Store {
                 generation: member.generation,
                 presence: member.presence,
                 memberships: member.memberships,
+                once_public: member.once_public,
                 reconnect_deadline: member.reconnect_deadline,
                 public_key: issuer.public_key.clone(),
             })),

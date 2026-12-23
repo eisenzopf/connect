@@ -267,6 +267,7 @@ impl Ledger {
                         generation,
                         revision,
                         events,
+                        streams,
                     }) => {
                         let registered = state.generation.ok_or(BAD)?;
                         if revision == 2 && registered.checked_add(1) != Some(generation) {
@@ -290,9 +291,12 @@ impl Ledger {
                         } else {
                             Phase::Observation { original_seq }
                         };
-                        if f.phase != phase {
+                        if f.phase != phase
+                            || (!streams.is_empty() && (revision != 2 || !terminal))
+                        {
                             return Err(BAD);
                         }
+                        streams::validate(&streams)?;
                         expected = state
                             .seed
                             .lifetime(ids, row, generation, revision, &events)?;
@@ -303,6 +307,7 @@ impl Ledger {
                                 &state.seed,
                                 generation,
                                 revision,
+                                streams,
                             )?));
                         state.public = Some((generation, revision));
                     }

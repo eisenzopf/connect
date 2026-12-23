@@ -2,6 +2,30 @@
 //! enrollment and stream revision that were reserved before dispatch.
 use super::*;
 use connect_protocol::native_streams::QualityObservation;
+use streams::Change;
+
+/// What one successful control moves together.
+struct Next {
+    revision: u64,
+    capture: Option<Arc<Capture>>,
+    streams: Change,
+}
+impl Next {
+    fn unchanged(revision: u64) -> Self {
+        Self {
+            revision,
+            capture: None,
+            streams: Change::Keep,
+        }
+    }
+    fn selection(observed: SelectionObservation) -> Result<Self> {
+        Ok(Self {
+            revision: observed.stream_revision,
+            streams: Change::selection(&observed),
+            capture: Capture::selection(observed)?,
+        })
+    }
+}
 
 impl PreparedControl {
     pub(super) fn require_acceptance(&self, row: &durable::DeviceAcceptance) -> Result<()> {
@@ -43,7 +67,7 @@ impl PreparedControl {
         Ok(())
     }
 
-    fn next_revision(&self, row: &durable::OperationRecord) -> Result<(u64, Option<Arc<Capture>>)> {
+    fn next_revision(&self, row: &durable::OperationRecord) -> Result<Next> {
         let wire = self.intent();
         let bytes = row.outcome.as_deref().ok_or_else(Error::forbidden)?;
         match (wire.command, row.command) {
@@ -52,7 +76,7 @@ impl PreparedControl {
                 let observed: SelectionObservation =
                     serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
                 self.require_selection(&observed)?;
-                Ok((observed.stream_revision, Capture::selection(observed)?))
+                Next::selection(observed)
             }
             (Command::Update, durable::Command::ConnectionUpdate) => {
                 if wire.codec_update() {
@@ -66,15 +90,23 @@ impl PreparedControl {
                     let capture = Capture::new(
                         observed.stream_revision,
                         self.origin().generation(),
-                        Some(observed.codec_bindings),
+                        Some(observed.codec_bindings.clone()),
                     )?;
-                    return Ok((observed.stream_revision, Some(capture)));
+                    return Ok(Next {
+                        revision: observed.stream_revision,
+                        capture: Some(capture),
+                        streams: Change::Replace(observed.codec_bindings),
+                    });
                 }
                 if wire.quality_interval_ms().is_none() {
                     let observed: connect_protocol::native_gates::GateObservation =
                         serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
                     self.require_gate(&observed)?;
-                    return Ok((observed.stream_revision, None));
+                    return Ok(Next {
+                        revision: observed.stream_revision,
+                        capture: None,
+                        streams: Change::Gates(observed.gate_streams),
+                    });
                 }
                 let observed: QualityObservation =
                     serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
@@ -86,7 +118,7 @@ impl PreparedControl {
                 {
                     return Err(Error::forbidden());
                 }
-                Ok((observed.stream_revision, None))
+                Ok(Next::unchanged(observed.stream_revision))
             }
             _ => Err(Error::forbidden()),
         }
@@ -106,22 +138,23 @@ impl ControlSlot {
         if !self.original(control) || self.resolved {
             return Err(Error::forbidden());
         }
-        let ((revision, capture), catalog, hint) = match control.intent().command {
+        let (next, catalog, hint) = match control.intent().command {
             Command::Advertise => (
-                (self.revision, None),
+                Next::unchanged(self.revision),
                 Some(control.catalog_result(row)?),
                 None,
             ),
             Command::Reconcile => {
                 let (observed, hint) = control.reconciliation_result(row)?;
-                (
-                    (observed.stream_revision, Capture::selection(observed)?),
-                    None,
-                    hint,
-                )
+                (Next::selection(observed)?, None, hint)
             }
             _ => (control.next_revision(row)?, None, None),
         };
+        let Next {
+            revision,
+            capture,
+            streams,
+        } = next;
         let selector = matches!(
             control.intent().command,
             Command::Subscribe | Command::Unsubscribe
@@ -146,6 +179,12 @@ impl ControlSlot {
             .stream_revision
             .compare_exchange(self.revision, revision, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
+        self.active.streams()?.control(
+            self.revision,
+            revision,
+            control.origin().generation(),
+            streams,
+        );
         // A physical change can commit without a descriptor. If that cost
         // this connection its prior readiness, a later complete capture may
         // now satisfy the last missing member without new packet evidence.

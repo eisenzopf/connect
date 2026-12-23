@@ -206,6 +206,19 @@ impl Tx<'_> {
         revision: u64,
         entries: usize,
     ) -> Result<Retirement> {
+        self.retire_device_with(row, generation, revision, entries, &[])
+    }
+
+    /// The same single release, with the final description of each stream the
+    /// connection had. They share its fact, so they add no statement.
+    pub fn retire_device_with(
+        &mut self,
+        row: &OperationRecord,
+        generation: u64,
+        revision: u64,
+        entries: usize,
+        ended: &[EndedStream],
+    ) -> Result<Retirement> {
         let original = self.live.moves.by_key.get(&row.op).ok_or(BAD)?;
         let state = original.device.as_ref().ok_or(BAD)?;
         if &original.row != row
@@ -222,14 +235,16 @@ impl Tx<'_> {
                 OperationState::Succeeded | OperationState::Unknown
             )
             || self.movement.device.retiring.is_some()
+            || (!ended.is_empty() && row.state != OperationState::Succeeded)
         {
             return Err(BAD);
         }
+        streams::validate(ended)?;
         if state.public == Some((generation, revision)) {
             return Ok(Retirement::Replay);
         }
         self.retiring_offer(row, entries)?;
-        self.movement.device.retiring = Some((row.op, generation, revision));
+        self.movement.device.retiring = Some((row.op, generation, revision, ended.to_vec()));
         Ok(Retirement::Append)
     }
     pub(crate) fn project_device(&mut self, event: Projection) -> Result<bool> {
@@ -242,7 +257,7 @@ impl Tx<'_> {
                 .registrations
                 .keys()
                 .copied()
-                .chain(d.retiring.map(|v| v.0));
+                .chain(d.retiring.as_ref().map(|v| v.0));
             let Some(op) = ops.next() else {
                 return Ok(false);
             };
@@ -356,7 +371,7 @@ impl Tx<'_> {
     pub(in crate::movement_ledger) fn device_public(
         &mut self,
         op: OpKey,
-        retiring: Option<(u64, u64)>,
+        retiring: Option<(u64, u64, Vec<EndedStream>)>,
     ) -> Result<()> {
         let current = self.live.moves.by_key.get(&op).ok_or(BAD)?;
         let Some(state) = &current.device else {
@@ -370,11 +385,11 @@ impl Tx<'_> {
         if addresses.len() != group.len() {
             return Err(BAD);
         }
-        let (generation, revision) = retiring.unwrap_or_else(|| {
+        let (generation, revision, streams) = retiring.unwrap_or_else(|| {
             if current.row.state == OperationState::Succeeded {
-                (1, 1)
+                (1, 1, Vec::new())
             } else {
-                (2, 1)
+                (2, 1, Vec::new())
             }
         });
         let phase = if generation == 1 || current.row.state == OperationState::Unknown {
@@ -407,12 +422,13 @@ impl Tx<'_> {
                 generation,
                 revision,
                 events,
+                streams,
             }),
         )
     }
     pub(in crate::movement_ledger) fn finish_devices(&mut self) -> Result<()> {
-        if let Some((op, g, r)) = self.movement.device.retiring.take() {
-            self.device_public(op, Some((g, r)))?
+        if let Some((op, g, r, ended)) = self.movement.device.retiring.take() {
+            self.device_public(op, Some((g, r, ended)))?
         }
         let d = &self.movement.device;
         if !d.events.is_empty() || !d.owner.is_empty() || !d.registrations.is_empty() {

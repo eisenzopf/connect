@@ -13,6 +13,8 @@ mod publications;
 mod session_inbox;
 pub use publications::RuntimePublication;
 pub(crate) use session_inbox::context_event;
+#[cfg(test)]
+pub(crate) use session_inbox::history_for_test;
 pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
 pub(crate) mod observations;
@@ -209,8 +211,11 @@ impl Store {
         wait.check()?;
         // Authority and reader admission wait for their own release signals.
         // A suspended roster has no such signal here. Return the refusal to
-        // the caller without repeatedly rediscovering the same sources.
-        self.snapshot_attempt(credential, cid, query, peer, &wait)
+        // the caller without repeatedly rediscovering the same sources. Only
+        // a completed offer that is not listed yet earns another attempt.
+        self.after_listing(&wait, || {
+            self.snapshot_attempt(credential, cid, query.clone(), peer, &wait)
+        })
     }
     fn snapshot_attempt(
         &self,
@@ -383,6 +388,19 @@ impl Store {
         )
     }
     fn events_held(
+        &self,
+        credential: &str,
+        cid: &str,
+        query: EventQuery,
+        held: &std::sync::Arc<crate::AuthorityGuardSet>,
+        peer: Option<(&crate::PeerSubscriptionCommand, &crate::PeerAuthorityGuard)>,
+    ) -> Result<EventPage> {
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        self.after_listing(&wait, || {
+            self.events_attempt(credential, cid, query.clone(), held, peer)
+        })
+    }
+    fn events_attempt(
         &self,
         credential: &str,
         cid: &str,

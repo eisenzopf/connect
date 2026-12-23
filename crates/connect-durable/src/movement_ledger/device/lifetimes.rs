@@ -20,6 +20,7 @@ pub(in crate::movement_ledger) struct Observation {
     seed: Arc<Seed>,
     generation: u64,
     revision: u64,
+    streams: Vec<EndedStream>,
 }
 
 /// A candidate for snapshot disclosure, never evidence of live custody.
@@ -33,6 +34,8 @@ pub struct RetiredOffer {
     pub endpoint: String,
     pub device: String,
     pub revision: u64,
+    /// Empty when the release did not observe them. Never a guess.
+    pub streams: Vec<EndedStream>,
 }
 
 /// Even an empty page may have earlier observations. The bound counts
@@ -49,6 +52,7 @@ impl Observation {
         seed: &Arc<Seed>,
         generation: u64,
         revision: u64,
+        streams: Vec<EndedStream>,
     ) -> Result<Self> {
         if row.revision < 3 || !matches!((generation, revision), (1, 1) | (2, 1 | 2)) {
             return Err(BAD);
@@ -64,6 +68,7 @@ impl Observation {
             seed: seed.clone(),
             generation,
             revision,
+            streams,
         })
     }
 
@@ -103,6 +108,7 @@ impl Observation {
             } else {
                 self.revision
             },
+            streams: self.streams.clone(),
         })
     }
 }
@@ -198,6 +204,7 @@ fn skipped_ready_page_keeps_the_older_addressed_release_and_its_cut() {
             seed: Arc::new(seed),
             generation,
             revision: 1,
+            streams: Vec::new(),
         }));
     };
     append(1, 2);

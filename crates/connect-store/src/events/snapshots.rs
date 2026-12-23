@@ -254,7 +254,7 @@ fn render_page(
         let item = &entry.items[index];
         if let SnapshotItem::Connection(state) = item {
             if entry.projected.binary_search(&index).is_ok() {
-                return publications::visible(c, actor, cid, state);
+                return publications::connection_visible(c, actor, cid, state);
             }
         }
         // A captured connection immediately precedes its bounded block of
@@ -262,15 +262,23 @@ fn render_page(
         let original = if matches!(item, SnapshotItem::Stream(_)) {
             match entry.items[..index]
                 .iter()
+                .enumerate()
                 .rev()
-                .find(|item| !matches!(item, SnapshotItem::Stream(_)))
+                .find(|(_, item)| !matches!(item, SnapshotItem::Stream(_)))
             {
-                Some(SnapshotItem::Connection(parent)) => Some(parent),
+                Some((at, SnapshotItem::Connection(parent))) => Some((at, parent)),
                 _ => None,
             }
         } else {
             None
         };
+        // The Session owner, not a stored row, describes these streams.
+        if let (SnapshotItem::Stream(stream), Some((at, parent))) = (item, original) {
+            if entry.projected.binary_search(&at).is_ok() {
+                return publications::stream_visible(store, c, actor, cid, parent, stream);
+            }
+        }
+        let original = original.map(|(_, parent)| parent);
         visible(c, actor, cid, item, original)
     };
     let mut index = start;

@@ -227,7 +227,7 @@ impl Running {
             .ready(runtime.media.store.clone(), expected, bindings)?;
         let done = settlement::finish(runtime, &self.open, pending).await?;
         self.done.store(true, Ordering::Release);
-        self.lease.publish_ready(&done)?;
+        self.lease.publish_ready_with(&done, Some(bindings))?;
         let record = response(
             &runtime.durable,
             &self.key,
@@ -254,7 +254,10 @@ impl Running {
                     "Missing original Session retirement",
                 )
             })?;
-            return settlement::retire(runtime, &self.open, fact, command).await;
+            // The release itself must be recorded even when its streams have
+            // no readable description. They are then unavailable, not ended.
+            let ended = self.lease.ended_streams().unwrap_or_default();
+            return settlement::retire(runtime, &self.open, fact, &ended, command).await;
         }
         let outcome = if self.stop.is_cancelled() {
             OfferOutcome::Cancelled
