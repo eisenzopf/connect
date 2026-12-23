@@ -31,6 +31,7 @@ movement name no formats, so losing any format still ends them.
 | Withdraw any format during a read that has not selected one | The read ends | `established_route::a_temporary_read_ends_with_any_withdrawn_format` |
 | Withdraw Data from the Session, the offer, the sender or the receiver | The message in delivery stops; the connection stays | `data_reads::native_data_read_ends_when_data_is_withdrawn_while_both_people_stay_connected` |
 | The real upgrade command | The audio route keeps running | `established_route::a_real_additive_upgrade_keeps_the_established_audio` |
+| Add video, or withdraw an unused codec, before the first audio is recorded | The audio keeps running, the wait for real audio is woken, and the flow is recorded | `established_route::a_first_real_audio_is_recorded_across_changes_that_end_nobody` |
 | The same upgrade on a running server | Audio is counted through it | connect-server `gate6_canonical_runtime`: `production_accepted_live_video_upgrade_adds_connections_and_preserves_existing_audio` |
 
 In the product, an accepted upgrade is the only change to the media list, and it
@@ -126,6 +127,36 @@ opens the file, or through test-only methods of the owner.
 `session_activation_reports_each_observed_connection_with_its_own_participant`
 is new. It checks what the Store reports to the owner that starts the Session.
 
+## What makes each group fail
+
+One product check at a time was made ineffective in a test build. The listed
+tests then failed, and passed again with the check in place.
+
+| Group | Check taken away | Tests that failed |
+| --- | --- | --- |
+| `enrollment` | Challenge expiry | `expiry_refuses_new_claim_...` |
+| | Limit of five attempts | `stolen_challenge_without_device_key_...`, `installed_bad_claims_exhaust_...` |
+| | Proof of the device key | The same two |
+| `peer_authority` | Proof expiry | `peer_proof_expiry_can_only_narrow_...`, `conversation_create_source_expiring_...` |
+| `authority_fences` | A write proof covers the exact scope | `held_write_proof_reuses_exact_scope_...`, `membership_and_provisioning_reuse_...`, `session_commands_do_not_wait_...`, `sip_claim_preparation_...` |
+| `audience` | Only an original member is in a Session's audience | `audience_answers_for_all_kinds_...`, `audience_rechecks_history_...` |
+| `user_delegation` | The issuer must allow the consent | `consent_refuses_...`, `imported_consent_...`, `installed_consent_replays_...`, `successor_scope_drift_...` |
+| `sessions::presence_tests` | Only active members are listed | `an_invitation_without_its_original_member_...`, `four_party_presence_...` |
+| `private_consultation` | Only the two private people see the candidate | `private_native_leg_preparation_hides_candidate_metadata_...` |
+| `assistant_context` | The context belongs to this exact call, person, endpoint and credential | Nine tests, among them `phases::every_earlier_update_...` and `phases::update_recovery_...` |
+| `native_stream_authority` | A withdrawn format ends the routes that use it | Five in `established_route`, among them `a_loss_ends_exactly_...` and `a_temporary_read_...` |
+| | Withdrawn Data stops a message | `data_reads::native_data_read_ends_when_data_is_withdrawn_...` |
+| | A person who left loses the route | `established_route::a_loss_ends_exactly_...` |
+| | Permission to subscribe | `reconciliation::native_reconciliation_fresh_source_...` |
+| | A flow observation matches its connection | `flow_facts::original_flow_fact_...`, `flow_facts::activation::session_activation_excludes_...` |
+| | A lost connection wakes the owner | `flow_facts::reconnect_wakes::seed_and_later_loss_...` |
+
+These checks could be taken away without a failure, because another check refuses
+the same case: the issuer, state and current-binding checks of an enrollment, the
+credential issue limits behind it, the cancellation, permission, endpoint revision
+and expiry checks of a private consultation's parent, one membership check of a
+stream command, and one ownership check of a reconciliation read.
+
 ## Proposed removals
 
 The Store no longer starts a Session, ends one after the reconnect grace, or
@@ -138,6 +169,12 @@ failing, until someone agrees to remove them.
 | `connected_reconnect_boundary_clearing_...`, `reconnect_connected_native_activation_...` | connect-session-runtime `membership_is_not_public_presence_and_duplicates_never_restart_grace`; connect-service `loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance` |
 | `reconnect_expiry_storage_failure_...` | connect-service `reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline` and `final_end_receipt_waits_for_the_exact_committed_departure_and_reopens` |
 | `expired_grace_waits_only_for_a_current_negotiation_...` | connect-session-runtime `only_a_current_unexpired_offer_defers_reconnect_expiry`; connect-service `reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline` |
+
+## Code that nothing reaches any more
+
+Found while porting, and left in place for the owner of that code:
+`native_queued_capture_ledger`, `native_data_control_ledger`, `data_control_plan`
+and the description rows in `native_stream_snapshots`.
 
 ## Tests that passed without checking anything
 
