@@ -65,6 +65,20 @@ struct Member {
     accepted: Option<Arc<serde_json::Value>>,
 }
 
+/// What the conversation's owner still does for a roster that it published.
+/// Only its next publication starts this again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// It watches for the change that retires this generation.
+    Watching,
+    /// Provisioning retired this generation. Only the owner can answer until
+    /// it has published the next one.
+    Publishing,
+    /// It could not publish and has stopped watching. A retired generation is
+    /// final now, whatever else changes.
+    GaveUp,
+}
+
 struct Session {
     closing_hosts: std::sync::atomic::AtomicBool,
     codec_policy: Option<Arc<RuntimeCodecPolicy>>,
@@ -77,9 +91,7 @@ struct Session {
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,
-    /// Provisioning retired this generation and its conversation owner still
-    /// has to publish the next one. Only that owner can answer until then.
-    awaits_owner: bool,
+    owner: Owner,
     // Only for operation.get. A status reader cannot authorize a new move.
     status_reads: OnceLock<Generation>,
     controls: OnceLock<Generation>,

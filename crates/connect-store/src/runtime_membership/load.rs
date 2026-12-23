@@ -97,7 +97,7 @@ impl RuntimeRoster {
         }
         Ok(Session {
             closing_hosts: Default::default(),
-            awaits_owner: false,
+            owner: Owner::Watching,
             codec_policy: self.codec_policy.map(Arc::new),
             counterpart: self.counterpart_identity,
             id: self.session.id.as_str().into(),
@@ -258,7 +258,8 @@ impl Store {
 
     /// The owner cannot publish the rosters that a provisioning change retired.
     /// Their readers must learn that this is final instead of waiting for it.
-    /// A later publication still installs a complete new generation.
+    /// That holds for later changes too, because nobody watches for them any
+    /// more. Only a later publication installs a complete new generation.
     pub fn refuse_awaited_rosters(&self, cid: &str, only: Option<&str>) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
@@ -269,7 +270,7 @@ impl Store {
         for id in entries.dependents.get(&room).into_iter().flatten() {
             if only.is_none_or(|sid| sid == id.as_ref()) {
                 if let Some(session) = entries.sessions.get_mut(id) {
-                    session.awaits_owner = false;
+                    session.owner = Owner::GaveUp;
                 }
             }
         }

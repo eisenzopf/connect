@@ -100,7 +100,7 @@ impl Session {
     /// allowed a reader. It never authorizes anything. While its owner still
     /// has to publish the next one, that is not yet a final loss of access.
     pub(super) fn retired(&self) -> Error {
-        if self.awaits_owner {
+        if self.owner == Owner::Publishing {
             Error::new("authority-busy", "Session membership is being published")
         } else {
             Error::forbidden()
@@ -370,7 +370,9 @@ impl Index {
                     current.suspend_presence();
                     current.withdraw_controls(&mut retired);
                     retired.invalidate(&current.generation);
-                    current.awaits_owner |= ticket.awaits_owner;
+                    if ticket.awaits_owner && current.owner == Owner::Watching {
+                        current.owner = Owner::Publishing;
+                    }
                 }
             }
         }
