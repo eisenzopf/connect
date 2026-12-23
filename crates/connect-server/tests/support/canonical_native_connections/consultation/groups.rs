@@ -604,7 +604,20 @@ async fn probe_sequences_with_video(
     allowed: &[usize],
     name: &str,
     capture: bool,
+    video: Option<(usize, &mut replacement::decoded_readiness::VideoTail)>,
+) -> Vec<NativeProbeSequence> {
+    observe_audio(peers, source, allowed, name, capture, video, 11).await
+}
+/// Talk for two seconds and require at least `minimum` marked frames at each
+/// allowed receiver. Pass zero to judge the returned frames yourself.
+async fn observe_audio(
+    peers: &mut [Peer],
+    source: usize,
+    allowed: &[usize],
+    name: &str,
+    capture: bool,
     mut video: Option<(usize, &mut replacement::decoded_readiness::VideoTail)>,
+    minimum: usize,
 ) -> Vec<NativeProbeSequence> {
     use rvoip_uctp::substrate::{
         pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
@@ -781,13 +794,16 @@ async fn probe_sequences_with_video(
     );
     eprintln!("private-group audio {name}: source={source} allowed={allowed:?} frames={counts:?} sent={sent_packets} received={received_packets:?} source_timestamp_steps={timestamp_steps:?}");
     for i in allowed {
-        if counts[*i] <= 10 {
+        if counts[*i] < minimum {
             eprintln!(
                 "native-audio-minimum-failure {}",
                 json!({"probe":audio_probe_category(name),"source_index":source,"receiver_index":i,"allowed_indices":allowed,"sent_packets":sent_packets,"received_packets":received_packets[*i],"non_silent_packets":counts[*i],"timestamp_step_min":timestamp_steps.map(|v|v.0),"timestamp_step_max":timestamp_steps.map(|v|v.1)})
             );
         }
-        assert!(counts[*i] > 10, "{name}: too few marked frames: {counts:?}");
+        assert!(
+            counts[*i] >= minimum,
+            "{name}: too few marked frames: {counts:?}"
+        );
     }
     original_sequences
 }

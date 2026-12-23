@@ -363,7 +363,14 @@ impl Successor {
         }
         transfer_custody(
             || {
-                started.lifecycle.activate(entry.clone())?;
+                let activate = || started.lifecycle.activate(entry.clone());
+                #[cfg(feature = "test-support")]
+                runtime
+                    .media
+                    .probe_lifecycle_registry_for_test(&root.operation, &root.candidate, activate)
+                    .unwrap_or_else(activate)?;
+                #[cfg(not(feature = "test-support"))]
+                activate()?;
                 // The RTC adapter owns its original driver. A native target
                 // still needs a worker after the signed preparation ends.
                 if !matches!(
