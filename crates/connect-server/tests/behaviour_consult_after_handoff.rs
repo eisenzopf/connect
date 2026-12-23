@@ -105,6 +105,8 @@ enum Taken {
 enum PassedOn {
     /// To agent 4, before any private talk.
     AtOnce,
+    /// To agent 4, after a private talk with agent 3 and the return.
+    AfterTheReturn,
     /// To agent 3, out of a second private talk with them.
     OutOfTheSecondTalk,
 }
@@ -228,12 +230,6 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
                     consulting(&call, &own, "consult-two").await;
                     private_only(&at, &at_caller, PRIVATE_AGAIN, "the second private part").await;
                     say(&agent[1], SILENCE);
-                    if observed {
-                        // The next handoff is still refused here; see
-                        // "Consulting after a handoff" in
-                        // contracts/connect-transitions.md.
-                        return;
-                    }
                     floor
                         .hand_off_after(
                             &call,
@@ -317,11 +313,14 @@ macro_rules! cases {
 }
 cases! {
     ask_return_ask_and_hand_over_after_a_direct_handoff: DirectlyAndAlone, OutOfTheSecondTalk;
-    ask_return_and_ask_again_beside_an_observer: DirectlyBesideAnObserver, OutOfTheSecondTalk;
-    ask_return_and_ask_again_after_a_consulted_handoff: AfterAsking, OutOfTheSecondTalk;
+    ask_return_ask_and_hand_over_beside_an_observer: DirectlyBesideAnObserver, OutOfTheSecondTalk;
+    ask_return_ask_and_hand_over_after_a_consulted_handoff: AfterAsking, OutOfTheSecondTalk;
     ask_return_ask_and_hand_over_after_the_consulting_agent_left: AfterAskingAndLeft, OutOfTheSecondTalk;
     pass_on_after_a_consulted_handoff: AfterAsking, AtOnce;
     pass_on_after_the_consulting_agent_left: AfterAskingAndLeft, AtOnce;
+    pass_on_after_a_private_talk: DirectlyAndAlone, AfterTheReturn;
+    pass_on_after_a_private_talk_beside_an_observer: DirectlyBesideAnObserver, AfterTheReturn;
+    pass_on_after_a_consulted_handoff_and_a_private_talk: AfterAsking, AfterTheReturn;
 }
 
 /// The asked person may not listen, so no private part can start. The agent

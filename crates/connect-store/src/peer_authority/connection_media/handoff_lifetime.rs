@@ -21,16 +21,27 @@ pub(super) struct Current {
 }
 /// Recorded membership only, used to require closure of an audience being
 /// consumed. This neither issues a Core handle nor supplies media permission.
+/// An audience that a later private consultation replaced is not consumed
+/// again: that consultation's own members are, and they are named separately.
 pub(super) fn previous_members(
     store: &Store,
     c: &Connection,
     session: &str,
     source_runtime: &str,
+    retained: &str,
+    parent: Option<&str>,
 ) -> Result<BTreeSet<String>> {
-    if let Lookup::Mounted(members) =
-        occupancy::members(c, store.runtime_epoch(), session, source_runtime)?
+    if let Lookup::Mounted(last) =
+        occupancy::last_audience(c, store.runtime_epoch(), session, source_runtime)?
     {
-        return Ok(members);
+        let Some((handoff, members)) = last else {
+            return Ok(BTreeSet::new());
+        };
+        return Ok(if replaced(store, c, &handoff, retained, parent)? {
+            BTreeSet::new()
+        } else {
+            members
+        });
     }
     // A pre-mount physical handoff can still finish in its original store.
     let plan: Option<String> = c.query_row(
@@ -47,6 +58,25 @@ pub(super) fn previous_members(
         .iter()
         .map(|v| v.as_str().map(str::to_owned).ok_or_else(Error::storage))
         .collect()
+}
+/// Only a consultation whose sealed selection names this handoff took over its
+/// audience: the one that the next handoff ends, or one that has returned.
+fn replaced(
+    store: &Store,
+    c: &Connection,
+    handoff: &str,
+    retained: &str,
+    parent: Option<&str>,
+) -> Result<bool> {
+    use crate::transitions::private_execution::floor;
+    if let Some(parent) = parent {
+        let named = floor::selection(c, parent, store.runtime_epoch(), true)?
+            .is_some_and(|selection| selection["predecessor_handoff_record"] == handoff);
+        if named {
+            return Ok(true);
+        }
+    }
+    floor::returned_after(c, retained, handoff)
 }
 pub(super) fn current(
     store: &Store,

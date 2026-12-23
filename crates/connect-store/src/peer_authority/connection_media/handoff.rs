@@ -285,6 +285,8 @@ impl NativeHandoffSelection {
             c,
             &ctx.session_id,
             source.runtime_connection_id(),
+            remote.connection_id(),
+            ctx.consultation_record_id.as_deref(),
         )?;
         for s in &self.sources {
             let quarantine:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2)",params![s.connection_id(),ctx.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
@@ -701,6 +703,14 @@ fn resolve_in(
     Ok((context, views, AuthorityScope::merged(&scopes)?, expires_at))
 }
 impl Store {
+    /// Whether a private consultation took over the audience that this handoff
+    /// left, and has returned. Nothing of that audience is left to consume.
+    /// This is planning metadata and never a route or media grant.
+    pub fn native_handoff_audience_replaced(&self, handoff: &str, retained: &str) -> Result<bool> {
+        let c = self.try_connection()?;
+        crate::transitions::private_execution::floor::returned_after(&c, retained, handoff)
+    }
+
     /// Read a handoff's original scene from the cold control metadata pool.
     pub fn native_handoff_planning_read(
         &self,

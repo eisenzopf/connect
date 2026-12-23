@@ -372,10 +372,11 @@ gave the call when it ended that very consultation. Until then it still refuses
 every handoff by that Connection, and a consultation that no completed handoff
 ended still holds its remote.
 
-One handoff that may follow is still refused. It ends as `failed` with
-`forbidden` before anything is submitted: a handoff after a consultation that
-took over an earlier handoff's audience, while an observer of that audience is
-connected or once the consultation has returned.
+A handoff closes the audience of the previous one only while that audience is
+still the public one. Once a consultation has taken the audience over, the
+consultation's own end or return accounts for it, and the next handoff neither
+closes it again nor names it as its predecessor. Everyone who could hear in it
+and has no part in the new audience is excluded from the new one.
 
 An accepted consultation that is refused before its private audience is
 submitted ends as `failed` with a problem code. Missing the short scheduling

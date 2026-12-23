@@ -444,18 +444,23 @@ pub(crate) fn admitted_from(
         .is_some_and(|decision| decision.admitted_first(session, candidate)))
 }
 
-pub(crate) fn members(
+/// The handoff whose audience this port last belonged to, and its members.
+pub(crate) fn last_audience(
     c: &Connection,
     runtime: &str,
     session: &str,
     source: &str,
-) -> Result<Lookup<BTreeSet<String>>> {
+) -> Result<Lookup<Option<(String, BTreeSet<String>)>>> {
     read(c, runtime, session, |group, _, _| {
-        Ok(group
-            .audiences
-            .get(source)
-            .map(|g| g.members.clone())
-            .unwrap_or_default())
+        let Some(last) = group.audiences.get(source) else {
+            return Ok(None);
+        };
+        let (record, _) = group
+            .confirmed
+            .iter()
+            .find(|(_, audience)| Arc::ptr_eq(audience, last))
+            .ok_or_else(Error::storage)?;
+        Ok(Some((record.clone(), last.members.clone())))
     })
 }
 
