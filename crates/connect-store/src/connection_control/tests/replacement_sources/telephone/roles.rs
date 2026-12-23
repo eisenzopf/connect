@@ -2,6 +2,7 @@
 //! change a role or end a presence, and a Conversation writer hides both ends
 //! until that owner publishes again. No RTP, dialog, peer credential or
 //! provider I/O is synthesized here.
+mod signals;
 use super::*;
 use crate::{RuntimeController, RuntimeControllerMembership};
 use connect_protocol::session_control::Action;
