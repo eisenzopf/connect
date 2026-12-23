@@ -85,7 +85,7 @@ fn certificate(f: &mut Fixture) -> PathBuf {
     f.client.trust_certificate = root.clone();
     root
 }
-async fn enroll(f: &Fixture, c: &CanonicalClientConfig, index: usize) {
+async fn enroll(f: &Fixture, c: &CanonicalClientConfig, index: usize) -> String {
     let actor = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .server
@@ -116,12 +116,56 @@ async fn enroll(f: &Fixture, c: &CanonicalClientConfig, index: usize) {
             &actor,
             ProvisioningCommand::VerifyEndpoint {
                 operation_id: format!("browser-verify-{index}"),
-                endpoint_id,
+                endpoint_id: endpoint_id.clone(),
                 expected_revision: 0,
                 evidence_ref: "designated-isolated-browser".into(),
             },
         )
         .unwrap();
+    endpoint_id
+}
+/// Every Session and Connection one member can currently see, from the public
+/// Conversation snapshot instead of storage tables.
+async fn public_state(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+) -> (
+    std::collections::BTreeMap<String, connect_protocol::events::SessionSnapshot>,
+    std::collections::BTreeMap<String, connect_protocol::events::ConnectionState>,
+) {
+    use connect_protocol::events::SnapshotItem;
+    let mut config = canonical_http_config(f);
+    config.credential = credential.into();
+    let mut client = CanonicalHttpClient::open(config).await.unwrap();
+    let (mut sessions, mut connections): (
+        std::collections::BTreeMap<_, _>,
+        std::collections::BTreeMap<_, _>,
+    ) = (Default::default(), Default::default());
+    let mut query = rvoip_uctp::v2::payloads::ConversationGet {
+        page: None,
+        limit: None,
+    };
+    for _ in 0..64 {
+        let page = client
+            .conversation_snapshot(cid, query.clone())
+            .await
+            .unwrap();
+        for item in page.items {
+            match serde_json::from_value(item).unwrap() {
+                SnapshotItem::Session(s) => assert!(sessions.insert(s.id.clone(), s).is_none()),
+                SnapshotItem::Connection(c) => {
+                    assert!(connections.insert(c.connection_id.clone(), c).is_none())
+                }
+                _ => {}
+            }
+        }
+        if !page.has_more {
+            return (sessions, connections);
+        }
+        query.page = Some(page.next_page.expect("missing continuation"));
+    }
+    panic!("bounded public snapshot")
 }
 fn signing_jwk(c: &CanonicalClientConfig) -> Value {
     use ed25519_dalek::pkcs8::DecodePrivateKey;

@@ -51,12 +51,7 @@ impl RoleGrant {
         for lifetime in self.formats.values() {
             watch.generation(lifetime);
         }
-        watch.listen(
-            self.presence
-                .media_changed
-                .get_or_init(Default::default)
-                .listen(),
-        );
+        watch.listen(self.presence.media_changes());
     }
     pub(crate) fn current(&self) -> bool {
         self.role.current() && self.presence.active() && self.formats_current()
@@ -171,6 +166,10 @@ impl Member {
 }
 
 impl Presence {
+    /// The next settled change. Listen before reading `active`.
+    pub(crate) fn media_changes(&self) -> event_listener::EventListener {
+        self.media_changed.get_or_init(Default::default).listen()
+    }
     pub(super) fn observe_telephone_role(self: &Arc<Self>) -> RuntimeTelephoneRole {
         RuntimeTelephoneRole {
             physical: self.clone(),

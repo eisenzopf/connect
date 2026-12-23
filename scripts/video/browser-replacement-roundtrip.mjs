@@ -287,6 +287,15 @@ try{
     timers.push(setInterval(pollRetainedAudio,100));
    }
    const epochs=clients.map(client=>client.transport.physicalEpoch);check(epochs.every(value=>Number.isSafeInteger(value)&&value>0),'actual original control epochs');
+   // Only a call that really flows both ways is active, and only an active
+   // call may move to another Device.
+   for(const id of spec.sessions){
+    const call=clients[0].conversations.byId(spec.conversationId).sessions.byId(id);
+    while((await call.refresh(opts())).state!=='active'){
+     check(performance.now()<startup,'both Sessions become active once real media flows');
+     await new Promise(resolve=>setTimeout(resolve,50));
+    }
+   }
    for(let phase=0;phase<2;phase++){
     const retainedBefore=[progress.get(current[1].connection.id).video,progress.get(current[3].connection.id).video];
     const outcomes=await Promise.allSettled([0,2].map(async i=>{
