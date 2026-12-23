@@ -423,11 +423,10 @@ fn a_member_cursor_does_not_show_that_others_consult_privately() {
     // Nothing in the token shows that.
     let tokens = [&start, &quiet, &after].map(|v| v.clone().unwrap());
     for token in &tokens {
-        assert_eq!(token.len(), 212);
-        assert_eq!(token.len(), tokens[0].len());
         let raw = token.split('.').next().unwrap();
         assert!(hex::decode(raw).is_err(), "a readable cursor");
         assert!(token.starts_with("ev1_"));
+        assert_eq!(token.len(), 212);
     }
     // A repeated read gets the same token. Another reader's differs.
     let c = f.store.connection().unwrap();
