@@ -1,10 +1,14 @@
 #![allow(clippy::unwrap_used)]
-use crate::{AuthorityMode, AuthorityScope, Scope, Store};
-use connect_protocol::{membership::*, provisioning::IdentityKind, Limits, Operation, Outcome};
-use rusqlite::params;
+use crate::{Scope, Store};
+use connect_protocol::{
+    membership::*, provisioning::IdentityKind, session_control, Limits, Operation, Outcome,
+};
+use serde_json::json;
 
 struct Fixture {
     _dir: tempfile::TempDir,
+    // Session commands and presence come from the installed Session host.
+    host: crate::connection_control::TaskSessionHost,
     store: Store,
     identities: Vec<String>,
     keys: Vec<String>,
@@ -44,6 +48,7 @@ impl Fixture {
         else {
             panic!()
         };
+        let host = store.session_host_for_test();
         let invitation = Operation::SessionInvite {
             request_id: "invite".into(),
             conversation_id: conv.id.clone(),
@@ -59,6 +64,7 @@ impl Fixture {
         );
         Self {
             _dir: dir,
+            host,
             store,
             identities,
             keys,
@@ -87,10 +93,60 @@ impl Fixture {
         )
         .unwrap()
     }
-    fn conversation_fixture_writer(&self) -> crate::installation_ownership::ConnectionGuard<'_> {
-        let scope = AuthorityScope::conversation(&self.cid, AuthorityMode::Write).unwrap();
-        let writer = self.store.try_acquire_authority(&[scope]).unwrap();
-        self.store.connection_with_authority(&writer).unwrap()
+    fn change(&self, id: &str, change: MembershipAction) {
+        let expected_revision = self.revision();
+        let request = MembershipRequest {
+            operation_id: id.into(),
+            conversation_id: self.cid.clone(),
+            expected_revision,
+            change,
+        };
+        self.store
+            .execute(&self.keys[0], &Operation::Membership { request })
+            .unwrap();
+    }
+    fn revision(&self) -> u64 {
+        self.store
+            .membership_snapshot(&self.keys[0], &self.cid)
+            .unwrap()
+            .revision
+    }
+    /// The Session owner answers a member's removal with its next roster.
+    fn publish_removed(&self, mut roster: crate::RuntimeRoster, index: usize) {
+        let gone = roster
+            .members
+            .iter_mut()
+            .find(|m| m.member.identity_id == self.identities[index])
+            .unwrap();
+        gone.member.active = false;
+        gone.state = "removed".into();
+        roster.conversation_revision = self.revision();
+        roster.session.revision += 1;
+        roster.session.topology_revision += 1;
+        self.store.publish_runtime_roster(roster).unwrap();
+    }
+    fn control(
+        &self,
+        actor: usize,
+        id: &str,
+        revision: Option<u64>,
+        action: session_control::Action,
+    ) {
+        self.store
+            .execute(
+                &self.keys[actor],
+                &Operation::SessionControl {
+                    request: session_control::Request {
+                        operation_id: id.into(),
+                        conversation_id: self.cid.clone(),
+                        session_id: self.sid.clone(),
+                        by_participant: None,
+                        expected_revision: revision,
+                        action,
+                    },
+                },
+            )
+            .unwrap();
     }
 }
 
@@ -111,8 +167,11 @@ fn invitation_presence_is_atomic_epoch_bound_and_terminal_presence_cannot_attach
         .presence()
         .iter()
         .all(|p| p.state == "present" && p.membership_epoch == 1));
-    f.store.execute(&f.keys[1], &f.accept()).unwrap();
-    assert_eq!(f.presence().len(), 2);
+    // The Session owner in the service answers a repeated command from its
+    // journal. Whatever the owner answers, the Store keeps one appearance.
+    let joined = f.presence();
+    let _ = f.store.execute(&f.keys[1], &f.accept());
+    assert_eq!(f.presence(), joined);
     f.store
         .execute(
             &f.keys[1],
@@ -139,51 +198,103 @@ fn invitation_presence_is_atomic_epoch_bound_and_terminal_presence_cannot_attach
 }
 
 #[test]
-fn missing_invitation_presence_rolls_back_accept_and_retains_rejection() {
+fn an_invitation_without_its_original_member_cannot_be_accepted_even_after_readmission() {
     let f = Fixture::new();
-    let participant = f.member(1);
-    let c = f.conversation_fixture_writer();
-    c.execute(
-        "UPDATE session_participants SET state='removed' WHERE session_id=?1 AND participant_id=?2",
-        params![f.sid, participant.participant_id],
-    )
-    .unwrap();
-    drop(c);
+    let invited = f.member(1);
+    let roster = f.host.roster_before_removal(&f.keys[0], &f.cid, &f.sid);
+    let later = f.host.roster_before_removal(&f.keys[0], &f.cid, &f.sid);
+    f.change(
+        "remove-invited",
+        MembershipAction::Remove {
+            participant_id: invited.participant_id.clone(),
+            reason: None,
+        },
+    );
     assert_eq!(
         f.store.execute(&f.keys[1], &f.accept()).unwrap_err().code,
         "forbidden"
     );
-    let c = f.conversation_fixture_writer();
-    let state: String = c
-        .query_row("SELECT state FROM sessions WHERE id=?1", [&f.sid], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(state, "invited");
-    // Isolated corruption repair; this does not claim a public re-admission API.
-    c.execute(
-        "UPDATE session_participants SET state='invited' WHERE session_id=?1 AND participant_id=?2",
-        params![f.sid, participant.participant_id],
-    )
-    .unwrap();
-    drop(c);
-    // A business rejection is retained under its original ID; changed state does
-    // not rewrite that rejected result. A new acceptance is an explicit decision.
+    // The refusal changed nothing: the owner still holds the open invitation.
+    assert!(f.host.invited_for_test(&f.sid, &invited.participant_id));
+    f.publish_removed(roster, 1);
+    assert_eq!(f.presence().len(), 1);
     assert_eq!(
-        f.store.execute(&f.keys[1], &f.accept()).unwrap_err().code,
-        "forbidden"
+        f.store
+            .session_view(&f.keys[0], &f.cid, &f.sid)
+            .unwrap()
+            .state,
+        "invited"
     );
-    let mut accept = f.accept();
-    if let Operation::SessionAccept { request_id, .. } = &mut accept {
-        *request_id = "repaired-accept".into();
+
+    // Readmission is a new epoch. Neither the first request nor a new one can
+    // use the invitation of the earlier epoch.
+    f.change(
+        "readmit-invited",
+        MembershipAction::Add {
+            identity_id: f.identities[1].clone(),
+            kind: IdentityKind::Human,
+            role: "participant".into(),
+        },
+    );
+    assert_eq!(f.member(1).membership_epoch, 2);
+    f.publish_removed(later, 1);
+    let mut again = f.accept();
+    if let Operation::SessionAccept { request_id, .. } = &mut again {
+        *request_id = "readmitted-accept".into();
     }
-    f.store.execute(&f.keys[1], &accept).unwrap();
-    assert!(f.presence().iter().all(|p| p.state == "present"));
+    for request in [f.accept(), again] {
+        assert_eq!(
+            f.store.execute(&f.keys[1], &request).unwrap_err().code,
+            "forbidden"
+        );
+    }
+    assert_eq!(f.presence().len(), 1);
+
+    // An invitation of the current epoch can be accepted.
+    let Outcome::Session(next) = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionInvite {
+                request_id: "invite-again".into(),
+                conversation_id: f.cid.clone(),
+                participant_id: f.identities[1].clone(),
+                media: vec!["audio".into()],
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    f.store
+        .execute(
+            &f.keys[1],
+            &Operation::SessionAccept {
+                request_id: "accept-again".into(),
+                conversation_id: f.cid.clone(),
+                session_id: next.id.clone(),
+            },
+        )
+        .unwrap();
+    let present = f
+        .store
+        .session_presence(&f.keys[0], &f.cid, &next.id)
+        .unwrap();
+    assert_eq!(present.len(), 2);
+    assert!(present.iter().all(|p| p.state == "present"));
+    assert_eq!(
+        present
+            .iter()
+            .find(|p| p.participant_id == invited.participant_id)
+            .unwrap()
+            .membership_epoch,
+        2
+    );
 }
 
 #[test]
 fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     f.store.execute(&f.keys[1], &f.accept()).unwrap();
     assert_eq!(
         f.store
@@ -192,32 +303,41 @@ fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
             .code,
         "forbidden"
     );
-    // Trusted general-session rows qualify the Store boundary only. Public
-    // multiparty invitation/join and physical six-slot media remain G6-038 work.
-    let members = [f.member(2), f.member(3)];
-    {
-        let c = f.conversation_fixture_writer();
-        for member in &members {
-            c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) SELECT ?1,conversation_id,tenant_id,participant_id,membership_epoch,'participant','present' FROM participants WHERE participant_id=?2",params![f.sid,member.participant_id]).unwrap();
-        }
+    // The person outside a two-party Session is not in it. All four now meet in
+    // one Session of their own.
+    f.sid = "four-party".into();
+    let capabilities = json!({"audio":["opus"]});
+    f.control(
+        0,
+        "invite-all",
+        None,
+        session_control::Action::Invite {
+            participants: (1..4).map(|i| f.member(i).participant_id).collect(),
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: capabilities.clone(),
+        },
+    );
+    for index in [1, 2, 3] {
+        assert_eq!(f.presence().len(), 4);
+        // An open invitation is a presence, but it does not admit media.
+        assert_eq!(
+            f.store
+                .authorize_session_binding(&f.keys[index], &f.sid)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        f.control(
+            index,
+            &format!("accept-{index}"),
+            Some(index as u64 - 1),
+            session_control::Action::Accept {
+                capabilities: capabilities.clone(),
+            },
+        );
     }
-    assert_eq!(f.presence().len(), 4);
-    // Presence alone is insufficient: a current original resource audience is
-    // also required. This fixture supplies both halves of a future public join.
-    assert!(f
-        .store
-        .authorize_session_binding(&f.keys[2], &f.sid)
-        .is_err());
-    {
-        let c = f.conversation_fixture_writer();
-        for member in &members {
-            c.execute(
-                "INSERT INTO resource_audiences VALUES('session',?1,?2,?3,?4)",
-                params![f.sid, f.cid, member.participant_id, member.membership_epoch],
-            )
-            .unwrap();
-        }
-    }
+    assert!(f.presence().iter().all(|p| p.state == "present"));
     for key in &f.keys {
         f.store.authorize_session_binding(key, &f.sid).unwrap();
     }
@@ -237,27 +357,21 @@ fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
         2
     );
     let removed = f.member(2);
-    let revision = f
+    let roster = f.host.roster_before_removal(&f.keys[0], &f.cid, &f.sid);
+    let later = f.host.roster_before_removal(&f.keys[0], &f.cid, &f.sid);
+    f.change(
+        "remove-third",
+        MembershipAction::Remove {
+            participant_id: removed.participant_id.clone(),
+            reason: Some("leave media".into()),
+        },
+    );
+    // Refused at once, before the Session owner has answered.
+    assert!(f
         .store
-        .membership_snapshot(&f.keys[0], &f.cid)
-        .unwrap()
-        .revision;
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::Membership {
-                request: MembershipRequest {
-                    operation_id: "remove-third".into(),
-                    conversation_id: f.cid.clone(),
-                    expected_revision: revision,
-                    change: MembershipAction::Remove {
-                        participant_id: removed.participant_id.clone(),
-                        reason: Some("leave media".into()),
-                    },
-                },
-            },
-        )
-        .unwrap();
+        .authorize_session_binding(&f.keys[2], &f.sid)
+        .is_err());
+    f.publish_removed(roster, 2);
     assert_eq!(f.presence().len(), 3);
     assert!(f
         .store
@@ -275,28 +389,15 @@ fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
             .state,
         "accepted"
     );
-    let revision = f
-        .store
-        .membership_snapshot(&f.keys[0], &f.cid)
-        .unwrap()
-        .revision;
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::Membership {
-                request: MembershipRequest {
-                    operation_id: "readmit-third".into(),
-                    conversation_id: f.cid.clone(),
-                    expected_revision: revision,
-                    change: MembershipAction::Add {
-                        identity_id: f.identities[2].clone(),
-                        kind: IdentityKind::Human,
-                        role: "participant".into(),
-                    },
-                },
-            },
-        )
-        .unwrap();
+    f.change(
+        "readmit-third",
+        MembershipAction::Add {
+            identity_id: f.identities[2].clone(),
+            kind: IdentityKind::Human,
+            role: "participant".into(),
+        },
+    );
+    f.publish_removed(later, 2);
     assert_eq!(f.member(2).membership_epoch, 2);
     assert_eq!(f.presence().len(), 3);
     assert!(f
