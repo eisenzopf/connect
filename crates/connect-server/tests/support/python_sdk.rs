@@ -1,6 +1,6 @@
 //! Installed Python wheel uses the original Rust helper and signed listener.
 use super::*;
-use base64::Engine;
+use crate::sdk_handles::journal;
 use connect_client::sdk;
 use sha2::Digest;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Stdio};
@@ -174,8 +174,8 @@ os.execv(os.environ['CONNECT_G6_PYTHON_CONNECT'],[os.environ['CONNECT_G6_PYTHON_
         assert_eq!(value["phase"], expected);
         value
     }
-    fn original(f: &Fixture, value: &Value, cid: &str) {
-        let actor = f.server.store.authenticate(&f.client.credential).unwrap();
+    fn original(f: &Fixture, credential: &str, value: &Value, cid: &str) {
+        let actor = f.server.store.authenticate(credential).unwrap();
         let durable = f
             .server
             .store
@@ -256,99 +256,38 @@ os.execv(os.environ['CONNECT_G6_PYTHON_CONNECT'],[os.environ['CONNECT_G6_PYTHON_
         controls["native_clock_local_queue"],
         controls["native_clock_unnegotiated_refused"]
     );
-    let database = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let source: String = database.query_row(
-        "SELECT id FROM session_invitation_sources WHERE session_id='python-control-solo' AND operation_id='python-control-extend'", [], |row| row.get(0),
-    ).unwrap();
-    assert_ne!(source, "python-control-extend");
+    let room = controls["conversation_id"].as_str().unwrap();
     assert_eq!(
         controls["incoming_source_sha256"],
-        hex::encode(sha2::Sha256::digest(source.as_bytes()))
+        crate::invitation_source_sha256(&f, room, "python-control-extend").await
     );
-    for (id, command) in [
-        ("python-control-create", "create"),
+    let (owner, peer) = (&f.client.credential, &peer_control.credential);
+    for (credential, id, command) in [
+        (owner, "python-control-create", "create"),
         (
+            owner,
             "python-control-member-return",
             "conversation.participant.add",
         ),
-        ("python-control-accept", "session.accept"),
-        ("python-control-offer", "connection.offer"),
-        ("python-control-quality", "connection.update"),
-        ("python-control-codecs", "connection.update"),
-        ("python-control-subscribe", "stream.subscribe"),
-        ("python-control-unsubscribe", "stream.unsubscribe"),
-        ("python-control-native-end", "connection.end"),
-        ("python-control-session-end", "session.end"),
-        ("python-control-reject", "session.reject"),
-        ("python-control-cancel", "session.cancel"),
+        (peer, "python-control-accept", "session.accept"),
+        (owner, "python-control-offer", "connection.offer"),
+        (owner, "python-control-quality", "connection.update"),
+        (owner, "python-control-codecs", "connection.update"),
+        (owner, "python-control-subscribe", "stream.subscribe"),
+        (owner, "python-control-unsubscribe", "stream.unsubscribe"),
+        (owner, "python-control-native-end", "connection.end"),
+        (owner, "python-control-session-end", "session.end"),
+        (peer, "python-control-reject", "session.reject"),
+        (owner, "python-control-cancel", "session.cancel"),
     ] {
-        let (count, stored_command, state): (u64, String, String) = database.query_row(
-            "SELECT COUNT(*), MIN(command_type), MIN(state) FROM operations WHERE operation_id=?1 AND conversation_id=?2",
-            rusqlite::params![id, controls["conversation_id"].as_str().unwrap()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).unwrap();
+        let original = crate::original_operation(&f, credential, room, id).await;
+        assert_eq!(original.command_type.as_deref(), Some(command));
         assert_eq!(
-            (count, stored_command.as_str(), state.as_str()),
-            (1, command, "completed")
+            original.state,
+            rvoip_uctp::v2::payloads::OperationState::Completed
         );
     }
-    for format in ["text", "json", "binary"] {
-        let expected = match format {
-            "text" => format!("🦀{}", "x".repeat(65532)).into_bytes(),
-            "json" => serde_json::to_vec(&json!({"data":"x".repeat(65536-11)})).unwrap(),
-            _ => (0..65536).map(|i| i as u8).collect::<Vec<_>>(),
-        };
-        assert_eq!(expected.len(), 65536);
-        for (suffix, side) in [("message", "source"), ("return-message", "target")] {
-            let message = format!("python-data-{format}-{suffix}");
-            let (body, encoding): (String, String) = database
-                .query_row(
-                    "SELECT body,body_encoding FROM messages WHERE id=?1 AND conversation_id=?2",
-                    rusqlite::params![message, controls["conversation_id"].as_str().unwrap()],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            let bytes = if format == "binary" {
-                assert_eq!(encoding, "base64");
-                base64::engine::general_purpose::STANDARD
-                    .decode(body)
-                    .unwrap()
-            } else {
-                assert_eq!(encoding, "utf8");
-                body.into_bytes()
-            };
-            assert_eq!(bytes, expected);
-            let operation = format!(
-                "python-data-{format}-{}",
-                if side == "source" { "send" } else { "return" }
-            );
-            let connection = format!("python-data-{format}-{side}");
-            let (count,state,record):(u64,String,String)=database.query_row("SELECT COUNT(*),MIN(o.state),MIN(o.record_id) FROM operations o WHERE o.operation_id=?1 AND o.connection_id=?2 AND o.command_type='message.send'",rusqlite::params![operation,connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-            let effects: u64 = database
-                .query_row(
-                    "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-                    [record],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!((count, state.as_str(), effects), (1, "completed", 1));
-        }
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT COUNT(*) FROM messages WHERE id=?1",
-                    [format!("python-data-{format}-changed")],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-            0
-        );
-    }
-    drop(database);
+    crate::language_media::stored_data(&f, "python", room, owner, peer);
     let stopped = phase(&mut lines, "stopped").await;
     for field in [
         "same_id_replay",
@@ -364,7 +303,7 @@ os.execv(os.environ['CONNECT_G6_PYTHON_CONNECT'],[os.environ['CONNECT_G6_PYTHON_
     ] {
         assert_eq!(stopped[field], true);
     }
-    original(&f, &stopped, &cid);
+    original(&f, &f.client.credential, &stopped, &cid);
     let application = |credential| connect_client::application::ApplicationClientConfig {
         endpoint: f.server.http_address.unwrap(),
         credential,
@@ -525,7 +464,7 @@ os.execv(os.environ['CONNECT_G6_PYTHON_CONNECT'],[os.environ['CONNECT_G6_PYTHON_
     ] {
         assert_eq!(resumed[field], true);
     }
-    original(&f, &resumed, &cid);
+    original(&f, &f.client.credential, &resumed, &cid);
     let actor = f.server.store.authenticate(&f.client.credential).unwrap();
     let administrator = f.server.store.authenticate(&f.admin).unwrap();
     let store = f.server.store.clone();
@@ -569,45 +508,37 @@ os.execv(os.environ['CONNECT_G6_PYTHON_CONNECT'],[os.environ['CONNECT_G6_PYTHON_
             );
         }
     }
-    let database = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    for (table, key, id, expected) in [
-        ("messages", "id", "python-native-message", 1),
-        ("operations", "operation_id", "python-native-send", 1),
-        ("messages", "id", "python-native-forbidden-message", 0),
-        (
-            "operations",
-            "operation_id",
-            "python-native-forbidden-send",
-            0,
-        ),
-        ("operations", "operation_id", "python-native-cancel", 1),
-        (
-            "operations",
-            "operation_id",
-            "python-native-unattributed-reconcile",
-            0,
-        ),
-    ] {
-        let count: u64 = database
-            .query_row(
-                &format!("SELECT COUNT(*) FROM {table} WHERE {key}=?1"),
-                [id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, expected);
-    }
-    let (count,event):(u64,String)=database.query_row("SELECT COUNT(*),MIN(j.id) FROM visible_journal j JOIN operations o ON o.record_id=?1 WHERE j.recipient=o.owner_id AND j.conversation_id=o.conversation_id AND j.kind='message' AND j.message_id='python-native-message' AND json_extract(j.data_json,'$.operation_id')=o.operation_id AND o.operation_id='python-native-send' AND o.command_type='send' AND o.state='completed'",[stopped["record_id"].as_str().unwrap()],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
-    assert_eq!(count, 1);
-    assert_eq!(
-        stopped["event_id_sha256"],
-        hex::encode(sha2::Sha256::digest(event.as_bytes()))
+    journal::message(
+        &f,
+        &cid,
+        &f.client.identity_id,
+        recipient.as_str(),
+        "python-native-send",
+        "python-native-message",
+        "synthetic installed Python native message",
     );
-    drop(database);
+    journal::absent(
+        &f,
+        "python-native-forbidden-send",
+        Some("python-native-forbidden-message"),
+    );
+    assert_eq!(journal::mutations(&f, "python-native-cancel"), 1);
+    assert_eq!(
+        journal::mutations(&f, "python-native-unattributed-reconcile"),
+        0
+    );
+    // The revoked credential can't read its record any more. A new one for the
+    // same person still finds the same original and the same cause.
+    let renewed = f
+        .server
+        .store
+        .issue(
+            &f.client.identity_id,
+            connect_store::Scope::collaboration(vec!["*".into()]),
+            chrono::Utc::now().timestamp() + 60,
+        )
+        .unwrap();
+    original(&f, &renewed.token, &stopped, &cid);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = f.server.service.canonical_runtime_snapshot().unwrap();
