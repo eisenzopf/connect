@@ -198,7 +198,7 @@ struct Rights {
 impl Rights {
     /// Hold only the formats one route uses in its one direction.
     fn select(&mut self, receives: bool, formats: &BTreeSet<EstablishedRtpFormat>) -> Result<()> {
-        self.media.select(receives, formats)?;
+        self.media.select(receives, formats, &self.session)?;
         self.session = self.session.selected(formats)?;
         Ok(())
     }
@@ -207,7 +207,7 @@ impl Rights {
             && self.role == current.role
             && self.endpoint_transport == current.endpoint_transport
             && self.endpoint_address == current.endpoint_address
-            && self.media.covered_by(&current.media)
+            && self.media.covered_by(&current.media, &current.session)
             && self.offer == current.offer
     }
     fn capture(view: &PeerConnectionProjection) -> Result<Self> {
