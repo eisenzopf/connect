@@ -750,7 +750,10 @@ pub(super) fn execution_at_revision(
     if !row.ledger || row.tombstoned {
         return Err(Error::forbidden());
     }
-    if row.record.expires_at.is_none_or(|v| v <= crate::now()) || row.record.cancel_requested {
+    if row.record.expires_at.is_none_or(|v| v <= crate::now())
+        || row.record.cancel_requested
+        || native_control::ending(c, &row.record.record_id)?
+    {
         return Err(Error::forbidden());
     }
     if row.initial_telephone {
