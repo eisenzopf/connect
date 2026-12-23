@@ -4,6 +4,9 @@ use super::*;
 use connect_client::canonical::CanonicalHttpClient;
 use connect_protocol::connection_control::OfferIntent;
 
+#[path = "telephone_two_receivers.rs"]
+mod two_receivers;
+
 const CONSULTED: &str = "consulted-device";
 const TONES: &[&str] = &["dtmf.send", "dtmf.receive"];
 

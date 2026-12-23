@@ -1,5 +1,7 @@
 //! Original signed signal custody; queued work retains metadata, not readers.
 use rvoip_core::staged_streams::MediaActivation;
+#[cfg(feature = "test-support")]
+pub(crate) mod gate;
 mod gateways;
 pub(crate) mod wait;
 use crate::{
@@ -199,13 +201,29 @@ impl Runtime {
         retired: impl Fn() -> bool,
     ) -> std::result::Result<DtmfRoute, DtmfWriteError> {
         let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
-        wait::metadata(&self.stop, physical, deadline, || {
+        #[cfg(feature = "test-support")]
+        let gate = self.tone_gate.lock().unwrap().clone();
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = &gate {
+            gate.preparing(observed).await;
+        }
+        let route = wait::metadata(&self.stop, physical, deadline, || {
             if retired() {
                 return Err(DtmfWriteError::Refused);
             }
-            observed.prepare_core_route(&self.core, recipient.clone())
+            let route = observed.prepare_core_route(&self.core, recipient.clone());
+            #[cfg(feature = "test-support")]
+            if let (Some(gate), Err(DtmfWriteError::NotReady)) = (&gate, &route) {
+                gate.refused();
+            }
+            route
         })
-        .await
+        .await;
+        #[cfg(feature = "test-support")]
+        if let (Some(gate), Ok(_)) = (&gate, &route) {
+            gate.prepared(observed).await;
+        }
+        route
     }
 
     pub(crate) fn enable_native_dtmf(

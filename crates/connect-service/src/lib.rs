@@ -45,6 +45,8 @@ mod canonical_native;
 mod canonical_native_capabilities;
 mod canonical_native_data;
 mod canonical_native_dtmf;
+#[cfg(feature = "test-support")]
+pub use canonical_native_dtmf::gate::{ToneGate, ToneStop};
 mod canonical_native_lifecycle;
 mod canonical_native_quality;
 mod canonical_native_streams;
@@ -453,6 +455,14 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .busy_handoff_cuts
             .clone())
+    }
+    /// Stop every following tone here until the gate is released.
+    #[cfg(feature = "test-support")]
+    pub fn stop_tones_for_test(&self, stop: ToneStop) -> Result<Arc<ToneGate>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let gate = ToneGate::new(stop);
+        *runtime.tone_gate.lock().unwrap() = Some(gate.clone());
+        Ok(gate)
     }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
