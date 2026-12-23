@@ -60,7 +60,11 @@ pub(super) fn count(f: &Fixture, table: &str) -> u64 {
         // The only control operations in these fixtures are creating the
         // conversation and sending each distinct task message.
         "operation_control_receipts" => facts(SUBJECT_MEMBERSHIP) + facts(SUBJECT_MESSAGE),
-        _ => return retired_count(f, table),
+        _ => {
+            // `retired_count` takes the Store connection again.
+            drop(c);
+            return retired_count(f, table);
+        }
     };
     drop(c);
     assert_eq!(retired_count(f, table), 0, "wrote retired {table}");
