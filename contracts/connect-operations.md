@@ -98,9 +98,9 @@ uncertain transport failure rather than generating a new mutation ID.
 | unknown | same terminal state only |
 | completed / cancelled / failed | same terminal state only |
 
-`failed` requires known failure. A possibly submitted effect without a definitive
-outcome is `unknown`. That finish is final. Reconciliation can still record a
-later observation as evidence about the operation; it does not change its state.
+`failed` requires known failure. A cancellation or deadline after a possible submission leaves the
+operation open while its exact confirmation can still arrive. When none can arrive it finishes as
+`unknown`. That finish is final: a later observation is evidence and does not change the state.
 Retain conflicting reservations across interruption and
 uncertainty until safe reconciliation. Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
@@ -174,9 +174,9 @@ these changes.
   `cancelled`.
 - The operation reached `unknown`. Wake both readiness and completion
   waiters to read the original again. If the authorized read still reports
-  `unknown`, keep waiting within the original budget. The outcome remains
-  unresolved until attributed reconciliation. Do not release reservations
-  or repeat the attempted effect.
+  `unknown`, keep waiting within the original budget. Attributed reconciliation
+  can add evidence; a finished `unknown` keeps its state. Do not release
+  reservations or repeat the attempted effect.
 - The original replacement preparation became observable or a pre-cut keyframe
   was recorded. The state and revision can stay unchanged. Read the authorized
   preparation or video fact again before acting on the notice.

@@ -490,11 +490,10 @@ fn handoff_captured_projection_survives_late_cancel_and_caller_revocation_withou
             },
         )
         .unwrap();
-    assert!(cancel
-        .result
-        .unwrap()
-        .to_string()
-        .contains("reconciliation_required"));
+    // The switch already happened. The answer promises nothing about it.
+    let decision = cancel.result.unwrap();
+    assert_eq!(decision["disposition"], "cancel_requested");
+    assert_eq!(decision["state_at_decision"], "preparing");
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[0]).unwrap();
     let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();

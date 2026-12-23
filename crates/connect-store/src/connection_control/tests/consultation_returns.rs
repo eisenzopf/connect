@@ -56,7 +56,7 @@ fn fixture() -> (Fixture, TransitionCommand, String, String) {
     let (f, command, key, parent, _) = fixture_full();
     (f, command, key, parent)
 }
-type ReturnFixture = (
+pub(super) type ReturnFixture = (
     Fixture,
     TransitionCommand,
     String,
@@ -68,16 +68,21 @@ pub(super) fn fixture_full() -> ReturnFixture {
     completed(consultation_audiences::established_fixture())
 }
 
-pub(super) fn completed(
-    (f, mut sources, candidate, origin, execution, receipt): consultation_audiences::EstablishedFixture,
-) -> ReturnFixture {
+pub(super) fn completed(fixture: consultation_audiences::EstablishedFixture) -> ReturnFixture {
+    let (f, .., receipt) = &fixture;
+    f.store.record_native_consultation_decoded(receipt).unwrap();
     f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
+        .complete_native_consultation(receipt)
         .unwrap()
         .unwrap();
+    returning(fixture, 4)
+}
+
+/// The return of an applied consultation, whatever its own outcome is.
+pub(super) fn returning(
+    (f, mut sources, candidate, origin, execution, _): consultation_audiences::EstablishedFixture,
+    expected_revision: u64,
+) -> ReturnFixture {
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -113,7 +118,7 @@ pub(super) fn completed(
             .unwrap()["connection_id"]
             .as_str()
             .map(str::to_owned),
-        expected_revision: 4,
+        expected_revision,
         intent: TransitionIntent::ConsultReturn {
             consultation_record_id: origin.record_id().into(),
             retained_connid: selection["remote"]["connection_id"]

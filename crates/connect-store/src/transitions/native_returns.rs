@@ -427,7 +427,13 @@ pub(super) fn recovery_disposition(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<OperationState>> {
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::runtime_membership::topology::attempts::reporter::awaited(
+            c,
+            &row.record.record_id,
+        )?
+    {
         return Ok(None);
     }
     let (started, runtime) = match private_execution::issued_return(c, &row.record.record_id)? {

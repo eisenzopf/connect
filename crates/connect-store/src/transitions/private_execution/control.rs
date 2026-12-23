@@ -238,15 +238,16 @@ pub(crate) fn prepare_parent<'a>(
 pub(crate) struct Physical {
     pub(crate) steps: u64,
     pub(crate) spent: bool,
-    /// Only a captured provider is left, and its owner still reports its end.
-    pub(crate) closing: bool,
+    /// The effect's owner has yet to report how it ended: the media switch
+    /// this attempt started, or the captured provider when no attempt exists.
+    pub(crate) reporting: bool,
 }
 impl Attempt {
     fn physical(&self) -> Physical {
         Physical {
             steps: self.events.len() as u64,
             spent: self.started || self.uncertain,
-            closing: false,
+            reporting: self.started && !self.uncertain && self.failure.is_none(),
         }
     }
 }
@@ -326,18 +327,18 @@ fn combine(
     let attempt = if sip_spent {
         Some(Physical {
             spent: true,
-            closing: false,
+            reporting: false,
             steps: attempt.map_or(0, |a| a.steps),
         })
     } else {
         attempt
     };
     let Some(v) = provider else { return attempt };
-    let closing = attempt.is_none() && v.closing();
+    let reporting = attempt.is_none() && v.closing();
     let mut p = attempt.unwrap_or(Physical {
         steps: 0,
         spent: false,
-        closing,
+        reporting,
     });
     p.steps += v.events.len() as u64;
     p.spent |= v.outstanding();
@@ -450,12 +451,19 @@ pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>
         "session.consult" | "session.consult.return"
     ) || p.state.terminal()
         || origin_for(parent) != e.origin
-        || !matches!(p.state, OperationState::Accepted | OperationState::Unknown)
-        || (p.state == OperationState::Unknown
-            && !matches!(
+        || !match p.state {
+            OperationState::Accepted => true,
+            // A cancelled original takes only the report of what it started.
+            OperationState::Preparing => matches!(
+                &e.change,
+                Change::Applied(_) | Change::Failure(_) | Change::Decoded | Change::Uncertain
+            ),
+            OperationState::Unknown => matches!(
                 &e.change,
                 Change::Applied(_) | Change::Failure(_) | Change::Decoded
-            ))
+            ),
+            _ => false,
+        }
         || matches!(&e.change, Change::Return { .. })
         || matches!(&e.change,Change::Prepare{runtime,expires,plan,..} if runtime!=&parent.admission.runtime || plan.until>*expires || plan.until>parent.admission.expires)
         || matches!(&e.change,Change::Restore(plan) if plan.until>parent.admission.expires)

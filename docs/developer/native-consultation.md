@@ -128,8 +128,9 @@ hooks cannot claim its effects. The dedicated native coordinator owns its later
 restoration and readiness work.
 
 Before begin, cancellation is definitive and prevents any native attempt. After
-possible submission, cancellation or an engine error remains unknown until actual
-outcomes establish what happened. Restart/lease expiry distinguishes an unstarted
+possible submission, a cancelled or expired original stays open while its attempt
+can still report the exact outcome. An engine error, a lost attempt or a restart
+leaves nobody to report it, and the original finishes unknown. Restart/lease expiry distinguishes an unstarted
 plan (known failure with no native attempt) from possible application (unknown);
 it never resubmits either. Administrative status inspection preserves a live foreign
 worker lease; it does not classify that active work as abandoned. Predecessor tokens cannot record into a successor.
