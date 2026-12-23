@@ -102,7 +102,8 @@ impl World {
     }
 
     /// The journal and its verified decisions, before anything is recovered.
-    fn open(&mut self) -> (Arc<Durable>, Catalog) {
+    /// This journal holds no Session opening, so the whole catalog can't load.
+    fn open(&mut self) -> (Arc<Durable>, Snapshot) {
         self.epoch += 1;
         self.store = Some(self.store.take().unwrap().reopen());
         let db = open_bound(
@@ -111,8 +112,28 @@ impl World {
             self.store(),
         );
         self.store().install_history(&db, &self.runtime);
-        let catalog = self.runtime.block_on(Catalog::load(&db)).unwrap();
-        (db, catalog)
+        let ids = db.ids().clone();
+        let decisions = self
+            .runtime
+            .block_on(db.read(move |read| {
+                let mut decisions = Snapshot::default();
+                let mut next = 0;
+                loop {
+                    let page = read.session_recovery(next, 128)?;
+                    let Some(last) = page.last() else {
+                        return Ok(decisions);
+                    };
+                    next = last.seq;
+                    for entry in &page {
+                        if entry.fact.subject_kind == decisions::SUBJECT {
+                            decisions.restore(entry, read, &ids)?;
+                        }
+                    }
+                }
+            }))
+            .unwrap()
+            .value;
+        (db, decisions)
     }
 
     fn recover(
@@ -129,8 +150,10 @@ impl World {
     }
 
     fn start(&mut self) -> Start {
-        let (db, catalog) = self.open();
-        let recovered = self.recover(&db, catalog.decisions.clone()).unwrap();
+        let (db, decisions) = self.open();
+        let recovered = self.recover(&db, decisions.clone()).unwrap();
+        let mut catalog = Catalog::default();
+        catalog.decisions = decisions;
         let capacity = replace_wiring::recovered_capacity(recovered.rehold.clone())
             .unwrap()
             .with_lost(recovered.lost.clone());
@@ -170,7 +193,11 @@ impl World {
     fn caller(&self) -> Caller {
         let store = self.store();
         Caller {
-            tenant: "tnt".into(),
+            tenant: store
+                .store
+                .identity_durable_keys(&store.owner)
+                .unwrap()
+                .tenant_id,
             identity: store.owner.clone(),
             keys: Some(TEST_KEYS),
             credential: store.key.clone(),
@@ -440,7 +467,7 @@ fn a_start_refuses_a_release_that_does_not_fit_its_dial() {
         )
         .unwrap();
     world.stop(start);
-    let (db, catalog) = world.open();
+    let (db, decisions) = world.open();
     let changes: &[fn(&mut Release)] = &[
         |r| r.dial.call_id = "another@pbx".into(),
         |r| r.dial.sent_at -= 1,
@@ -453,11 +480,11 @@ fn a_start_refuses_a_release_that_does_not_fit_its_dial() {
         |r| r.attestation = String::new(),
     ];
     for change in changes {
-        let mut altered = catalog.decisions.clone();
+        let mut altered = decisions.clone();
         altered.alter(change);
         assert!(world.recover(&db, altered).is_err());
     }
-    let recovered = world.recover(&db, catalog.decisions).unwrap();
+    let recovered = world.recover(&db, decisions).unwrap();
     assert_eq!(recovered.rehold.len(), 1);
     world.store().release_view();
     Arc::try_unwrap(db).ok().unwrap().close();
