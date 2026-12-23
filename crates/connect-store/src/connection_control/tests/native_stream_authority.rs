@@ -1280,10 +1280,19 @@ fn native_connection_end_cannot_use_subscription_success_or_another_generation_a
 fn data_request(completed: bool) -> (Fixture, PeerAuthorityRequest, String) {
     data_request_with_send(completed, true)
 }
-fn data_request_with_send(completed: bool, send: bool) -> (Fixture, PeerAuthorityRequest, String) {
-    // Data publication uses the separate send grant; no stream.subscribe grant
-    // is needed to publish one's own already accepted data source.
-    let (f, mut request, parent) = parent_permissions(false, completed, false, true, send);
+/// One person's published Data message for another who also has a call with
+/// Audio, plus the publisher's own connection.
+pub(super) fn mixed_data_request() -> (
+    Fixture,
+    PeerAuthorityRequest,
+    std::sync::Arc<crate::NativeMediaOrigin>,
+) {
+    let (f, mut request, _, origin) =
+        parent_permissions_origin_filtered_media(false, true, false, true, true, &[], &[], true);
+    address_data(&f, &mut request);
+    (f, request, origin)
+}
+fn address_data(f: &Fixture, request: &mut PeerAuthorityRequest) {
     let PeerCommand::NativeStream(intent) = &mut request.command else {
         panic!()
     };
@@ -1292,6 +1301,12 @@ fn data_request_with_send(completed: bool, send: bool) -> (Fixture, PeerAuthorit
     intent.by_participant = Some(f.pids[0].clone());
     intent.command = Command::Data;
     intent.payload = json!({"from":f.pids[0],"msg_id":"application-message","label":"application","to":[f.pids[1]],"content_type":"application/json","body":"{\"hello\":true}","future":{"keep":true}});
+}
+fn data_request_with_send(completed: bool, send: bool) -> (Fixture, PeerAuthorityRequest, String) {
+    // Data publication uses the separate send grant; no stream.subscribe grant
+    // is needed to publish one's own already accepted data source.
+    let (f, mut request, parent) = parent_permissions(false, completed, false, true, send);
+    address_data(&f, &mut request);
     (f, request, parent)
 }
 #[test]
