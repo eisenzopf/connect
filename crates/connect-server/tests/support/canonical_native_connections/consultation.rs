@@ -1344,6 +1344,44 @@ async fn production_private_ai_automatic_jobs_close_provider_before_server_autho
     .await;
 }
 #[tokio::test]
+async fn production_private_ai_automatic_shutdown_saves_the_provider_close_after_three_busy_seconds(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(Some(3))),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_saves_the_provider_close_after_seven_busy_seconds(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(Some(7))),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_past_a_busy_database_claims_no_provider_close() {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(None)),
+    )
+    .await;
+}
+#[tokio::test]
 async fn production_private_ai_automatic_http_consult_initializes_once_and_returns_without_manual_bridge(
 ) {
     private_candidate_case(

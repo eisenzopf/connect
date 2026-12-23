@@ -376,25 +376,8 @@ async fn verify_one(
         &job,
     )
     .await;
-    let mut api = connect_client::application::ApplicationClient::open(canonical_http_config(f))
-        .await
-        .unwrap();
-    let op = connect_client::application::ApplicationOperation::try_from(
-        connect_protocol::Operation::ContextDeliveries {
-            conversation_id: cid.into(),
-            before: None,
-            limit: 100,
-        },
-    )
-    .unwrap();
-    let connect_protocol::Outcome::ContextDeliveries(page) = api.execute(op).await.unwrap() else {
-        panic!()
-    };
-    let original = page
-        .deliveries
-        .iter()
-        .find(|d| d.id == job.delivery_id())
-        .unwrap();
+    let receipts = live::deliveries(f, cid).await;
+    let original = receipts.iter().find(|d| d.id == job.delivery_id()).unwrap();
     assert_eq!(
         original.lifecycle.as_ref().unwrap().phase,
         if timing == AssistantProviderTiming::Initialization {
@@ -403,7 +386,7 @@ async fn verify_one(
             connect_protocol::ContextDeliveryPhase::PostCreation
         }
     );
-    let updated = page.deliveries.iter().find(|d| d.id == update_id).unwrap();
+    let updated = receipts.iter().find(|d| d.id == update_id).unwrap();
     let lifecycle = updated.lifecycle.as_ref().unwrap();
     assert_eq!(
         lifecycle.phase,
@@ -433,6 +416,8 @@ async fn verify_one(
         assert_eq!(item.actor_id, f.client.identity_id);
         assert!(!item.source_id.is_empty());
     }
+    let delivery = job.delivery_id().to_owned();
+    assert!(live::shown_live(f, cid, &conn));
     let admin = f.server.store.authenticate(&f.admin).unwrap();
     let store = f.server.store.clone();
     tokio::task::spawn_blocking(move || {
@@ -462,10 +447,10 @@ async fn verify_one(
     let before = provider.received.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(provider.received.load(Ordering::SeqCst), before);
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let (state,closed):(String,bool)=c.query_row("SELECT v.state,p.closed_at IS NOT NULL FROM native_assistant_providers p JOIN connections v ON v.id=p.connection_id WHERE p.connection_id=?1",[&conn],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!(state, "retired");
-    assert!(closed);
+    assert!(!live::shown_live(f, cid, &conn));
+    let receipts = live::deliveries(f, cid).await;
+    let receipt = receipts.iter().find(|d| d.id == delivery).unwrap();
+    assert!(receipt.lifecycle.as_ref().unwrap().closed);
     println!("actual public provider audio: {timing:?}; owned signed peer; pre-ACK packets={pre_ack_packets}; initial native frames={received}; update resumed native frames={resumed}; provider frames={before}; exact update/replay receipts; context revocation closed provider and drained owned peer");
     server.abort();
     let _ = server.await;

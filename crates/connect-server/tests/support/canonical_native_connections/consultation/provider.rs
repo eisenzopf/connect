@@ -23,6 +23,8 @@ use tokio::sync::mpsc;
 mod context_phases;
 #[path = "provider/initialization_failure.rs"]
 mod initialization_failure;
+#[path = "provider/live.rs"]
+mod live;
 #[path = "provider/observation_sources.rs"]
 mod observation_sources;
 #[path = "provider/primary_survivors.rs"]
@@ -60,6 +62,8 @@ pub(super) enum Case {
     AutomaticMissingContext,
     AutomaticSignedReturn,
     AutomaticServerShutdown,
+    /// The database stays busy for these seconds, or past the whole shutdown.
+    AutomaticServerShutdownWhileBusy(Option<u64>),
     AutomaticJoin,
     AutomaticCancelExport,
     AutomaticCancelRecordExport,
@@ -95,6 +99,7 @@ impl Case {
                 | Self::AutomaticMissingContext
                 | Self::AutomaticSignedReturn
                 | Self::AutomaticServerShutdown
+                | Self::AutomaticServerShutdownWhileBusy(_)
                 | Self::AutomaticJoin
                 | Self::AutomaticCancelExport
                 | Self::AutomaticCancelRecordExport
@@ -266,6 +271,18 @@ async fn clocked_audio_reaches(
     sequence: u32,
     clock: tokio::time::Instant,
 ) {
+    clocked_audio(clients, source_handle, target_handle, sequence, clock, 1).await;
+}
+/// Send 60 frames in 1.2 seconds. `needed` of them must arrive, never more
+/// than 200 ms apart once the first is there.
+async fn clocked_audio(
+    clients: &mut [CanonicalClient],
+    source_handle: u16,
+    target_handle: u16,
+    sequence: u32,
+    clock: tokio::time::Instant,
+    needed: usize,
+) {
     use rvoip_uctp::substrate::{
         pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
     };
@@ -298,12 +315,20 @@ async fn clocked_audio_reaches(
         }
     };
     let receiver = tokio::time::timeout(Duration::from_secs(3), async {
+        let (mut arrived, mut last) = (0, None);
         loop {
             let bytes = targets[0].receive_native_media_datagram().await.unwrap();
             let p = unpack_rtp_datagram(&bytes).unwrap();
             assert_eq!(p.stream_local_id, target_handle);
             if p.rtp.payload.iter().any(|b| !matches!(*b, 0xff | 0x7f)) {
-                break;
+                let now = tokio::time::Instant::now();
+                if let Some(last) = last.replace(now) {
+                    assert!(now - last < Duration::from_millis(200), "the audio paused");
+                }
+                arrived += 1;
+                if arrived == needed {
+                    break;
+                }
             }
         }
     });
@@ -348,8 +373,17 @@ async fn consultation_applied(
                 store.execute_operation_action(&key, OperationAction::Get { operation_id })
             })
             .await
-            .unwrap()
             .unwrap();
+            let current = match current {
+                Ok(current) => current,
+                // A later commit repeats this read. The release of a lock has
+                // no commit of its own, so look again shortly.
+                Err(error) if error.code == "authority-busy" => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    continue;
+                }
+                Err(error) => panic!("consultation observation refused: {error:?}"),
+            };
             assert_eq!(current.record_id, record);
             if current.effects.iter().any(|effect| {
                 effect.provider == "native-consultation"
@@ -578,7 +612,7 @@ pub(super) async fn case(
                 .await;
         #[cfg(unix)]
         if mode.write_custody() {
-            write_custody::pad_record(&f, &cid).await;
+            write_custody::pad_record(&f, &cid, &uuid).await;
         }
         if matches!(
             mode,
@@ -664,6 +698,7 @@ pub(super) async fn case(
                 if mode == Case::AutomaticRecordWriteExpiry {
                     Some(write_custody::creation_release(
                         &f,
+                        &cid,
                         record_source.as_deref().unwrap(),
                     ))
                 } else {
@@ -694,10 +729,8 @@ pub(super) async fn case(
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let native_endpoint = endpoint_of(&f, &private_config.device_id);
-    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
-        .server
-        .store
-        .execute_provisioning(
+    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = live::unbusy(|| {
+        f.server.store.execute_provisioning(
             &admin,
             ProvisioningCommand::Endpoint {
                 operation_id: "private-vapi-target".into(),
@@ -713,13 +746,13 @@ pub(super) async fn case(
                 secret_ref: Some("private_fixture_vapi_secret".into()),
             },
         )
-        .unwrap()
+    })
+    .await
     else {
         panic!()
     };
-    f.server
-        .store
-        .execute_provisioning(
+    live::unbusy(|| {
+        f.server.store.execute_provisioning(
             &admin,
             ProvisioningCommand::VerifyEndpoint {
                 operation_id: "verify-private-vapi-target".into(),
@@ -728,7 +761,8 @@ pub(super) async fn case(
                 evidence_ref: "designated-private-provider-fixture".into(),
             },
         )
-        .unwrap();
+    })
+    .await;
     let owner = f.server.store.authenticate(&f.client.credential).unwrap();
     let store = f.server.store.clone();
     let context_key = tokio::task::spawn_blocking(move || {
@@ -921,10 +955,18 @@ pub(super) async fn case(
             .map_err(|_| connect_protocol::Error::forbidden())
     });
     if mode == Case::BeginRefused {
-        rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER refuse_private_native_begin BEFORE UPDATE OF started ON native_consultation_attempts WHEN NEW.started=1 BEGIN SELECT RAISE(ABORT,'controlled before-submission recording failure'); END;").unwrap();
+        live::refuse_observation(
+            &f,
+            "refuse_private_native_begin",
+            "json_extract(CAST(NEW.body AS TEXT),'$.data.change')='begin'",
+        );
     }
     if mode == Case::AutomaticCancelCreationRecordOutage {
-        rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER hold_private_created_receipt BEFORE UPDATE OF provider_ref ON private_provider_contexts WHEN NEW.provider_ref IS NOT NULL BEGIN SELECT RAISE(ABORT,'controlled creation observation recording outage'); END;").unwrap();
+        live::refuse_observation(
+            &f,
+            "hold_private_created_receipt",
+            "json_type(CAST(NEW.body AS TEXT),'$.provider.observation.created')='text'",
+        );
     }
     #[cfg(unix)]
     if mode == Case::AutomaticRecordWriteExpiry {
@@ -946,9 +988,9 @@ pub(super) async fn case(
                 native_peer: peer,
                 native_endpoint: native_endpoint.clone(),
                 provider_endpoint: endpoint_id.clone(),
-                profile,
+                profile: profile.clone(),
             }],
-            secrets,
+            secrets.clone(),
         )
         .unwrap();
         let mut config = canonical_http_config(&f);
@@ -963,12 +1005,33 @@ pub(super) async fn case(
             let signing = cfg.signing_key_id.clone();
             let identity = cfg.identity_id.clone();
             let device = cfg.device_id.clone();
-            let database = f.config.database.clone();
-            tokio::task::spawn_blocking(move||{
-                let c=rusqlite::Connection::open(database).unwrap();
-                let (algorithm,public,not_before,expires_at,revision):(String,Vec<u8>,i64,i64,u64)=c.query_row("SELECT algorithm,public_key,not_before,expires_at,revision FROM peer_signing_keys WHERE key_id=?1",[&signing],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();drop(c);
-                store.execute_provisioning(&admin,ProvisioningCommand::SigningKey{operation_id:"bind-consult-controller".into(),identity_id:identity,credential_id:key,device_id:device,key_id:signing,algorithm:if algorithm=="EdDSA"{connect_protocol::provisioning::SigningAlgorithm::EdDSA}else{connect_protocol::provisioning::SigningAlgorithm::ES256},public_key:base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD,public),not_before,expires_at,expected_revision:Some(revision)})
-            }).await.unwrap().unwrap();
+            let algorithm = cfg.signing_algorithm.clone();
+            tokio::task::spawn_blocking(move || {
+                let issuer = store.installation_id().unwrap();
+                let facts = store
+                    .resolve_identity_signing_key(&identity, &issuer, &signing, &algorithm)
+                    .unwrap();
+                store.execute_provisioning(
+                    &admin,
+                    ProvisioningCommand::SigningKey {
+                        operation_id: "bind-consult-controller".into(),
+                        identity_id: identity,
+                        credential_id: key,
+                        device_id: device,
+                        key_id: signing,
+                        algorithm: facts.algorithm,
+                        public_key: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .encode(facts.public_key),
+                        not_before: facts.not_before,
+                        expires_at: facts.expires_at,
+                        // The fixture enrolled this key once and never changed it.
+                        expected_revision: Some(0),
+                    },
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap();
             let mut signed = CanonicalClient::open(cfg).await.unwrap();
             let first = signed.transition(command.clone()).await.unwrap();
             assert_eq!(
@@ -1031,9 +1094,14 @@ pub(super) async fn case(
             record,
         )
     } else {
-        let bridge = PrivateVapiBridge::start(f.server.service.clone(), invoke(), profile, secrets)
-            .await
-            .unwrap();
+        let bridge = PrivateVapiBridge::start(
+            f.server.service.clone(),
+            invoke(),
+            profile.clone(),
+            secrets.clone(),
+        )
+        .await
+        .unwrap();
         (Bridge::Manual(bridge), admitted.unwrap())
     };
     #[cfg(unix)]
@@ -1127,49 +1195,22 @@ pub(super) async fn case(
     }
     if mode == Case::AutomaticMissingContext {
         assert!(ready.is_err());
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let state: String = c
-                .query_row(
-                    "SELECT state FROM operations WHERE record_id=?1",
-                    [&record_id],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            if state == "failed" {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < until,
-                "initialization failure was not recorded: {state}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let failed = observe_control(
+            &f,
+            &credential.id,
+            &command.operation_id,
+            ControlNeed::State(connect_protocol::transitions::OperationState::Failed),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(failed.record_id, record_id);
+        assert!(failed.effects.is_empty());
         assert_eq!(fixture.creations.load(Ordering::SeqCst), 0);
         assert_eq!(fixture.exports.load(Ordering::SeqCst), 0);
         assert_eq!(fixture.private_audio.load(Ordering::SeqCst), 0);
         assert_eq!(secret_uses.load(Ordering::SeqCst), 0);
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            c.query_row(
-                "SELECT COUNT(*) FROM private_provider_contexts WHERE operation_record_id=?1",
-                [&record_id],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        assert_eq!(
-            c.query_row(
-                "SELECT COUNT(*) FROM native_consultation_attempts WHERE operation_record_id=?1",
-                [&record_id],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        drop(c);
+        assert_eq!(live::contexts(&f, &record_id), 0);
+        assert_eq!(live::attempts(&f, &record_id), 0);
         clocked_audio_reaches(&mut clients, sh, th, 121100, remote_clock).await;
         bridge.shutdown().await.unwrap();
     } else if mode == Case::BeginRefused {
@@ -1184,23 +1225,36 @@ pub(super) async fn case(
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let facts:(String,bool,bool,String,u64,bool,bool)=c.query_row("SELECT o.state,n.started,n.applied_json IS NOT NULL,e.state,e.attempt,p.delivered_at IS NOT NULL,p.closed_at IS NOT NULL FROM operations o JOIN native_consultation_attempts n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id JOIN private_provider_contexts p ON p.operation_record_id=o.record_id WHERE o.record_id=?1",[record_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).unwrap();
+        let refused = live::operation(&f, &credential.id, &command.operation_id).await;
         assert_eq!(
-            facts,
-            (
-                "failed".into(),
-                false,
-                false,
-                "cancelled".into(),
-                0,
-                true,
-                true
-            )
+            refused.state,
+            connect_protocol::transitions::OperationState::Failed
         );
-        let floors:(u64,u64)=c.query_row("SELECT COUNT(CASE WHEN is_candidate=0 THEN 1 END),COUNT(CASE WHEN is_candidate=1 THEN 1 END) FROM native_private_content_floors WHERE operation_record_id=?1",[record_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(refused.effects.len(), 1);
+        assert_eq!(
+            refused.effects[0].state,
+            connect_protocol::transitions::EffectState::Cancelled
+        );
+        assert_eq!(refused.effects[0].attempt, 0);
+        let attempt: (bool, bool) = live::row(
+            &f,
+            "SELECT started,applied_json IS NOT NULL FROM issued_native_consultations
+             WHERE operation_record_id=?1",
+            [record_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        );
+        assert_eq!(attempt, (false, false));
+        let phases = live::phases(&f, &record_id);
+        assert!(phases.delivered && phases.closed);
+        let floors: (u64, u64) = live::row(
+            &f,
+            "SELECT COUNT(CASE WHEN is_candidate=0 THEN 1 END),
+             COUNT(CASE WHEN is_candidate=1 THEN 1 END)
+             FROM native_private_content_floors WHERE operation_record_id=?1",
+            [record_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        );
         assert_eq!(floors, (0, 1));
-        drop(c);
         assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
@@ -1220,29 +1274,38 @@ pub(super) async fn case(
             ready.is_err(),
             "Queue/status cannot confirm private provider context"
         );
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            c.query_row(
-                "SELECT COUNT(*) FROM native_consultation_attempts WHERE operation_record_id=?1",
-                [record_id.as_str()],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        let(started,delivered,uncertain):(bool,bool,bool)=c.query_row("SELECT export_started,delivered_at IS NOT NULL,export_uncertain FROM private_provider_contexts WHERE operation_record_id=?1",[record_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert!(started && !delivered && uncertain);
-        drop(c);
+        assert_eq!(live::attempts(&f, &record_id), 0);
+        let phases = live::phases(&f, &record_id);
+        assert!(phases.export_started && !phases.delivered && phases.export_uncertain);
         assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.private_audio.load(Ordering::SeqCst), 0);
         assert!(provider_closed(&f.config.database, &record_id));
-        assert!(f
-            .server
-            .store
-            .native_consultation_origin(&credential.id, command.clone())
-            .is_err());
+        // Starting the same consultation again cannot call the provider or
+        // send the context a second time.
+        if let Ok(mut again) = PrivateVapiBridge::start(
+            f.server.service.clone(),
+            invoke(),
+            profile.clone(),
+            secrets.clone(),
+        )
+        .await
+        {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(12), again.context_ready())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(again.shutdown().await.is_err());
+        }
+        assert_eq!(live::contexts(&f, &record_id), 1);
+        assert_eq!(live::attempts(&f, &record_id), 0);
+        assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.private_audio.load(Ordering::SeqCst), 0);
         // Main public call still has actual audio after failed initialization.
         clocked_audio_reaches(&mut clients, sh, th, 121100, remote_clock).await;
         let _ = bridge.shutdown().await;
@@ -1456,18 +1519,7 @@ pub(super) async fn case(
         }
         println!("private-provider packet probe: sent={source_packets} received={primary_packets} marked={received}");
         let input_frames = fixture.private_audio.load(Ordering::SeqCst);
-        let store = f.server.store.clone();
-        let key = credential.id.clone();
-        let operation_id = command.operation_id.clone();
-        let observed = tokio::task::spawn_blocking(move || {
-            store.execute_operation_action(
-                &key,
-                connect_protocol::transitions::OperationAction::Get { operation_id },
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        let observed = live::operation(&f, &credential.id, &command.operation_id).await;
         assert_eq!(observed.record_id, record_id);
         assert!(
             received > 10 && input_frames > 10,
@@ -1486,9 +1538,14 @@ pub(super) async fn case(
             // Observation publication is best effort during setup. Release the
             // exhaustive samples only after actual duplex and completion, so a
             // bounded authorization wait cannot discard a required sample.
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let (delivery,pid):(String,String)=c.query_row("SELECT p.delivery_id,v.participant_id FROM private_provider_contexts p JOIN native_consultation_legs l ON l.operation_record_id=p.operation_record_id JOIN connections v ON v.id=l.connection_id WHERE p.operation_record_id=?1",[&record_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-            drop(c);
+            let (delivery, pid): (String, String) = live::row(
+                &f,
+                "SELECT p.delivery_id,m.value->>'$.participant_id'
+                 FROM issued_private_provider_contexts p, json_each(p.selection_json,'$.private') m
+                 WHERE p.operation_record_id=?1 AND m.value->>'$.connection_id'=p.connection_id",
+                [&record_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
             observation_sources::release_live(
                 &f,
                 &cid,
@@ -1510,7 +1567,14 @@ pub(super) async fn case(
         }
         let c = rusqlite::Connection::open(&f.config.database).unwrap();
         if mode == Case::AutomaticAiCaller {
-            let (private_id,generation):(String,u64)=c.query_row("SELECT n.id,n.generation FROM native_consultation_legs l JOIN connections n ON n.id=l.connection_id WHERE l.operation_record_id=?1",[record_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            let (private_id, generation): (String, u64) = live::row(
+                &f,
+                "SELECT p.connection_id,m.value->>'$.generation'
+                 FROM issued_private_provider_contexts p, json_each(p.selection_json,'$.private') m
+                 WHERE p.operation_record_id=?1 AND m.value->>'$.connection_id'=p.connection_id",
+                [&record_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
             let until = tokio::time::Instant::now() + Duration::from_secs(5);
             let error = loop {
                 match f.server.service.try_assistant_context_read(
@@ -1576,15 +1640,16 @@ pub(super) async fn case(
                 | Case::AutomaticRemoteEof
                 | Case::AutomaticPrimaryEof
         ) {
+            let connected = live::connections(&f);
+            let lost: &[&str] = match mode {
+                Case::AutomaticRemoteEof => &[candidate.as_str(), "codec-source"],
+                Case::AutomaticPrimaryEof => &[candidate.as_str(), "codec-target"],
+                _ => &[candidate.as_str()],
+            };
+            for id in lost {
+                assert!(live::shown_live(&f, &cid, id), "{id} was never shown live");
+            }
             if mode == Case::AutomaticNativeEndpointRevoked {
-                let revision: u64 = rusqlite::Connection::open(&f.config.database)
-                    .unwrap()
-                    .query_row(
-                        "SELECT revision FROM endpoints WHERE id=?1",
-                        [&native_endpoint],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
                 let store = f.server.store.clone();
                 let admin = admin.clone();
                 let endpoint = native_endpoint.clone();
@@ -1594,7 +1659,8 @@ pub(super) async fn case(
                         ProvisioningCommand::RevokeEndpoint {
                             operation_id: "revoke-active-private-native-endpoint".into(),
                             endpoint_id: endpoint,
-                            expected_revision: revision,
+                            // Provisioned once and verified once.
+                            expected_revision: 1,
                         },
                     )
                 })
@@ -1608,12 +1674,9 @@ pub(super) async fn case(
             }
             let until = tokio::time::Instant::now() + Duration::from_secs(5);
             loop {
-                let retired:bool=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE connection_id=?1 AND retired=1)",[&candidate],|r|r.get(0)).unwrap();
-                let remote_retired=mode!=Case::AutomaticRemoteEof || rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE connection_id='codec-source' AND retired=1)",[],|r|r.get::<_,bool>(0)).unwrap();
-                let primary_retired=mode!=Case::AutomaticPrimaryEof || rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE connection_id='codec-target' AND retired=1)",[],|r|r.get::<_,bool>(0)).unwrap();
-                if retired
-                    && remote_retired
-                    && primary_retired
+                // The physical slot is gone and no reader still sees it live.
+                if live::connections(&f) + lost.len() == connected
+                    && lost.iter().all(|id| !live::shown_live(&f, &cid, id))
                     && matches!(bridge.status(), PrivateVapiStatus::Stopped { .. })
                 {
                     break;
@@ -1701,17 +1764,24 @@ pub(super) async fn case(
             Case::ProviderEnded | Case::SocketLost | Case::AutomaticProviderCloseRecordOutage
         ) {
             if mode == Case::AutomaticProviderCloseRecordOutage {
-                rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER hold_private_closed_receipt BEFORE UPDATE OF closed_at ON private_provider_contexts WHEN NEW.closed_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'controlled termination observation recording outage'); END;").unwrap();
+                live::refuse_observation(
+                    &f,
+                    "hold_private_closed_receipt",
+                    "json_type(CAST(NEW.body AS TEXT),'$.provider.observation.closed')='text'",
+                );
             }
+            let connected = live::connections(&f);
             fixture.end_requested.store(true, Ordering::SeqCst);
             if mode == Case::AutomaticProviderCloseRecordOutage {
                 let until = tokio::time::Instant::now() + Duration::from_secs(5);
                 loop {
-                    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-                    let retired:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE connection_id=?1 AND retired=1)",[&candidate],|r|r.get(0)).unwrap();
-                    let closed:bool=c.query_row("SELECT closed_at IS NOT NULL FROM private_provider_contexts WHERE operation_record_id=?1",[&record_id],|r|r.get(0)).unwrap();
-                    assert!(!closed, "failed observation transaction did not roll back");
-                    if retired {
+                    assert!(
+                        !live::phases(&f, &record_id).closed,
+                        "failed observation transaction did not roll back"
+                    );
+                    if live::connections(&f) + 1 == connected
+                        && !live::shown_live(&f, &cid, &candidate)
+                    {
                         break;
                     }
                     assert!(
@@ -1723,9 +1793,17 @@ pub(super) async fn case(
                 assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
                 assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
                 assert_eq!(fixture.ended.load(Ordering::SeqCst), 0);
-                rusqlite::Connection::open(&f.config.database)
-                    .unwrap()
-                    .execute_batch("DROP TRIGGER hold_private_closed_receipt")
+                live::accept_observations(&f, "hold_private_closed_receipt");
+                // Nothing tells the server that storage works again except the
+                // next change that it saves.
+                let owner = f.server.store.authenticate(&f.client.credential).unwrap();
+                f.server
+                    .store
+                    .issue(
+                        &owner.identity_id,
+                        owner.scope,
+                        chrono::Utc::now().timestamp() + 600,
+                    )
                     .unwrap();
             }
             let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -1752,17 +1830,52 @@ pub(super) async fn case(
                 "a provider-ended or lost socket cannot cause a second end command"
             );
         }
-        if mode == Case::AutomaticServerShutdown {
+        if matches!(
+            mode,
+            Case::AutomaticServerShutdown | Case::AutomaticServerShutdownWhileBusy(_)
+        ) {
             let Bridge::Automatic { host, .. } = &bridge else {
                 unreachable!()
             };
             let host = host.clone();
-            f.server.shutdown().await.unwrap();
+            // An end that could not be saved in time is not claimed later.
+            let past_limit = mode == Case::AutomaticServerShutdownWhileBusy(None);
+            let mut foreign = rusqlite::Connection::open(&f.config.database).unwrap();
+            let held = past_limit.then(|| {
+                foreign.busy_timeout(Duration::from_secs(5)).unwrap();
+                foreign
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap()
+            });
+            let holder = if let Case::AutomaticServerShutdownWhileBusy(Some(seconds)) = mode {
+                let store = f.server.store.clone();
+                let (holding, begun) = tokio::sync::oneshot::channel();
+                let holder = tokio::task::spawn_blocking(move || {
+                    store.with_primary_sql_held_for_test(|| {
+                        holding.send(()).unwrap();
+                        std::thread::sleep(Duration::from_secs(seconds));
+                    })
+                });
+                begun.await.unwrap();
+                Some(holder)
+            } else {
+                None
+            };
+            let shutdown = tokio::time::timeout(Duration::from_secs(20), f.server.shutdown())
+                .await
+                .expect("a busy database held the shutdown past its limit");
+            drop(held);
+            if let Some(holder) = holder {
+                holder.await.unwrap().unwrap();
+            }
+            if !past_limit {
+                shutdown.unwrap();
+            }
             assert_eq!(host.job_count(), 0);
             assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
             assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
             assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
-            assert!(provider_closed(&f.config.database, &record_id));
+            assert_eq!(provider_closed(&f.config.database, &record_id), !past_limit);
             let _ = public.shutdown().await;
             for client in clients {
                 let _ = client.shutdown().await;
