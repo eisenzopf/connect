@@ -928,25 +928,53 @@ pub(crate) fn decision(c: &Connection, id: &str) -> Result<Option<(String, Strin
         })
     })
 }
+/// The movement that holds one resource, and the generation it was given.
+pub(crate) struct Claim {
+    pub(crate) record: String,
+    pub(crate) generation: u64,
+    pub(crate) state: OperationState,
+    /// The operation stays `unknown`, but this claim is used up.
+    pub(crate) released: bool,
+}
 pub(crate) fn reservation(
     c: &Connection,
     tenant: &str,
     kind: &str,
     key: &str,
-) -> Result<Option<(String, u64, String)>> {
-    let Some((id, generation, state)) = read(c, |s| {
+) -> Result<Option<Claim>> {
+    let Some((record, generation, state)) = read(c, |s| {
         let (id, generation) = s.resources.get(&(tenant.into(), kind.into(), key.into()))?;
         Some((id.clone(), *generation, s.originals.get(id)?.progress.state))
     })?
     else {
         return Ok(None);
     };
-    let state = if super::super::settled(c, &id)?.is_some() {
+    let state = if super::super::settled(c, &record)?.is_some() {
         OperationState::Completed
     } else {
         state
     };
-    Ok(Some((id, generation, state.as_str().into())))
+    let released = claim_released(c, &record, state)?;
+    Ok(Some(Claim {
+        record,
+        generation,
+        state,
+        released,
+    }))
+}
+/// The one rule that gives back a claim whose operation finished `unknown`.
+/// It is asked for the exact record that holds the resource now, so evidence
+/// about an older movement cannot reach the claim of a newer one.
+///
+/// Its media switch was never submitted, so the topology is the one before
+/// it. What it left behind was the consultant's own provider or telephone
+/// leg, and the journal holds the end of that exact original. A switch that
+/// was submitted keeps its claim: the end of a leg does not show who controls
+/// the call.
+/// A handoff has no such leg of its own, so nothing here gives it back.
+fn claim_released(c: &Connection, record: &str, state: OperationState) -> Result<bool> {
+    Ok(state == OperationState::Unknown
+        && private::physical(c, record)?.is_some_and(|physical| !physical.spent))
 }
 pub(crate) fn completed(owner: &InstallationOwnership, id: &str) {
     if let Some(index) = owner.memberships.2 .2 .0.get() {

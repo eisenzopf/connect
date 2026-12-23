@@ -5,6 +5,7 @@ use crate::changed_rows::Changed as _;
 mod earlier_transcripts;
 mod media_snapshot;
 mod readers;
+mod released_claims;
 use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
 };

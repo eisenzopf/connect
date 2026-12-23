@@ -101,8 +101,8 @@ uncertain transport failure rather than generating a new mutation ID.
 `failed` requires known failure. A cancellation or deadline after a possible submission leaves the
 operation open while its exact confirmation can still arrive. When none can arrive it finishes as
 `unknown`. That finish is final: a later observation is evidence and does not change the state.
-Retain conflicting reservations across interruption and
-uncertainty until safe reconciliation. Cancel and reconcile have independent
+Retain conflicting reservations across interruption and uncertainty until safe reconciliation or
+an [early release](#reservations-of-an-unknown-operation). Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
 
 A backup is another copy of the installation, and the original may still be running.
@@ -175,8 +175,8 @@ these changes.
 - The operation reached `unknown`. Wake both readiness and completion
   waiters to read the original again. If the authorized read still reports
   `unknown`, keep waiting within the original budget. Attributed reconciliation
-  can add evidence; a finished `unknown` keeps its state. Do not release
-  reservations or repeat the attempted effect.
+  can add evidence; a finished `unknown` keeps its state. Do not repeat the effect.
+  Only an [early release](#reservations-of-an-unknown-operation) frees a reservation here.
 - The original replacement preparation became observable or a pre-cut keyframe
   was recorded. The state and revision can stay unchanged. Read the authorized
   preparation or video fact again before acting on the notice.
@@ -341,3 +341,20 @@ The value is for the case where the server dies while the phone rings: a phone
 that follows RFC 3261 then ends the ringing by itself. While the server runs, its
 own deadline and CANCEL still apply. **Known gap:** `Expires` does not end a call
 that was answered. If the server dies after the answer, nothing hangs that call up.
+
+## Reservations of an unknown operation
+
+Two things may free a reservation earlier, while the operation stays `unknown`: the
+captured closure of the exact original leg, once the server has read a clear live
+topology; or a named person's custody release, when the server has itself checked the
+facts that make it safe. Only that confirmed closure or a custody release frees a
+reservation here. Neither changes the outcome, so waiters keep waiting.
+
+- A closure frees the claim of a consultation whose media switch was never submitted.
+  The topology is then the one before it, and what it left behind is its own provider
+  or telephone leg. The end of another leg, a deadline or a restart is no evidence.
+- A submitted switch keeps its reservation. The end of a leg does not show who controls
+  the call.
+- A release applies to one claim, which is a record and its generation. It never frees
+  the claim of a movement that began later.
+- The custody release is not available for these reservations yet.
