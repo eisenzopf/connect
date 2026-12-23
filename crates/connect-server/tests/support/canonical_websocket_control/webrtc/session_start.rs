@@ -15,6 +15,8 @@ use connect_protocol::{
 
 #[path = "browser_commands.rs"]
 mod browser_commands;
+#[path = "browser_cost.rs"]
+mod browser_cost;
 #[path = "membership_change.rs"]
 mod membership_change;
 #[path = "../../canonical_native_connections/identities.rs"]
