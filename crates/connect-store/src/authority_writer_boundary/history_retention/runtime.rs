@@ -2,6 +2,15 @@ use super::*;
 use rusqlite::TransactionBehavior;
 
 const PAGE_SIZE: u32 = 128;
+/// The first row on each age index that this pass was too early for.
+const YOUNGER: &str = "SELECT min(at) FROM (
+    SELECT * FROM (SELECT observed_at AS at FROM journal
+        WHERE observed_at>?1 ORDER BY observed_at,sequence LIMIT 1)
+    UNION ALL
+    SELECT * FROM (SELECT updated_at AS at FROM operations
+        WHERE ledger_version=1 AND tombstoned=0
+          AND state IN ('completed','cancelled','failed') AND updated_at>?1
+        ORDER BY updated_at,record_id LIMIT 1))";
 
 /// Resumes each retention scan after the last examined row, including rows
 /// retained for a live dependency. The canonical worker owns a single cursor.
@@ -11,8 +20,16 @@ pub struct RuntimeHistoryCursor {
     operation: Option<(i64, String)>,
 }
 
+impl RuntimeHistoryCursor {
+    /// No row may leave earlier than this many seconds after its commit.
+    pub const MINIMUM_AGE: i64 = MINIMUM_AGE;
+}
+
 impl Store {
-    pub fn sweep_runtime_history(&self, cursor: &mut RuntimeHistoryCursor) -> Result<()> {
+    /// Returns the second of the next sweep: now after a full page, else when
+    /// the oldest younger row reaches the minimum age. `None` means no younger
+    /// row exists; one committed later cannot be due before that age.
+    pub fn sweep_runtime_history(&self, cursor: &mut RuntimeHistoryCursor) -> Result<Option<i64>> {
         if !self.is_ephemeral() {
             return Err(Error::forbidden());
         }
@@ -24,7 +41,7 @@ impl Store {
         cursor: &mut RuntimeHistoryCursor,
         cutoff: i64,
         limit: u32,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         let mut connection = self.try_connection()?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -133,6 +150,16 @@ impl Store {
             drop(permit);
         }
 
+        let full = journal.len() == limit as usize || operations.len() == limit as usize;
+        let next = if full {
+            Some(crate::now())
+        } else {
+            tx.prepare_cached(YOUNGER)
+                .map_err(sql_error)?
+                .query_row([cutoff], |r| r.get::<_, Option<i64>>(0))
+                .map_err(sql_error)?
+                .map(|at| at.saturating_add(MINIMUM_AGE))
+        };
         tx.commit().map_err(sql_error)?;
         cursor.journal = journal
             .last()
@@ -142,6 +169,6 @@ impl Store {
             .last()
             .filter(|_| operations.len() == limit as usize)
             .map(|(time, record, _)| (*time, record.clone()));
-        Ok(())
+        Ok(next)
     }
 }

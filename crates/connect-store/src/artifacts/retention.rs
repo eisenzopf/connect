@@ -17,6 +17,16 @@ pub(super) fn upload_deadline(
 }
 
 impl Store {
+    /// The second at which the first retained ephemeral bytes expire.
+    pub fn next_artifact_payload_expiry(&self) -> Result<Option<i64>> {
+        if !self.is_ephemeral() {
+            return Ok(None);
+        }
+        let registry = self.artifact_registry()?;
+        let state = registry.state.lock().map_err(super::io)?;
+        Ok(state.payload_expiry.keys().next().map(|(at, _)| *at))
+    }
+
     /// Expire only ephemeral bytes. Receipts and generation metadata stay
     /// available for exact replay. A staged reader keeps its bounded buffer
     /// and must still pass the current deadline before disclosure.

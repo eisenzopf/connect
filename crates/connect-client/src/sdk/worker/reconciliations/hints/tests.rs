@@ -214,7 +214,7 @@ async fn a_second_connection_keeps_a_due_turn_without_a_timer_poll() {
     assert_eq!(slots.available_permits(), 1);
     // An in-flight first job must not strand the next eligible connection.
     let now = Instant::now();
-    f.driver.jobs[0].due = now + STATUS_RETRY;
+    f.driver.jobs[0].read = false;
     f.driver.wait(&slots, &f.abandoned).await;
     assert_eq!(Instant::now(), now);
     f.admit(&slots);
@@ -223,4 +223,50 @@ async fn a_second_connection_keeps_a_due_turn_without_a_timer_poll() {
     assert_eq!(slots.available_permits(), 0);
     drop(f);
     assert_eq!(slots.available_permits(), 2);
+}
+
+/// Every read of an unsettled child has a cause: the server's notice or the
+/// parent's own completion. An hour without one issues no read at all.
+#[tokio::test(start_paused = true)]
+async fn an_unsettled_job_reads_again_only_for_a_notice_or_its_parent() {
+    let notice = |operation: &str, reply: Option<&str>| {
+        let mut value = json!({"v":2,"type":"operation.updated","id":"notice",
+            "ts":chrono::Utc::now(),"operation_id":operation,
+            "payload":{"operation_id":operation,"state":"completed","revision":2}});
+        if let Some(reply) = reply {
+            value["in_reply_to"] = json!(reply);
+        }
+        Envelope::from_value(value).unwrap()
+    };
+    let mut f = Fixture::default();
+    f.hint("first", 7).publish(&f.cache).unwrap();
+    let slots = Arc::new(Semaphore::new(1));
+    f.admit(&slots);
+    let end = Instant::now() + Duration::from_secs(3600);
+    f.driver.jobs[0].deadline = end;
+    f.driver.jobs[0].read = false;
+    f.driver.notice(&notice("another", None));
+    f.driver.notice(&notice("automatic", Some("request")));
+    assert!(!f.driver.jobs[0].read);
+    f.driver.wait(&slots, &f.abandoned).await;
+    assert_eq!(Instant::now(), end, "a timer asked for a read");
+    assert!(!f.driver.jobs[0].read);
+
+    f.driver.jobs[0].deadline = end + Duration::from_secs(3600);
+    f.driver.notice(&notice("automatic", None));
+    assert!(f.driver.jobs[0].read);
+    f.driver.wait(&slots, &f.abandoned).await;
+    assert_eq!(Instant::now(), end);
+
+    // The parent completes between the read that missed it and the wait.
+    f.driver.jobs[0].read = false;
+    {
+        let mut cache = f.cache.lock().unwrap();
+        let entry = cache.values_mut().next().unwrap();
+        f.driver.jobs[0].parent = Some(Box::pin(entry.routing_waiters.arm()));
+        entry.routing_waiters.changed();
+    }
+    f.driver.wait(&slots, &f.abandoned).await;
+    assert_eq!(Instant::now(), end);
+    assert!(f.driver.jobs[0].read && f.driver.jobs[0].parent.is_none());
 }
