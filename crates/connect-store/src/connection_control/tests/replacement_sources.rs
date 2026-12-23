@@ -101,7 +101,10 @@ impl Fixture {
     }
 }
 fn key(f: &Fixture) -> String {
-    let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    key_of(f, 0)
+}
+fn key_of(f: &Fixture, member: usize) -> String {
+    let owner = f.store.revalidate(&f.keys[member]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.extend([
         "connection.replace".into(),

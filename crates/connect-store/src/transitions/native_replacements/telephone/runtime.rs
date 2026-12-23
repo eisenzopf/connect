@@ -5,6 +5,7 @@ use crate::{Actor, NativeReplacementPreparationRead};
 use std::sync::Arc;
 mod control_admission;
 mod media;
+pub(crate) use media::{ProjectionPurpose, TelephoneRoute};
 pub use media::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,
     TelephoneMediaOrigin, TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,

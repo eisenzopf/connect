@@ -1,8 +1,8 @@
 # Controls on a call that has moved to a phone
 
 Status: design for review. Tones are implemented (see "Tones"). There is no
-code yet for a private consultation or for moving back, and none will be
-written until both validators have reviewed this file. The consultation part
+code yet for a private consultation or for moving back. Both validators have
+reviewed this file. The consultation part
 also covers a call that began on a phone.
 
 A person can move a running call from a device to their phone. After that move
@@ -80,6 +80,17 @@ sender's authority and the route check stopped there first.
 read of the phone and the sender. The journal commit that reserves the attempt
 checks that the read and the line are still current. The write lease checks
 both again at each write.
+
+**During a private talk.** The pair's tones reach only the pair, and a phone
+outside the pair exchanges no tones with it. The installed phone passes the
+same private-pair check as every other phone
+(`require_sip_native_pair_context`), in both directions. It runs again before
+every digit, so it also stops a tone queued before the talk opened, and one
+still waiting when it ends.
+
+**A move that is not recorded yet.** A phone counts as on the call only through
+a committed publication. While the journal's answer to the move is in doubt, the
+phone gets no tone.
 
 **The phone hangs up between the lookup and the send.** The line is retired and
 the final check refuses. The attempt is recorded as not started, and the
@@ -173,12 +184,22 @@ The consultation never owns the phone. It names it and checks it.
 The live line is enough proof that a moved phone is on the call, on two
 conditions:
 
-- **Its source.** The Store is given the phone from the Session's own
-  publication. A request may name a connection, but no field of a request can
+- **Its source.** The Store is given the phone from the Session's own committed
+  publication, and only while `Line::active()` holds: the Session still has the
+  attachment active at the same generation. While the journal's answer to the
+  move is in doubt, the phone is not on the call. A request may name a connection, but no field of a request can
   supply the phone, its call or its generation.
 - **Its time.** Presence, generation and vetoes are checked again inside the
-  final cut, and not only before it. If any of them changed, the cut is refused
-  and the call stays as it was.
+  final cut, and not only before it. That includes a new move of the same person
+  that commits between the seal and the cut. If any of them changed, the cut is
+  refused and the call stays as it was.
+
+After the cut, private audio stops because of the line's own end event. No
+packet depends on a later lookup.
+
+Right after a move the old device can still be closing, so one person can have
+two lines. The lookup matches the connection and the generation. If two
+candidates remain, it refuses and never takes the first.
 
 One lookup replaces `native_slot`. It returns the same names for a device, a
 phone that began the call, and a phone that moved in: connection, runtime
@@ -196,8 +217,13 @@ not keep the phone, its media or its permission alive.
   sides must allow the other as a recipient.
 - **Phone on hold.** It hears the hold treatment and none of the private audio.
   Nothing it says reaches the private pair.
-- **Afterwards.** The return restores the same phone on the same SIP call and
-  does not dial again. The consulted person gets no return edge.
+- **Afterwards.** The return restores the same phone, on the same SIP call and
+  at the same generation, and does not dial again. A phone that was replaced or
+  lost its route account during the talk gets no return edge, and the return
+  says that it left. The consulted person gets no return edge.
+- **When the talk ends by itself** (`consultant-fenced`). The cut that restores
+  the original call also installs the public routes of a phone on hold.
+  Otherwise that phone would stay silent.
 
 The consulted person joins on their own device. Calling the consulted person's
 phone is a separate path (`SIP candidate`) and does not change here.
@@ -244,7 +270,9 @@ checked again inside the cut.
 
 If the phone hangs up between the lookup and the cut, the cut is refused. The
 operation settles as `failed`, by row `ORCH-OPERATION/not-applied`. It is not
-`cancelled`, because nobody asked to cancel it. If the outcome of the cut is not
+`cancelled`, because nobody asked to cancel it. This holds only when Core refused
+before it changed anything. If Core answers `EffectPossible`, the operation
+settles as `unknown`, also when the phone hung up at that moment. If the outcome of the cut is not
 known, the existing `consult.unknown` row applies: the original cut is
 reconciled and never repeated. The phone is not called again.
 
@@ -296,6 +324,9 @@ vetoes, which include the route account's credential.
 the commit is refused, the operation settles as `failed` by the same row as
 above, and the prepared device is discarded. The new device does not inherit the ended place in the call. If the commit already happened, the
 hang-up is the expected end of the old leg and changes nothing.
+
+**The commit is in doubt.** Neither side is ended on a guess. After a restart at
+most one of the two may speak, and nobody is called again.
 
 **Open gap: a call that began on a phone.** This design moves back only a phone
 that moved in. The contract does not exclude the other kind: the paragraph on a
@@ -367,12 +398,28 @@ Also planned:
 - For each control, a lost presence, a newer generation or a veto that appears
   between the last check and the cut refuses the cut. The call stays as it was.
 - For each control, a hang-up before the cut settles the operation as `failed`.
+- **Owed, not written yet:** a newer generation of the phone that appears between
+  the last check and the cut. Nothing outside the server can cause it on
+  purpose, so this test is written together with the code, for each control.
 - Moving back a call that began on a phone is refused.
+- `agent-fenced` and `consultant-fenced` after the first private audio, on
+  devices first. These come before any product code.
+- Tones across a private talk, in both directions, and queued at its start and
+  at its end.
+- A refused cut settles as `failed`, and `EffectPossible` settles as `unknown`,
+  also when the phone hangs up at that moment.
+- Two lines for one person, a second move between the seal and the cut, and a
+  return after the phone was replaced or lost its route account.
+- A phone on hold is heard again after the consulted person leaves.
+- Moving back with a disputed commit, followed by a restart.
 
 ## Answers from the review
 
-The independent validator approved the approach. The adversarial validator has
-not answered yet, so no product code is written.
+Both validators approved the approach. The adversarial validator's conditions
+are part of the sections above. A moved phone as the primary waits for PR 23
+and gets a contract sentence of its own: "A telephone that a completed move put
+on the call may be the primary. The pair is bound to that exact call and
+generation; another line of the same person never joins it."
 
 1. The live line is enough proof, on the two conditions under "Who holds the
    phone".

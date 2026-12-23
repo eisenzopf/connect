@@ -19,6 +19,8 @@ mod invite_peer;
 mod replace_harness;
 #[path = "sip_harness.rs"]
 mod sip_harness;
+#[path = "telephone_after_move.rs"]
+mod telephone_after_move;
 use replace_harness::*;
 use sip_harness::*;
 
