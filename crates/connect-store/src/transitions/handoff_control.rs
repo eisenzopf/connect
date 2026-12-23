@@ -130,11 +130,13 @@ pub(super) fn due(
     store: &Store,
     row: &rows::Saved,
 ) -> Result<Option<Option<serde_json::Value>>> {
-    if row.unsupported_handoff_model
-        || row.record.state.terminal()
-        || row.record.state == OperationState::Unknown
-    {
+    if row.unsupported_handoff_model || row.record.state.terminal() {
         return Ok(None);
+    }
+    if row.record.state == OperationState::Unknown {
+        // The owner reported an uncertain switch after the cancellation. No
+        // confirmation is left to wait for.
+        return Ok(native_control::cancelling(c, &row.record.record_id)?.then_some(None));
     }
     if row.initial_telephone && private_execution::sip::due(c, store, &row.record.record_id)? {
         return Ok(Some(None));
@@ -142,6 +144,10 @@ pub(super) fn due(
     let Some(original) = native_control::admission(c, &row.record.record_id)? else {
         return Ok(None);
     };
+    // The exact confirmation of a started switch can still arrive.
+    if crate::runtime_membership::topology::attempts::reporter::awaited(c, &row.record.record_id)? {
+        return Ok(None);
+    }
     if row.record.command_type != "session.handoff" {
         // No deadline settles a requested cancellation while the provider's
         // owner is still here to report its end.

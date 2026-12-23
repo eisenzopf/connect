@@ -256,6 +256,30 @@ pub(crate) fn state(owner: &InstallationOwnership, id: &str) -> Result<Option<Op
     Ok(state.state(id))
 }
 
+/// The outcome of a submitted effect is still to be reported. Only journal
+/// facts decide this, so replay selects the same state.
+pub(crate) fn reporting(c: &Connection, id: &str) -> Result<bool> {
+    Ok(get(c, id)?.is_some_and(|a| a.started)
+        || private::physical(c, id)?.is_some_and(|a| a.reporting))
+}
+
+/// `unknown` is this original's final result, not only what can be read now.
+pub(crate) fn finished_unknown(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| s.state(id))? == Some(OperationState::Unknown))
+}
+
+/// A cancelled original without a final result.
+pub(crate) fn cancelling(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| {
+        s.originals.get(id).map(|o| {
+            o.cancelled
+                && !o.progress.state.terminal()
+                && o.progress.state != OperationState::Unknown
+        })
+    })?
+    .unwrap_or(false))
+}
+
 impl Original {
     fn parent(&self) -> Parent {
         Parent {
@@ -583,7 +607,8 @@ impl State {
                         } = cancel_outcome(
                             base.progress.state,
                             started,
-                            private.is_some_and(|v| v.closing),
+                            attempt.is_some_and(|a| a.started)
+                                || private.is_some_and(|v| v.reporting),
                             d.result["target_operation_id"] == p.operation,
                         )?;
                         let state = chosen.as_str();
@@ -1066,12 +1091,13 @@ pub(crate) struct Cancellation {
 
 /// Evaluate both the request and the strongest proof available to the
 /// installed custodian. A local fence cannot certify remote non-application.
-/// `closing` says that a captured provider is the only effect left and that its
-/// owner will still report whether it ended.
+/// `reporting` says that the owner of the submitted effect has not reported its
+/// outcome yet: a media switch it started, or a captured provider that is the
+/// only effect left. The original then stays open for that report.
 pub(crate) fn cancel_outcome(
     original: OperationState,
     submitted: bool,
-    closing: bool,
+    reporting: bool,
     correlated: bool,
 ) -> Result<Cancellation> {
     use connect_orchestration::{
@@ -1109,7 +1135,7 @@ pub(crate) fn cancel_outcome(
         if pending.operation_effect != Phase::Cancelling {
             return Err(Error::storage());
         }
-        if closing && submitted && request.effects == [Effect::AdapterAbortOriginal] {
+        if reporting && submitted && request.effects == [Effect::AdapterAbortOriginal] {
             return Ok(Cancellation {
                 state: OperationState::Preparing,
                 disposition: "cancel_requested",
@@ -1144,7 +1170,7 @@ pub(crate) fn cancel_outcome(
 #[test]
 fn cancellation_needs_the_original_and_never_certifies_an_uncertain_effect() {
     use OperationState::*;
-    for (prior, submitted, closing, expected, abort) in [
+    for (prior, submitted, reporting, expected, abort) in [
         (Accepted, false, false, Cancelled, false),
         (Preparing, false, false, Cancelled, false),
         (Preparing, true, false, Unknown, true),
@@ -1153,8 +1179,8 @@ fn cancellation_needs_the_original_and_never_certifies_an_uncertain_effect() {
         (Unknown, true, true, Unknown, false),
         (Unknown, false, false, Unknown, false),
     ] {
-        assert!(cancel_outcome(prior, submitted, closing, false).is_err());
-        let result = cancel_outcome(prior, submitted, closing, true).unwrap();
+        assert!(cancel_outcome(prior, submitted, reporting, false).is_err());
+        let result = cancel_outcome(prior, submitted, reporting, true).unwrap();
         assert_eq!((result.state, result.abort), (expected, abort));
     }
     for settled in [Cancelled, Completed, Failed] {
@@ -1172,8 +1198,8 @@ pub(crate) fn settle(
     let id = &row.record.record_id;
     let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
     let mut p = base.progress.clone();
-    let physical = private::physical(c, id)?;
-    let started = get(c, id)?.is_some_and(|a| a.started) || physical.is_some_and(|a| a.spent);
+    let started = get(c, id)?.is_some_and(|a| a.started)
+        || private::physical(c, id)?.is_some_and(|a| a.spent);
     p.previous = row.record.revision;
     p.state = if row.record.state.terminal() {
         if receipt.is_none() {
@@ -1181,9 +1207,7 @@ pub(crate) fn settle(
         }
         p.previous = 0;
         OperationState::Completed
-    } else if receipt.is_some()
-        && row.record.state != OperationState::Unknown
-        && physical.is_some_and(|a| a.closing)
+    } else if receipt.is_some() && row.record.state != OperationState::Unknown && reporting(c, id)?
     {
         OperationState::Preparing
     } else if started || row.record.state == OperationState::Unknown {
@@ -1454,7 +1478,7 @@ mod tests {
         let observed = Some(private::Physical {
             steps: 2,
             spent: true,
-            closing: false,
+            reporting: false,
         });
         assert!(state.prepare_step(&d, None, observed).is_err());
         d.progress.previous = 3;
@@ -1609,17 +1633,38 @@ mod tests {
         d.progress.previous = 3;
         d.progress.revision = 4;
         assert!(s.prepare(&d, Some(&attempt)).is_err());
+        // The switch it started has not been reported. Neither "not applied"
+        // nor "unknown" may be written before that.
         d.progress.state = OperationState::Unknown;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        d.progress.state = OperationState::Preparing;
         let Change::Decision(ref mut v) = d.change else {
             unreachable!()
         };
-        v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
+        v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"preparing","disposition":"cancel_requested"});
         let update = s.prepare(&d, Some(&attempt)).unwrap();
         assert!(!update.released && update.abort_original);
         s.publish(update);
         assert!(s.open.contains("opr_a"));
         assert!(s.originals["opr_a"].cancelled);
+        assert_eq!(
+            s.originals["opr_a"].progress.state,
+            OperationState::Preparing
+        );
+        // Once nobody can report it, the original finishes unknown. That is final.
+        d.change = Change::Settle { problem: None };
+        d.progress.previous = 4;
+        d.progress.revision = 5;
+        d.progress.state = OperationState::Cancelled;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        d.progress.state = OperationState::Unknown;
+        let update = s.prepare(&d, Some(&attempt)).unwrap();
+        assert!(!update.released && !update.abort_original);
+        s.publish(update);
         assert_eq!(s.originals["opr_a"].progress.state, OperationState::Unknown);
+        d.progress.previous = 5;
+        d.progress.revision = 6;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
     }
 
     #[test]
