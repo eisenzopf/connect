@@ -22,7 +22,6 @@ impl Owned {
         base: &NativeMediaProfile,
         stop: &CancellationToken,
     ) -> Result<Setup> {
-        runtime.require_unreserved_name(a)?;
         let store = &runtime.media.store;
         if proof.admitted_session_offer() {
             use crate::canonical_native::OfferDecision;
