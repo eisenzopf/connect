@@ -1,11 +1,12 @@
 # Settling a telephone call lost in a restart
 
-**Status: design for review. No product code exists for it.** Statements about
-today's code were read at `254097687`, not tested. This document does not change
+**Status: design for review.** The chart rows and the restart rule for moves exist on
+this branch. No product code can release a call. Statements about today's code were
+read at `254097687`, not tested. This document does not change
 [telephone-restart-replies.md](telephone-restart-replies.md).
 
-Revised after the independent review of `83fd95f45` and the adversarial review of
-`36b6eec2`. Parts marked
+Revised after both validators' reviews. Both accept the approach at `5954409ac`, with
+seven additions that are now in this text. Parts marked
 **[waits for Jonathan]** are not built until that question is answered.
 
 ## Problem
@@ -132,6 +133,18 @@ This needs the operations contract, the HTTP and wire schemas, all three SDKs an
 their WIRE and SDK rows. It does not wait for Jonathan: calls with an answer need
 a person under every answer but one.
 
+**A person must be able to see which call is lost.** Today a lost connected call
+reads `completed` like any other, and the refusal that stops a Session from ending
+names no operation. So:
+
+- The operation gets an optional `custody` value, `held` or `released`, present only
+  for a lost call. It appears wherever the operation can be read today, under the
+  same current read right. It is a projection of the journal, not a new row.
+- The refusal at a Session end names the operations that hold it, but only those
+  the caller may read at that moment. For any others it says only that something is
+  held, without a count, a phone number or an ID.
+- It is part of the wire change and comes with it.
+
 Rights are checked first, and again when the decision is written. A withdrawn
 credential, another tenant and an unknown target all get the same refusal, so it
 does not reveal whether the call exists. Only a caller who passes that check can
@@ -153,8 +166,13 @@ only an adapter can create that evidence.
    SHOULD answer 487 when `Expires` runs out, and a gateway may ignore it. The
    clock is checked when someone asks. There is no timer. An earlier request is
    refused with the time from which it can succeed.
-4. A dial made before the ring limit existed has no such bound. It needs an
-   attestation that says so.
+4. Each dial stores which ring limit its INVITE carried, or that it carried none.
+   No INVITE carries one today, so every existing lost call is in the second group.
+   The server never releases such a call by itself. A person's request is refused
+   until it says so in a field of its own, `without_ring_limit: true`, because the
+   server cannot check free text. The earliest time is then counted from the
+   recorded start with today's limit, and the receipt keeps the field. The same
+   field on a call that has a limit is refused.
 
 **What these conditions do not prove.**
 
@@ -217,38 +235,59 @@ not enough alone, for two reasons:
 
 ### Chart changes
 
+The compatibility rule for the chart is that each release keeps every earlier row
+unchanged and only adds. So no row is edited. A row that must change is kept in the
+history, listed as `history_only`, and replaced by a new row under a new event name.
+
 - New value `Capacity.hold = released`. No row leaves it.
 - New row `ORCH-OPERATION/custody-release`, on `custody.release`, from
   `Operation.effect` in {`unknown`, `applied`} with `Capacity.hold = unknown`. Guards:
-  `correlated`, `currentAuthority`, `attributedEvidence` (new) and
-  `localCustodyGone` (new, conditions 2 to 4). It assigns `released` and emits
+  `correlated`, `currentAuthority`, `lostCall` (new: effect sent, never retired,
+  earlier runtime), `ringingOver` (new, conditions 3 and 4) and `attributedEvidence`
+  (new). It assigns `released` and emits
   `journal.recordCustodyRelease`. `Operation.effect` is not assigned.
 - New row `ORCH-OPERATION/restart-connected`, on `operation.restart:connected`, from
-  `Operation.effect = applied` with `Capacity.hold = absent`. It is for a connected
-  call that was never retired. It assigns `Capacity.hold = unknown` and emits
-  nothing. A twin from `released` keeps `released`.
-- New rows `ORCH-OPERATION/outcome-settle:failed` and `:cancelled`, from
-  `Operation.effect = unknown` with `Capacity.hold` in {`unknown`, `released`}. Guards: `correlated`, `providerWitness` (new).
-  They assign the outcome and `released`, and emit
-  `journal.finishOriginalOperation`. They are modelled now and unreachable at
-  run time until an adapter exists.
+  `Operation.effect = applied` with `Capacity.hold = absent`. An ordinary finished
+  operation is in the same state, so the row has the guard `lostCall`: effect sent,
+  never retired or released, earlier runtime. It assigns `Capacity.hold = unknown`
+  and emits nothing. The twin `restart-connected-released` keeps `released`.
+  The caller is named below.
+- **No row changes an outcome yet.** A reviewed rule (D7) says that no row leaves the
+  terminal `unknown`, and a test pins it. A provider record would need two rows that
+  do. They would be dead code today, so they wait for the adapter, and the change
+  to D7 is then reviewed with it. What binds them is written here: one authenticated
+  provider record, once, `failed` or `cancelled` only, and the slot is not returned
+  a second time.
 - New row `ORCH-OPERATION/restart-unknown-released`, on
   `operation.restart:unknown`, from `Operation.effect = unknown` with
   `Capacity.hold = released`. It keeps both values and emits nothing. **Without it
   the server could not start:** no row would match, the refusal becomes
   `RejectedRecord`, and all close-outs share one transaction. Recovery passes
   `released` from the journal into the chart and reads "no hold" from the result.
-- `capacity-release` no longer accepts `Capacity.hold = unknown`. Today it needs
+- `capacity-release-known`, on `capacity.release:known`, replaces `capacity-release`
+  and does not accept `Capacity.hold = unknown`. The old row needs
   only `correlated`, which would be a way round the new guards. The ledger's
   production callers release only holds that are `held` or `inFlight`: an unknown
   finish keeps its hold, and a finished move is never finished again. Unit tests
-  that release an unknown hold move to the new row.
-- `capacity-live` no longer accepts `Capacity.hold = unknown` either. Otherwise
+  that released an unknown hold now show that it is refused.
+- `capacity-live-started` replaces `capacity-live` in the same way. Otherwise
   `unknown`, `live`, `absent` would be a second way round. No production code calls
   it today; one unit test does.
-- A model check walks paths of **any length**. From an `unknown` hold, no path may
-  reach `absent`, and every path to `released` must pass `custody-release` or
-  `outcome-settle`.
+- A model check covers paths of **any length**: the only step out of an `unknown`
+  hold is `custody-release`, and `released` has no step out.
+
+**Who fires the restart rows.** Recovery of operations reads only unfinished ones,
+so a completed call never gets there. The callers are:
+
+| Kind | Caller at start-up | Row |
+| --- | --- | --- |
+| Move, still `unknown` | `recovery/chart.rs`, with `released` from the movement journal | `restart-unknown-kept` or `restart-unknown-released` |
+| First call and leg, `unknown` or connected | The end of the start-up fold of the signed telephone journal, `Replay::install` in `private_execution.rs`, once every record is read. For each call that was sent, is not retired and has an earlier runtime, it asks `connect-call-settlement`, which runs the generated step | All four restart rows |
+| Move, completed | Nobody by default. A finished move gave its ledger units back. It applies **only if** the test finds its provider release still held. Then the restore of that release asks the same crate, for the provider release only. It never enters the `CapacityLedger`: the move spent its journal unit when it finished, so holding it again would take room that was never held and a release would give back too much. A test counts this over two restarts | `restart-connected` or its twin |
+
+The fold already rebuilds what a call holds. It now does so on the row's answer and
+no longer because a retirement is missing. It is in memory, writes nothing and sends
+nothing. A refused step stops the start with the record's ID, as recovery does today.
 
 The old `operation.reconcile` row stays retired. The previous chart goes to
 `orchestration/history/` with an entry in `v3-changes.md`.
@@ -273,11 +312,15 @@ separate locks. For a moment too much may be held, never too little.
   | --- | --- |
   | `occupied`, `releases`, `session_unknown`, and every check that a call is live or usable | `spent`, which means "something was sent". It must stay true, or a consultation above the leg could be cancelled as `cancelled_before_commit` although an INVITE left |
 
-  After `Release`, `sip_step` accepts exactly one more kind of action besides
-  `Cancel`: `Settle`, a provider record for a call whose outcome is still
-  `unknown`, once. It changes the outcome only. The slot counter moves on the
-  first of retired or released, and never again. `Settle` can be read back from the
-  journal, but nothing can create one until an adapter exists.
+  After `Release`, `sip_step` accepts only `Cancel`. The slot counter moves on the
+  first of retired or released, and never again. The action for a provider record
+  (`Settle` in earlier versions of this design) is added with its adapter, under the
+  rule above. A released call therefore does not count as finished.
+  **Other people must see the phone leave.** After a restart a connected call still
+  reads as connected, because the connection looks only at `retired`. After
+  `Release` its connection reads as ended, `connection_revision` rises once, and the
+  release's own notice carries that revision. A `Cancel` after it does not raise it
+  again. The notice says that custody was released, not that the phone hung up.
 - **Session SIP leg:** not covered, because `connect serve` does not run it.
 
 A repeated decision with the same ID returns the same receipt. A different
@@ -290,7 +333,9 @@ The decision and its evidence type go in a small new crate,
 `connect-call-settlement`, which depends on `connect-orchestration` and calls the
 generated `step`. It has no SQLite and no SIP types. It is a crate because both
 the Session runtime (moves) and the Store's signed telephone journal (first calls
-and legs) need the same rule, and neither may depend on the other. The two journal formats stay with their present owners. The service joins them.
+and legs) need the same rule, and neither may depend on the other. It brings no new registry crate. The layering
+list and the runtime's closure rule each gain its name, in a small commit of its own.
+The two journal formats stay with their present owners. The service joins them.
 Nothing here touches the media path or a live call: condition 2 excludes every
 call of the current process.
 
@@ -335,6 +380,13 @@ the room: a new dial, a Session end or a start-up. No timer. Each release is
 recorded as the server's own, the outcome stays as it is, and a count of them is
 visible to the operator. Calls without a ring limit still need a person.
 
+**It stays off even after a yes until one test passes.** "No recorded answer" is
+safe only if the answer is stored before the ACK leaves. Otherwise a crash between
+the two leaves a live call that looks unanswered. If the ACK never left, the phone
+gives up by itself after about 32 seconds. The test stops the server between the 200
+and the commit and shows which is true. I have not checked it. A release by a person
+does not depend on it.
+
 The chart rows, the journal record, the restart rule and the forgery protection
 are the same either way, so building can start with them. So is the wire
 addition: under the recommended answer and under "no", answered calls need a
@@ -365,13 +417,20 @@ row also accepts local absence alone, and for which calls. The texts that say
 7. A released leg that is still `unknown`, then a cancel of the consultation above
    it, in the same runtime and after a restart. It never reads
    `cancelled_before_commit`.
-8. A provider record after a release, made by a test-only constructor: accepted
-   once, outcome changed, slot not returned again. A second one is refused.
-9. The server is reopened in one process while the old SIP stack still drains a
-   call. A release does not end or disturb that call.
+8. A lost call is visible: `custody` reads `held`, then `released`. A caller who may
+   not read the operation gets a Session end refusal that names nothing. An ordinary
+   completed call shows no custody, also after a restart.
+9. The server is reopened in one process while the test keeps the old SIP stack
+   draining a call on purpose. A release does not end or disturb that call.
 10. 1,000 lost calls: one append per release, and no change to an established
     call's audio.
 11. A crash just before and just after the commit.
+12. A connected phone in a Session with other people is lost and released. They see
+    it leave, its revision rises once, and a later cancel does not raise it again.
+13. A completed move: the ledger's counts are the same before the crash, after each of
+    two restarts and after a release.
+14. A dial with no stored ring limit: refused without the field, accepted with it. A
+    dial with a limit: refused with the field.
 
 Each guard is removed once in a scratch copy to show that a test fails.
 
@@ -381,7 +440,7 @@ The independent validator answered the first version's questions:
 
 1. An attestation never changes the outcome. `failed` requires known failure.
 2. A released record does **not** count as finished for retention. A provider
-   record could still settle it, which is why `Settle` stays possible. Keeping the row costs storage, not call
+   record could still settle it once an adapter exists. Keeping the row costs storage, not call
    capacity. Retention is left out of this change.
 3. `unresolved` is the wire addition, not a new command.
 4. One person may attest and decide. Both are recorded.
