@@ -103,6 +103,24 @@ outcome is `unknown`. Retain conflicting reservations across interruption and
 uncertainty until safe reconciliation. Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
 
+A backup is another copy of the installation, and the original may still be running.
+A copy never submits, cancels or ends an effect that another copy accepted. An
+effect still queued in the backup becomes `unknown` in the copy and releases its
+reservation there, because the copy never submitted it. An effect already submitted
+in the backup keeps its reservation until a provider read shows that it ended, or,
+where no read exists, until an attested release. A provider read is allowed because
+it changes nothing at the provider.
+
+The original and its copies share one provider account. Only the installation that
+holds the account may search for incoming calls, register for them, or adopt one. A new
+installation holds it. A backup, a restore and a plain copy do not. They refuse an
+incoming call as temporarily unavailable before anything is stored or anyone is
+invited, and never end it. An operator can record in a stopped copy that it takes over,
+stating that the original is stopped for good. Nothing else, no timeout included,
+transfers the account. The copy then takes calls that ring from that moment. It may
+also end a call that another copy accepted, once per provider read that finds the call
+live after the end was requested. It still never submits what another copy queued.
+
 ## External effects
 
 Record each effect's provider correlation key, submission attempt, known state,

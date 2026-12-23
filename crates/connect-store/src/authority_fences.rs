@@ -559,7 +559,11 @@ pub(crate) struct Manager {
     _ephemeral_directory: Option<tempfile::TempDir>,
     secret: Vec<u8>,
     fingerprint: (u64, u64, u32),
+    copy: String,
     state_identity: String,
+    /// Since when this copy takes the incoming calls of the provider account.
+    /// None in a copy that no operator told to take over.
+    provider_account_since: Option<i64>,
     media_snapshots: Mutex<Weak<crate::media_authorization::Registry>>,
     // One bounded set of unlock observers survives registry handover.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -607,7 +611,16 @@ impl Manager {
         *saved = Arc::downgrade(&registry);
         Ok(registry)
     }
-    pub(crate) fn open(path: &Path, secret: &str, ephemeral: bool) -> Result<Arc<Self>> {
+    pub(crate) fn open(
+        path: &Path,
+        secret: &str,
+        copy: &str,
+        (account, since): (&str, i64),
+        ephemeral: bool,
+    ) -> Result<Arc<Self>> {
+        if copy.is_empty() {
+            return Err(Error::storage());
+        }
         static MANAGERS: OnceLock<Mutex<BTreeMap<String, Weak<Manager>>>> = OnceLock::new();
         let database = fs::canonicalize(path).map_err(|_| Error::storage())?;
         let fingerprint = fingerprint(&database)?;
@@ -619,6 +632,8 @@ impl Manager {
         identity.extend_from_slice(&fingerprint.1.to_be_bytes());
         identity.extend_from_slice(&fingerprint.2.to_be_bytes());
         let name = opaque(secret.as_bytes(), b"namespace", &identity)?;
+        let state_identity = effect_identity(secret, fingerprint, copy)?;
+        let provider_account_since = (account == state_identity).then_some(since);
         let mut managers = MANAGERS
             .get_or_init(Default::default)
             .lock()
@@ -626,6 +641,8 @@ impl Manager {
         managers.retain(|_, manager| manager.strong_count() > 0);
         if let Some(manager) = managers.get(&name).and_then(Weak::upgrade) {
             if manager.fingerprint != fingerprint
+                || manager.copy != copy
+                || manager.provider_account_since != provider_account_since
                 || self::fingerprint(&manager.database)? != fingerprint
             {
                 return Err(Error::new(
@@ -666,7 +683,9 @@ impl Manager {
             released: crate::wake::Signal::new(),
             lock_waits: Arc::default(),
             database,
-            state_identity: name.clone(),
+            copy: copy.into(),
+            state_identity,
+            provider_account_since,
             media_snapshots: Mutex::new(Weak::new()),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             media_unlocks: Arc::default(),
@@ -770,8 +789,13 @@ impl Manager {
     pub(crate) fn test_admission_attempts(&self) -> u64 {
         self.admission_attempts.load(Ordering::Relaxed)
     }
+    /// The installation that queues or sends an effect: this file and this copy
+    /// of its contents. A restart keeps it, a backup or restore does not.
     pub(crate) fn state_identity(&self) -> &str {
         &self.state_identity
+    }
+    pub(crate) fn provider_account_since(&self) -> Option<i64> {
+        self.provider_account_since
     }
     pub(crate) fn owns(&self, guards: &AuthorityGuardSet) -> bool {
         std::ptr::eq(self, Arc::as_ptr(&guards.manager))
@@ -1537,7 +1561,25 @@ fn opaque(secret: &[u8], domain: &[u8], id: &[u8]) -> Result<String> {
     mac.update(id);
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
-fn fingerprint(path: &Path) -> Result<(u64, u64, u32)> {
+/// Who accepted an effect: the file and this copy of its contents. A backup put
+/// over the original has the same file number, so the copy is needed. A plain
+/// copy has the same copy name, so the file number is needed. The device number
+/// can change with a reboot or a remount, so only the lock names use it.
+pub(crate) fn effect_identity(
+    secret: &str,
+    (_device, file, owner): (u64, u64, u32),
+    copy: &str,
+) -> Result<String> {
+    opaque(
+        secret.as_bytes(),
+        b"installation-copy",
+        format!("{file}:{owner}:{copy}").as_bytes(),
+    )
+}
+/// Files that report another device number, as after a reboot or a remount.
+#[cfg(test)]
+pub(crate) static MOVED_DEVICES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+pub(crate) fn fingerprint(path: &Path) -> Result<(u64, u64, u32)> {
     let meta = fs::symlink_metadata(path).map_err(|_| Error::storage())?;
     if !meta.is_file() {
         return Err(Error::storage());
@@ -1550,6 +1592,13 @@ fn fingerprint(path: &Path) -> Result<(u64, u64, u32)> {
                 "authority-unavailable",
                 "Hard-linked state files are not supported",
             ));
+        }
+        #[cfg(test)]
+        if MOVED_DEVICES
+            .lock()
+            .is_ok_and(|m| m.iter().any(|p| p == path))
+        {
+            return Ok((meta.dev().wrapping_add(1), meta.ino(), meta.uid()));
         }
         Ok((meta.dev(), meta.ino(), meta.uid()))
     }

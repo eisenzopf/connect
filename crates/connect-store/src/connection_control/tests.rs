@@ -13,6 +13,7 @@ mod control_receipt;
 mod credential_refresh_writer;
 mod handoff_custody;
 mod handoff_lifetimes;
+mod handoff_order;
 mod handoff_preparation;
 mod handoff_reads;
 mod handoff_roles;

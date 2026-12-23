@@ -230,6 +230,7 @@ impl Batch {
         ingress: &str,
         receipt: &InboundVoiceReceipt,
     ) -> Result<()> {
+        store.require_provider_account()?;
         let index = self.index.as_ref().ok_or_else(Error::storage)?;
         if crate::transitions::private_execution::sip::reserved(
             c,
@@ -251,6 +252,7 @@ impl Batch {
             policy: origin.policy.clone(),
             expires: origin.expires,
             principals,
+            installation_copy: Some(store.authority.state_identity().into()),
         });
         let call = &receipt.call;
         let answer = Box::new(Answer {

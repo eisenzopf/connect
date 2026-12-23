@@ -14,6 +14,7 @@ mod connector_registry;
 mod contacts;
 mod context;
 mod discovery;
+mod provider_account;
 mod endpoint_runtime;
 mod participant_routes;
 pub use discovery::{BrowserRoute, DiscoveryRuntime};
@@ -289,7 +290,12 @@ pub(crate) mod native_stream_projection;
 mod release_wait;
 mod wake;
 pub use release_wait::{ReleaseScope, Scoped, StoreRelease, StoreReleaseWait};
-pub const SCHEMA_VERSION: u32 = 162;
+pub const SCHEMA_VERSION: u32 = 165;
+/// Why work that another copy of this state accepted is refused here.
+pub(crate) const RESTORED_COPY: &str = "restored-copy";
+/// After a takeover, how long a provider read that found a call of another copy
+/// live allows one end of it.
+pub(crate) const LIVE_READ: std::time::Duration = std::time::Duration::from_secs(10);
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -925,6 +931,11 @@ impl Store {
         .map_err(|_| Error::storage())?;
         peer_credentials::bindings::install(&tx)?;
         membership::journal::parent_schema::install(&tx)?;
+        tx.execute_batch(include_str!("../migrations/164_installation_copy.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/165_provider_account.sql"))
+            .map_err(|_| Error::storage())?;
+        provider_account::hold(&tx, path, 0)?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }

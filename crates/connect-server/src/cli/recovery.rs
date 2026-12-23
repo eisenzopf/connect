@@ -308,6 +308,7 @@ pub fn restore(
         directory.display(),
         manifest.snapshot.schema
     );
+    println!("{}", crate::restored_copy::NOTICE);
     Ok(())
 }
 

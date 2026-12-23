@@ -113,7 +113,10 @@ fn prepare(
             if row.terminal() {
                 return Ok((row, false));
             }
-            if row.call.state == "uncertain" {
+            // The original may still dial or be on this call, so this copy can
+            // neither cancel it nor hang it up. After a takeover it can end a
+            // call that the provider knows, once a fresh read finds it live.
+            if row.call.state == "uncertain" || !index.may_end(&row) {
                 return Err(Error::new(
                     "provider-uncertain",
                     "Reconcile the uncertain provider outcome before ending",

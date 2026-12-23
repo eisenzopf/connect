@@ -149,6 +149,20 @@ impl Routes {
         }
         Ok(())
     }
+    /// Calls that rang before this copy took the account belong to the
+    /// original. The next recorded scan carries the later start.
+    pub(super) fn start_at(&mut self, since: i64) {
+        for entry in self.ids.values_mut() {
+            entry.route.since = entry.route.since.max(since);
+            entry.route.cursor = entry.route.cursor.max(since.saturating_mul(1000));
+        }
+    }
+    /// A takeover leaves a gap between two recorded scans.
+    fn skip_to(&mut self, c: &Cursor) -> Result<()> {
+        let old = self.ids.get_mut(&c.route).ok_or_else(Error::storage)?;
+        old.route.cursor = old.route.cursor.max(c.before);
+        Ok(())
+    }
     pub(super) fn publish(&mut self, c: &Cursor, digest: [u8; 32]) -> Result<()> {
         let old = self.ids.get_mut(&c.route).ok_or_else(Error::storage)?;
         old.revision += 1;
@@ -168,6 +182,7 @@ impl Routes {
                 Ok(true)
             }
             Change::Scanned { cursor: c, .. } => {
+                self.skip_to(c)?;
                 self.require(c, scope)?;
                 let old = self.ids.get(&c.route).ok_or_else(Error::storage)?;
                 if d.id != key(&c.route)
@@ -187,6 +202,7 @@ impl Routes {
                 if ingress != &c.route {
                     return Err(Error::storage());
                 }
+                self.skip_to(c)?;
                 self.require(c, scope)?;
                 self.publish(c, digest)?;
                 Ok(false)
