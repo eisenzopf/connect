@@ -163,3 +163,70 @@ async fn a_read_dropped_after_its_turn_does_not_wake_the_wait() {
     }
     assert!(parked >= 2, "the wait spun on its own dropped read");
 }
+
+/// The Store gives up on a lock after two seconds. A reader that others wait
+/// for does not: its holder's release answers it, however late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_others_wait_for_outlasts_the_wait_limit_of_the_store() {
+    let (_directory, store, runtime) = fixture();
+    let holder = hold(&store, "shared");
+    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, || {
+        let store = store.clone();
+        store_call(move || {
+            let wait = connect_store::AuthorityWait::new(Duration::from_millis(50));
+            store.acquire_authority(&[scope("shared")], &wait).map(drop)
+        })
+    }));
+    let limits = Duration::from_millis(400);
+    assert!(tokio::time::timeout(limits, read.as_mut()).await.is_err());
+    holder.release();
+    let answer = tokio::time::timeout(Duration::from_secs(2), read).await;
+    answer
+        .expect("the holder's release was lost")
+        .expect("the lock was free");
+}
+
+#[tokio::test]
+async fn a_failed_read_repeats_once_and_then_waits_for_a_commit() {
+    let (_directory, store, runtime) = fixture();
+    let person = store.create_identity("commit").unwrap();
+    let expiry = chrono::Utc::now().timestamp() + 60;
+    let operator = connect_store::Scope::operator();
+    let key = store.issue(&person.id, operator, expiry).unwrap();
+    let actor = store.authenticate(&key.token).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, || {
+        calls.set(calls.get() + 1);
+        std::future::ready(match calls.get() {
+            1..=2 => Err(connect_protocol::Error::storage()),
+            n => Ok(n),
+        })
+    }));
+    let quiet = Duration::from_millis(60);
+    assert!(tokio::time::timeout(quiet, read.as_mut()).await.is_err());
+    assert_eq!(calls.get(), 2);
+    // Another reader's lock says nothing about storage.
+    hold(&store, "shared").release();
+    assert!(tokio::time::timeout(quiet, read.as_mut()).await.is_err());
+    assert_eq!(calls.get(), 2);
+    store.revoke(&actor, &key.id).unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(2), read).await;
+    assert_eq!(answer.expect("the commit was lost").unwrap(), 3);
+}
+
+#[tokio::test]
+async fn a_refusal_or_a_stopping_server_ends_the_wait_at_once() {
+    let (_directory, store, runtime) = fixture();
+    let refused = super::answered(&store, &runtime.stop, || {
+        std::future::ready(Err::<(), _>(connect_protocol::Error::forbidden()))
+    });
+    assert_eq!(refused.await.unwrap_err().code, "forbidden");
+    let mut read = std::pin::pin!(super::answered(&store, &runtime.stop, || {
+        std::future::ready(Err::<(), _>(connect_protocol::Error::storage()))
+    }));
+    let quiet = Duration::from_millis(60);
+    assert!(tokio::time::timeout(quiet, read.as_mut()).await.is_err());
+    runtime.stop.cancel();
+    let answer = tokio::time::timeout(Duration::from_secs(2), read).await;
+    assert!(answer.expect("the stop was lost").is_err());
+}

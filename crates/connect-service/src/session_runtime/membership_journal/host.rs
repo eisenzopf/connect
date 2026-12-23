@@ -3,6 +3,7 @@
 //! confer Session presence or authorize a replay.
 use super::*;
 use crate::back_reference::BackRef;
+use crate::canonical_consultation::{answered, store_call};
 use crate::canonical_runtime::Runtime as Server;
 use crate::session_runtime::SessionRuntime;
 use connect_protocol::{transitions::OperationRecord, Error, Result as ApiResult};
@@ -817,10 +818,16 @@ impl Server {
     /// Replace provisioning that a committed change retired. A further change
     /// can retire the replacement before it is installed. That change has no
     /// owner of its own yet, so this one follows it. Each pass needs another
-    /// commit; every other failure is final.
+    /// commit. A slow or failed read is not an answer: the people in the call
+    /// wait for it instead of being hung up. Every other failure is final.
     async fn renew_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<()> {
         loop {
-            let provision = self.provision(conversation).await?;
+            let provision = answered(&self.media.store, &self.stop, || {
+                let store = self.media.store.clone();
+                let cid = conversation.to_owned();
+                store_call(move || store.runtime_session_directory(&cid))
+            })
+            .await?;
             match self
                 .membership_writer()?
                 .activate(self, provision.clone())
