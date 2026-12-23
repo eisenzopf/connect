@@ -39,12 +39,27 @@ async fn production_private_sip_candidate_revocation_stops_installed_audio_both_
     exercise_admission("EdDSA", true, Ending::PhoneRevoked, false).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_audio_goes_on_across_a_credential_refresh_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: true };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_refresh_without_listening_silences_both_sides_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: false };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+
 /// What ends the private pair once its audio is established.
 #[derive(Clone, Copy, PartialEq)]
 enum Ending {
     Return,
     ReturnWithPendingInfo,
     PhoneRevoked,
+    /// The person at the device signs in again during the private call.
+    CallerRefreshed {
+        listens: bool,
+    },
 }
 
 async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> {

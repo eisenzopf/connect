@@ -142,6 +142,9 @@ impl Policy {
             sip: Vec::new(),
         };
         for (session, target, source) in selected {
+            if self.staged_with_private_phone(&target, source.as_ref())? {
+                continue;
+            }
             // Core also reports the remote publisher by itself when the
             // rotating native peer receives its audio. The SIP publisher
             // keeps its own signer. Its mixed edge is checked separately.
