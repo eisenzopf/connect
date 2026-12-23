@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 use super::*;
+use connect_orchestration::typed::Refusal;
 
 const OLD: &str = "runtime-old";
 const NOW: &str = "runtime-now";
@@ -232,5 +233,74 @@ fn an_attestation_is_bounded_text_from_a_named_credential() {
         ("c", &"é".repeat(512)),
     ] {
         assert_eq!(Attestation::new(credential, text), Err(InvalidAttestation));
+    }
+}
+
+/// One chart fact taken away from an otherwise complete decision.
+type Without = (&'static str, fn(&mut GuardValues));
+
+fn complete() -> GuardValues {
+    GuardValues {
+        event_custody_matches_fact_custody: true,
+        fact_current_authority: true,
+        fact_lost_call: true,
+        event_now: Some(RINGING_OVER),
+        fact_ringing_deadline: Some(RINGING_OVER),
+        event_attributed_evidence: true,
+        ..GuardValues::default()
+    }
+}
+
+/// `release` checks most of these itself before it asks the chart, so only
+/// the chart's own step can show that a guard left the row.
+#[test]
+fn the_chart_itself_refuses_a_decision_that_lacks_any_one_fact() {
+    let release: [Without; 5] = [
+        ("correlated", |f| {
+            f.event_custody_matches_fact_custody = false
+        }),
+        ("currentAuthority", |f| f.fact_current_authority = false),
+        ("lostCall", |f| f.fact_lost_call = false),
+        ("ringingOver", |f| f.event_now = Some(RINGING_OVER - 1)),
+        ("attributedEvidence", |f| {
+            f.event_attributed_evidence = false
+        }),
+    ];
+    let restart = &release[..3];
+    let check = |source: State, event: Event, guards: &[Without]| {
+        assert!(step(source, event, &complete()).is_ok(), "{event:?}");
+        for (guard, remove) in guards {
+            let mut facts = complete();
+            remove(&mut facts);
+            assert_eq!(
+                step(source, event, &facts).err(),
+                Some(Refusal::GuardRejected(guard)),
+                "{event:?} without {guard}"
+            );
+        }
+    };
+    for outcome in OUTCOMES {
+        let lost = call(outcome);
+        check(
+            lost.state(CapacityHold::Unknown),
+            Event::CustodyRelease,
+            &release,
+        );
+    }
+    let connected = call(Outcome::Completed);
+    for hold in [CapacityHold::Absent, CapacityHold::Released] {
+        check(
+            connected.state(hold),
+            Event::OperationRestartConnected,
+            &[restart[0], restart[2]],
+        );
+    }
+    let unknown = call(Outcome::Unknown);
+    for hold in [CapacityHold::Absent, CapacityHold::Released] {
+        check(
+            unknown.state(hold),
+            Event::OperationRestartUnknown,
+            &restart[..1],
+        );
     }
 }

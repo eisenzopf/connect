@@ -1,8 +1,9 @@
 # Addendum: three more holds that a person may release
 
-**Status: kinds 1 and 2 are accepted by both validators, with the conditions below, and
-may be built. Kind 3 is revised and needs both reviews again; no code before that.** It
-extends
+**Status: kinds 1 and 2 are accepted, with the conditions below, and may be built. Kind 3
+is text only.** Keeping Core's own answer to each switch comes first, and is separate
+work. It settles most of these holds, so kind 3 is built only if enough are left. This
+page extends
 [telephone-unknown-settlement.md](telephone-unknown-settlement.md). What it says about
 code comes from reading only: this branch, and PR 24 at `4cb52bf5` for restored
 copies.
@@ -41,6 +42,8 @@ restored copy may still be running. It can be on the call, or dial it later. So:
   request that carries the field as well is accepted, and the receipt names the record.
 - **A takeover record counts only if it is newer than the held call.** An older one was
   made for another restore, and would vouch for a call that a later backup brought in.
+  "Newer" means a later place in this copy's journal, never a later time. The original
+  dated the call and the copy dated the takeover, and two clocks can differ.
 - The ring limit is not used, and `without_ring_limit` is refused for these calls.
 
 **"Another copy" has one definition**: the shared function of PR 24, which compares
@@ -136,12 +139,15 @@ fact there is separate work, and only worth it if such holds turn out to be comm
   the old one, and the installation lock keeps a second process out. Everyone
   reconnects with new offers. The topology is the last one that the journal committed.
 - *A server reopened inside one process.* The installation is given up even when a drain
-  has failed, and before any drain when a running server is dropped. The old Core can
+  has failed, and before any drain when a running server is dropped. The old media can
   still carry sound on the old connections, so an agent could still hear a customer whom
-  the new server has given to someone else. Therefore the process keeps one **weak
-  reference** to each earlier Core of the same installation. An attempt of an earlier
-  runtime may be released only when no such reference is alive. This needs no timer and
-  nothing on disk.
+  the new server has given to someone else. That the old Core object is gone does not
+  prove otherwise: each media graph is a task of its own, holds no reference to Core,
+  and ends only when its last handle goes. Therefore each Core gets one **token**, made
+  before it can carry any sound, with a copy inside every media task and every running
+  switch. The process keeps a weak reference to the token of each earlier Core of the
+  same installation. An attempt of an earlier runtime may be released only when no such
+  token is alive. This needs no timer and nothing on disk.
 
 The release for a phone move, already on this branch, does not need this. It applies
 only to moves of an earlier runtime, and gives back room in the journal. It frees no
@@ -172,6 +178,30 @@ A consultation needs one rule more. Its lock also protects the private talk. The
 release must not make anything public that was private: if the shown topology is still
 private, only a return or an end of the consultation may follow, not a new handoff.
 The Store enforces this today; see the chart change below.
+
+## A move between two browsers that ended `unknown`
+
+It keeps `r` journal units, plus one unit and one receipt while its first cancel is still
+possible (`capacity.rs`), and nothing else. No route frees them. That follows the
+contract as written, "do not release reservations until attributed reconciliation", but
+the server offers no such reconciliation for a move, so in effect they stay for good. It
+was so before this work.
+
+*What is left once Core's own answer is kept:* the server died after the switch may have
+started and before its result was recorded; a panic inside the switch; and a result that
+the Store refused for good or that a stopping server could not record.
+
+*Proposal.* A person frees it with the request that already exists, `operation.reconcile`
+with `unresolved` and `release`, but only for a move of an **earlier runtime**. Its
+media, connections and offers ended with that process, and there is no phone that can
+still ring, so no time has to pass. `without_ring_limit` is refused, because there was
+no dial. The outcome stays `unknown`, the decision is the same journal entry, and the
+units come back once. For a server reopened inside one process this is safe too, since
+it frees journal room and no lock. A move of the running server is not released this
+way: its Session is held as well, and ends first.
+
+It needs a contract sentence, a chart row whose guard does not name a call, and in the
+journal entry a second form that names the move's own effect in place of a dial.
 
 ## What must change in the rules
 
@@ -215,8 +245,9 @@ The Store enforces this today; see the chart change below.
 8. A consultation that is still private: a release discloses nothing to the customer,
    and a new handoff is refused.
 9. Established audio runs without a gap during a release.
-10. A switch is held open in the old Core, and the server is reopened in the same
-    process: refused until the old Core is gone.
+10. The server is reopened in the same process while a switch is held open in the old
+    Core, and again while only a media handle is held after the old Core object is
+    gone: refused both times, until the last copy of the token goes.
 11. A release and a confirmed closure at the same moment, in both orders: one generation
     is used, and a handoff that began in between keeps its lock. The same for a hold
     kept by `InitialFences`.
@@ -227,8 +258,7 @@ The Store enforces this today; see the chart change below.
 
 ## Review so far
 
-Both validators read `334e9d61` or the version before it, without running anything. The
-independent one approves the approach. The adversarial one accepts kinds 1 and 2 and
-asked for five changes to kind 3, which are now in this text: reading Core as well, the
-missing fact for consultations and returns, a server reopened in one process, the exact
-claim, and who may see the picture.
+Both validators read `334e9d61` or the version before it, and the adversarial one read
+`2a9926cb`, all without running anything. The independent one approved the approach at
+the earlier version. The adversarial one accepts kinds 1 and 2, and kind 3 as an
+approach with the token above. The section on browser moves is new and unread.
