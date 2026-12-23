@@ -125,6 +125,10 @@ impl Fixture {
             .unwrap();
         removed.member.active = false;
         removed.state = "removed".into();
+        self.publish(roster);
+    }
+    /// The Session host publishes again after the room changed.
+    fn publish(&self, mut roster: crate::RuntimeRoster) {
         roster.conversation_revision = self.revision();
         roster.session.revision += 1;
         roster.session.topology_revision += 1;
@@ -1067,4 +1071,348 @@ fn history_share_capacity_covers_deduplicated_ready_records_for_each_current_tar
         outcome
     );
     assert_eq!(counts(&f.store), (before.0 + 6, before.1 + 1, before.2 + 4));
+}
+
+#[test]
+fn roles_do_not_grant_scope_or_rewrite_session_snapshots() {
+    let (f, host) = Fixture::mounted();
+    let session = f.session("voice", 1);
+    let bob = f.member(1);
+    // The Session host's own members, as it reports them.
+    let session_role = |roster: &crate::RuntimeRoster| {
+        roster
+            .members
+            .iter()
+            .find(|m| m.member.participant_id == bob.participant_id && m.member.active)
+            .unwrap()
+            .role
+            .clone()
+    };
+    let roster = host.roster_before_removal(&f.keys[0], &f.cid, &session.id);
+    let original_role = session_role(&roster);
+    assert_ne!(original_role, "admin");
+    f.apply(
+        0,
+        "promote-label",
+        MembershipAction::UpdateRole {
+            participant_id: bob.participant_id.clone(),
+            role: "admin".into(),
+        },
+    );
+    assert_eq!(f.member(1).role, "admin");
+    f.publish(roster);
+    let now = host.roster_before_removal(&f.keys[0], &f.cid, &session.id);
+    assert_eq!(session_role(&now), original_role);
+    let key = f
+        .store
+        .issue(
+            &f.ids[1],
+            Scope {
+                operations: vec!["history".into()],
+                recipients: vec!["*".into()],
+            },
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let denied = f.request(
+        "role-isnt-scope",
+        MembershipAction::Remove {
+            participant_id: f.member(0).participant_id,
+            reason: None,
+        },
+    );
+    assert_eq!(
+        f.store
+            .execute_membership(&key.id, denied)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+}
+
+#[test]
+fn voice_context_honors_the_configured_delegate_credential_ceiling() {
+    let (f, _host) = Fixture::mounted();
+    let session = f.session("voice", 1);
+    f.send(0, "owner-fact", "OWNER-FACT");
+    f.send(1, "peer-fact", "PEER-FACT");
+    let admin = f
+        .store
+        .issue(
+            &f.ids[0],
+            Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let delegate = f
+        .store
+        .issue(
+            &f.ids[1],
+            Scope::communications(vec![]),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    f.store
+        .configure_route(
+            &admin.id,
+            &crate::Route {
+                id: "vapi".into(),
+                identity_id: f.ids[1].clone(),
+                credential_id: delegate.id.clone(),
+                conversation_id: f.cid.clone(),
+                connector: "vapi".into(),
+                target: "12345678-1234-1234-1234-123456789012".into(),
+                source: None,
+                enabled: true,
+                incoming_to: connect_protocol::messages::MessageAudience::all(),
+            },
+        )
+        .unwrap();
+    let selected = f
+        .store
+        .prepare_vapi_session_context(&f.keys[0], &session.id)
+        .unwrap();
+    assert!(!selected.json.contains("OWNER-FACT"));
+    assert!(selected.json.contains("PEER-FACT"));
+    let view = f
+        .store
+        .context_for_session(&f.keys[0], &session.id)
+        .unwrap();
+    assert_eq!(view.omitted, 0);
+    assert_eq!(view.items.len(), 1);
+    f.store
+        .revalidate_vapi_session_context(&f.keys[0], &session.id, &selected.delivery_id)
+        .unwrap();
+    f.store
+        .revoke(&f.store.authenticate(&admin.token).unwrap(), &delegate.id)
+        .unwrap();
+    assert!(f
+        .store
+        .revalidate_vapi_session_context(&f.keys[0], &session.id, &selected.delivery_id)
+        .is_err());
+}
+
+#[test]
+fn queued_voice_and_sip_effects_are_not_restored_by_readmission_and_history_sharing() {
+    for (sip, claimed, who) in [
+        (false, false, 0),
+        (false, true, 0),
+        (false, false, 1),
+        (false, true, 1),
+        (true, false, 0),
+        (true, true, 0),
+        (true, false, 1),
+        (true, true, 1),
+    ] {
+        let (f, _host) = Fixture::mounted();
+        let admin = f
+            .store
+            .issue(
+                &f.ids[0],
+                Scope::operator(),
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap();
+        let mut voice_job = None;
+        let mut sip_job = None;
+        let source = if sip {
+            let s = f.session("voice", 1);
+            let Outcome::SipLeg(leg) = f
+                .store
+                .execute(
+                    &f.keys[0],
+                    &Operation::SipDial {
+                        request_id: "dial".into(),
+                        conversation_id: f.cid.clone(),
+                        session_id: s.id,
+                        destination: "sip:fixture@127.0.0.1:5099".into(),
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("leg")
+            };
+            if claimed {
+                sip_job = f.store.claim_sip_leg_job().unwrap();
+                assert!(sip_job.is_some());
+            }
+            f.source(ContentKind::SipLeg, &leg.id)
+        } else {
+            f.store
+                .configure_voice_route(
+                    &admin.id,
+                    &crate::VoiceRoute {
+                        id: "voice".into(),
+                        conversation_id: f.cid.clone(),
+                        identity_id: f.ids[1].clone(),
+                        assistant_id: "12345678-1234-1234-1234-123456789012".into(),
+                        phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
+                        destinations: vec!["+15555550101".into()],
+                        enabled: true,
+                    },
+                )
+                .unwrap();
+            let Outcome::Call(call) = f
+                .store
+                .execute(
+                    &f.keys[0],
+                    &Operation::CallStart {
+                        request_id: "dial".into(),
+                        conversation_id: f.cid.clone(),
+                        route_id: "voice".into(),
+                        destination: "+15555550101".into(),
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("call")
+            };
+            if claimed {
+                voice_job = f.store.claim_voice_job().unwrap();
+                assert!(voice_job.is_some());
+            }
+            f.source(ContentKind::Call, &call.id)
+        };
+        let inviter = 1 - who;
+        if who == 0 {
+            f.promote("promote", 1);
+        }
+        // The creator removes the member, or withdraws from the room.
+        f.apply(
+            0,
+            "remove",
+            MembershipAction::Remove {
+                participant_id: f.member(who).participant_id,
+                reason: None,
+            },
+        );
+        let MembershipOutcome::Invitation { invitation, .. } = f.apply(
+            inviter,
+            "invite-back",
+            MembershipAction::Invite {
+                identity_id: f.ids[who].clone(),
+                kind: IdentityKind::Human,
+                role: "member".into(),
+                expires_at: chrono::Utc::now().timestamp() + 600,
+            },
+        ) else {
+            panic!("invite")
+        };
+        let MembershipOutcome::Participant { participant, .. } = f.apply(
+            who,
+            "readmit",
+            MembershipAction::Join {
+                invitation_id: invitation.invitation_id,
+            },
+        ) else {
+            panic!("participant")
+        };
+        f.apply(
+            inviter,
+            "history",
+            MembershipAction::ShareHistory {
+                resources: vec![source.clone()],
+                participants: vec![participant.participant_id],
+                provenance: "Historical metadata only".into(),
+            },
+        );
+        assert!(f
+            .store
+            .authorize_content(&f.keys[who], &f.cid, &source)
+            .is_ok());
+        if let Some(job) = voice_job {
+            assert!(!f.store.begin_voice_dispatch(&job).unwrap().is_some());
+        } else if let Some(job) = sip_job {
+            assert!(!f.store.sip_dispatch_allowed(&job).unwrap());
+        } else if sip {
+            assert!(f.store.claim_sip_leg_job().unwrap().is_none());
+        } else {
+            assert!(f.store.claim_voice_job().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn history_journal_fanout_preserves_each_selected_target_and_source_in_order() {
+    let (f, host) = Fixture::mounted();
+    let first = f.send(0, "first", "ONE");
+    let second = f.send(1, "second", "TWO");
+    let session = f.session("history-session", 1);
+    let roster = host.roster_before_removal(&f.keys[0], &f.cid, &session.id);
+    let targets = vec![
+        (f.join(3, "last").participant_id, 3),
+        (f.join(2, "third").participant_id, 2),
+    ];
+    f.publish(roster);
+    let mut resources = vec![
+        f.source(ContentKind::Session, &session.id),
+        f.source(ContentKind::Message, &second),
+        f.source(ContentKind::Message, &first),
+    ];
+    let request = f.request(
+        "multi-share",
+        MembershipAction::ShareHistory {
+            resources: resources.clone(),
+            participants: targets.iter().map(|(id, _)| id.clone()).collect(),
+            provenance: "deliberate multi-source history".into(),
+        },
+    );
+    let first_receipt = f
+        .store
+        .execute_membership(&f.keys[0], request.clone())
+        .unwrap();
+    assert_eq!(
+        f.store.execute_membership(&f.keys[0], request).unwrap(),
+        first_receipt
+    );
+    resources.sort();
+    let readers: Vec<_> = targets
+        .iter()
+        .map(|(_, who)| (f.member(*who), *who))
+        .collect();
+    // One journal fact for each shared source, in the order of the sources,
+    // addressed to every target.
+    let c = f.store.connection().unwrap();
+    let subject = connect_durable::session_journal::SUBJECT_HISTORY_SOURCE;
+    let mut query = c
+        .prepare(
+            "SELECT seq,body,revision,occurred_ms,
+                (SELECT count(*) FROM durable_journal_deliveries d WHERE d.seq=f.seq)
+             FROM durable_journal_facts f WHERE subject_kind=?1 ORDER BY seq",
+        )
+        .unwrap();
+    let facts: Vec<(i64, Vec<u8>, u64, i64, usize)> = query
+        .query_map([subject], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(facts.len(), resources.len());
+    assert!(facts.iter().all(|fact| fact.4 == readers.len()));
+    for (reader, who) in &readers {
+        let actor = crate::identity::actor_from_connection(&c, &f.keys[*who]).unwrap();
+        let mut seen = vec![];
+        for (seq, body, revision, at, _) in &facts {
+            let event = crate::membership::journal::event(
+                &c, &actor, reader, *seq, subject, body, *revision, *at,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(event.source.kind, "history-share");
+            let id = &event.source.correlation_id;
+            match event.data {
+                connect_protocol::events::JournalData::Session(shared) => {
+                    assert_eq!(shared.id, *id)
+                }
+                connect_protocol::events::JournalData::Message(shared) => {
+                    assert_eq!(shared.id, *id)
+                }
+                other => panic!("unexpected shared source: {other:?}"),
+            }
+            seen.push(id.clone());
+        }
+        let expected: Vec<_> = resources.iter().map(|r| r.id.clone()).collect();
+        assert_eq!(seen, expected);
+    }
 }
