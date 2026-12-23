@@ -165,19 +165,28 @@ fn allocate(
         return Ok(0);
     }
     let Some(order) = crate::events::order::allocator(c) else {
-        return apply(c);
+        let written = apply(c)?;
+        charge(c, written)?;
+        return Ok(written);
     };
     if c.is_autocommit() {
         let tx = c.unchecked_transaction().map_err(|_| Error::storage())?;
         let written = apply(&tx)?;
+        charge(&tx, written)?;
         order.stage(&tx, count, 0).map_err(|_| Error::storage())?;
         tx.commit().map_err(|_| Error::storage())?;
         order.finish(c, true);
         return Ok(written);
     }
     let written = apply(c)?;
+    charge(c, written)?;
     order.stage(c, count, 0).map_err(|_| Error::storage())?;
     Ok(written)
+}
+
+fn charge(c: &Connection, written: usize) -> Result<()> {
+    let written = i64::try_from(written).map_err(|_| Error::storage())?;
+    crate::authority_writer_boundary::occupancy::journal(c, written)
 }
 
 fn statement(skip_present: bool) -> String {

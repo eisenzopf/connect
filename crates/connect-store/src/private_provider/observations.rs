@@ -378,25 +378,30 @@ pub(crate) fn recover_one(
     };
     // Only an actual started attempt can yield Unknown. No SQL/file authority
     // is renewed here, and no remote provider work can be reconstructed.
-    if row.record.state == OperationState::Accepted && next == OperationState::Unknown {
-        c.execute(
+    let mut held = row.record.state;
+    if held == OperationState::Accepted && next == OperationState::Unknown {
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1",
             [&row.record.record_id],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
+        held = OperationState::Preparing;
         progress(c, &row.record.record_id, store)?;
     }
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(held),
         "UPDATE operations SET state=?2 WHERE record_id=?1",
         params![row.record.record_id, next.as_str()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     progress(c, &row.record.record_id, store)?;
     crate::transitions::workers::invalidate(c, &row.record.record_id)?;
     Ok(true)
 }
 
 fn mark_interrupted(c: &Connection, root: &str, store: &Store) -> Result<()> {
+    use connect_protocol::transitions::OperationState;
     let state: String = c
         .query_row(
             "SELECT state FROM private_execution_operations WHERE record_id=?1",
@@ -404,23 +409,28 @@ fn mark_interrupted(c: &Connection, root: &str, store: &Store) -> Result<()> {
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
-    if state == "accepted" {
-        c.execute(
+    let mut held: OperationState =
+        serde_json::from_value(state.into()).map_err(|_| Error::storage())?;
+    if held == OperationState::Accepted {
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
+        held = OperationState::Preparing;
         progress(c, root, store)?;
     }
     if matches!(
-        state.as_str(),
-        "accepted" | "preparing" | "committing" | "interrupted"
+        held,
+        OperationState::Preparing | OperationState::Committing | OperationState::Interrupted
     ) {
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(held),
             "UPDATE operations SET state='unknown' WHERE record_id=?1",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         progress(c, root, store)?;
         crate::transitions::workers::invalidate(c, root)?;
     }

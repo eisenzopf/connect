@@ -596,20 +596,21 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
-        tx.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+        crate::operations::budget::retire_lifetimes(
+            &tx,
+            "connection_id=?1",
             [&s.source_connection_id],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         tx.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND generation=?2 AND state!='retired'",params![s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
         let pending =
             self.stage_confirmed_topology(&tx, &row.record, &row.owner, base, None, None)?;
         if row.record.state == OperationState::Preparing {
-            tx.execute(
+            crate::operations::update_operation(
+                &tx,
+                crate::operations::Prior::state(OperationState::Preparing),
                 "UPDATE operations SET state='committing' WHERE record_id=?1",
                 [&p.record],
-            )
-            .map_err(|_| Error::storage())?;
+            )?;
         }
         tx.execute(
             "INSERT INTO telephone_route_publications(operation_record_id,result_json) VALUES(?1,?2)",
@@ -682,11 +683,10 @@ impl Store {
             origin,
             recorded_at,
         )?;
-        let changed = tx.execute(
-            "UPDATE operations SET state='completed', result_json=(SELECT result_json FROM telephone_route_publications WHERE operation_record_id=?1),
+        let changed = crate::operations::update_operation(&tx, crate::operations::Prior::state(row.record.state), "UPDATE operations SET state='completed', result_json=(SELECT result_json FROM telephone_route_publications WHERE operation_record_id=?1),
                  revision=revision+1,updated_at=?2 WHERE record_id=?1 AND state IN ('committing','unknown') AND result_json IS NULL",
             params![origin.record, recorded_at],
-        ).map_err(|_| Error::storage())?;
+        )?;
         if changed != 1 {
             return Err(conflict());
         }
@@ -721,7 +721,7 @@ impl Store {
         require_origin(&tx, origin, false)?;
         // A physically absent projected route cannot become publicly established.
         // Preserve the original confirmed cut for reconciliation.
-        if tx.execute("UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='committing' AND EXISTS(SELECT 1 FROM telephone_route_publications WHERE operation_record_id=?1)", [&origin.record]).map_err(|_| Error::storage())? == 1 {
+        if crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Committing), "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='committing' AND EXISTS(SELECT 1 FROM telephone_route_publications WHERE operation_record_id=?1)", [&origin.record])? == 1 {
             native_handoffs::touch(&tx, &origin.record, self)?;
         }
         let retired: bool = tx

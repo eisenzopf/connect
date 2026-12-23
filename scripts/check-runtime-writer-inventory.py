@@ -147,7 +147,6 @@ def scan():
 # Callback identities and responsibilities. An unclassified registration is a failure.
 HOOKS = {
     'connect_prior_slot_v1': (1, 'Reflect an imported connection state change or deletion in the mounted slot directory, including rollback.'),
-    'connect_occupancy_v1': (1, 'Account for outstanding events and receipts, including rollback.'),
     'connect_topology_at_v1': (34, 'Read the confirmed topology time for this installation.'),
     'connect_topology_state_v1': (34, 'Resolve the settled operation state.'),
     'connect_topology_result_v1': (34, 'Resolve the settled operation result.'),

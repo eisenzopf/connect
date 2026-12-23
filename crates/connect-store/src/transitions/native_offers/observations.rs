@@ -257,8 +257,15 @@ impl Store {
         .map_err(|_| Error::storage())?;
         // Release pending reservations and replace them with active cleanup room
         // before inserting the completed fact and ready audience fanout.
-        tx.execute_cached("UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1", params![lease.record,now,details]).map_err(|_|Error::storage())?;
-        tx.execute_cached("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)", params![lease.record,lease.connection,self.runtime_epoch(),lease.generation]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(&tx, crate::operations::Prior::state(row.record.state), "UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1", params![lease.record,now,details])?;
+        crate::operations::budget::open_lifetime(
+            &tx,
+            &lease.record,
+            &lease.connection,
+            self.runtime_epoch(),
+            lease.generation,
+            false,
+        )?;
         rows::event(&tx, &lease.record, "operation_updated", self)?;
         fact(&tx, self, &row, "connection_ready")?;
         if observation.observe()? != observed || observation.bindings()? != bindings {
@@ -490,11 +497,11 @@ impl Store {
                 rows::change(&tx, &current, OperationState::Failed, None, self)?;
             }
         }
-        tx.execute_cached(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
+        crate::operations::budget::retire_lifetimes(
+            &tx,
+            "operation_record_id=?1",
             [&lease.record],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         if !retired {
             // Absence of this old Core route cannot retire a live successor.
             // Session end/leave fences the original by one generation before
@@ -664,7 +671,11 @@ impl Store {
         let permit = self
             .authority_writer_boundary
             .native_scoped_mutation_ledger(self, &tx, &held, plan)?;
-        tx.execute_cached("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1 AND retired=0", [&lease.record]).map_err(|_|Error::storage())?;
+        crate::operations::budget::retire_lifetimes(
+            &tx,
+            "operation_record_id=?1",
+            [&lease.record],
+        )?;
         let retired: bool = tx
             .query_row_cached(
                 "SELECT state='retired' FROM current_native_connections WHERE id=?1",

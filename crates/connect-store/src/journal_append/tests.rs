@@ -465,10 +465,7 @@ fn one_append_runs_one_statement() {
         let lines = TRACED.with(|t| t.borrow().clone());
         let statements = lines
             .iter()
-            // The resident budget's own callback reads no table.
-            .filter(|l| {
-                !l.starts_with("-- TRIGGER") && !l.starts_with("-- SELECT connect_occupancy_v1(")
-            })
+            .filter(|l| !l.starts_with("-- TRIGGER"))
             .count();
         println!(
             "{kind}: {statements} statements, {} traced entries",
@@ -539,10 +536,8 @@ fn appends_take_sequences_above_every_earlier_one() {
     );
     // A removed tail is never reused: AUTOINCREMENT keeps its high-water mark.
     let high = last(&c);
-    c.execute_batch(
-        "SAVEPOINT tail; DROP TRIGGER connect_writer_journal_delete;",
-    )
-    .unwrap();
+    c.execute_batch("SAVEPOINT tail; DROP TRIGGER connect_writer_journal_delete;")
+        .unwrap();
     c.execute("DELETE FROM journal WHERE sequence=?1", [high])
         .unwrap();
     append(

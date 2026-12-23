@@ -28,6 +28,8 @@ pub(crate) fn pruned(c: &Connection, removed: usize, highest: i64) -> Result<()>
     c.prepare_cached("UPDATE journal_retention SET floor=MAX(floor,?1) WHERE singleton=1")
         .and_then(|mut update| update.execute([highest]))
         .map_err(|_| Error::storage())?;
+    let removed = i64::try_from(removed).map_err(|_| Error::storage())?;
+    crate::authority_writer_boundary::occupancy::journal(c, -removed)?;
     if let Some(order) = allocator(c) {
         order.stage(c, 0, highest).map_err(fault)?;
     }

@@ -1055,7 +1055,6 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
-        authority_writer_boundary::occupancy::install(&connection)?;
         runtime_membership::topology::install(&connection)?;
         if let Some(owner) = runtime_ownership.permit(path)? {
             runtime_membership::topology::restore(&connection, &owner)?;

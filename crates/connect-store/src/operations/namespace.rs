@@ -34,17 +34,15 @@ pub(crate) fn execute(
     on_error: fn(rusqlite::Error) -> Error,
 ) -> Result<()> {
     let sql = if shared(c)? { guarded } else { local };
-    let inserted = c
-        .prepare_cached(sql)
-        .and_then(|mut s| s.execute(values))
-        .map_err(on_error)?;
-    if inserted != 1 {
-        return Err(Error::new(
-            "conflict",
-            "Logical operation ID already in use",
-        ));
-    }
-    Ok(())
+    // The statement returns the new row's own promises for the budget.
+    crate::authority_writer_boundary::occupancy::insert_operation(c, sql, values)
+        .map_err(on_error)?
+        .unwrap_or_else(|| {
+            Err(Error::new(
+                "conflict",
+                "Logical operation ID already in use",
+            ))
+        })
 }
 
 // The installed directory authenticates rev3 bindings, including parents
@@ -72,7 +70,8 @@ macro_rules! insert {
                     $columns,
                     ") SELECT ?1,?2,?3,?4,",
                     $values,
-                    $tail
+                    $tail,
+                    " RETURNING state,ledger_version=1,cancel_requested,0,0"
                 )
             };
         }
