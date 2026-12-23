@@ -382,7 +382,7 @@ async fn control(
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
         // Only the same immutable capture may resume on release or storage
         // progress. The first attempt runs even when shutdown has started.
-        let saved = crate::store_wait::settle(&service.store, &cancelled, Some(deadline), || {
+        let record = || {
             let store = service.store.clone();
             let captured = captured.clone();
             let held = lease.clone();
@@ -390,8 +390,20 @@ async fn control(
                 let _lease = held;
                 store.record_voice_dispatch(&captured)
             }
-        })
-        .await;
+        };
+        let mut saved =
+            crate::store_wait::settle(&service.store, &cancelled, Some(deadline), record).await;
+        // Shutdown stops waiting for storage progress, but a live holder such
+        // as a queued revocation does release. Keep the outcome until it does,
+        // within the same deadline.
+        if cancelled.is_cancelled() && saved.as_ref().is_err_and(|e| e.code == "authority-busy") {
+            saved = crate::store_wait::until_released(
+                &CancellationToken::new(),
+                Some(deadline),
+                record,
+            )
+            .await;
+        }
         if saved.is_err() {
             tracing::warn!(
                 "Captured voice result not committed; control stopped for reconciliation"
