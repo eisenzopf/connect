@@ -148,13 +148,9 @@ fn prepare(c: &Connection, store: &Store, j: &Job) -> Result<(Progress, Option<P
     } else {
         0
     };
-    let watermark = if let Some(value) = &context {
-        serde_json::from_str::<serde_json::Value>(value).map_err(storage)?["watermark"]
-            .as_u64()
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let (context, watermark) = context.map_or((None, 0), |exported| {
+        (Some(exported.json), exported.watermark)
+    });
     p.claim = Some(Claim {
         at: p.at,
         anchor,
