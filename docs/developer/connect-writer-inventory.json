@@ -950,7 +950,7 @@
           "symbol": "Store::credential_metadata"
         },
         {
-          "source": "crates/connect-store/src/peer_authority.rs:297",
+          "source": "crates/connect-store/src/peer_authority.rs:298",
           "symbol": "PeerAuthorityGuard::current"
         },
         {
@@ -1568,7 +1568,7 @@
           "symbol": "Store::complete_native_consultation"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_returns/custody.rs:856",
+          "source": "crates/connect-store/src/transitions/native_returns/custody.rs:861",
           "symbol": "Store::complete_native_consultation_return"
         },
         {
@@ -5606,7 +5606,7 @@
     {
       "group": "WR-021",
       "method": "stage_confirmed_topology",
-      "source": "crates/connect-store/src/transitions/native_returns/custody.rs:1167",
+      "source": "crates/connect-store/src/transitions/native_returns/custody.rs:1172",
       "symbol": "Store::complete_native_consultation_return"
     },
     {
@@ -9861,12 +9861,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/consultation_source.rs:214",
+          "source": "crates/connect-store/src/transitions/consultation_source.rs:241",
           "symbol": "Store::fail_native_consultation_initialization"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/consultation_source.rs:266",
+          "source": "crates/connect-store/src/transitions/consultation_source.rs:293",
           "symbol": "Store::fail_native_consultation_preflight"
         },
         {

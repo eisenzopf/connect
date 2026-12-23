@@ -467,9 +467,9 @@
         "crates/connect-store/src/transitions/native_consultations.rs:378",
         "crates/connect-store/src/transitions/native_consultations.rs:389",
         "crates/connect-store/src/transitions/native_consultations.rs:390",
-        "crates/connect-store/src/transitions/native_returns/custody.rs:1167",
-        "crates/connect-store/src/transitions/native_returns/custody.rs:1176",
-        "crates/connect-store/src/transitions/native_returns/custody.rs:1181"
+        "crates/connect-store/src/transitions/native_returns/custody.rs:1172",
+        "crates/connect-store/src/transitions/native_returns/custody.rs:1181",
+        "crates/connect-store/src/transitions/native_returns/custody.rs:1186"
       ],
       "authority": {
         "model": "Participant hand off · private consultation and return",
@@ -2150,7 +2150,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1375",
+            "crates/connect-service/src/lib.rs:1386",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:294",
@@ -2312,7 +2312,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:949",
+            "crates/connect-service/src/canonical_runtime.rs:954",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -2354,7 +2354,7 @@
           ]
         }
       ],
-      "route_sha256": "5a0dc49c24c9c4d3486b2fc0ebf7f5fbfda09d0fb7869306b9d3d269f5ad72bb"
+      "route_sha256": "07e39741bd211a173c9fe314b64207397f72c5a291fc68839c58fb8b4c83ea71"
     },
     "session.accept": {
       "stages": [
@@ -2462,7 +2462,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1375",
+            "crates/connect-service/src/lib.rs:1386",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:294",
@@ -2645,7 +2645,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:949",
+            "crates/connect-service/src/canonical_runtime.rs:954",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -2676,7 +2676,7 @@
           ]
         }
       ],
-      "route_sha256": "5fe69c14d29a3f92d52fcdc1828c0736de61f6ae5a072cea6bb721bc076c8ff7"
+      "route_sha256": "779ffe0f2b26fc73fc6f828c5f4d501ab52075dae0fbead7d9d137aa9f1288b6"
     },
     "session.reject": {
       "stages": [
@@ -2784,7 +2784,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1375",
+            "crates/connect-service/src/lib.rs:1386",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:294",
@@ -2977,7 +2977,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:949",
+            "crates/connect-service/src/canonical_runtime.rs:954",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -3008,7 +3008,7 @@
           ]
         }
       ],
-      "route_sha256": "69190628cec4eec01ee07375d5bac4a37caefe06b0994447c35fcadeefca0f45"
+      "route_sha256": "23f00323395a89ad64511945d1d58785965fb2201459409d2b734ee13e5997a4"
     },
     "session.cancel": {
       "stages": [
@@ -3116,7 +3116,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1375",
+            "crates/connect-service/src/lib.rs:1386",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:294",
@@ -3287,7 +3287,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:949",
+            "crates/connect-service/src/canonical_runtime.rs:954",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -3318,7 +3318,7 @@
           ]
         }
       ],
-      "route_sha256": "1b37e7e068827e2d939c616c7875f9d3789ccaf004d752047ebc53a6200e514e"
+      "route_sha256": "2126c14606478673ee07cafce52e1231b453ee73f9a5efe123cf9465c221f608"
     },
     "session.consult": {
       "stages": [
@@ -3387,8 +3387,8 @@
           "guard": "A completed replay still needs authorized admission. It must never launch a second physical action. Keep compatible accepted, preparing and unknown recovery paths.",
           "refs": [
             "crates/connect-service/src/canonical_transitions.rs:144",
-            "crates/connect-service/src/canonical_transitions.rs:171",
-            "crates/connect-service/src/canonical_transitions.rs:183",
+            "crates/connect-service/src/canonical_transitions.rs:180",
+            "crates/connect-service/src/canonical_transitions.rs:192",
             "crates/connect-service/src/canonical_consultation.rs:127"
           ]
         },
@@ -3520,8 +3520,8 @@
           "guard": "A completed replay still needs authorized admission. It must never launch a second physical action. Keep compatible accepted, preparing and unknown recovery paths.",
           "refs": [
             "crates/connect-service/src/canonical_transitions.rs:144",
-            "crates/connect-service/src/canonical_transitions.rs:171",
-            "crates/connect-service/src/canonical_transitions.rs:183",
+            "crates/connect-service/src/canonical_transitions.rs:180",
+            "crates/connect-service/src/canonical_transitions.rs:192",
             "crates/connect-service/src/canonical_consultation_return.rs:45"
           ]
         },
@@ -3584,7 +3584,7 @@
           ]
         }
       ],
-      "route_sha256": "cc0acccaf15d771e94e8cd4ea20dde875786c6bfc62ca2138c8b54eeed2f5118"
+      "route_sha256": "3d9d01c7f0527d6fc861eaef26755e9dfb66ac7f0cb35e97496b78c1c0387cbf"
     },
     "session.handoff": {
       "stages": [
@@ -3653,8 +3653,8 @@
           "guard": "A completed replay still needs authorized admission. It must never launch a second physical action. Keep compatible accepted, preparing and unknown recovery paths.",
           "refs": [
             "crates/connect-service/src/canonical_transitions.rs:144",
-            "crates/connect-service/src/canonical_transitions.rs:171",
-            "crates/connect-service/src/canonical_transitions.rs:183",
+            "crates/connect-service/src/canonical_transitions.rs:180",
+            "crates/connect-service/src/canonical_transitions.rs:192",
             "crates/connect-service/src/canonical_handoff.rs:260"
           ]
         },
@@ -3825,7 +3825,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1375",
+            "crates/connect-service/src/lib.rs:1386",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:294",
@@ -4010,7 +4010,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:949",
+            "crates/connect-service/src/canonical_runtime.rs:954",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "c5a400eb746b964c7259ba37c9f2ff94e41e52ba23c992421f4a05901b25e05f"
+      "route_sha256": "1ad6f5511bd114b1b50fa918aab111da2ecbfa394404f216c8e8d5d1f7e24e59"
     },
     "session.end": {
       "stages": [
@@ -4149,7 +4149,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1375",
+            "crates/connect-service/src/lib.rs:1386",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:294",
@@ -4343,7 +4343,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:237",
             "crates/connect-service/src/canonical_sessions.rs:173",
-            "crates/connect-service/src/canonical_runtime.rs:949",
+            "crates/connect-service/src/canonical_runtime.rs:954",
             "crates/connect-service/src/canonical_sessions.rs:185",
             "crates/connect-service/src/canonical_sessions.rs:194",
             "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262"
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "543daa25b7e3eb9aaab738cb5648cc0627cbc9c9b9950d849abee4d810b06372"
+      "route_sha256": "02289b0207c7043f9414fcccede88b0bc3289663d0658c32fefd6d2f17701b56"
     },
     "connection.offer": {
       "stages": [
@@ -4715,8 +4715,8 @@
           "guard": "Race identical submissions and a changed target. Permit one cut for the matching digest, reject the conflicting target.",
           "refs": [
             "crates/connect-service/src/canonical_transitions.rs:110",
-            "crates/connect-service/src/canonical_transitions.rs:225",
-            "crates/connect-service/src/canonical_transitions.rs:230",
+            "crates/connect-service/src/canonical_transitions.rs:234",
+            "crates/connect-service/src/canonical_transitions.rs:239",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:109",
             "crates/connect-durable/src/operations.rs:299"
           ]
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "2e437e2ff9aab8349a168f52fb14fec2126fbe44827a7619af3a1ffd7b74dcc6"
+      "route_sha256": "adb03664e66873d3c8ca06a587ef102a02e311fc2e2992a1b83f87bb19b0f2e1"
     },
     "connection.end": {
       "stages": [
