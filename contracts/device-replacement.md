@@ -295,6 +295,12 @@ changed, expired and combined consultation/handoff profiles. The existing target
 command interval must cover the entire original footprint; there is no nested
 reader or fallback to a smaller authority set.
 
+A completed handoff adds no permission to this list. The role that the person
+received in it belongs to the person, and the new device carries it. That device
+does not need `session.handoff`, because it hands nothing over. It still needs
+its own `connection.offer` and `stream.subscribe` permissions and the person's
+current membership.
+
 `begin_native_replacement_allocation_with_peer` atomically records one possibly
 invoked **allocate** effect, freezing the complete target intent/credential/key
 binding before Core allocation. The runtime consumes the exact actual

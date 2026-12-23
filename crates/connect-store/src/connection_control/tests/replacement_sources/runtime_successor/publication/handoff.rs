@@ -141,3 +141,68 @@ async fn replacement_after_settled_handoff_carries_only_exact_predecessor_direct
     assert!(selected.iter().all(|route| !route.packet_epoch().current()));
     assert_eq!(*unaffected.admit().unwrap(), "retained-to-observer");
 }
+
+/// The person's role in the call belongs to them, not to the old device. The
+/// new one needs no permission to hand a call over, only what every device
+/// needs to take one over.
+#[tokio::test]
+async fn a_new_device_keeps_the_promoted_role_after_a_handoff_without_the_handoff_permission() {
+    for missing in ["", "connection.offer", "stream.subscribe", "membership"] {
+        let mut scope = listener();
+        scope.operations.push("connection.offer".into());
+        scope.operations.retain(|s| s != missing);
+        assert!(!scope.operations.iter().any(|s| s == "session.handoff"));
+        let HandedOver {
+            mut scene,
+            sources,
+            offers,
+        } = HandedOver::new([2, 1, 0], scope).await;
+        let _watch = scene.f.store.start_media_authorization_watcher().unwrap();
+        let (retained, promoted) = (&sources[1], &sources[2]);
+        let person = scene.original.participant.clone();
+        let role = |scene: &Scene| {
+            let member = scene.roster().members.into_iter();
+            let mut member = member.filter(|m| m.member.participant_id == person);
+            member.next().unwrap().role
+        };
+        let before = role(&scene);
+        let incumbent = install(&scene.f.store, retained, promoted).unwrap();
+        if !missing.is_empty() {
+            if missing == "membership" {
+                scene.f.remove_member(0);
+            }
+            let refused = scene.f.store.admit_runtime_peer(
+                &scene.request,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+                &scene.original,
+            );
+            assert!(
+                matches!(refused, Err(e) if e.code == "forbidden"),
+                "{missing}"
+            );
+            // A refused device leaves the old one exactly as it was. Only the
+            // person's own removal ends it.
+            let kept = missing != "membership";
+            assert_eq!(incumbent.admit().is_ok(), kept, "{missing}");
+            assert!(!kept || offers[0].current(), "{missing}");
+            continue;
+        }
+        let draft = Move::accepted(&mut scene).await;
+        let _writer = draft.db.clone();
+        let candidate = draft.origin.clone();
+        let answer = draft.commit().await;
+        candidate.confirm_runtime_successor(answer).unwrap();
+        offers[0].retire();
+        assert_eq!(role(&scene), before);
+        let store = &scene.f.store;
+        install(store, retained, &candidate)
+            .unwrap()
+            .admit()
+            .unwrap();
+        install(store, &candidate, retained)
+            .unwrap()
+            .admit()
+            .unwrap();
+        assert!(!incumbent.packet_epoch().current());
+    }
+}
