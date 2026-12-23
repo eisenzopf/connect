@@ -11,7 +11,8 @@
     "call_id": "call-1",
     "release": {
       "attestation": "The old server is switched off",
-      "original_stopped": true
+      "original_stopped": true,
+      "call_over": true
     }
   }
 }

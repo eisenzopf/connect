@@ -321,6 +321,7 @@ fn stopped() -> CopyRequest {
         authorized: true,
         original_stopped: true,
         taken_over: false,
+        call_over: true,
         accepted_by_unknown: false,
         evidence: Attestation::new("cred_1", "The old machine is switched off").unwrap(),
     }
@@ -498,4 +499,21 @@ fn a_dial_without_a_time_never_counts_as_long_ago() {
         release(&call, NOW, u64::MAX, request()).unwrap_err(),
         Refused::NotLost
     );
+}
+
+/// The original is off, by either word, and the carrier may still ring.
+#[test]
+fn a_stopped_original_does_not_say_that_the_call_is_over() {
+    for (original_stopped, taken_over) in [(true, false), (false, true), (true, true)] {
+        let asked = CopyRequest {
+            original_stopped,
+            taken_over,
+            call_over: false,
+            ..stopped()
+        };
+        assert_eq!(
+            release_copied(&copied(), HERE, asked).unwrap_err(),
+            CopyRefused::CallMayRun
+        );
+    }
 }

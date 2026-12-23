@@ -1077,6 +1077,7 @@ fn release(f: &Fixture, id: &str, request: &str, original_stopped: bool) -> Oper
         release: connect_protocol::transitions::CopiedCallRelease {
             attestation: "The old machine is switched off".into(),
             original_stopped,
+            call_over: true,
             accepted_by_unknown: false,
         },
     }
@@ -1188,6 +1189,14 @@ fn a_takeover_of_this_copy_stands_in_for_the_statement_until_the_next_restore() 
     let silent = release(&f, &id, "release", false);
     let second = f._dir.path().join("second.sqlite3");
     copy.backup(&second).unwrap();
+    // The takeover says nothing about the provider's call.
+    let mut running = silent.clone();
+    if let Operation::CallRelease { release, .. } = &mut running {
+        release.call_over = false;
+    }
+    let refused = copy.execute(&f.operator, &running).unwrap_err();
+    assert_eq!(refused.code, "reconciliation-required");
+    assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
     copy.execute(&f.operator, &silent).unwrap();
     assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
     drop(writer);

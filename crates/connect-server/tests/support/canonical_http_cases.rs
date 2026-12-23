@@ -426,6 +426,42 @@ async fn canonical_http_retired_generic_dispatch_refuses_canonical_commands_and_
             .unwrap();
         assert_eq!(response.status().as_u16(), 501);
     }
+    // Releasing an older call is an extension: it is decided, not turned away.
+    let release = connect_protocol::transitions::CopiedCallRelease {
+        attestation: "The old machine is switched off".into(),
+        original_stopped: true,
+        call_over: true,
+        accepted_by_unknown: false,
+    };
+    for op in [
+        Operation::CallRelease {
+            request_id: "release-call".into(),
+            conversation_id: "untrusted".into(),
+            call_id: "untrusted".into(),
+            release: release.clone(),
+        },
+        Operation::SipRelease {
+            request_id: "release-leg".into(),
+            conversation_id: "untrusted".into(),
+            sip_leg_id: "untrusted".into(),
+            release,
+        },
+    ] {
+        ApplicationOperation::try_from(op.clone()).unwrap();
+        let response = client
+            .post(format!(
+                "http://{}/v1/operations",
+                f.server.http_address.unwrap()
+            ))
+            .bearer_auth(&f.client.credential)
+            .json(&op)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 403);
+        let response: connect_protocol::Response = response.json().await.unwrap();
+        assert_eq!(response.result.unwrap_err().code, "forbidden");
+    }
     assert_eq!(
         connect_store::Store::inspect_snapshot(f.server.store.path()).unwrap(),
         before

@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>709db1f2c7fe1efe54ba4a230f31aa6c061e25b9a17c31025ef9f3279db163d8</code></p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>f722d86a83182f4d0ead091c34b6b30a8adca12ef75dddbc6f47147344533631</code></p>
 <p>21 regions, 231 input events, 272 transitions and 90 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
@@ -1675,7 +1675,7 @@
 <article><h3>ORCH-OPERATION/custody-release-copy</h3><dl>
 <dt>Input</dt><dd>custody.release:copy</dd>
 <dt>Required states</dt><dd>Capacity.hold ∈ {unknown}; Operation.effect ∈ {unknown}</dd>
-<dt>Guards in evaluation order</dt><dd>correlated, currentAuthority, acceptedElsewhere, originalStopped, attributedEvidence</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentAuthority, acceptedElsewhere, originalStopped, callOver, attributedEvidence</dd>
 <dt>Atomic assignments</dt><dd>Capacity.hold = released</dd>
 <dt>Effects in declaration order</dt><dd>journal.recordCustodyRelease</dd>
 <dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>

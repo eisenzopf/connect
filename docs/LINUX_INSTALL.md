@@ -205,6 +205,10 @@ no longer does. When you know
 that the original server is stopped or no longer has the call, end the block with
 `sip_release` or `call_release` ([fields](../contracts/connect-control-v1.md)):
 
+- First make sure that nobody is on the call any more. A carrier or a provider can keep a
+  call up, or a phone ringing, after the server stopped. Look in the carrier's or
+  provider's console. Then set `call_over: true`. Without it the release is refused, also
+  after a takeover.
 - Set `original_stopped: true` and say in `attestation` how you know. Connect keeps the
   text and doesn't show it to other participants. After a takeover of this copy (below)
   you can leave out `original_stopped`, because the takeover already says it.
@@ -216,13 +220,15 @@ that the original server is stopped or no longer has the call, end the block wit
   later backup.
 - A call saved by an old version may not say which server accepted it. The release is then
   refused with that reason. If no server that may have accepted it still has the call,
-  repeat it with `accepted_by_unknown: true` and `original_stopped: true`.
+  repeat it with `accepted_by_unknown: true`, `original_stopped: true` and `call_over: true`.
 - A route call with a provider ID is refused, because the provider can still report how
   it ended.
 
 A first call or a phone move that a restart left `unknown` is released with
 `operation.reconcile`. A restored copy refuses this until the takeover below, because the
-original may still have the phone.
+original may still have the phone. After the takeover, check with the carrier before you
+release it: the original may have connected the call after the backup, and the copy can't
+know that.
 
 ### Take over the incoming calls
 

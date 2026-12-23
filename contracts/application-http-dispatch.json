@@ -518,6 +518,18 @@
       }
     },
     {
+      "response_kind": "call",
+      "sample": {
+        "call_id": "schema-sample",
+        "conversation_id": "schema-sample",
+        "op": "call_release",
+        "release": {
+          "attestation": "schema-sample"
+        },
+        "request_id": "schema-sample"
+      }
+    },
+    {
       "response_kind": null,
       "sample": {
         "conversation_id": "schema-sample",
@@ -594,6 +606,18 @@
       "sample": {
         "conversation_id": "schema-sample",
         "op": "sip_end",
+        "request_id": "schema-sample",
+        "sip_leg_id": "schema-sample"
+      }
+    },
+    {
+      "response_kind": "sip_leg",
+      "sample": {
+        "conversation_id": "schema-sample",
+        "op": "sip_release",
+        "release": {
+          "attestation": "schema-sample"
+        },
         "request_id": "schema-sample",
         "sip_leg_id": "schema-sample"
       }
@@ -993,17 +1017,17 @@
     }
   ],
   "inputs": {
-    "Cargo.lock": "ac5d178648e9a75b91f429d3d382660f744b94fdcb69fe82037278513eb1e62c",
-    "Cargo.toml": "fa63bc22abc1d7a05d9229996e906de92a84d024781f2c06f9943a47883041ae",
-    "contracts/openapi-canonical-http.json": "4b305f218e7cdfda07394a56d0d563db97daae8f6c0543e9e65d8efba30582a0",
+    "Cargo.lock": "366ea6a9e4043ff78963d0008fde1c0c0a512eff4f9f000ccf106d26411ec69f",
+    "Cargo.toml": "bed92c6ea55daf35da71dc04a4270df55fdd5655f9286f3b76a105ea5f77e121",
+    "contracts/openapi-canonical-http.json": "c41644b7d3157430ab9696b1b11e35876fa953d023885c53481b4a50944fdd25",
     "crates/connect-protocol/Cargo.toml": "e222e677546e09429ca7d50b285cfec158386fb9ef5b7d861e3d00f81225f257",
     "crates/connect-protocol/examples/application_http_schema.rs": "8d75682cc96f62ee45f3caec605cdce7e97db3e1b819102a1bdf974e05d946ab",
     "crates/connect-protocol/examples/check_ice_restart_offer.rs": "25d6d67af68fd2686491810ca6976f6a5cf07f29c00eae0d5903315b4a116382",
     "crates/connect-protocol/examples/enrollment_schema.rs": "a7538cdfa8560bb67582a571f70ee6a2796e1e3765b2fb99b27e6217d815ca3f",
-    "crates/connect-protocol/src/application_api.rs": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7",
+    "crates/connect-protocol/src/application_api.rs": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346",
     "crates/connect-protocol/src/attachments.rs": "77ab58a48700c9950f936314c097dd2c20a82c32b74e8468e5891b759412b7cb",
     "crates/connect-protocol/src/canonical_discovery.rs": "1fc644fa5e2cf6b0ab6011e60bb65a2e1b2d521c91477927fcaf3665ad824366",
-    "crates/connect-protocol/src/canonical_http.rs": "2422aa2480aa860747e3aa2cbaa4eb59467ee59c92ae5900ac4784d23c959f3b",
+    "crates/connect-protocol/src/canonical_http.rs": "bfce1e17098887fd322f70d8060073b1514756df26a7c18088c6a4f2d0f8d36e",
     "crates/connect-protocol/src/connection_control.rs": "b88d3e59aba37cbe8b65f0643d3e8be4443890cd71f68483e7978b8b293d393e",
     "crates/connect-protocol/src/contacts.rs": "ea94dce3a693b7ee1a7ebb6e1a59004595b7e47bae8cd365f78b2d877699702f",
     "crates/connect-protocol/src/conversations.rs": "adf5371467e0f392a4079ec73a45089793b30801e2734234f172b3bea475c99b",
@@ -1014,7 +1038,7 @@
     "crates/connect-protocol/src/events/provider_call.rs": "f16ef81dc64621dc05a5cedf49112ea9f0a71bf6cbd10273e6ab8c091ca6a9bd",
     "crates/connect-protocol/src/events.rs": "1341260e990dc5d91d5ff3a5697c7e01c0ef54de59598086e4fa1bfcb9b6c298",
     "crates/connect-protocol/src/incoming_contacts.rs": "f46b4702132ea27213a09c66a9e2ebf91fce2607090e0f006456812cdca3485d",
-    "crates/connect-protocol/src/lib.rs": "490cbb5182ad3b3311dec9dd95ff047a781a1018c669cec3b0f45a9960637534",
+    "crates/connect-protocol/src/lib.rs": "b1851bb0619070afbdccad5cd39e0a37ff8c952db4ef1041021ae25404e13479",
     "crates/connect-protocol/src/media_diagnostics.rs": "5dc1e277f7d606b3b14a559421d257456ff8a531c35d33aa8f000e457ed3a553",
     "crates/connect-protocol/src/media_profile.rs": "76f11be195ae22cb3b1e4fed25804af14e73ff2f6a8512664cafb024dd7efc54",
     "crates/connect-protocol/src/membership.rs": "269cc2ddfa61382c7744f96436800ac3ca91aa818c77150ec2a74627a4eb2352",
@@ -1054,7 +1078,7 @@
     "crates/connect-protocol/src/tasks/principal.rs": "15fd3964780deb097cbdb6ca8cce6410b9856e20a6e59a76594352a169a59548",
     "crates/connect-protocol/src/tasks/request.rs": "9def8ad3c4297b05fdfaab0824f2e077dc0d58840b7d09f01ae64323ddb82018",
     "crates/connect-protocol/src/tasks/validation.rs": "2e39602776e6da4850a94c4ea803b5ebdbdb8252377b791d48a35e871a053197",
-    "crates/connect-protocol/src/transitions.rs": "0872094c820201288027fe1beef173fa40b13a90b03836181e2cec554aa244de",
+    "crates/connect-protocol/src/transitions.rs": "cb9044e025d24f5736bf7662495446c7ad2c40839812f82af9caca7078548b1b",
     "crates/connect-protocol/src/user_delegation.rs": "208746e9ffac0bae03bdd6fa2177a9801d7dca273f56458c820e2e656e22b35a",
     "crates/connect-protocol/src/video_profile.rs": "d1b626fb37196a0c4eb974d7db12aa6c11031a94a51bddca478d388cd65c356c",
     "crates/connect-protocol/src/webrtc_ice_restart/offer/negotiated.rs": "cc07caa3e052cdd26056fe90bf968cf7618b07fa2ace343449b3714eb335e7e0",
@@ -1071,7 +1095,7 @@
     "crates/connect-protocol/tests/public_error_codes.rs": "e1045c67e9a40ee4f04019d4f9e7289db46e9623761b2530fba6f46b5ccf4215",
     "crates/connect-protocol/tests/task_contract.rs": "27d111e9c826d5d13080b9d7a8fd83bdcf200535d09f220aba149b75f6f3f942",
     "crates/connect-server/src/transports/http.rs": "3ddfcd6c990e3ccbc3d91e6e9a683789edb2526fa7b481a07ec939e95f827cf9",
-    "dependencies/source-lock.json": "18d4158164587bc595c5fd12c75a085be848f63588aafbd32418e0b942b1bfcf",
+    "dependencies/source-lock.json": "5d8830ff4fe3a37df8728c264b6e5b1d94db0696104cf37a80216f48e0431fe7",
     "scripts/generate-application-http-openapi.py": "446f18f31b5d737b61e5efd84bd0a6cbe7cc7729ac0ec73741efc6725db9c026"
   }
 }

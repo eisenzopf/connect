@@ -163,13 +163,15 @@ class Operations(TaskOperations, ABC):
                              "conversation_id": conversation_id, "call_id": call_id})["data"]
 
     def call_release(self, request_id, conversation_id, call_id, attestation,
-                     original_stopped, accepted_by_unknown=False):
+                     original_stopped, call_over, accepted_by_unknown=False):
         """End the hold on a call that another copy of the installation accepted.
 
         The call stays uncertain and nothing is sent. Pass original_stopped=True
-        only when the original server is stopped or no longer has it.
+        only when the original server is stopped or no longer has it, and
+        call_over=True only when the call has ended or can no longer ring.
         """
-        release = {"attestation": attestation, "original_stopped": original_stopped}
+        release = {"attestation": attestation, "original_stopped": original_stopped,
+                   "call_over": call_over}
         if accepted_by_unknown:
             release["accepted_by_unknown"] = True
         return self.request({"op": "call_release", "request_id": request_id,
@@ -218,13 +220,15 @@ class Operations(TaskOperations, ABC):
                              "sip_leg_id": sip_leg_id})["data"]
 
     def sip_release(self, request_id, conversation_id, sip_leg_id, attestation,
-                     original_stopped, accepted_by_unknown=False):
+                     original_stopped, call_over, accepted_by_unknown=False):
         """End the hold on a SIP leg that another copy of the installation accepted.
 
         The SIP leg stays uncertain and nothing is sent. Pass original_stopped=True
-        only when the original server is stopped or no longer has it.
+        only when the original server is stopped or no longer has it, and
+        call_over=True only when the call has ended or can no longer ring.
         """
-        release = {"attestation": attestation, "original_stopped": original_stopped}
+        release = {"attestation": attestation, "original_stopped": original_stopped,
+                   "call_over": call_over}
         if accepted_by_unknown:
             release["accepted_by_unknown"] = True
         return self.request({"op": "sip_release", "request_id": request_id,

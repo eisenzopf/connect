@@ -2046,6 +2046,7 @@
       "fields": {
         "custody": "token",
         "originalStopped": "bool",
+        "callOver": "bool",
         "attributedEvidence": "bool"
       }
     }
@@ -2512,6 +2513,12 @@
       "left": "fact.acceptedElsewhere",
       "right": null,
       "meaning": "The original call was accepted by a named copy of this installation that is not this one. A call that names no copy passes only if the deciding person accepted that in a field of its own."
+    },
+    "callOver": {
+      "operator": "true",
+      "left": "event.callOver",
+      "right": null,
+      "meaning": "The deciding person stated in a field of its own that the call has ended, or that its phone can no longer ring. A stopped server or a takeover never satisfies this guard: the carrier can keep a call up without it."
     },
     "originalStopped": {
       "operator": "true",
@@ -10489,6 +10496,7 @@
         "currentAuthority",
         "acceptedElsewhere",
         "originalStopped",
+        "callOver",
         "attributedEvidence"
       ],
       "assign": {

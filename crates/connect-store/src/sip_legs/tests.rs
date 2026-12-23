@@ -453,6 +453,7 @@ fn release(f: &Fixture, leg: &str, request: &str) -> Operation {
         release: connect_protocol::transitions::CopiedCallRelease {
             attestation: "The old machine is switched off".into(),
             original_stopped: true,
+            call_over: true,
             accepted_by_unknown: false,
         },
     }
@@ -716,6 +717,13 @@ fn a_takeover_speaks_for_the_original_until_the_next_restore() {
     );
     assert!(restored.telephone().unwrap().busy(&f.cid).unwrap());
 
+    // The takeover says nothing about the carrier.
+    let running = change(silent.clone(), |r| r.call_over = false);
+    assert_eq!(
+        refused(&copy, &f.caller, &running),
+        "reconciliation-required"
+    );
+    assert!(copy.telephone().unwrap().busy(&f.cid).unwrap());
     copy.execute(&f.caller, &silent).unwrap();
     assert!(!copy.telephone().unwrap().busy(&f.cid).unwrap());
     // The signed decision names the takeover, so it reads back without one.

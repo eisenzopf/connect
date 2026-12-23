@@ -514,6 +514,11 @@ pub struct CopiedCallRelease {
     /// it takes over from the original.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub original_stopped: bool,
+    /// The call has ended, or its phone can no longer ring. A carrier can keep
+    /// a call up after the server stopped. Without this the release is
+    /// refused, also after a takeover.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub call_over: bool,
     /// The caller knows that the call does not say which server accepted it,
     /// and `original_stopped` speaks for every server that may have.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

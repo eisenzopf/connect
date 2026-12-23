@@ -375,7 +375,10 @@ end of a ringing time proves nothing. `custody-release-copy` therefore has its
 own event and never reads a clock. It needs current authority, a call that a
 named other copy accepted (or one that names no copy, if the person accepts
 that explicitly), the statement that the original server is stopped or
-no longer has the call, and attributed evidence. It assigns no
+no longer has the call, the statement that the call itself is over
+(`callOver`), and attributed evidence. A recorded takeover can stand in for the
+statement about the server and never for the one about the call, because a
+carrier can keep the call up without the server. It assigns no
 `Operation.effect`.
 
 The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)

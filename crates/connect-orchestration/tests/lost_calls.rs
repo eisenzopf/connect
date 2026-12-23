@@ -188,6 +188,7 @@ fn copied() -> GuardValues {
         fact_current_authority: true,
         fact_accepted_elsewhere: true,
         event_original_stopped: true,
+        event_call_over: true,
         event_attributed_evidence: true,
         ..GuardValues::default()
     }
@@ -196,13 +197,14 @@ fn copied() -> GuardValues {
 #[test]
 fn a_copied_call_needs_the_original_stopped_and_never_a_time() {
     type Break = fn(&mut GuardValues);
-    let broken: [(&str, Break); 5] = [
+    let broken: [(&str, Break); 6] = [
         ("correlated", |g| {
             g.event_custody_matches_fact_custody = false
         }),
         ("currentAuthority", |g| g.fact_current_authority = false),
         ("acceptedElsewhere", |g| g.fact_accepted_elsewhere = false),
         ("originalStopped", |g| g.event_original_stopped = false),
+        ("callOver", |g| g.event_call_over = false),
         ("attributedEvidence", |g| {
             g.event_attributed_evidence = false
         }),

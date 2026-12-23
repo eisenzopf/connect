@@ -21,6 +21,9 @@ export interface CopiedCallRelease {
     attestation: string;
     /** The original server is stopped or no longer has the call. */
     original_stopped: boolean;
+    /** The call has ended or its phone can no longer ring. The carrier can keep
+     * it up after the server stopped, so a takeover does not replace this. */
+    call_over: boolean;
     /** The call does not say which server accepted it, and
      * `original_stopped` speaks for every server that may have. */
     accepted_by_unknown?: boolean;

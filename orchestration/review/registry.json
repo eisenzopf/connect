@@ -1138,6 +1138,7 @@
     "custody.release:copy": {
       "fields": {
         "attributedEvidence": "bool",
+        "callOver": "bool",
         "custody": "token",
         "originalStopped": "bool"
       },
@@ -2435,6 +2436,12 @@
       "operator": "eq",
       "right": "fact.offset"
     },
+    "callOver": {
+      "left": "event.callOver",
+      "meaning": "The deciding person stated in a field of its own that the call has ended, or that its phone can no longer ring. A stopped server or a takeover never satisfies this guard: the carrier can keep a call up without it.",
+      "operator": "true",
+      "right": null
+    },
     "compatible": {
       "left": "fact.compatible",
       "meaning": "Whole proposed scene/parameter batch is compatible and inside current permissions.",
@@ -2874,7 +2881,7 @@
       "right": null
     }
   },
-  "model_sha256": "709db1f2c7fe1efe54ba4a230f31aa6c061e25b9a17c31025ef9f3279db163d8",
+  "model_sha256": "f722d86a83182f4d0ead091c34b6b30a8adca12ef75dddbc6f47147344533631",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -10557,6 +10564,7 @@
         "currentAuthority",
         "acceptedElsewhere",
         "originalStopped",
+        "callOver",
         "attributedEvidence"
       ],
       "id": "ORCH-OPERATION/custody-release-copy",

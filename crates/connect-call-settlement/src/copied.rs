@@ -1,7 +1,8 @@
 //! A call that another copy of this installation accepted, held after a backup
 //! was restored. The original may still be on the call or dial it later, so no
 //! time that passes here proves anything. A person says that the original is
-//! stopped or no longer has the call, or an operator already recorded that.
+//! stopped or no longer has the call, or an operator already recorded that. In
+//! either case the person also says that the call itself is over.
 use super::{Attestation, CapacityHold, OperationEffect, State};
 use connect_orchestration::{
     typed::{
@@ -33,6 +34,10 @@ pub struct CopyRequest {
     /// Every backup and restore clears that record, so it is always newer than
     /// the calls that this copy brought with it.
     pub taken_over: bool,
+    /// The person states that the call has ended or that its phone can no
+    /// longer ring. A carrier can keep a call up after the server stopped, so
+    /// neither field above says this.
+    pub call_over: bool,
     /// The caller knows that the call does not name the copy that accepted it,
     /// and that `original_stopped` speaks for every server that may have.
     pub accepted_by_unknown: bool,
@@ -55,6 +60,8 @@ pub enum CopyRefused {
     NotUncertain,
     AlreadyReleased,
     OriginalNotStopped,
+    /// The carrier may still have the call.
+    CallMayRun,
 }
 
 /// An accepted decision. Only [`release_copied`] can make one, and it cannot
@@ -102,6 +109,7 @@ pub fn release_copied(
         // unnamed server.
         event_original_stopped: request.original_stopped
             || (request.taken_over && accepted_by.is_some()),
+        event_call_over: request.call_over,
         event_attributed_evidence: true,
         ..GuardValues::default()
     };
@@ -118,6 +126,7 @@ pub fn release_copied(
     let (next, row) =
         step(source, Event::CustodyReleaseCopy, &facts).map_err(|refusal| match refusal {
             Refusal::GuardRejected("originalStopped") => CopyRefused::OriginalNotStopped,
+            Refusal::GuardRejected("callOver") => CopyRefused::CallMayRun,
             Refusal::OutOfState if call.released => CopyRefused::AlreadyReleased,
             _ => CopyRefused::AcceptedHere,
         })?;

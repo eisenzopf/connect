@@ -32,6 +32,7 @@ fn request(
         authorized,
         original_stopped: asked.original_stopped,
         taken_over: by.taken_over,
+        call_over: asked.call_over,
         accepted_by_unknown: asked.accepted_by_unknown,
         evidence: Attestation::new(credential, &asked.attestation).map_err(|_| {
             Error::new(
@@ -107,6 +108,10 @@ fn refusal(refused: CopyRefused) -> Error {
         CopyRefused::OriginalNotStopped => Error::new(
             "reconciliation-required",
             "Confirm that the original server is stopped or no longer has the call",
+        ),
+        CopyRefused::CallMayRun => Error::new(
+            "reconciliation-required",
+            "Confirm that the call has ended or that its phone can no longer ring; the carrier may still have it",
         ),
     }
 }

@@ -41,6 +41,9 @@ restored copy may still be running. It can be on the call, or dial it later. So:
   stands in for the field. No order has to be compared: every backup and restore clears
   the record, so one that is valid for this copy is newer than every call the copy
   brought with it. The signed decision says that the takeover was used.
+- `call_over` is a statement of its own: the call has ended, or its phone can no longer
+  ring. A stopped server says nothing about that, because the carrier or the provider can
+  keep the call up. It is always needed, and a takeover never stands in for it.
 - The ring limit is not used, and `without_ring_limit` is refused for these calls.
 
 **"Another copy" has one definition**: the shared function of PR 24, which compares
@@ -56,7 +59,8 @@ that this copy itself left `uncertain` after a crash is not covered here.
 **Where it is written.** Both kinds are rows in the telephone journal and not
 `operations` records, so `operation.reconcile` cannot name them. They need a request
 that names the leg or the call: `sip_release` and `call_release`, with a `release`
-object of their own (`attestation`, `original_stopped`, `accepted_by_unknown`). It has no
+object of their own (`attestation`, `original_stopped`, `call_over`,
+`accepted_by_unknown`). It has no
 `expected_revision`, because these rows show none, and an uncertain call can only become
 settled, which the same check refuses. They need `operation.reconcile` and
 `operation.observe`, and the right to end this exact call. The decision is
@@ -275,10 +279,13 @@ it with `sip_release` when all of this holds:
    report the end.
 2. **The phone stopped ringing.** The leg has the time of its dial and no ring limit, so
    180 seconds and twice SIP's 32 seconds must have passed since then.
-3. **The person says so.** `attestation` as now, and a new field `without_ring_limit: true`.
-   `original_stopped` is refused here, since there is no other server.
+3. **The person says so.** `call_over: true`, since only the person can judge whether
+   somebody was connected before the crash, `attestation` as now, and a new field
+   `without_ring_limit: true`. `original_stopped` is refused here, since there is no other
+   server.
 4. **This is not a restored copy**, or it took over. That is the same check as for first
-   calls and moves.
+   calls and moves. It shows that the original is off, and not that the leg was never
+   answered.
 
 The leg stays `uncertain`, nothing is sent, and a phone that was answered before the
 crash stays the stated gap. The decision goes in the same journal entry, with the reason
@@ -303,6 +310,19 @@ which says that the original is stopped. No new field is stored for this, becaus
 backup and restore clears that record. A decision taken before the backup stays valid in
 the copy. The limit: a copy that runs beside its original on purpose can't release its
 own lost calls either, unless it takes over.
+
+**Why this is enough for a person's release, without a mark of the copy that dialled.**
+Before the takeover every such release is refused, so a running original can't lose a
+call to its copy. The takeover says that the original is stopped, and it is newer than
+every call the copy brought with it. What stays open is whether the carrier still has the
+call. The person answers that, as for a call lost in an ordinary crash, and the guide
+tells them that the original may have connected it after the backup.
+
+**It is not enough for a release by the server itself.** The original may have recorded an
+answer after the backup, and the copy can't see it. So the automatic release needs the
+mark: each dial records the copy that made it, and only a dial of this very copy can
+qualify, whether it took over or not
+([rule](telephone-unanswered-release.md)).
 
 ## What must change in the rules
 
@@ -329,7 +349,9 @@ own lost calls either, unless it takes over.
 1. Each hold, then a release: the held place or lock comes back once, the outcome is
    unchanged, also after two more restarts.
 2. Kinds 1 and 2 without `original_stopped` and without a takeover record: refused.
-   With a takeover of this copy: accepted, and the decision says so. After a backup and
+   Without `call_over`: refused, also after a
+   takeover. With a takeover of this copy and `call_over`: accepted, and the decision says
+   that the takeover was used. After a backup and
    restore of that copy: refused again. With an identity in doubt: refused, with a reason.
 3. A call that this copy accepted: refused as kind 1 or 2.
 4. The original is still running and hangs up or answers after the release: this copy

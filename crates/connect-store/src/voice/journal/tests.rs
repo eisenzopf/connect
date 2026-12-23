@@ -78,6 +78,7 @@ fn a_recorded_release_that_does_not_fit_its_call_is_refused() {
         release: CopiedCallRelease {
             attestation: "The old machine is switched off".into(),
             original_stopped: true,
+            call_over: true,
             accepted_by_unknown: false,
         },
     };
