@@ -19,7 +19,14 @@ impl NativeDataRead {
         &self.media
     }
     pub fn current(&self) -> bool {
-        self.media.current() && crate::now() < self.expires_at
+        self.media.current()
+            && self.media.target.session_lifetime.permits_data()
+            && self
+                .media
+                .source
+                .as_ref()
+                .is_none_or(|source| source.session_lifetime.permits_data())
+            && crate::now() < self.expires_at
     }
 }
 fn facts(

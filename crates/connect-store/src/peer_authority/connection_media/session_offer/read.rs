@@ -62,6 +62,17 @@ impl SessionLifetime {
     pub(crate) fn current(&self) -> bool {
         self.valid_with(Active::current)
     }
+    /// The same connection for a route that uses only these formats.
+    pub(in crate::peer_authority::connection_media) fn selected(
+        &self,
+        formats: &std::collections::BTreeSet<EstablishedRtpFormat>,
+    ) -> Result<Self> {
+        let role = self.1.as_ref().map(|role| role.selected(formats));
+        Ok(Self(self.0.clone(), role.transpose()?))
+    }
+    pub(in crate::peer_authority::connection_media) fn permits_data(&self) -> bool {
+        self.1.as_ref().is_none_or(|role| role.permits_data())
+    }
     pub(in crate::peer_authority::connection_media) fn signal_current(&self) -> bool {
         self.valid_with(Active::physical_current)
     }

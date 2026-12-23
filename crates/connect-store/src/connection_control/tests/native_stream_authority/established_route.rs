@@ -1,6 +1,5 @@
 //! Store-only authorization controls using the actual signed origin ledger.
 use super::*;
-use crate::changed_rows::Changed as _;
 use crate::NativeEstablishedMedia;
 use rusqlite::TransactionBehavior;
 
@@ -259,26 +258,337 @@ fn established_route_uses_exact_sealed_preflight_without_sql_or_a_new_read() {
     drop(writer);
 }
 
+/// Adding a medium leaves the current audio connected
+/// (`general-sessions.md`: "An additive live upgrade keeps the original audio
+/// Connections").
+#[test]
+fn a_real_additive_upgrade_keeps_the_established_audio() {
+    use connect_protocol::session_control::{Action, Request};
+    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    f.engage_session();
+    let route = installed(&f.store, &origin, None);
+    let epoch = route.packet_epoch();
+    assert!(epoch.current());
+    let upgraded = f.store.execute(
+        &f.keys[0],
+        &Operation::SessionControl {
+            request: Request {
+                operation_id: "live-video-upgrade".into(),
+                conversation_id: f.cid.clone(),
+                session_id: "session".into(),
+                expected_revision: Some(f.runtime_session().session.revision),
+                by_participant: None,
+                action: Action::Upgrade {
+                    media: vec!["video".into()],
+                },
+            },
+        },
+    );
+    upgraded.unwrap();
+    assert_eq!(f.runtime_session().session.media, ["audio", "video"]);
+    assert!(epoch.current(), "adding video ended the current audio");
+    assert_eq!(route.admit().unwrap(), origin.connection_id());
+}
+
+/// Two people send audio on their own connections, and person 1 also hears
+/// person 0. Person 1's connection offers video too, but only audio is used.
+struct TwoPeople {
+    f: Fixture,
+    people: [std::sync::Arc<crate::NativeMediaOrigin>; 2],
+    sending: [NativeEstablishedMedia<()>; 2],
+    hearing: NativeEstablishedMedia<()>,
+    _watcher: crate::MediaAuthorizationWatcher,
+}
+impl TwoPeople {
+    fn new() -> Self {
+        let formats = json!({"audio":["opus","pcmu"],"video":["vp8"],"data":["reliable-ordered"]});
+        let mut f = Fixture::with_session(
+            ["audio", "video", "data"].map(str::to_owned).to_vec(),
+            "voice",
+            formats.clone(),
+            formats,
+        );
+        let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("stream.subscribe".into());
+        f.keys[1] = f
+            .store
+            .issue(&identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        let people = [0, 1].map(|actor| {
+            let request = f.native_request_for(actor, 600, &format!("person-{actor}"));
+            super::super::consultation_reads::ready_request(&f, actor, request)
+        });
+        let watcher = f.store.start_media_authorization_watcher().unwrap();
+        let install = |target: usize, source: Option<usize>| {
+            f.store
+                .try_install_native_selected_rtp(
+                    &people[target],
+                    source.map(|source| &*people[source]),
+                    &crate::EstablishedRtpFootprint {
+                        target: audio_rtp("opus"),
+                        source: source.map(|_| audio_rtp("opus")),
+                    },
+                    |_| Ok(()),
+                )
+                .unwrap()
+        };
+        let sending = [install(0, None), install(1, None)];
+        let hearing = install(1, Some(0));
+        let call = Self {
+            f,
+            people,
+            sending,
+            hearing,
+            _watcher: watcher,
+        };
+        assert_eq!(call.running(), [true; 3]);
+        call
+    }
+    /// Person 0 sends, person 1 sends, person 1 hears person 0.
+    fn running(&self) -> [bool; 3] {
+        [&self.sending[0], &self.sending[1], &self.hearing].map(|route| {
+            let admitted = route.admit().is_ok();
+            assert_eq!(admitted, route.packet_epoch().current());
+            admitted
+        })
+    }
+    fn answer<'a>(&self, roster: &'a mut crate::RuntimeRoster, person: usize) -> &'a mut Value {
+        accepted(roster, self.people[person].participant_id())
+    }
+    fn member<'a>(
+        &self,
+        roster: &'a mut crate::RuntimeRoster,
+        person: usize,
+    ) -> &'a mut crate::RuntimeRosterMember {
+        let id = self.people[person].participant_id();
+        roster
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == id)
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_change_that_takes_nothing_away_keeps_every_route() {
+    for change in [
+        "add video",
+        "add a codec",
+        "withdraw an unused codec",
+        "add data",
+        "withdraw data",
+        "add a person",
+        "remove another person",
+        "that person returns",
+    ] {
+        let call = TwoPeople::new();
+        let third = call.f.pids[2].clone();
+        publish_session(&call.f, |r| {
+            r.session.media.retain(|medium| medium != "data");
+            match change {
+                "add video" => r.session.media.push("video".into()),
+                "add a codec" => {
+                    let offered = r.session.capabilities_offer.as_mut().unwrap();
+                    offered["audio"].as_array_mut().unwrap().push(json!("pcma"));
+                    for person in [0, 1] {
+                        let audio = &mut call.answer(r, person)["audio"];
+                        audio.as_array_mut().unwrap().push(json!("PCMA"));
+                    }
+                }
+                "withdraw an unused codec" => {
+                    call.answer(r, 0)["audio"] = json!(["opus"]);
+                    call.answer(r, 1)["audio"] = json!(["opus"]);
+                }
+                "add data" | "withdraw data" => r.session.media.push("data".into()),
+                "add a person" => {
+                    let mut added = r.members.last().unwrap().member.clone();
+                    added.participant_id = "participant-added".into();
+                    added.identity_id = "identity-added".into();
+                    added.membership_epoch = 1;
+                    r.members.push(crate::RuntimeRosterMember {
+                        invitation: None,
+                        member: added,
+                        state: "invited".into(),
+                        role: "participant".into(),
+                        accepted: None,
+                    });
+                }
+                _ => {
+                    let gone = r
+                        .members
+                        .iter_mut()
+                        .find(|m| m.member.participant_id == third)
+                        .unwrap();
+                    gone.member.active = false;
+                    gone.state = "removed".into();
+                    gone.accepted = None;
+                }
+            }
+        });
+        assert_eq!(call.running(), [true; 3], "{change}");
+        // The second half of the two changes that need an earlier state.
+        match change {
+            "withdraw data" => publish_session(&call.f, |r| {
+                r.session.media.retain(|medium| medium != "data");
+                for person in [0, 1] {
+                    let answer = call.answer(r, person).as_object_mut().unwrap();
+                    answer.remove("data").unwrap();
+                }
+            }),
+            "that person returns" => publish_session(&call.f, |r| {
+                let back = r
+                    .members
+                    .iter_mut()
+                    .find(|m| m.member.participant_id == third)
+                    .unwrap();
+                back.member.membership_epoch += 1;
+            }),
+            _ => continue,
+        }
+        assert_eq!(call.running(), [true; 3], "{change}, second half");
+    }
+}
+
+#[test]
+fn a_loss_ends_exactly_the_routes_that_use_it_and_nothing_revives_them() {
+    // Still running afterwards: person 0 sends, person 1 sends, person 1
+    // hears person 0.
+    for (loss, left) in [
+        ("audio leaves the Session", [false, false, false]),
+        ("the Session offer drops the codec", [false, false, false]),
+        ("the offer goes missing", [false, false, false]),
+        ("the speaker's answer drops the codec", [false, true, false]),
+        (
+            "the listener's answer drops the codec",
+            [true, false, false],
+        ),
+        ("the speaker's answer goes missing", [false, true, false]),
+        ("an unknown right of the speaker goes", [false, true, false]),
+        ("the speaker is removed", [false, true, false]),
+        ("the listener is removed", [true, false, false]),
+        ("the speaker leaves", [false, true, false]),
+        ("the speaker rejoins", [false, true, false]),
+        ("the speaker becomes an observer", [false, true, false]),
+        ("the listener becomes an observer", [true, false, false]),
+        ("the Session ends", [false, false, false]),
+    ] {
+        let call = TwoPeople::new();
+        let queued = [
+            call.sending[0].packet_epoch(),
+            call.sending[1].packet_epoch(),
+            call.hearing.packet_epoch(),
+        ];
+        if loss == "an unknown right of the speaker goes" {
+            let call = TwoPeople::new();
+            publish_session(&call.f, |r| call.answer(r, 0)["future"] = json!(["right"]));
+            assert_eq!(call.running(), [true; 3]);
+            publish_session(&call.f, |_| {});
+            assert_eq!(call.running(), left, "{loss}");
+            continue;
+        }
+        publish_session(&call.f, |r| match loss {
+            "audio leaves the Session" => r.session.media.retain(|medium| medium != "audio"),
+            "the Session offer drops the codec" => {
+                r.session.capabilities_offer.as_mut().unwrap()["audio"] = json!(["pcmu"]);
+            }
+            "the offer goes missing" => r.session.capabilities_offer = None,
+            "the speaker's answer drops the codec" => {
+                call.answer(r, 0)["audio"] = json!(["pcmu"]);
+            }
+            "the listener's answer drops the codec" => {
+                call.answer(r, 1)["audio"] = json!(["pcmu"]);
+            }
+            "the speaker's answer goes missing" => call.member(r, 0).accepted = None,
+            "the speaker is removed" | "the listener is removed" => {
+                let gone = call.member(r, usize::from(loss == "the listener is removed"));
+                gone.member.active = false;
+                gone.state = "removed".into();
+                gone.accepted = None;
+            }
+            "the speaker leaves" => {
+                let gone = call.member(r, 0);
+                gone.state = "left".into();
+                gone.accepted = None;
+            }
+            "the speaker rejoins" => call.member(r, 0).member.membership_epoch += 1,
+            "the speaker becomes an observer" => call.member(r, 0).role = "observer".into(),
+            "the listener becomes an observer" => call.member(r, 1).role = "observer".into(),
+            "the Session ends" => r.session.state = "ended".into(),
+            _ => unreachable!(),
+        });
+        assert_eq!(call.running(), left, "{loss}");
+        assert_eq!(queued.each_ref().map(|q| q.current()), left, "{loss}");
+        for (route, left) in [&call.sending[0], &call.sending[1], &call.hearing]
+            .into_iter()
+            .zip(left)
+        {
+            assert_eq!(route.is_terminal(), !left, "{loss}");
+        }
+        if loss == "the Session ends" {
+            continue;
+        }
+        // Giving the right back starts a new grant. It revives no old one.
+        publish_session(&call.f, |_| {});
+        assert_eq!(call.running(), left, "{loss}, then restored");
+        assert_eq!(queued.each_ref().map(|q| q.current()), left, "{loss}");
+    }
+}
+
+/// A read in progress names no formats, so any withdrawn format ends it. The
+/// next read shows the reduced rights.
+#[test]
+fn a_temporary_read_ends_with_any_withdrawn_format() {
+    let call = TwoPeople::new();
+    let read = |person: usize| {
+        call.f
+            .store
+            .try_native_media_read(&call.people[person], None)
+    };
+    let held = [read(0).unwrap(), read(1).unwrap()];
+    publish_session(&call.f, |r| call.answer(r, 0)["audio"] = json!(["opus"]));
+    assert!(
+        !held[0].current(),
+        "a read outlived the format it was given"
+    );
+    assert!(held[1].current(), "another person's read ended");
+    assert_eq!(call.running(), [true; 3]);
+    let next = read(0).unwrap();
+    assert_eq!(
+        next.target().accepted_capabilities["audio"],
+        json!(["opus"])
+    );
+}
+
 #[test]
 fn established_route_preserves_additive_codec_changes_and_stops_on_effective_loss() {
     let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
     let route = installed(&f.store, &origin, None);
     let epoch = route.packet_epoch();
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE session_control SET capabilities_json=json_insert(capabilities_json,'$.audio[#]','g.711-mu') WHERE session_id=?1",
-        [origin.session_id()],
-    ).changed();
-    c.execute(
-        "UPDATE session_presence_capabilities SET capabilities_json=json_insert(capabilities_json,'$.audio[#]','PCMU') WHERE session_id=?1 AND participant_id=?2",
-        params![origin.session_id(), origin.participant_id()],
-    ).changed();
+    publish_session(&f, |r| {
+        let offered = r.session.capabilities_offer.as_mut().unwrap();
+        offered["audio"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("g.711-mu"));
+        let own = accepted(r, origin.participant_id());
+        own["audio"].as_array_mut().unwrap().push(json!("PCMU"));
+    });
+    assert_eq!(
+        f.runtime_session()
+            .session
+            .capabilities_offer
+            .as_ref()
+            .unwrap()["audio"],
+        json!(["opus", "g.711-mu"])
+    );
     assert!(
         epoch.current(),
         "pure format expansion must never suspend the incumbent"
     );
-    drop(c);
     assert!(route.admit().is_ok());
 
     for fact in ["session-media", "session-offer", "accepted-codec"] {
@@ -286,25 +596,19 @@ fn established_route_preserves_additive_codec_changes_and_stops_on_effective_los
         let _watcher = f.store.start_media_authorization_watcher().unwrap();
         let route = installed(&f.store, &origin, None);
         let epoch = route.packet_epoch();
-        let c = f.change_fixture();
-        let rows = match fact {
-            "session-media" => c.execute(
-                "UPDATE sessions SET media='[\"video\"]' WHERE id=?1",
-                [origin.session_id()],
-            ),
-            "session-offer" => c.execute(
-                "UPDATE session_control SET capabilities_json=json_remove(capabilities_json,'$.audio') WHERE session_id=?1",
-                [origin.session_id()],
-            ),
-            "accepted-codec" => c.execute(
-                "UPDATE session_presence_capabilities SET capabilities_json=json_remove(capabilities_json,'$.audio') WHERE session_id=?1 AND participant_id=?2",
-                params![origin.session_id(), origin.participant_id()],
-            ),
-            _ => unreachable!(),
-        }.unwrap();
-        assert_eq!(rows, 1, "{fact}");
+        assert!(epoch.current());
+        publish_session(&f, |r| match fact {
+            "session-media" => r.session.media = vec!["video".into()],
+            "session-offer" => {
+                let offered = r.session.capabilities_offer.as_mut().unwrap();
+                offered.as_object_mut().unwrap().remove("audio").unwrap();
+            }
+            _ => {
+                let own = accepted(r, origin.participant_id());
+                own.as_object_mut().unwrap().remove("audio").unwrap();
+            }
+        });
         assert!(!epoch.current(), "{fact} did not fence the active epoch");
-        drop(c);
         assert!(
             route.is_terminal(),
             "{fact} did not retire the affected route"
@@ -314,30 +618,13 @@ fn established_route_preserves_additive_codec_changes_and_stops_on_effective_los
 
 #[test]
 fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
-    let f = Fixture::with_endpoint_capabilities(
-        ["audio", "video", "data"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+    let capabilities = json!({"audio":["opus"],"video":["vp8"],"data":["reliable-ordered"]});
+    let f = Fixture::with_session(
+        ["audio", "video", "data"].map(str::to_owned).to_vec(),
+        "mixed",
+        capabilities.clone(),
+        capabilities,
     );
-    {
-        let c = f.change_fixture();
-        let capabilities = json!({"audio":["opus"],"video":["vp8"],"data":["reliable-ordered"]});
-        c.execute(
-            "UPDATE sessions SET media='[\"audio\",\"video\",\"data\"]' WHERE id='session'",
-            [],
-        )
-        .changed();
-        c.execute(
-            "UPDATE session_control SET capabilities_json=?1 WHERE session_id='session'",
-            [capabilities.to_string()],
-        )
-        .changed();
-        c.execute(
-            "UPDATE session_presence_capabilities SET capabilities_json=?1 WHERE session_id='session' AND participant_id=?2",
-            params![capabilities.to_string(), f.pids[0]],
-        ).changed();
-    }
     let mut request = f.native_request(600);
     let crate::PeerCommand::NativeConnectionOffer(intent) = &mut request.command else {
         panic!("fixture requires a Native connection offer");
@@ -353,7 +640,10 @@ fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
         .store
         .try_install_native_established_media(&origin, None, |facts| {
             let target = facts.target();
-            assert_eq!(target.session.session.media, ["audio", "video", "data"]);
+            assert_eq!(
+                target.session.session.media,
+                ["audio", "data", "screen", "video"]
+            );
             assert_eq!(target.accepted_capabilities["audio"], json!(["opus"]));
             assert_eq!(target.accepted_capabilities["video"], json!(["vp8"]));
             assert_eq!(
@@ -371,39 +661,35 @@ fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
         })
         .unwrap();
     let epoch = installed.packet_epoch();
+    let reduced = next_roster(&f, |r| {
+        r.session.media.retain(|medium| medium != "data");
+        let offered = r.session.capabilities_offer.as_mut().unwrap();
+        offered.as_object_mut().unwrap().remove("data").unwrap();
+        let own = accepted(r, origin.participant_id());
+        own.as_object_mut().unwrap().remove("data").unwrap();
+    });
     let held = f.controlled_conversation_writer(0);
     let mut c = f.store.connection_with_authority(&held).unwrap();
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    assert_eq!(
-        tx.execute(
-            "UPDATE sessions SET media='[\"audio\",\"video\"]' WHERE id=?1",
-            [origin.session_id()],
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(tx.execute(
-        "UPDATE session_control SET capabilities_json=json_remove(capabilities_json,'$.data') WHERE session_id=?1",
-        [origin.session_id()],
-    ).unwrap(), 1);
-    assert_eq!(tx.execute(
-        "UPDATE session_presence_capabilities SET capabilities_json=json_remove(capabilities_json,'$.data') WHERE session_id=?1 AND participant_id=?2",
-        params![origin.session_id(), origin.participant_id()],
-    ).unwrap(), 1);
     for _ in 0..128 {
         assert!(epoch.current());
         assert_eq!(installed.admit().unwrap(), origin.runtime_connection_id());
     }
-    tx.commit().unwrap();
+    f.store.publish_runtime_roster(reduced).unwrap();
     assert!(
         epoch.current(),
-        "Data-only commit must leave the RTP epoch current while SQL and signaling are still held"
+        "Data-only reduction must leave the RTP epoch current while SQL and signaling are still held"
     );
     assert_eq!(installed.admit().unwrap(), origin.runtime_connection_id());
+    tx.commit().unwrap();
     drop(c);
     drop(held);
+    assert_eq!(
+        f.runtime_session().session.media,
+        ["audio", "screen", "video"]
+    );
     assert!(epoch.current());
     assert!(!installed.is_terminal());
 }
@@ -413,14 +699,20 @@ fn audio_rtp(codec: &str) -> std::collections::BTreeSet<crate::EstablishedRtpFor
 }
 
 #[test]
-fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_receiver_codec() {
-    let mut f = Fixture::new();
-    let receiver = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+fn selected_rtp_ignores_an_unused_codec_and_fences_only_transcoded_receiver_codec() {
+    let formats = json!({"audio":["opus","pcmu","pcma"]});
+    let mut f = Fixture::with_session(
+        vec!["audio".into(), "video".into()],
+        "voice",
+        formats.clone(),
+        formats,
+    );
+    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("stream.subscribe".into());
     f.keys[1] = f
         .store
-        .issue(&receiver, scope, crate::now() + 600)
+        .issue(&identity, scope, crate::now() + 600)
         .unwrap()
         .id;
     let source_request = f.native_request_for(0, 600, "opus-publisher");
@@ -429,15 +721,6 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
         panic!("fixture requires a Native connection offer");
     };
     offer.offer["streams_offered"][0]["codec_preferences"] = json!(["pcmu"]);
-    {
-        let c = f.change_fixture();
-        for table in ["session_control", "session_presence_capabilities"] {
-            assert!(c.execute(
-                &format!("UPDATE {table} SET capabilities_json='{{\"audio\":[\"opus\",\"pcmu\",\"pcma\"]}}' WHERE session_id='session'"),
-                [],
-            ).unwrap() > 0);
-        }
-    }
     let source = super::super::consultation_reads::ready_request(&f, 0, source_request);
     let target = super::super::consultation_reads::ready_request(&f, 1, target_request);
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
@@ -466,101 +749,63 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
         )
         .unwrap();
     let epoch = pair.packet_epoch();
-    let writer = f.controlled_conversation_writer(1);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let upsert = "INSERT INTO session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json)
-        SELECT session_id,participant_id,membership_epoch,?3 FROM session_presence_capabilities
-        WHERE session_id=?1 AND participant_id=?2
-        ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET capabilities_json=?4";
-    let username = target.participant_id();
-    let session = target.session_id();
-    let replace = "INSERT OR REPLACE INTO session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json)
-        SELECT session_id,participant_id,membership_epoch,?3 FROM session_presence_capabilities
-        WHERE session_id=?1 AND participant_id=?2";
+    let receiver = |audio: serde_json::Value| {
+        next_roster(&f, |r| {
+            r.session.capabilities_offer = Some(json!({"audio":["opus","g.711-mu"]}));
+            *accepted(r, target.participant_id()) = json!({ "audio": audio });
+        })
+    };
+    // PCMA, which no installed route uses, goes from the Session and from the
+    // receiver while signaling holds the Conversation and SQL.
+    let unused = receiver(json!(["opus", "PCMU"]));
     {
+        let writer = f.controlled_conversation_writer(1);
+        let mut c = f.store.connection_with_authority(&writer).unwrap();
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        tx.execute("UPDATE session_control SET capabilities_json='{\"audio\":[\"opus\",\"g.711-mu\"]}' WHERE session_id=?1", [session]).changed();
-        // The INSERT candidate would remove both installed codecs. SQLite
-        // takes the UPDATE branch, whose actual replacement only drops PCMA.
-        assert_eq!(
-            tx.execute(
-                upsert,
-                params![session, username, "{}", r#"{"audio":["opus","PCMU"]}"#]
-            )
-            .unwrap(),
-            1
-        );
+        f.store.publish_runtime_roster(unused).unwrap();
         for _ in 0..32 {
             assert_eq!(pair.admit().unwrap(), target.runtime_connection_id());
             assert!(unary.admit().is_ok());
         }
-        assert_eq!(tx.execute(
-            "INSERT OR IGNORE INTO session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json)
-             SELECT session_id,participant_id,membership_epoch,'{}' FROM session_presence_capabilities WHERE session_id=?1",
-            [session],
-        ).unwrap(), 0);
         tx.commit().unwrap();
-        assert!(
-            epoch.current(),
-            "unused PCMA loss leaves the selected epoch current during held SQL"
-        );
-        assert!(unary.admit().is_ok());
     }
-    {
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        tx.execute(
-            upsert,
-            params![session, username, "{}", r#"{"audio":["opus"]}"#],
-        )
-        .unwrap();
-        assert!(
-            epoch.current(),
-            "provisional selected-format loss does not fence the route"
-        );
-        tx.rollback().unwrap();
-        assert!(
-            epoch.current(),
-            "rollback preserves the exact original epoch"
-        );
-    }
-    {
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        tx.execute(
-            upsert,
-            params![session, username, "{}", r#"{"audio":["opus"]}"#],
-        )
-        .unwrap();
-        tx.commit().unwrap();
-        assert!(
-            !epoch.current(),
-            "true loss of the selected receiver codec fences the pair synchronously"
-        );
-        assert!(
-            unary.admit().is_ok(),
-            "the distinct publisher codec stays admitted"
-        );
-    }
-    drop(c);
-    drop(writer);
-    assert!(pair.is_terminal());
+    assert!(
+        epoch.current(),
+        "unused PCMA loss leaves the selected epoch current during held SQL"
+    );
     assert!(unary.admit().is_ok());
 
-    // A different exact grant can replace the retired epoch. A real matched
-    // REPLACE, with ordinary recursive DELETE triggers disabled, must fence it.
-    {
-        let c = f.change_fixture();
-        c.execute(
-            upsert,
-            params![session, username, "{}", r#"{"audio":["opus","PCMU"]}"#],
-        )
+    // A publication the owner refuses changes nothing.
+    let mut stale = receiver(json!(["opus"]));
+    stale.session.topology_revision -= 2;
+    assert!(f.store.publish_runtime_roster(stale).is_err());
+    assert!(
+        epoch.current(),
+        "a refused publication preserves the exact original epoch"
+    );
+    assert_eq!(pair.admit().unwrap(), target.runtime_connection_id());
+
+    f.store
+        .publish_runtime_roster(receiver(json!(["opus"])))
         .unwrap();
-    }
+    assert!(
+        !epoch.current(),
+        "true loss of the selected receiver codec fences the pair synchronously"
+    );
+    assert!(
+        unary.admit().is_ok(),
+        "the distinct publisher codec stays admitted"
+    );
+    assert!(pair.is_terminal());
+
+    // A different exact grant can replace the retired epoch, and a second
+    // loss must fence it as well.
+    f.store
+        .publish_runtime_roster(receiver(json!(["opus", "PCMU"])))
+        .unwrap();
+    assert!(!epoch.current(), "a new grant revived the retired epoch");
     let pair = f
         .store
         .try_install_native_selected_rtp(
@@ -573,17 +818,13 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
             |_| Ok(()),
         )
         .unwrap();
-    let writer = f.controlled_conversation_writer(1);
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.pragma_update(None, "recursive_triggers", false).unwrap();
-    assert_eq!(
-        c.execute(replace, params![session, username, r#"{"audio":["opus"]}"#])
-            .unwrap(),
-        1
-    );
+    assert!(pair.admit().is_ok());
+    f.store
+        .publish_runtime_roster(receiver(json!(["opus"])))
+        .unwrap();
     assert!(
         pair.admit().is_err(),
-        "actual REPLACE confirms the exact removed victim before returning"
+        "the second loss fences the replacement grant"
     );
     assert!(unary.admit().is_ok());
 }

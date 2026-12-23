@@ -130,6 +130,41 @@ impl EstablishedRtpFormat {
             codec: normalize_codec(codec),
         })
     }
+
+    /// Every RTP format one participant may use in a Session: its medium is
+    /// enabled, and both the Session offer and this answer name the codec.
+    pub(crate) fn enabled(
+        media: &[String],
+        offered: &serde_json::Value,
+        accepted: &serde_json::Value,
+    ) -> BTreeSet<Self> {
+        let codecs = |capabilities: &serde_json::Value, medium: &str| {
+            capabilities[medium]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|codec| codec.as_str())
+                .map(normalize_codec)
+                .collect::<BTreeSet<_>>()
+        };
+        let mut enabled = BTreeSet::new();
+        for medium in media {
+            if !matches!(medium.as_str(), "audio" | "video" | "screen") {
+                continue;
+            }
+            let accepted = codecs(accepted, medium);
+            enabled.extend(
+                codecs(offered, medium)
+                    .into_iter()
+                    .filter(|codec| accepted.contains(codec))
+                    .map(|codec| Self {
+                        medium: medium.clone(),
+                        codec,
+                    }),
+            );
+        }
+        enabled
+    }
 }
 
 /// Desired immutable media permissions, derived from actual selected Ports.
@@ -159,6 +194,12 @@ struct Rights {
     offer: serde_json::Value,
 }
 impl Rights {
+    /// Hold only the formats one route uses.
+    fn select(&mut self, formats: &BTreeSet<EstablishedRtpFormat>) -> Result<()> {
+        self.session = self.session.selected(formats)?;
+        self.media_formats.clone_from(formats);
+        Ok(())
+    }
     fn covered_by(&self, current: &Self) -> bool {
         self.session == current.session
             && self.role == current.role
@@ -203,37 +244,13 @@ fn owns_rtp_transport(transport: &EndpointTransport) -> bool {
 // The installed RTP grant uses the endpoint, enabled Session media, Session
 // offer and participant acceptance. Reliable Data has separate authority.
 fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<EstablishedRtpFormat> {
-    let codec_names = |values: &serde_json::Value| {
-        values
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|codec| codec.as_str())
-            .map(normalize_codec)
-            .collect::<BTreeSet<_>>()
-    };
     let session = &view.session.session;
     let Some(offered) = &session.capabilities_offer else {
         return BTreeSet::new();
     };
-    let mut enabled = BTreeSet::new();
-    for medium in &session.media {
-        if !matches!(medium.as_str(), "audio" | "video" | "screen")
-            || !view.endpoint_capabilities.contains(medium)
-        {
-            continue;
-        }
-        let offered = codec_names(&offered[medium]);
-        let accepted = codec_names(&view.accepted_capabilities[medium]);
-        enabled.extend(
-            offered
-                .intersection(&accepted)
-                .map(|codec| EstablishedRtpFormat {
-                    medium: medium.clone(),
-                    codec: codec.clone(),
-                }),
-        );
-    }
+    let mut enabled =
+        EstablishedRtpFormat::enabled(&session.media, offered, &view.accepted_capabilities);
+    enabled.retain(|format| view.endpoint_capabilities.contains(&format.medium));
     enabled
 }
 
@@ -535,14 +552,10 @@ impl Seal {
         {
             return Err(Error::forbidden());
         }
-        selected
-            .captured
-            .target
-            .media_formats
-            .clone_from(&footprint.target);
+        selected.captured.target.select(&footprint.target)?;
         match (&mut selected.captured.source, &footprint.source) {
             (Some(rights), Some(formats)) if formats.is_subset(&rights.media_formats) => {
-                rights.media_formats.clone_from(formats);
+                rights.select(formats)?;
             }
             (None, None) => {}
             _ => return Err(Error::forbidden()),
