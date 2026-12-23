@@ -32,6 +32,14 @@ impl Audio {
             Self::External(peer) => peer.receive().await,
         }
     }
+    /// Start this endpoint's own QUIC close without waiting for its drain.
+    pub(super) fn close(&self) {
+        match self {
+            Self::Private(peer) => peer.close(),
+            Self::Public(peer) => peer.close(),
+            Self::External(_) => panic!("only a local QUIC endpoint can close itself"),
+        }
+    }
     pub(super) async fn shutdown(self) {
         match self {
             Self::Public(peer) => peer.shutdown().await,
@@ -100,13 +108,14 @@ impl Programme {
     /// Initiate QUIC close immediately. Drain the endpoint after the test
     /// releases the server's EOF checkpoint and verifies its retirement.
     pub(super) fn close_successor(&mut self) -> Audio {
-        let peer = self.peers[2].take().expect("second private candidate");
-        match &peer {
-            Audio::Private(candidate) => candidate.close(),
-            Audio::Public(candidate) => candidate.close(),
-            Audio::External(_) => panic!("stale candidate must own its local QUIC endpoint"),
-        }
+        let peer = self.take(2);
+        peer.close();
         peer
+    }
+
+    /// Stop driving one endpoint and leave its connection as it is.
+    pub(super) fn take(&mut self, index: usize) -> Audio {
+        self.peers[index].take().expect("a connected endpoint")
     }
 
     pub(super) fn attach_successor(&mut self, endpoint: Audio) {

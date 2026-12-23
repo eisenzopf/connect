@@ -162,7 +162,7 @@ pub use peer_authority::{
     NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
     NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
     NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    HandoffSilenceEpoch, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
     NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
