@@ -137,6 +137,14 @@ impl State {
 #[derive(Default)]
 pub(crate) struct Directory(RwLock<State>);
 impl Directory {
+    /// Only the person's own state. Memberships and credentials stay as they
+    /// are, which no provisioning command leaves behind.
+    #[cfg(test)]
+    pub(crate) fn revoke_person_for_test(&self, id: &str) {
+        let mut state = self.0.write().unwrap();
+        Arc::make_mut(state.people.get_mut(id).unwrap()).revoked = true;
+    }
+
     pub(crate) fn bootstrap(&self, c: &Connection) -> Result<()> {
         let mut state = self.0.write().map_err(err)?;
         state.installation = c

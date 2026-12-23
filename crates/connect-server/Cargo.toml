@@ -72,6 +72,7 @@ rustix = { version = "1.1.5", features = ["fs", "process"] }
 security-framework.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 connect-client = { workspace = true, features = ["test-support"] }
 connect-service = { workspace = true, features = ["test-support"] }
 connect-store = { workspace = true, features = ["test-support"] }

@@ -58,12 +58,23 @@ impl NegotiatedReceipt {
 pub(crate) struct Queue {
     sender: mpsc::Sender<Box<Publication>>,
     slots: Arc<Semaphore>,
-    reader: Mutex<Reader>,
+    reader: Mutex<Reader<Publication>>,
 }
 
-struct Reader {
-    incoming: mpsc::Receiver<Box<Publication>>,
-    pending: Vec<Box<Publication>>,
+struct Reader<T> {
+    incoming: mpsc::Receiver<Box<T>>,
+    pending: Vec<Box<T>>,
+}
+
+/// One notice under the written OPS-010 exception. See "The one timed repeat"
+/// in contracts/connect-operations.md.
+trait Repeat {
+    type Delivery;
+    fn due(&self) -> Instant;
+    /// The browser's verified receipt for this publication.
+    fn confirmed(&self) -> bool;
+    fn next_attempt(&mut self) -> Result<Self::Delivery, DispatchError>;
+    fn schedule_next(&mut self, now: Instant) -> bool;
 }
 
 struct Slot {
@@ -85,7 +96,17 @@ struct Publication {
     attempt: usize,
 }
 
-impl Publication {
+impl Repeat for Publication {
+    type Delivery = ReceiverVideoDelivery;
+
+    fn confirmed(&self) -> bool {
+        // One ordered socket carries the release before the notice that the
+        // receipt answers, so the receipt also proves the release arrived.
+        self.origin
+            .receipt()
+            .is_some_and(|receipt| receipt.acknowledged())
+    }
+
     fn due(&self) -> Instant {
         self.published + Duration::from_millis(RETRY_OFFSETS_MS[self.attempt])
     }
@@ -216,15 +237,26 @@ impl Queue {
         physical: &CancellationToken,
         stop: &CancellationToken,
     ) -> Result<ReceiverVideoDelivery, DispatchError> {
-        let mut reader = self.reader.lock().await;
+        self.reader.lock().await.next(physical, stop).await
+    }
+}
+
+impl<T: Repeat> Reader<T> {
+    async fn next(
+        &mut self,
+        physical: &CancellationToken,
+        stop: &CancellationToken,
+    ) -> Result<T::Delivery, DispatchError> {
         loop {
             if physical.is_cancelled() || stop.is_cancelled() {
                 return Err(DispatchError::Closed);
             }
-            while let Ok(publication) = reader.incoming.try_recv() {
-                reader.pending.push(publication);
+            while let Ok(publication) = self.incoming.try_recv() {
+                self.pending.push(publication);
             }
-            let earliest = reader
+            // A confirmed notice sends nothing more and frees its slot.
+            self.pending.retain(|entry| !entry.confirmed());
+            let earliest = self
                 .pending
                 .iter()
                 .enumerate()
@@ -233,10 +265,10 @@ impl Queue {
             let now = Instant::now();
             if let Some((index, due)) = earliest {
                 if due <= now {
-                    let mut publication = reader.pending.swap_remove(index);
+                    let mut publication = self.pending.swap_remove(index);
                     if let Ok(delivery) = publication.next_attempt() {
                         if publication.schedule_next(now) {
-                            reader.pending.push(publication);
+                            self.pending.push(publication);
                         }
                         return Ok(delivery);
                     }
@@ -246,7 +278,7 @@ impl Queue {
             tokio::select! { biased;
                 _ = physical.cancelled() => return Err(DispatchError::Closed),
                 _ = stop.cancelled() => return Err(DispatchError::Closed),
-                entry = reader.incoming.recv() => reader.pending.push(entry.ok_or(DispatchError::Closed)?),
+                entry = self.incoming.recv() => self.pending.push(entry.ok_or(DispatchError::Closed)?),
                 _ = async {
                     match earliest {
                         Some((_, due)) => tokio::time::sleep_until(due).await,
@@ -260,8 +292,12 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_retry, Queue, CAPACITY, DELIVERY_LIFETIME, RETRY_OFFSETS_MS};
+    use super::{next_retry, Queue, Reader, Repeat, CAPACITY, DELIVERY_LIFETIME, RETRY_OFFSETS_MS};
     use rvoip_uctp::v2::auth_dispatch::DispatchError;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
     use std::time::Duration;
     use tokio::time::Instant;
     use tokio_util::sync::CancellationToken;
@@ -339,6 +375,78 @@ mod tests {
         assert_eq!(next_retry(published, 4, at(1501), at(3100)), None);
         assert_eq!(next_retry(published, 0, at(3101), deadline), None);
         assert_eq!(next_retry(published, 0, deadline, deadline), None);
+    }
+
+    struct Notice {
+        published: Instant,
+        attempt: usize,
+        confirmed: Arc<AtomicBool>,
+        _slot: Arc<()>,
+    }
+    impl Repeat for Notice {
+        type Delivery = usize;
+        fn due(&self) -> Instant {
+            self.published + Duration::from_millis(RETRY_OFFSETS_MS[self.attempt])
+        }
+        fn confirmed(&self) -> bool {
+            self.confirmed.load(Ordering::Acquire)
+        }
+        fn next_attempt(&mut self) -> Result<usize, DispatchError> {
+            Ok(self.attempt)
+        }
+        fn schedule_next(&mut self, now: Instant) -> bool {
+            let next = next_retry(
+                self.published,
+                self.attempt,
+                now,
+                self.published + DELIVERY_LIFETIME,
+            );
+            self.attempt = next.unwrap_or(self.attempt);
+            next.is_some()
+        }
+    }
+
+    /// The written OPS-010 exception: the repeats end at the browser's
+    /// receipt, and never pass six without one.
+    #[tokio::test(start_paused = true)]
+    async fn repeats_stop_at_the_browsers_receipt_and_are_bounded_without_one() {
+        for confirm_after in [Some(1), Some(3), None] {
+            let (sender, incoming) = tokio::sync::mpsc::channel(1);
+            let mut reader = Reader {
+                incoming,
+                pending: Vec::new(),
+            };
+            let confirmed = Arc::new(AtomicBool::new(false));
+            let slot = Arc::new(());
+            let published = Instant::now();
+            sender
+                .send(Box::new(Notice {
+                    published,
+                    attempt: 0,
+                    confirmed: confirmed.clone(),
+                    _slot: slot.clone(),
+                }))
+                .await
+                .unwrap();
+            let (physical, stop) = (CancellationToken::new(), CancellationToken::new());
+            let mut sent = Vec::new();
+            // One hour without another cause sends nothing more.
+            while let Ok(delivery) =
+                tokio::time::timeout(Duration::from_secs(3600), reader.next(&physical, &stop)).await
+            {
+                sent.push(delivery.unwrap());
+                if confirm_after == Some(sent.len()) {
+                    confirmed.store(true, Ordering::Release);
+                }
+            }
+            let expected = confirm_after.unwrap_or(RETRY_OFFSETS_MS.len());
+            assert_eq!(sent, (0..expected).collect::<Vec<_>>());
+            assert_eq!(
+                Arc::strong_count(&slot),
+                1,
+                "the settled notice frees its slot"
+            );
+        }
     }
 
     #[tokio::test]

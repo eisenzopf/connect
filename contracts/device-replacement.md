@@ -585,7 +585,8 @@ repeats no attempt. It closes every move that an earlier process left unfinished
   attempt become `unknown`. The move keeps its reserved capacity, also after
   further restarts, and no retry sends it again. A begun call is never
   redialled. Start-up finds it by its recorded Call-ID and only counts it in the
-  log. Nothing hangs it up yet.
+  log. **Known gap:** nothing hangs up a call that was still being dialled, so
+  the phone may keep ringing. This is a fault to fix, not accepted behaviour.
 
 All close-outs and their journal events are written in one transaction. If one
 of them cannot be written, none is, and the service does not start. A second

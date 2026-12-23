@@ -29,6 +29,9 @@ impl dispatch::Authority for Custody {
     fn deadline(&self) -> Instant {
         self.deadline
     }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.owner.ended()
+    }
 }
 fn authorization(
     c: &Connection,

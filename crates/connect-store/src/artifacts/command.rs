@@ -233,6 +233,7 @@ impl<'s, 'c> Transaction<'s, 'c> {
             None => return Ok(()),
         };
         let mut state = state.ok_or_else(Error::storage)?;
+        let mut earliest = None;
         let d = pending.decision;
         state.apply(d.clone(), seq)?;
         state
@@ -249,6 +250,11 @@ impl<'s, 'c> Transaction<'s, 'c> {
                 state
                     .payload_expiry
                     .insert((expiry, d.id.clone()), (size, d.revision));
+                earliest = state
+                    .payload_expiry
+                    .first_key_value()
+                    .filter(|((_, id), _)| *id == d.id)
+                    .map(|_| expiry);
             }
             state.memory.insert(piece.name.clone(), bytes);
         }
@@ -261,6 +267,9 @@ impl<'s, 'c> Transaction<'s, 'c> {
             }
         }
         drop(state);
+        if let Some(second) = earliest {
+            owner.store_changed(&[crate::StoreChange::PayloadExpiry(second)], false, &[]);
+        }
         bound.recall.committed(seq, &group)
     }
 }

@@ -138,14 +138,12 @@ impl Client {
             // the request future. No JoinHandle abort is used as proof of cleanup.
             tokio::spawn(async move {
                 tokio::pin!(connection);
-                let mut check = tokio::time::interval(Duration::from_millis(10));
-                loop {
-                    tokio::select! { biased;
-                        _=cancellation.cancelled()=>break,
-                        _=tokio::time::sleep_until(custody.deadline().into())=>break,
-                        _=check.tick()=>if custody.check().is_err() { break; },
-                        _=&mut connection=>break,
-                    }
+                // Every socket write also rechecks the custody itself.
+                tokio::select! { biased;
+                    _=cancellation.cancelled()=>{},
+                    _=custody.ended().cancelled_owned()=>{},
+                    _=tokio::time::sleep_until(custody.deadline().into())=>{},
+                    _=&mut connection=>{},
                 }
             });
             let uri = &url[url::Position::BeforePath..];
