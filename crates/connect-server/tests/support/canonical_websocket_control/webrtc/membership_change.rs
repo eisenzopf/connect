@@ -4,20 +4,20 @@ use super::*;
 use connect_client::membership::MembershipOutcome;
 use std::time::Instant;
 
-type Frames = mpsc::Receiver<rvoip_core::stream::MediaFrame>;
+pub(super) type Frames = mpsc::Receiver<rvoip_core::stream::MediaFrame>;
 
-struct Talk {
-    f: Fixture,
-    cid: String,
+pub(super) struct Talk {
+    pub(super) f: Fixture,
+    pub(super) cid: String,
     recipient: String,
-    sockets: [Peer; 2],
-    browsers: [Browser; 2],
-    hears: [Frames; 2],
+    pub(super) sockets: [Peer; 2],
+    pub(super) browsers: [Browser; 2],
+    pub(super) hears: [Frames; 2],
     _tracks: [Arc<rvoip_webrtc::media::WebRtcMediaStream>; 2],
     _host: Arc<SignalingHost>,
 }
 
-async fn talk() -> Talk {
+pub(super) async fn talk() -> Talk {
     let f = configured_end_scope("EdDSA", 12, None, true).await;
     let _host = host(&f).await;
     let other = canonical_webtransport_media::other(&f);
@@ -47,7 +47,7 @@ async fn talk() -> Talk {
 }
 
 impl Talk {
-    async fn finish(self) {
+    pub(super) async fn finish(self) {
         for browser in self.browsers {
             browser.leave().await;
         }

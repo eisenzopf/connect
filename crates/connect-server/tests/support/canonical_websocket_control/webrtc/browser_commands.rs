@@ -89,7 +89,12 @@ async fn a_browser_that_lost_its_answer_starts_again_at_once() {
     again["id"] = json!(uuid::Uuid::new_v4().to_string());
     let id = ws.send(again, true).await;
     let status = ws.read().await;
-    assert_eq!(status.kind(), "operation.updated", "{:?}", status.original());
+    assert_eq!(
+        status.kind(),
+        "operation.updated",
+        "{:?}",
+        status.original()
+    );
     assert_eq!(status.original()["in_reply_to"], id);
     let seen = &status.original()["payload"];
     assert_eq!(seen["record_id"], pending.record_id);
