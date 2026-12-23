@@ -640,6 +640,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "connect-call-settlement"
+version = "0.1.0"
+dependencies = [
+ "connect-orchestration",
+]
+
+[[package]]
 name = "connect-client"
 version = "0.1.0"
 dependencies = [
