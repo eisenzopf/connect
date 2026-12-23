@@ -316,3 +316,29 @@ before and after the line is recorded.
 | Both credentials must reach both people | `a_context_credential_*` fails |
 | Stored provider memory is checked again on use | `a_person_who_rejoined_*` fails after the share is withdrawn |
 | Public and task views exclude private lines | All five tests fail |
+
+## Eighth part: two handoffs in the same second
+
+The newest handoff decides who hears whom. It was picked by whole seconds and
+then by a random record ID. When a second handoff was admitted in the same
+second and drew the smaller ID, the first one kept deciding.
+
+`the_later_of_two_handoffs_in_one_second_decides_who_hears_whom` hands a caller
+from a first agent to a second, and from the second to a third, in one second.
+With the old order the first agent still heard the caller, the caller and the
+third agent did not hear each other, and the second agent did not hear the third.
+
+Handoffs now order by the Session reservation signed into each admission. The
+next reservation is granted only after the movement before it settled, so two
+handoffs of one Session never share it, and a restart reads back the same value.
+
+| User of the order | Could two entries tie? | Now |
+| --- | --- | --- |
+| Current handoff of a connection, and the observer check on a next device | Yes | Session reservation |
+| Confirmed audience, and who may see a handoff preparation | Only in fixtures that repeat a Core audience revision. Core raises it at every change | Core revision, then Session reservation |
+| The older SQL reader of the current handoff, used only for handoffs with no signed admission | Yes, by the same rule | Expected Session revision first. Every completed handoff raises it. No test forces this tie |
+| The older SQL reader of a handoff preparation | No. Core's audience revision comes first | Unchanged |
+
+The other lists in the movement and private consultation ledgers that are keyed
+by time and record ID only order pages, deadlines and recovery batches. None of
+them decides who hears whom.
