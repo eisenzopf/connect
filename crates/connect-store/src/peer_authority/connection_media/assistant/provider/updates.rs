@@ -39,6 +39,11 @@ impl AssistantProviderUpdate {
     pub fn delivery_id(&self) -> &str {
         &self.delivery
     }
+    pub(super) fn belongs_to(&self, applied: &AssistantProviderApplied) -> bool {
+        self.context.delivery == applied.context.delivery
+            && self.context.attempt == applied.context.attempt
+            && self.reference == applied.reference
+    }
     pub fn not_exported(&self) -> AssistantProviderUpdateRejected {
         AssistantProviderUpdateRejected {
             update: self.clone(),

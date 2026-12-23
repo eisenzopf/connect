@@ -47,6 +47,8 @@ pub struct AssistantProviderExport {
 pub struct AssistantProviderApplied {
     context: AssistantProviderContext,
     reference: String,
+    /// The update whose exact outcome this instance's owner is waiting for.
+    sending: std::sync::Mutex<Option<String>>,
 }
 macro_rules! redacted {($($t:ty),*)=>{$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 mod initialization;
@@ -187,6 +189,7 @@ impl AssistantProviderExport {
         Ok(AssistantProviderApplied {
             context: self.context.clone(),
             reference: self.reference.clone(),
+            sending: Default::default(),
         })
     }
 }
@@ -196,6 +199,26 @@ impl AssistantProviderApplied {
     }
     pub fn provider_ref(&self) -> &str {
         &self.reference
+    }
+    /// Call before the export of `update` begins. Installed audio then also
+    /// needs the right to the new content, and goes on until the provider's
+    /// answer. An export nobody waits for still ends the audio.
+    pub fn sending(&self, update: &AssistantProviderUpdate) -> Result<()> {
+        if !update.belongs_to(self) {
+            return Err(Error::forbidden());
+        }
+        let mut sending = self.sending.lock().map_err(|_| Error::storage())?;
+        *sending = Some(update.delivery_id().into());
+        Ok(())
+    }
+    /// The update that may be on its way to the provider now.
+    fn exporting(&self, c: &Connection) -> Result<Option<String>> {
+        let sending = self.sending.lock().map_err(|_| Error::storage())?.clone();
+        let Some(id) = sending else {
+            return Ok(None);
+        };
+        let row = journal::get(c, &id)?;
+        Ok(row.is_some_and(|row| row.exporting.is_some()).then_some(id))
     }
 }
 fn bound(c: &Connection, context: &AssistantProviderContext) -> Result<()> {
@@ -349,7 +372,8 @@ impl Store {
             &context.credential,
             &context.endpoint,
         )?;
-        let expires = self.assistant_memory(c, context, applied, &facts, None)?;
+        let update = applied.exporting(c)?;
+        let expires = self.assistant_memory(c, context, applied, &facts, update.as_deref())?;
         let target = facts.view.connection;
         Ok(crate::events::observations::memory::Facts {
             cid: target.conversation_id,
@@ -809,7 +833,11 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        self.native_assistant_provider_read(context, Some(&receipt.reference), None)
+        let update = {
+            let c = self.assistant_connection()?;
+            receipt.exporting(&c)?
+        };
+        self.native_assistant_provider_read(context, Some(&receipt.reference), update.as_deref())
     }
     fn native_assistant_provider_read(
         &self,

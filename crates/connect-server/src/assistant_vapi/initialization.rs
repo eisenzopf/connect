@@ -1,5 +1,35 @@
 //! Exact acknowledgment for inline initialization and post-creation exports.
 use super::*;
+/// Historical data for the model. It must not start a spoken answer.
+pub(super) fn system_message(content: &str) -> Message {
+    let message = json!({"type":"add-message","message":{"role":"system","content":content},"triggerResponseEnabled":false});
+    Message::Text(message.to_string().into())
+}
+/// The exact content as the provider repeats it in one event. A shorter
+/// beginning of it means that the provider cut it off.
+pub(super) fn repeated(text: &str, content: &str, truncated: &mut bool) -> Result<Option<String>> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|_| problem_error("provider-event-invalid"))?;
+    if value["type"] != "conversation-update" {
+        return Ok(None);
+    }
+    for key in ["messagesOpenAIFormatted", "conversation", "messages"] {
+        for message in value[key].as_array().into_iter().flatten() {
+            if message["role"] != "system" {
+                continue;
+            }
+            if let Some(body) = message["content"].as_str() {
+                if body == content {
+                    return Ok(Some(body.to_owned()));
+                }
+                if !body.is_empty() && content.starts_with(body) {
+                    *truncated = true;
+                }
+            }
+        }
+    }
+    Ok(None)
+}
 pub(super) async fn acknowledge(
     socket: &mut Socket,
     content: &str,
@@ -18,24 +48,8 @@ pub(super) async fn acknowledge(
                 if let Some(capture) = capture.as_deref_mut() {
                     capture.observe(&decoded);
                 }
-                let value: Value = serde_json::from_str(&text)
-                    .map_err(|_| problem_error("provider-event-invalid"))?;
-                if value["type"] == "conversation-update" {
-                    for key in ["messagesOpenAIFormatted", "conversation", "messages"] {
-                        for message in value[key].as_array().into_iter().flatten() {
-                            if message["role"] != "system" {
-                                continue;
-                            }
-                            if let Some(body) = message["content"].as_str() {
-                                if body == content {
-                                    return Ok(body.to_owned());
-                                }
-                                if !body.is_empty() && content.starts_with(body) {
-                                    *truncated = true;
-                                }
-                            }
-                        }
-                    }
+                if let Some(body) = repeated(&text, content, truncated)? {
+                    return Ok(body);
                 }
                 if decoded.is_terminal() {
                     *ended = true;
@@ -116,16 +130,31 @@ pub(super) async fn deliver(
     };
     let proof = proof.ok_or_else(Error::storage)?;
     let mut truncated = false;
-    let delivered=current_io(&selected,async {
-        *ws=Some(socket_with_limit(url,secret,512*1024).await?);
-        if stop.is_cancelled()||!selected.current(){return Err(problem_error("cancelled"));}
-        let socket=ws.as_mut().ok_or_else(Error::storage)?;
-        if initialization.is_none() {
-            socket.send(Message::Text(json!({"type":"add-message","message":{"role":"system","content":content},"triggerResponseEnabled":false}).to_string().into())).await.map_err(|_|problem_error("provider-context-unconfirmed"))?;
+    let delivered = current_io(&selected, async {
+        *ws = Some(socket_with_limit(url, secret, 512 * 1024).await?);
+        if stop.is_cancelled() || !selected.current() {
+            return Err(problem_error("cancelled"));
         }
-        let body=acknowledge(socket,&content,created.provider_ref(),None,&mut truncated,ended,stop).await?;
+        let socket = ws.as_mut().ok_or_else(Error::storage)?;
+        if initialization.is_none() {
+            socket
+                .send(system_message(&content))
+                .await
+                .map_err(|_| problem_error("provider-context-unconfirmed"))?;
+        }
+        let body = acknowledge(
+            socket,
+            &content,
+            created.provider_ref(),
+            None,
+            &mut truncated,
+            ended,
+            stop,
+        )
+        .await?;
         proof.acknowledged(&body)
-    }).await;
+    })
+    .await;
     drop(selected);
     match delivered {
         Ok(applied) => {

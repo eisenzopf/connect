@@ -177,9 +177,12 @@ generation, credential, endpoint and listener epochs must still match. At most
 sixteen update records belong to an instance; reaching that bound requires an
 explicit fresh instance rather than discarding old memory authorization.
 
-The audio job releases its current reader and queue before preparing the update.
-Forwarding pauses until the exact new body is acknowledged and recorded, then
-requires a new complete memory read. Truncation is failed; missing acknowledgment
+Audio goes on while an update is prepared, sent and acknowledged. The instance
+keeps its installed right to everything already in its memory. From the moment
+the new content is exported, that right also covers the new selection, so losing
+the right to any part, old or new, ends the audio at once. Neither the update nor
+the audio holds a reader while the provider answers.
+Truncation is failed; missing acknowledgment
 or an interrupted exchange is uncertain. An observed provider end before ACK is
 uncertain/incomplete and does not send another end command. A possible unconfirmed
 export blocks further memory use and stops the job, preserving captured cleanup.

@@ -493,3 +493,143 @@ async fn asking_the_provider_to_end_ends_the_assistant() {
         .unwrap();
     call.assert_lost();
 }
+
+/// An update of a running instance, up to its export.
+struct Sending {
+    update: crate::AssistantProviderUpdate,
+    json: String,
+}
+
+impl Call {
+    fn update(&self) -> Sending {
+        let (store, context, applied) = (&self.f.store, &self.context, &self.applied);
+        let read = store
+            .try_native_assistant_memory_read(context, applied)
+            .unwrap();
+        let update = store
+            .prepare_native_assistant_update("more-context", context, applied, read)
+            .unwrap();
+        let read = store
+            .try_native_assistant_update_read(&update, applied)
+            .unwrap();
+        let json = read.context_json().unwrap().to_owned();
+        Sending { update, json }
+    }
+    fn export(&self, sending: &Sending) -> crate::AssistantProviderUpdateExport {
+        let store = &self.f.store;
+        let read = store
+            .try_native_assistant_update_read(&sending.update, &self.applied)
+            .unwrap();
+        store
+            .begin_native_assistant_update(&sending.update, read)
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_assistant_keeps_talking_while_a_new_message_is_sent_to_it() {
+    let call = call().await;
+    say(&call.f, 0, "news", MessageAudience::All(AllAudience::All));
+    let sending = call.update();
+    call.assert_kept();
+    call.applied.sending(&sending.update).unwrap();
+    let export = call.export(&sending);
+    call.assert_kept();
+    // What the assistant says meanwhile can still be recorded.
+    assert!(call
+        .f
+        .store
+        .try_native_assistant_memory_read(&call.context, &call.applied)
+        .is_ok());
+    // Its right can also be installed again before the provider answers.
+    assert!(call.install().unwrap().current());
+    call.f
+        .store
+        .record_native_assistant_update_delivered(&export.acknowledged(&sending.json).unwrap())
+        .unwrap();
+    call.assert_kept();
+    assert!(call.install().unwrap().current());
+}
+
+#[tokio::test]
+async fn a_message_nobody_waits_for_ends_the_assistant() {
+    let call = call().await;
+    say(&call.f, 0, "news", MessageAudience::All(AllAudience::All));
+    let _export = call.export(&call.update());
+    call.assert_lost();
+}
+
+#[tokio::test]
+async fn an_unconfirmed_or_cut_off_message_ends_the_assistant() {
+    for cut_off in [false, true] {
+        let call = call().await;
+        say(&call.f, 0, "news", MessageAudience::All(AllAudience::All));
+        let sending = call.update();
+        call.applied.sending(&sending.update).unwrap();
+        let export = call.export(&sending);
+        call.assert_kept();
+        let store = &call.f.store;
+        if cut_off {
+            let rejected = export.rejected(crate::AssistantContextFailure::Truncated);
+            store
+                .record_native_assistant_update_rejected(&rejected)
+                .unwrap();
+        } else {
+            store.native_assistant_update_uncertain(&export).unwrap();
+        }
+        call.assert_lost();
+    }
+}
+
+#[tokio::test]
+async fn a_message_that_was_never_sent_keeps_the_assistant() {
+    let call = call().await;
+    say(&call.f, 0, "news", MessageAudience::All(AllAudience::All));
+    let sending = call.update();
+    call.applied.sending(&sending.update).unwrap();
+    call.f
+        .store
+        .record_native_assistant_update_rejected(&sending.update.not_exported())
+        .unwrap();
+    call.assert_kept();
+    assert!(call.install().unwrap().current());
+}
+
+/// The new message counts from the moment it is sent, not from the answer.
+#[tokio::test]
+async fn losing_the_new_message_while_it_is_sent_ends_the_assistant() {
+    let call = call().await;
+    let (f, target) = (&call.f, call.target);
+    let own = MessageAudience::Participants(vec![f.pids[target].clone()]);
+    let id = say(f, target, "assistant-only", own);
+    let MembershipOutcome::Sharing { sharing_id, .. } = membership(
+        f,
+        target,
+        "share-with-everyone",
+        MembershipAction::ShareHistory {
+            resources: vec![ContentRef {
+                kind: ContentKind::Message,
+                id,
+            }],
+            participants: (0..f.pids.len())
+                .filter(|n| *n != target)
+                .map(|n| f.pids[n].clone())
+                .collect(),
+            provenance: "history for one update".into(),
+        },
+    ) else {
+        panic!()
+    };
+    let sending = call.update();
+    assert!(sending.json.contains("text the model may be given"));
+    call.applied.sending(&sending.update).unwrap();
+    let _export = call.export(&sending);
+    call.assert_kept();
+    membership(
+        f,
+        target,
+        "stop-sharing",
+        MembershipAction::RevokeHistoryShare { sharing_id },
+    );
+    call.assert_lost();
+}

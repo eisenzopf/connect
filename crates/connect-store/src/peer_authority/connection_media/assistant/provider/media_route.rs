@@ -65,7 +65,9 @@ impl installed_audio::Original for Original {
             &context.credential,
             &context.endpoint,
         )?;
-        let expires_at = store.assistant_memory(c, context, &self.applied, &facts, None)?;
+        let update = self.applied.exporting(c)?;
+        let expires_at =
+            store.assistant_memory(c, context, &self.applied, &facts, update.as_deref())?;
         Ok(Checked {
             keys: self.keys(c, &facts)?,
             live: Call {

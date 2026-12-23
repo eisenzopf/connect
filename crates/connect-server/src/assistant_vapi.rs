@@ -688,7 +688,7 @@ async fn monitor(
             request=updates.recv()=>match request {
                 Some(request)=>{
                     drop(guard);
-                    updates::process(service,context,applied,socket,stop,status,ended,capture,request).await?;
+                    updates::exchange(service,context,applied,socket,stop,status,ended,capture,request).await?;
                     guard=memory_read(service,context,applied).await?;
                 },
                 None=>return Ok(false)

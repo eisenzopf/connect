@@ -37,7 +37,7 @@ impl Held {
 
 /// One second of speech both ways is 50 packets each way. Three in five leaves
 /// room for a slow test machine. Audio that waits for storage passes none.
-const HEARD: usize = 30;
+pub(super) const HEARD: usize = 30;
 
 pub(super) async fn verify(
     f: &Fixture,
@@ -78,7 +78,7 @@ pub(super) async fn verify(
 }
 
 /// The person speaks for `time`. Returns how many packets of speech they heard.
-async fn talk(
+pub(super) async fn talk(
     primary: &mut CanonicalClient,
     handle: u16,
     clock: tokio::time::Instant,
