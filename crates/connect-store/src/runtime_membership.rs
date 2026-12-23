@@ -195,6 +195,19 @@ impl Index {
         })
     }
 
+    /// Whether this exact present member currently has the observer role.
+    pub(crate) fn observes(&self, sid: &str, participant: &str, epoch: u64) -> Result<bool> {
+        self.inspect(sid, |session| {
+            let member = session
+                .original
+                .get(participant)
+                .filter(|m| m.active && m.epoch == epoch)
+                .ok_or_else(Error::forbidden)?;
+            Ok(member.present_role.as_deref() == Some("observer"))
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
     pub(crate) fn installed(&self) -> bool {
         self.0.get().is_some()
     }

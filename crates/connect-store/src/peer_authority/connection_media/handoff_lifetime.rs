@@ -179,7 +179,7 @@ fn historical_cut(
                 WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2))
                   AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant')
                     OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained'))))
-          ORDER BY o.created_at DESC,o.record_id DESC LIMIT 1",
+          ORDER BY o.expected_revision DESC,o.created_at DESC,o.record_id DESC LIMIT 1",
         params![runtime, ancestors, own_unpublished],
         |r| Ok((Cut {
             record: r.get(0)?,

@@ -212,6 +212,9 @@ async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_c
             .unwrap()
             .contains(&(publisher.participant_id.clone(), publisher.membership_epoch)));
     }
+    // The Session owner drops the withdrawn appearance. It keeps the original
+    // epoch as history, and the later membership never rejoins by itself.
+    let mut roster = s.roster();
     for (operation_id, change) in [
         (
             "withdraw-before-selection",
@@ -244,6 +247,18 @@ async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_c
     let fresh = subject();
     assert_eq!(fresh.membership_epoch, publisher.membership_epoch + 1);
     assert_eq!(fresh.identity_id, publisher.identity_id);
+    let gone = roster
+        .members
+        .iter_mut()
+        .find(|m| m.member.participant_id == publisher.participant_id)
+        .unwrap();
+    assert_eq!(gone.member.membership_epoch, publisher.membership_epoch);
+    gone.member.active = false;
+    gone.state = "removed".into();
+    roster.conversation_revision = before().revision;
+    roster.session.revision += 1;
+    roster.session.topology_revision += 1;
+    store.publish_runtime_roster(roster).unwrap();
     assert_eq!(origin.runtime_successor_current(), Some(true));
     assert!(matches!(grant(&s,&signed),Err(e) if e.code=="forbidden"));
     // The original receiver still owns its physical connection. An End

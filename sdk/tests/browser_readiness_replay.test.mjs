@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {ReadinessReplay} from '../typescript/dist/browser_readiness_replay.js';
+import {readReadinessStatus, ReadinessReplay} from '../typescript/dist/browser_readiness_replay.js';
 
 const lose = replay => {
     replay.sending();
@@ -26,6 +26,26 @@ test('an answered observation is never replayed, whatever notices follow', () =>
     replay.settled();
     replay.noticed();
     assert.equal(replay.due, false);
+});
+
+test('an answer to a replay ends it, whatever notices follow', () => {
+    const replay = new ReadinessReplay();
+    lose(replay);
+    replay.sending();
+    replay.settled();
+    replay.noticed();
+    assert.equal(replay.due, false);
+});
+
+test('a refused right is read once, never read again', async () => {
+    const refused = new Error('refused');
+    let reads = 0;
+    const read = async () => {
+        reads++;
+        throw refused;
+    };
+    await assert.rejects(readReadinessStatus(read, () => false), refused);
+    assert.equal(reads, 1);
 });
 
 test('notices cannot extend one observation past eight sends', () => {

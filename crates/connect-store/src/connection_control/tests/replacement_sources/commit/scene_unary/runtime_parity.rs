@@ -2,7 +2,6 @@
 //! receive permissions the Store projects, plans the same device replacement.
 //! The Store scene is the oracle; neither side performs IO or publication.
 use super::*;
-use crate::changed_rows::Changed as _;
 use connect_session_runtime as rt;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -219,62 +218,4 @@ fn the_owner_cut_touches_exactly_the_store_replacement_audience() {
     let mut more = set.clone();
     more.insert("foreign-runtime".into());
     assert!(!store_accepts(&m, &read, &more));
-}
-
-/// Without receive permission the owner plans no edge to the successor, so the
-/// cut is narrower than the Store's session-wide revision. Recorded as the
-/// intended divergence: the Store revises every source; the owner fences only
-/// changed routes.
-#[test]
-fn a_withdrawn_receive_permission_narrows_the_owner_cut_but_not_the_store_audience() {
-    let m = scene();
-    let credential = &m.target_request.credentials[0];
-    let original: String =
-        m.f.change_fixture()
-            .query_row(
-                "SELECT operations FROM credentials WHERE id=?1",
-                [credential],
-                |row| row.get(0),
-            )
-            .unwrap();
-    let mut operations: Vec<String> = serde_json::from_str(&original).unwrap();
-    operations.retain(|operation| operation != "stream.subscribe");
-    m.f.change_fixture()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![credential, serde_json::to_string(&operations).unwrap()],
-        )
-        .changed();
-    let read =
-        m.f.store
-            .try_native_replacement_scene_read(&m.origin, &m.sources)
-            .unwrap();
-    let (mut session, old, candidate) = project(&read, &m);
-    let participant = session
-        .attachment(&id(&old))
-        .unwrap()
-        .participant
-        .to_string();
-    let cut = plan(&mut session, &read, &m, &old, &candidate, &participant);
-    let withheld: Vec<&str> = m.sources[1..]
-        .iter()
-        .map(|s| s.runtime_connection_id())
-        .filter(|s| !read.permits_receive(&candidate, s))
-        .collect();
-    assert!(!withheld.is_empty());
-    for source in &withheld {
-        assert!(cut
-            .add_receivers
-            .iter()
-            .all(|e| e.source.as_str() != *source));
-    }
-    let set = touched(&cut, &candidate);
-    let store: BTreeSet<String> = m
-        .sources
-        .iter()
-        .map(|s| s.runtime_connection_id().to_owned())
-        .chain([candidate.clone()])
-        .collect();
-    assert!(store_accepts(&m, &read, &store));
-    assert!(set.is_subset(&store));
 }

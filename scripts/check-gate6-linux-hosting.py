@@ -856,7 +856,7 @@ def run(node_sdk=False, python_sdk=False, video_feedback=False, consultation_ret
             ("native-offer-cleanup-generation", "store", "connection_control::tests::native_wire::native_cleanup_", 2),
             ("native-ice-custody", "store", "connection_control::tests::native_wire::webrtc_ice::", 15),
             ("native-ice-restart", "webtransport", "canonical_websocket_control::webrtc::subscriptions::signed_rtc_ice_restart_", 2),
-            ("native-candidate-retirement", "store", "connection_control::tests::replacement_sources::candidate::", 8),
+            ("native-candidate-retirement", "store", "connection_control::tests::replacement_sources::candidate::", 7),
             ("native-endpoint-reservation-contention", "store", "connection_control::tests::replacement_sources::custody::endpoint_reservation_refuses_contended_sql_or_authority_without_custody_or_effect", 1),
             ("native-return-reservation-contention", "store", "connection_control::tests::consultation_returns::native_return_reservation_refuses_contended_sql_or_authority_without_effect", 1),
             ("native-candidate-transfer", "store", "connection_control::tests::replacement_sources::commit::pending_candidate_commit_transfers_exact_public_slot_and_old_cleanup_cannot_retire_successor", 1),

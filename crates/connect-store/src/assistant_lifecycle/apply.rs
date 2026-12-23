@@ -53,10 +53,7 @@ impl Rows {
             || t.audience
                 .iter()
                 .any(|(id, pid, epoch)| id.is_empty() || pid.is_empty() || *epoch == 0)
-            || a.anchor
-                .checked_add(self.anchors.len() as i64 + 1)
-                .is_none()
-            || a.anchor < self.anchors.last().copied().unwrap_or_default()
+            || self.anchors.next(a.anchor).is_none()
             || !t
                 .audience
                 .iter()
@@ -312,8 +309,7 @@ impl Rows {
                     .or_default()
                     .push(id.clone());
             }
-            self.anchors.push(r.anchor);
-            let rank = r.anchor + self.anchors.len() as i64;
+            let rank = self.anchors.push(r.anchor, seq);
             for (_, pid, epoch) in &t.audience {
                 self.contexts
                     .entry((t.conversation.clone(), pid.clone(), *epoch))

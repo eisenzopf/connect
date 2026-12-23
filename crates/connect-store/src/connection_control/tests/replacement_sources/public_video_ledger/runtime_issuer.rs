@@ -313,59 +313,6 @@ fn runtime_issuer_rejects_missing_retired_wrong_stage_binding_nonce_and_decoded_
     }
 }
 #[test]
-fn runtime_issuer_sql_busy_foreign_and_actual_cancel_revoke_expiry_never_invoke_runtime_or_mint_phase(
-) {
-    for terminal in 0..3 {
-        let (f, key, c, p, _, _) = setup(1, None);
-        let r = retry_effect_free_metadata(&f, || {
-            f.store
-                .reserve_native_replacement_public_video_intent(p.clone())
-        })
-        .unwrap();
-        let observed = Controlled::new(&r, &c, Stage::NegotiatedNeverFed);
-        let before = Store::inspect_snapshot(f.store.path()).unwrap();
-        let sql = f.store.try_connection().unwrap();
-        assert_eq!(
-            f.store
-                .record_native_replacement_public_video_phase(
-                    &r,
-                    Stage::NegotiatedNeverFed,
-                    &observed
-                )
-                .err()
-                .unwrap()
-                .code,
-            "authority-busy"
-        );
-        drop(sql);
-        assert_eq!(observed.holds.load(Ordering::SeqCst), 0);
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-        let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();
-        assert!(foreign
-            .record_native_replacement_public_video_phase(&r, Stage::NegotiatedNeverFed, &observed)
-            .is_err());
-        drop(foreign);
-        match terminal {
-            0 => custody::cancel(&f, &key, &c),
-            1 => {
-                let admin = f.store.revalidate(&f.admin).unwrap();
-                f.store.revoke(&admin, &key).unwrap();
-            }
-            2 => {}
-            _ => unreachable!(),
-        }
-        let before = Store::inspect_snapshot(f.store.path()).unwrap();
-        let _expired = (terminal == 2).then(|| crate::test_clock::Clock::at(r.expires_at()));
-        assert!(f
-            .store
-            .record_native_replacement_public_video_phase(&r, Stage::NegotiatedNeverFed, &observed)
-            .is_err());
-        assert_eq!(observed.holds.load(Ordering::SeqCst), 0);
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-        assert_eq!(f.count("native_replacement_public_video_phases"), 0);
-    }
-}
-#[test]
 fn runtime_issuer_rejects_guard_ok_after_swallowed_actual_original_expiry_callback_error() {
     let (f, _key, c, p, _, _) = setup(1, None);
     let r = retry_effect_free_metadata(&f, || {

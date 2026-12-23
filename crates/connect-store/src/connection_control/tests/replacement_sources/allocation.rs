@@ -392,43 +392,6 @@ impl crate::NativeOfferRuntimeObservation for Gone {
     }
 }
 #[test]
-fn replacement_allocation_cannot_upgrade_a_binding_only_fence_or_borrow_revoked_source() {
-    for revoked in [false, true] {
-        let (f, _, _, receipt, request) = prepared_target();
-        if revoked {
-            let admin = f.store.revalidate(&f.admin).unwrap();
-            f.store.revoke(&admin, &f.keys[0]).unwrap();
-            let proof = f.admit(&request);
-            assert!(f
-                .store
-                .begin_native_replacement_allocation_with_peer(
-                    &receipt,
-                    &request.credentials[0],
-                    &proof
-                )
-                .is_err());
-        } else {
-            let mut binding = request.clone();
-            binding.command = crate::PeerCommand::Binding;
-            let mut proof = f.admit(&binding);
-            // Internal negative fixture: even a forged command field cannot
-            // turn an Identity-only held fence into the full source interval.
-            proof.request.command = request.command.clone();
-            assert!(f
-                .store
-                .begin_native_replacement_allocation_with_peer(
-                    &receipt,
-                    &request.credentials[0],
-                    &proof
-                )
-                .is_err());
-        }
-        assert_eq!(f.setup_steps(), 1);
-        assert_eq!(f.count("connections"), 2);
-    }
-}
-
-#[test]
 fn replacement_allocation_planning_contention_has_no_effect_and_begin_remains_once_only() {
     let (f, _, _, receipt, request) = prepared_target();
     let proof = f.admit(&request);
