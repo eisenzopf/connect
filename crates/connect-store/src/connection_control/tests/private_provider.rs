@@ -14,6 +14,7 @@ use connect_protocol::transitions::{
     EffectState, OperationAction, OperationRecord, OperationState,
 };
 use std::sync::Arc;
+mod contention;
 mod session_held;
 type ProviderFixture = (
     Fixture,
@@ -195,8 +196,7 @@ fn state(f: &Fixture, origin: &NativeConsultationOrigin) -> OperationState {
 fn unbusy<T>(read: impl FnMut() -> crate::Result<T>) -> T {
     settled(read).unwrap()
 }
-/// The first answer that is not busy. A policy read that crosses a whole second
-/// is busy too, and a loaded machine crosses several in a row.
+/// The first answer that is not busy.
 fn settled<T>(mut read: impl FnMut() -> crate::Result<T>) -> crate::Result<T> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {

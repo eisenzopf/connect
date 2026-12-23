@@ -359,40 +359,31 @@ pub(crate) fn ready_until(
         let Some(delivery) = evidence::delivered(c, root, store.runtime_epoch())? else {
             return Ok(None);
         };
-        let before = crate::now();
         let result = resolve_ready_until(c, store, root, selected, audience, Some(&delivery))?;
         if !delivery.current(c)? {
             return Ok(None);
         }
-        if before != crate::now() {
-            return Err(Error::new(
-                "authority-busy",
-                "Private provider policy clock advanced; retry current authority",
-            ));
-        }
-        return Ok(result.filter(|until| *until > before));
+        return Ok(unexpired(result, crate::now()));
     }
     // A transaction already owned by the caller supplies its snapshot.
     // Otherwise pin a read transaction for this lookup only. No result
     // survives to satisfy the next call, even for identical arguments.
-    for _ in 0..3 {
-        let before = crate::now();
-        let result = if c.is_autocommit() {
-            let tx = c.unchecked_transaction().map_err(|_| Error::storage())?;
-            let result = resolve_ready_until(&tx, store, root, selected, audience, None)?;
-            tx.commit().map_err(|_| Error::storage())?;
-            result
-        } else {
-            resolve_ready_until(c, store, root, selected, audience, None)?
-        };
-        if before == crate::now() {
-            return Ok(result.filter(|until| *until > before));
-        }
-    }
-    Err(Error::new(
-        "authority-busy",
-        "Private provider policy clock advanced; retry current authority",
-    ))
+    let result = if c.is_autocommit() {
+        let tx = c.unchecked_transaction().map_err(|_| Error::storage())?;
+        let result = resolve_ready_until(&tx, store, root, selected, audience, None)?;
+        tx.commit().map_err(|_| Error::storage())?;
+        result
+    } else {
+        resolve_ready_until(c, store, root, selected, audience, None)?
+    };
+    Ok(unexpired(result, crate::now()))
+}
+
+/// Every fact above carries its own deadline and the earliest one is `until`.
+/// One time taken after the last read refuses anything that ran out during the
+/// check. A second that merely changed says nothing about the authority.
+fn unexpired(until: Option<i64>, checked: i64) -> Option<i64> {
+    until.filter(|until| *until > checked)
 }
 
 fn resolve_ready_until(
