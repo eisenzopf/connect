@@ -22,7 +22,10 @@ fn record_of(store: &Store) -> String {
     .unwrap()
 }
 /// Tables whose exact rows differ, with the rows only the later one holds.
-fn changed(before: &Database, after: &Database) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+pub(in super::super) fn changed(
+    before: &Database,
+    after: &Database,
+) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
     assert_eq!(before.len(), after.len());
     before
         .iter()
@@ -304,96 +307,24 @@ impl crate::NativeDataSubscriptionObservation for ControlledObservation {
             && s.selected_stream_ids[0] == "application"
     }
 }
-fn descriptor_fixture(
-    mode: &str,
-) -> (
-    Fixture,
-    Arc<crate::NativeMediaOrigin>,
-    crate::NativeStreamCommitted,
-    crate::PeerAuthorityGuard,
-) {
-    let (f, mut request, _, origin) =
-        parent_permissions_origin_filtered_media(true, true, false, true, true, &[], &[], true);
-    let expected = if mode == "stale" { 2 } else { 1 };
-    if mode != "absent" {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        let generation = if mode == "foreign-generation" { 2 } else { 1 };
-        let revision = if mode == "newer" { 2 } else { 1 };
-        let mut bindings = vec![binding(false), binding(true)];
-        for b in &mut bindings {
-            b.connection_generation = generation;
-        }
-        crate::native_stream_projection::complete(
-            &c,
-            origin.connection_id(),
-            generation,
-            1,
-            revision,
-            Some(&bindings),
-        )
-        .unwrap();
-        if mode == "stale" {
-            // Genuine registered broad Writer establishes controlled old active
-            // observation, then revision drift makes it invisible. No IO/gate
-            // execution or handoff is claimed by this metadata fixture.
-            crate::native_stream_projection::gates(
-                &c,
-                origin.connection_id(),
-                1,
-                1,
-                1,
-                &[GateStream {
-                    binding: binding(false),
-                    state: "active".into(),
-                    source_muted: true,
-                    held_direction: None,
-                }],
-            )
-            .unwrap();
-            c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',2) WHERE id=?1",[origin.connection_id()]).unwrap();
-        }
-        if mode == "unavailable" {
-            c.execute(
-                "UPDATE native_stream_snapshots SET available=0 WHERE connection_id=?1",
-                [origin.connection_id()],
-            )
-            .unwrap();
-        }
-        if mode == "malformed" {
-            c.execute("UPDATE native_stream_snapshots SET projection_json=json_set(projection_json,'$.stream_metadata[0].unexpected',1) WHERE connection_id=?1",[origin.connection_id()]).unwrap();
-        }
-    }
-    if matches!(
-        mode,
-        "missing-envelope" | "missing-metadata" | "missing-counter"
-    ) {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        let path = if mode == "missing-envelope" {
-            "$.stream_metadata_generation"
-        } else if mode == "missing-metadata" {
-            "$.stream_metadata"
-        } else {
-            "$.stream_metadata_counter"
-        };
-        c.execute("UPDATE native_stream_snapshots SET projection_json=json_remove(projection_json,?2) WHERE connection_id=?1",params![origin.connection_id(),path]).unwrap();
-    }
-    let (operation, cid, sid) = {
-        let PeerCommand::NativeStream(wire) = &mut request.command else {
-            panic!()
-        };
-        wire.operation_id = "data-descriptor-capture".into();
-        wire.command = Command::Subscribe;
-        wire.expected_revision = Some(expected);
-        wire.payload = json!({"subscriptions":[{"strm_id":"application"}]});
-        (
-            wire.operation_id.clone(),
-            wire.conversation_id.clone(),
-            wire.session_id.clone(),
-        )
+/// The next Data selection on the same connection, already begun.
+fn selection(
+    f: &Fixture,
+    request: &PeerAuthorityRequest,
+    operation: &str,
+    expected: u64,
+    audio_generation: u64,
+) -> (crate::NativeStreamCommitted, crate::PeerAuthorityGuard) {
+    let mut request = request.clone();
+    let PeerCommand::NativeStream(wire) = &mut request.command else {
+        panic!()
     };
-    let original = admit(&f, &request).unwrap();
+    wire.operation_id = operation.into();
+    wire.command = Command::Subscribe;
+    wire.expected_revision = Some(expected);
+    wire.payload = json!({"subscriptions":[{"strm_id":"application"}]});
+    let (cid, sid) = (wire.conversation_id.clone(), wire.session_id.clone());
+    let original = admit(f, &request).unwrap();
     f.store
         .accept_native_stream_with_peer(&f.keys[0], &original)
         .unwrap();
@@ -405,7 +336,7 @@ fn descriptor_fixture(
     let witness = Arc::new(ControlledObservation {
         cid,
         sid,
-        operation,
+        operation: operation.into(),
         record: lease.record_id().into(),
         parent: lease.parent_record_id().into(),
         logical: lease.connection_id().into(),
@@ -414,178 +345,89 @@ fn descriptor_fixture(
         expected: lease.expected_revision(),
         revision: expected + 1,
     });
-    let mut observed_bindings = vec![binding(false), binding(true)];
-    if mode == "current-av-change" {
-        observed_bindings[0].stream_generation = 2;
-    }
+    let mut bindings = vec![binding(false), binding(true)];
+    bindings[0].stream_generation = audio_generation;
     let receipt = lease
-        .committed_with_unchanged_av(expected + 1, false, Some(observed_bindings), witness)
+        .committed_with_unchanged_av(expected + 1, false, Some(bindings), witness)
         .unwrap();
-    (f, origin, receipt, original)
+    (receipt, original)
 }
-// Use the same actual row fields and attributed readiness projector as the
-// production event snapshot. PreparedConnection is not an event-state view.
-fn recorded_connection_state(
-    c: &Connection,
-    projection: &crate::PeerConnectionProjection,
-) -> connect_protocol::events::ConnectionState {
-    let actual = c.query_row(
-        "SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",
-        [&projection.connection.connection_id],
-        |r| Ok(connect_protocol::events::ConnectionState {
-            connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,
-            membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,
-            generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,
-            stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?,
-        }),
-    ).unwrap();
-    assert_eq!(actual.connection_id, projection.connection.connection_id);
-    assert_eq!(actual.session_id, projection.connection.session_id);
-    assert_eq!(actual.participant_id, projection.connection.participant_id);
-    assert_eq!(
-        actual.membership_epoch,
-        projection.connection.membership_epoch
-    );
-    assert_eq!(actual.endpoint_id, projection.connection.endpoint_id);
-    assert_eq!(actual.device_id, projection.device_id);
-    assert_eq!(actual.generation, projection.connection.generation);
-    actual
+
+/// The connection's current description, as every reader derives it.
+fn described(store: &Store) -> (u64, Vec<Value>) {
+    let c = store.connection().unwrap();
+    let (_, revision, available, raw) =
+        crate::native_stream_projection::projected(&c, "connection-native")
+            .unwrap()
+            .unwrap();
+    assert!(available);
+    let raw: Value = serde_json::from_str(&raw).unwrap();
+    (revision, raw["stream_metadata"].as_array().unwrap().clone())
 }
+
+/// A Data selection changes the description of its own stream only, so it is
+/// recorded beside live audio. One that moves the audio takes the full media
+/// writer. The old description rows are gone: the journal holds one.
 #[test]
-fn data_subscription_descriptor_insert_stale_recovery_and_victims_stay_exact_and_nongrant() {
-    for mode in [
-        "absent",
-        "current",
-        "stale",
-        "newer",
-        "foreign-generation",
-        "unavailable",
-        "malformed",
-        "current-av-change",
-        "missing-envelope",
-        "missing-metadata",
-        "missing-counter",
-    ] {
-        let (f, origin, receipt, original) = descriptor_fixture(mode);
+fn data_selection_describes_its_exact_revision_and_only_an_unchanged_audio_keeps_its_reader() {
+    for mode in ["first", "after-another", "audio-changed"] {
+        let (f, request, _, origin) =
+            parent_permissions_origin_filtered_media(true, true, false, true, true, &[], &[], true);
+        let mut expected = 1;
+        if mode == "after-another" {
+            let (earlier, original) = selection(&f, &request, "earlier", 1, 1);
+            drop(original);
+            f.store.complete_native_stream(&earlier).unwrap();
+            expected = 2;
+        }
+        assert_eq!(described(&f.store).0, expected);
+        let audio = audio_metadata(&f.store);
+        let (receipt, original) = selection(
+            &f,
+            &request,
+            "data-descriptor",
+            expected,
+            1 + u64::from(mode == "audio-changed"),
+        );
         let io = f.store.try_native_media_read(&origin, None).unwrap();
         let before = database(&f.store);
-        let observed = {
-            let c = f.store.connection().unwrap();
-            let parent = recorded_connection_state(&c, io.target());
-            crate::native_stream_projection::snapshot(&c, &parent)
-        };
-        let planned = {
-            let c = f.store.connection().unwrap();
-            receipt.data_control_plan(&f.store, &c).unwrap()
-        };
-        if matches!(
-            mode,
-            "newer"
-                | "foreign-generation"
-                | "unavailable"
-                | "malformed"
-                | "current-av-change"
-                | "missing-envelope"
-                | "missing-metadata"
-                | "missing-counter"
-        ) {
-            assert!(
-                planned.is_none(),
-                "unsupported descriptor gained a positive row permit: {mode}"
-            );
+        let first = f.store.complete_native_stream(&receipt);
+        if mode == "audio-changed" {
+            assert_eq!(first.unwrap_err().code, "authority-busy");
+            assert_eq!(database(&f.store), before);
+            assert_eq!(audio_metadata(&f.store), audio);
             drop(io);
             drop(original);
             continue;
         }
-        if mode != "current" {
-            assert!(
-                observed.unwrap().is_empty(),
-                "old descriptor must really be invisible"
-            );
-        }
-        let plan = planned.unwrap();
+        let first = first.unwrap();
+        assert_eq!(first.state, OperationState::Completed);
+        assert!(io.current(), "{mode}: a Data selection ended the audio");
+        assert_eq!(audio_metadata(&f.store), audio, "{mode}");
+        let (revision, streams) = described(&f.store);
+        assert_eq!(revision, expected + 1, "{mode}");
+        assert_eq!(streams.len(), 2, "{mode}");
+        let data = streams.iter().find(|s| s["medium"] == "data").unwrap();
+        assert_eq!(data["id"], "application");
+        assert_eq!(data["generation"], 1);
         assert_eq!(
-            plan.descriptor,
-            if mode == "absent" {
-                "first"
-            } else if mode == "stale" {
-                "stale-invisible"
-            } else {
-                "current"
-            }
+            data["state"], "negotiated",
+            "{mode}: a selection is no observation of live data"
         );
-        let proof = f.store.try_acquire_authority(&plan.required).unwrap();
-        if mode == "absent" {
-            let mut c = f.store.connection().unwrap();
-            c.bind_available_mutation_authority(&f.store, &proof)
-                .unwrap();
-            let tx = c
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .unwrap();
-            tx.pragma_update(None, "recursive_triggers", false).unwrap();
-            let (permit, plan) = f
-                .store
-                .authority_writer_boundary
-                .native_data_control_ledger(&f.store, &tx, &proof, &receipt)
-                .unwrap()
-                .unwrap();
-            let mut reached = false;
-            for change in &plan.rows {
-                change.apply(&tx).unwrap();
-                if change.snapshot_insert() {
-                    reached = true;
-                    break;
-                }
-                assert!(!change.journal);
-            }
-            assert!(
-                reached,
-                "actual missing descriptor did not receive its single exact INSERT"
-            );
-            assert!(
-                permit.require_data_control_complete().is_err(),
-                "partial tuple use cannot authorize COMMIT"
-            );
-            let count: usize = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM native_stream_snapshots WHERE connection_id=?1",
-                    [origin.connection_id()],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(count, 1);
-            assert!(tx.execute("INSERT OR REPLACE INTO native_stream_snapshots SELECT connection_id,generation,stream_revision,available,projection_json FROM native_stream_snapshots WHERE connection_id=?1",[origin.connection_id()]).is_err(),"identical tuple replay deleted an already inserted victim");
-            let count: usize = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM native_stream_snapshots WHERE connection_id=?1",
-                    [origin.connection_id()],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(count, 1);
-            drop(permit);
-            tx.rollback().unwrap();
-            drop(c);
-            assert_eq!(database(&f.store), before);
-        }
-        drop(proof);
-        let result = f.store.complete_native_stream(&receipt).unwrap();
-        assert_eq!(result.state, OperationState::Completed);
-        assert!(io.current());
-        let after = {
-            let c = f.store.connection().unwrap();
-            let parent = recorded_connection_state(&c, io.target());
-            crate::native_stream_projection::snapshot(&c, &parent).unwrap()
-        };
-        assert!(!after.is_empty());
-        if mode == "stale" {
-            assert!(
-                after.iter().all(|s| s.state == "negotiated"),
-                "invisible old active observation was improperly carried as current"
-            );
-        }
+        // One fact about this command; nothing else in the file changed.
+        let rows = changed(&before, &database(&f.store));
+        assert!(rows
+            .iter()
+            .all(|(name, _)| name.starts_with("durable_journal_")));
+        let facts = rows
+            .iter()
+            .find(|(name, _)| name == "durable_journal_facts")
+            .unwrap();
+        assert_eq!(facts.1.len(), 1, "{mode}");
         drop(io);
         drop(original);
-        assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), result);
+        let after = database(&f.store);
+        assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), first);
+        assert_eq!(database(&f.store), after, "{mode}: a replay wrote again");
     }
 }

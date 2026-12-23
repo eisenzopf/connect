@@ -36,6 +36,10 @@ impl Store {
 /// Adapter operation receipts no longer write a second copy of Session
 /// appearances in the SQL Unit. Wake the owning shard only after commit.
 pub(crate) fn reconcile_is_unchanged(_c: &Connection, store: &Store, sid: &str) -> Result<bool> {
+    #[cfg(test)]
+    if WITHOUT_OWNER.get() {
+        return Ok(false);
+    }
     let owner = store.require_runtime_owner()?;
     Ok(owner.current()
         && !sid.is_empty()
@@ -44,6 +48,20 @@ pub(crate) fn reconcile_is_unchanged(_c: &Connection, store: &Store, sid: &str) 
             .get()
             .and_then(std::sync::Weak::upgrade)
             .is_some())
+}
+
+#[cfg(test)]
+thread_local! {
+    static WITHOUT_OWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Run `work` as if the Session owner had already stopped. A test host is also
+/// held by the handlers it installed, so dropping it does not stop it.
+#[cfg(test)]
+pub(crate) fn without_session_owner_for_test<T>(work: impl FnOnce() -> T) -> T {
+    WITHOUT_OWNER.set(true);
+    let result = work();
+    WITHOUT_OWNER.set(false);
+    result
 }
 
 pub(crate) fn reconcile(

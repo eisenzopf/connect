@@ -1,0 +1,159 @@
+# Stream and authority tests moved to the Session and journal owners
+
+On ef9757ebd, 89 of the 520 `connect-store` library tests in nine groups
+failed: they set up or read state in tables that the product no longer uses.
+The installed owner now holds that state in Rust and in the signed journal.
+This change ports 82 of them. Seven test work that left the Store; they stay
+as they were, still fail, and are proposed for removal below.
+
+Results are from a Claude cloud sandbox (x86-64 Linux). They have not run on the
+owner's Mac or the ARM VM.
+
+## Product fault found and fixed
+
+Adding video to a call ended the audio already playing, for everyone in the
+Session. The mounted owner publishes a new roster for each accepted change.
+`transfer_presence` carried a person's connection over only when the media
+list, the Session offer and every other member were unchanged, so an accepted
+upgrade ended every established route. Clients then had to connect again.
+
+The connection now carries over unless something it uses was removed or
+narrowed, and only the routes concerned end. `presence/rights.rs` gives each RTP
+format of each person its own lifetime. An installed route holds only the
+formats it selected. Reliable Data is checked for each message, as before, and
+now also at the moment of delivery. A telephone line and the endpoint of a
+movement name no formats, so losing any format still ends them.
+
+| Change | Result | Test (`native_stream_authority::`) |
+| --- | --- | --- |
+| Add video, add a codec, add or withdraw Data, add a person (eight cases in all) | Every route keeps running | `established_route::a_change_that_takes_nothing_away_keeps_every_route` |
+| Remove audio, remove a person, take away publishing or hearing, withdraw a codec in use, end the Session (fourteen cases in all) | Exactly the routes that use it end, and undoing the change revives none | `established_route::a_loss_ends_exactly_the_routes_that_use_it_and_nothing_revives_them` |
+| Withdraw any format during a read that has not selected one | The read ends | `established_route::a_temporary_read_ends_with_any_withdrawn_format` |
+| Withdraw Data from the Session, the offer, the sender or the receiver | The message in delivery stops; the connection stays | `data_reads::native_data_read_ends_when_data_is_withdrawn_while_both_people_stay_connected` |
+| The real upgrade command | The audio route keeps running | `established_route::a_real_additive_upgrade_keeps_the_established_audio` |
+| The same upgrade on a running server | Audio is counted through it | connect-server `gate6_canonical_runtime`: `production_accepted_live_video_upgrade_adds_connections_and_preserves_existing_audio` |
+
+In the product, an accepted upgrade is the only change to the media list, and it
+only adds. The narrowing cases above are therefore reached by tests alone today.
+
+## Decisions
+
+"Ported" keeps the behaviour under test. Every changed expectation is listed.
+Setup now uses the real commands and the installed owner. A few changes that no
+command makes, such as a person of another tenant, are written before the owner
+opens the file, or through test-only methods of the owner.
+
+### `enrollment::tests`
+
+| Test | Decision | Changed setup or expectation |
+| --- | --- | --- |
+| `approval_rechecks_issuer_scope_tenant_key_validity_and_original_namespace` | ported | The person of another tenant is a row the installation had before its owner imported it. |
+| `both_algorithms_and_all_transports_issue_one_bound_credential_and_recover_original` | ported | Recovery is by the next installation of the file, not a second reader. The search for secrets covers every signed fact. |
+| `changed_targets_origin_or_logical_ids_cannot_claim_or_mutate_attempts`, `stolen_challenge_without_device_key_exhausts_bounded_attempts_without_grant` | ported | State and attempts are read from the owner. |
+| `committed_enrollment_survives_failed_reply_read_without_reissue_or_validity_renewal` | ported | The receipt is read from the owner. |
+| `foreign_device_and_resource_collisions_roll_back_every_grant_row` | ported, one case added | A device known before approval is now refused at approval. A device that appears after it is refused at the claim, as before. |
+| `held_peer::held_enrollment_reuses_the_fenced_binding_without_requerying_sql` | ported, expectation changed | The ordinary lookup also runs no SQL now. A plain statement shows that the counter works. |
+| `human_consent_issuance_and_issuer_revocation_drain_exact_subject_readers` | ported | Consents are counted in the owner. |
+| `late_key_collision_rolls_back_the_new_credential_after_endpoint_reuse` | ported, expectation changed | Approval reserves the key name, so the other key is refused when it arrives and the claim succeeds. A key that exists first refuses the approval. Neither issues anything. |
+| `pending_enrollment_birth_cannot_bind_existing_credential_or_forge_completed_origin`, `snapshot_includes_enrollment_and_unsupported_schema_is_never_implicitly_upgraded` | ported | The SQL triggers are replaced by the seal: a copy with a forged fact does not open, and the unchanged copy does. |
+
+### `peer_authority::tests`
+
+| Test | Decision | Changed setup or expectation |
+| --- | --- | --- |
+| `conversation_peer_proof_binds_exact_create_close_and_list_without_reentry` | ported, expectation changed | The Conversation owner closes a room. The Store part admits the signed command once and writes nothing. The closed list is checked on a room that closes when idle. |
+| `peer_key_lookup_distinguishes_unknown_key_from_storage_failure_without_admission` | ported | The owner's key directory is made unreadable. Renaming a SQL table no longer touches a live key. |
+| The other 12 (`authorized_snapshot...`, `borrowed_runtime_snapshot...`, `four_current_snapshot...`, five `snapshot_...`, four `subscription_...`) | ported | Revisions, sources and keys come from the owner and are changed by command. |
+
+### `authority_fences::tests`
+
+| Test | Decision | Changed setup or expectation |
+| --- | --- | --- |
+| `admissions::final_owner_release_closes_actual_descriptors_with_store_alive` | ported, expectation changed | A wait that gives up leaves its one kernel lock with a waiter thread until the holder releases. The test counts exactly that one descriptor, shows the other scopes are free, and that it goes. |
+| `mutations::held_write_proof_reuses_exact_scope_and_refuses_read_upgrade_partial_and_foreign_proofs` | ported | Uses an artifact deletion, which the Store still writes itself. |
+| `mutations::ordinary_close_privacy_and_artifact_deletion_wait_for_current_delivery` | ported, expectation changed | A close waits in its admission, and no delivery starts while the owner holds it. |
+| `mutations::ordinary_session_authority_changes_wait_for_delivery_and_recheck_original_state` | ported as `session_commands_do_not_wait_for_delivery_and_need_a_current_issuer` | The Session owner decides these commands. They no longer wait for a delivery and the Store writes nothing. Each needs its own permission, and withdrawing the issuer refuses the next one. |
+| `mutations::trusted_bind_unbind_and_session_end_wait_for_current_delivery` | ported as `trusted_bind_and_unbind_do_not_wait_for_delivery_or_change_the_file` | A media socket is an observation in memory. |
+| `runtime::a_different_time_eligible_voice_candidate_refuses_uncovered_transaction_then_retries` | ported as `a_voice_candidate_that_arrives_during_the_wait_is_left_for_the_next_claim` | A worker admitted for one conversation finishes that one. It used to refuse and retry. |
+| `runtime::sip_claim_preparation_dispatch_result_and_recovery_wait_for_delivery` | ported, expectation changed | Preparing a line is a note in memory: it neither waits nor writes. Added: only a dispatched call becomes active. |
+| `runtime::voice_claim_dispatch_completion_and_recovery_wait_for_delivery` | ported, split | Dispatch moved to `voice_dispatch_waits_for_a_change_but_not_for_a_delivery`. |
+
+### `audience`, `user_delegation` and `sessions::presence_tests`
+
+| Test | Decision | Changed setup or expectation |
+| --- | --- | --- |
+| `audience::tests::indexed_audience_matches_schema_views_...` | ported as `audience_answers_for_all_kinds_epochs_and_tenants` | The old test compared the index with SQL views. The new one states the expected answer for nine kinds, six people, two epochs and three conversations. |
+| `audience::tests::indexed_audience_rechecks_history_...` | ported as `audience_rechecks_history_revocation_membership_and_identity` | Every change is a real command. |
+| `audience::tests::original_session_authority_requires_current_epoch_and_owner_scope` | ported | Same. |
+| `user_delegation::tests::consent_refuses_...`, `explicit_human_delegation_...`, `successor_scope_drift_...` | ported | Issue, revoke and narrow by command. The two issuers no command can make are covered by the new `imported_consent_needs_a_human_issuer_in_the_same_tenant`. |
+| `presence_tests::invitation_presence_is_atomic_epoch_bound_and_terminal_presence_cannot_attach` | ported | The Session owner in the service answers a repeated acceptance. The Store keeps one appearance either way. |
+| `presence_tests::missing_invitation_presence_rolls_back_accept_and_retains_rejection` | ported as `an_invitation_without_its_original_member_cannot_be_accepted_even_after_readmission` | The invited person is removed and readmitted by command in place of an edited row. |
+| `presence_tests::four_party_presence_authorizes_current_members_and_removal_is_isolated` | ported | Four people join by command. |
+
+### `connection_control::tests::private_consultation` and `assistant_context`
+
+| Test | Decision | Changed setup or expectation |
+| --- | --- | --- |
+| The five `private_consultation` tests | ported | Endpoint, device and credential change by command. The one registration is compared whole after each refusal. |
+| `assistant_provider_preserves_one_creation_original_selection_and_exact_ack` | ported, expectation changed | An end is settled once. The test used to report the end as unknown and then as confirmed; the second is now refused. Both orders are checked separately. |
+| `assistant_provider_cannot_adopt_old_pair_memory_even_when_its_new_selection_is_public`, `context_delivery_begin_and_finish_drain_current_readers_without_provider_io` | ported | Read from the owner and through the public list. |
+| The three `phases` tests | ported | The clock reaches the committed deadline; the deadline is not edited. |
+
+### `connection_control::tests::native_stream_authority`
+
+| Test | Decision | Changed setup or expectation |
+| --- | --- | --- |
+| `data_gate_capture::permit::data_subscription_descriptor_insert_stale_recovery_...` | ported as `data_selection_describes_its_exact_revision_and_only_an_unchanged_audio_keeps_its_reader` | Its stale, malformed and missing modes edited description rows that no longer exist. |
+| `data_reads::native_data_read_current_target_permission_presence_and_data_floor_are_independent` | ported | The answer changes in a published roster. |
+| `established_route::established_audio_video_epoch_...`, `established_route_preserves_additive_codec_changes_...`, `selected_rtp_ignores_unused_...` | product fault fixed, ported | The last is now `selected_rtp_ignores_an_unused_codec_and_fences_only_transcoded_receiver_codec`. |
+| `expired_native_stream_resumes_on_read_guard_release_without_another_commit` | ported | Awaits the release: the kernel lock is released by a waiter thread. |
+| `native_data_source_rechecks_every_profile_floor_and_observed_label_before_no_effect_planning` | ported | Changes come in published rosters. |
+| `queued_capture::queued_positive_permit_rejects_unrelated_sql_and_exact_outcome_rewrites` | ported as `queued_receipt_ignores_unrelated_sql_and_records_only_its_exact_outcome` | The row permit is gone. The receipt adds exactly one fact. |
+| `queued_capture::queued_positive_permit_is_bound_to_actual_unit_proof_and_rollback_nonce` | ported as `queued_receipt_is_bound_to_its_installation_and_a_failed_append_changes_nothing` | Same. |
+| `queued_capture::queued_data_lifecycle_witness_refusal_uses_the_existing_historical_writer` | ported | The missing Session owner is a test-only switch, because the fixture's handlers keep its host alive. |
+| `queued_capture::uncertain_data_outcome_...`, `uncertain_data_refused_before_admission_...` | ported | The watcher reads only when a route asks, so the test registers one more. |
+| The four `reconciliation` tests | ported | Failures are injected in the journal; permissions and the route change by command. |
+| `selector_sources::selector_preflight_does_not_reuse_a_foreign_credential_or_stale_named_permission` | ported | Permission removed by command. |
+| `sip_signal::sip_native_signal_pair_rechecks_native_physical_authority_and_both_recipient_ceilings` | ported | A later generation comes from a real end and a new connection. |
+| `flow_facts::original_flow_fact_...`, `idle_connected_...`, `reconnect_scan_...`, `reconnect_expired_before_timer_...` | ported | A flow is an observation in memory; the file does not change. |
+| `flow_facts::flow_fact_failure_rolls_back_...` | ported as `a_refused_flow_observation_leaves_the_original_source_able_to_record` | Nothing is written, so there is no write to fail. Six wrong observations are refused before and after the true one. |
+| `flow_facts::reconnect_policy_defaults_to_thirty_seconds_and_freezes_at_invitation` | ported as `..._and_is_bounded` | The Session owner freezes the value: connect-service `loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance`. |
+| `flow_facts::terminal_native_hint_...` | ported | Two tests, `an_ended_read_...`, in `peer_authority/tests/runtime_replacement/lifecycle_reads.rs`. |
+| `flow_facts::session_start_failure_...` | ported, one half already covered | The two tests `a_started_read_...` in the same file read the start. The Session owner writes it: connect-service `participant_join_failure_is_atomic_and_original_facts_survive...` and `session_activation_can_publish_observed_join_before_start...`. |
+| `flow_facts::activation::session_activation_never_reconstructs_...`, `initial_activation_reports_latest_...` | ported | A real restart, and a real codec change. |
+| `flow_facts::reconnect_wakes::seed_and_later_loss_...` | ported | Counts the wakes the Session owner receives. |
+
+`session_activation_reports_each_observed_connection_with_its_own_participant`
+is new. It checks what the Store reports to the owner that starts the Session.
+
+## Proposed removals
+
+The Store no longer starts a Session, ends one after the reconnect grace, or
+writes either. These seven stay in `flow_facts/moved_out.rs`, unchanged and
+failing, until someone agrees to remove them.
+
+| Test (`flow_facts::moved_out::`) | Covered by |
+| --- | --- |
+| `session_activation_waits_for_each_accepted_participant_...`, `session_activation_requires_participant_coverage_...`, `session_activation_does_not_require_expired_parent_intent_...` | connect-service `start_counts_current_participant_epochs_not_the_number_of_ready_devices` |
+| `connected_reconnect_boundary_clearing_...`, `reconnect_connected_native_activation_...` | connect-session-runtime `membership_is_not_public_presence_and_duplicates_never_restart_grace`; connect-service `loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance` |
+| `reconnect_expiry_storage_failure_...` | connect-service `reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline` and `final_end_receipt_waits_for_the_exact_committed_departure_and_reopens` |
+| `expired_grace_waits_only_for_a_current_negotiation_...` | connect-session-runtime `only_a_current_unexpired_offer_defers_reconnect_expiry`; connect-service `reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline` |
+
+## Tests that passed without checking anything
+
+These compared old tables that stay empty, so nothing could fail them. They now
+read the owner or the signed facts.
+
+- `enrollment::tests`: `expiry_refuses_new_claim...`,
+  `bounded_pending_and_receipt_capacity...`, `original_recovery_refuses...`,
+  `pending_approval_birth...` and `enrollment_cannot_create_a_delegating_issuer...`
+- `user_delegation::tests::installed_consent_pins_both_credentials_...`
+- `peer_authority::tests`: `peer_sql_wait_rechecks_real_key_expiry_...`,
+  `conversation_create_source_expiring_behind_sql_wait_...` and
+  `session_control::session_control_requires_exact_current_owned_peer_proof_...`
+
+`additive_upgrade_requires_settled_current_native_slots...` proved only stored
+rows. The live route tests above now cover what it did not.
+
+The remaining direct SQL changes in the nine groups assert their row count. Some
+assert zero on purpose, to show that no old row reaches a signed command.
