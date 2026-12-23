@@ -23,6 +23,15 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     source: &Value,
     leaving: bool,
 ) -> Result<bool> {
+    if crate::peer_authority::is_phone(source) {
+        // The switch is a fact. A caller who hung up right after it can't undo
+        // it, and their own departure is recorded on its own.
+        return Ok(basis.runtime == runtime
+            && basis.expected == request.expected_revision
+            && !leaving
+            && (Store::recorded_sip_live(c, source, runtime)?
+                || Store::recorded_sip_departure(c, source, runtime)?));
+    }
     let leg = Leg::deserialize(source).map_err(err)?;
     let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
     if !owner.current()

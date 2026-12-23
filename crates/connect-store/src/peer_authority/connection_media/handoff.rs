@@ -1,4 +1,5 @@
 //! Current purpose-bound handoff routes; no native effect or role commit.
+mod phone;
 mod session_owner;
 use super::*;
 use crate::{
@@ -14,6 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct NativeHandoffSelection {
     pub(crate) origin: NativeHandoffOrigin,
     sources: Vec<Arc<NativeMediaOrigin>>,
+    phones: Vec<SipAudienceOrigin>,
+    // The kept phone as the read that chose it described it.
+    kept: Option<serde_json::Value>,
 }
 /// Owned, short current-authority interval for planning a handoff. It does not
 /// prove decoded duplex readiness or authorize a native execution attempt.
@@ -22,6 +26,7 @@ pub struct NativeHandoffRead {
     selection: NativeHandoffSelection,
     context: NativeHandoffContext,
     reads: BTreeMap<(String, Option<String>), NativeMediaRead>,
+    phone: Option<phone::PhoneRead>,
     expires_at: i64,
     caller: PeerSessionProjection,
 }
@@ -46,7 +51,9 @@ impl NativeHandoffRead {
         {
             return false;
         }
-        crate::now() < self.expires_at && self.reads.values().all(NativeMediaRead::current)
+        crate::now() < self.expires_at
+            && self.reads.values().all(NativeMediaRead::current)
+            && self.phone.as_ref().is_none_or(|p| p.read.current())
     }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
@@ -62,6 +69,7 @@ impl NativeHandoffRead {
     pub(crate) fn supports_prepared_sql_handoff(&self) -> bool {
         self.context.role_scope == connect_protocol::transitions::RoleScope::Session
             && self.context.outgoing == OutgoingDisposition::Observe
+            && self.selection.phones.is_empty()
             && self.selection.sources.len() == 3
             && self.selection.sources.iter().all(|source| {
                 self.media(source.connection_id(), None)
@@ -100,12 +108,18 @@ impl NativeHandoffRead {
 }
 impl NativeHandoffSelection {
     pub(crate) fn snapshot(&self) -> serde_json::Value {
-        let mut sources = self.sources.iter().collect::<Vec<_>>();
-        sources.sort_by_key(|s| s.connection_id());
-        serde_json::json!(sources
-            .into_iter()
+        let mut slots = self
+            .sources
+            .iter()
             .map(|s| returns::describe(s))
-            .collect::<Vec<_>>())
+            .chain(self.kept.clone())
+            .collect::<Vec<_>>();
+        slots.sort_by(|a, b| {
+            a["connection_id"]
+                .as_str()
+                .cmp(&b["connection_id"].as_str())
+        });
+        serde_json::Value::Array(slots)
     }
     pub(crate) fn scopes(
         &self,
@@ -130,8 +144,8 @@ impl NativeHandoffSelection {
         write: bool,
         attempt: Option<&crate::NativeHandoffAdmission>,
     ) -> Result<Vec<AuthorityScope>> {
-        let (_, _, scopes, _) = resolve_in(store, c, self, attempt)?;
-        self.authority_scopes(store, c, scopes, write)
+        let scene = resolve_in(store, c, self, attempt)?;
+        self.authority_scopes(store, c, scene.scopes, write)
     }
 
     fn authority_scopes(
@@ -161,8 +175,8 @@ impl NativeHandoffSelection {
         c: &Connection,
         plan: &serde_json::Value,
     ) -> Result<()> {
-        let (ctx, views, _, _) = resolve(store, c, self)?;
-        self.validate_resolved_plan(store, c, plan, &ctx, &views)
+        let scene = resolve(store, c, self)?;
+        self.validate_resolved_plan(store, c, plan, &scene)
     }
 
     pub(crate) fn validate_reservation_scene(
@@ -171,10 +185,10 @@ impl NativeHandoffSelection {
         tx: &rusqlite::Transaction<'_>,
         plan: &serde_json::Value,
     ) -> Result<Vec<AuthorityScope>> {
-        let (context, views, scopes, expires_at) = resolve(store, tx, self)?;
-        self.validate_resolved_plan(store, tx, plan, &context, &views)?;
-        let scopes = self.authority_scopes(store, tx, scopes, true)?;
-        if crate::now() >= expires_at {
+        let scene = resolve(store, tx, self)?;
+        self.validate_resolved_plan(store, tx, plan, &scene)?;
+        let scopes = self.authority_scopes(store, tx, scene.scopes, true)?;
+        if crate::now() >= scene.expires_at {
             return Err(Error::forbidden());
         }
         Ok(scopes)
@@ -185,9 +199,14 @@ impl NativeHandoffSelection {
         store: &Store,
         c: &Connection,
         plan: &serde_json::Value,
-        ctx: &NativeHandoffContext,
-        views: &Views,
+        scene: &Scene,
     ) -> Result<()> {
+        let Scene {
+            context: ctx,
+            views,
+            phone,
+            ..
+        } = scene;
         let h = &plan["handoff"];
         let keys = [
             "operation_id",
@@ -225,10 +244,17 @@ impl NativeHandoffSelection {
             .iter()
             .find(|s| Some(s.connection_id()) == ctx.target_connection_id.as_deref())
             .ok_or_else(Error::forbidden)?;
+        let kept = &ctx.retained_connection_id;
         let remote = self
             .sources
             .iter()
-            .find(|s| s.connection_id() == ctx.retained_connection_id)
+            .map(|s| (s.connection_id(), s.runtime_connection_id()))
+            .chain(
+                self.phones
+                    .iter()
+                    .map(|p| (p.connection_id(), p.runtime_connection_id())),
+            )
+            .find_map(|(id, runtime)| (id == kept).then_some(runtime))
             .ok_or_else(Error::forbidden)?;
         let prepared_target = views[&(incoming.connection_id().into(), None)]
             .0
@@ -245,7 +271,7 @@ impl NativeHandoffSelection {
             .presence_role;
         if h["outgoing"] != source.runtime_connection_id()
             || h["incoming"] != incoming.runtime_connection_id()
-            || h["retained"] != remote.runtime_connection_id()
+            || h["retained"] != remote
             || h["incoming_role"] != *source_role
             || source_role == "observer"
             || h["disposition"]
@@ -253,10 +279,7 @@ impl NativeHandoffSelection {
         {
             return Err(Error::forbidden());
         }
-        let mut group = BTreeSet::from([
-            incoming.runtime_connection_id(),
-            remote.runtime_connection_id(),
-        ]);
+        let mut group = BTreeSet::from([incoming.runtime_connection_id(), remote]);
         let outgoing = self
             .sources
             .iter()
@@ -277,15 +300,14 @@ impl NativeHandoffSelection {
         {
             return Err(Error::forbidden());
         }
-        let mut required_receivers =
-            BTreeSet::from([incoming.connection_id(), remote.connection_id()]);
+        let mut required_receivers = BTreeSet::from([incoming.connection_id(), kept.as_str()]);
         required_receivers.extend(outgoing.iter().map(|s| s.connection_id()));
         let previous = handoff_lifetime::previous_members(
             store,
             c,
             &ctx.session_id,
             source.runtime_connection_id(),
-            remote.connection_id(),
+            kept,
             ctx.consultation_record_id.as_deref(),
         )?;
         for s in &self.sources {
@@ -298,45 +320,64 @@ impl NativeHandoffSelection {
         let revisions = plan["expected_receiver_revisions"]
             .as_object()
             .ok_or_else(Error::forbidden)?;
-        if receivers.len() != required_receivers.len() || revisions.len() != self.sources.len() {
+        if receivers.len() != required_receivers.len()
+            || revisions.len() != self.sources.len() + self.phones.len()
+        {
             return Err(Error::forbidden());
         }
-        for receiver in &self.sources {
-            let revision = receiver_revision(c, receiver)?;
+        // The exact programme of one receiver, at the revision it has now.
+        let check = |runtime: &str, revision: u64, programme: Option<BTreeSet<&str>>| {
             if revision >= 9_007_199_254_740_990
-                || revisions
-                    .get(receiver.runtime_connection_id())
-                    .and_then(|v| v.as_u64())
-                    != Some(revision)
+                || revisions.get(runtime).and_then(|v| v.as_u64()) != Some(revision)
             {
                 return Err(Error::forbidden());
             }
-            if required_receivers.contains(receiver.connection_id()) {
-                let actual = receivers
-                    .get(receiver.runtime_connection_id())
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(Error::forbidden)?;
-                let expected = self
-                    .sources
+            let Some(expected) = programme else {
+                return Ok(());
+            };
+            let actual = receivers
+                .get(runtime)
+                .and_then(|v| v.as_array())
+                .ok_or_else(Error::forbidden)?;
+            if actual.len() != expected.len()
+                || actual
                     .iter()
-                    .filter(|s| {
-                        views.contains_key(&(
-                            receiver.connection_id().into(),
-                            Some(s.connection_id().into()),
-                        ))
-                    })
-                    .map(|s| s.runtime_connection_id())
-                    .collect::<BTreeSet<_>>();
-                if actual.len() != expected.len()
-                    || actual
-                        .iter()
-                        .map(|v| v.as_str().ok_or_else(Error::forbidden))
-                        .collect::<Result<BTreeSet<_>>>()?
-                        != expected
-                {
-                    return Err(Error::forbidden());
-                }
+                    .map(|v| v.as_str().ok_or_else(Error::forbidden))
+                    .collect::<Result<BTreeSet<_>>>()?
+                    != expected
+            {
+                return Err(Error::forbidden());
             }
+            Ok(())
+        };
+        for receiver in &self.sources {
+            let id = receiver.connection_id();
+            let programme = required_receivers.contains(id).then(|| {
+                self.sources
+                    .iter()
+                    .filter(|s| views.contains_key(&(id.into(), Some(s.connection_id().into()))))
+                    .map(|s| s.runtime_connection_id())
+                    .chain(
+                        phone
+                            .as_ref()
+                            .is_some_and(|phone| phone.listeners.contains(id))
+                            .then_some(remote),
+                    )
+                    .collect()
+            });
+            check(
+                receiver.runtime_connection_id(),
+                receiver_revision(c, receiver)?,
+                programme,
+            )?;
+        }
+        // The phone hears the incoming agent alone, also when others observe.
+        for receiver in &self.phones {
+            check(
+                receiver.runtime_connection_id(),
+                consultation_sip::receiver_revision(c, receiver)?,
+                Some(BTreeSet::from([incoming.runtime_connection_id()])),
+            )?;
         }
         Ok(())
     }
@@ -348,6 +389,7 @@ impl NativeHandoffSelection {
         wait: &crate::AuthorityWait,
     ) -> Result<NativeHandoffRead> {
         if let Some(owner) = self.origin.session_owner(store)? {
+            self.require_devices()?;
             return owner.planning_read(store, &self.origin, &self.sources, wait);
         }
         self.planning_read_checked(store, wait, |_| Ok(()))
@@ -363,9 +405,9 @@ impl NativeHandoffSelection {
         let (scopes, original_expiry) = {
             let tx = reader.transaction().map_err(|_| Error::storage())?;
             validate(&tx)?;
-            let (_, _, scopes, expiry) = resolve(store, &tx, self)?;
+            let scene = resolve(store, &tx, self)?;
             tx.commit().map_err(|_| Error::storage())?;
-            (scopes, expiry)
+            (scene.scopes, scene.expires_at)
         };
         // No SQL transaction or read mark is retained during file admission.
         wait.check()?;
@@ -380,7 +422,15 @@ impl NativeHandoffSelection {
     }
 
     pub fn read(&self, store: &Store) -> Result<NativeHandoffRead> {
-        store.try_native_handoff_read(&self.origin, &self.sources)
+        store.try_handoff_scene_read(self.clone())
+    }
+
+    /// A Session owner carries out only the handoff of three devices.
+    fn require_devices(&self) -> Result<()> {
+        if self.phones.is_empty() {
+            return Ok(());
+        }
+        Err(Error::forbidden())
     }
 }
 type Views = BTreeMap<
@@ -391,7 +441,13 @@ type Views = BTreeMap<
         bool,
     ),
 >;
-type Scene = (NativeHandoffContext, Views, Vec<AuthorityScope>, i64);
+struct Scene {
+    context: NativeHandoffContext,
+    views: Views,
+    phone: Option<phone::Phone>,
+    scopes: Vec<AuthorityScope>,
+    expires_at: i64,
+}
 
 fn resolve(store: &Store, c: &Connection, selection: &NativeHandoffSelection) -> Result<Scene> {
     resolve_in(store, c, selection, None)
@@ -415,19 +471,61 @@ impl NativeHandoffSelection {
 fn records(
     c: &Connection,
     statement: &str,
-    source: &NativeMediaOrigin,
+    connection: &str,
     context: &NativeHandoffContext,
 ) -> Result<Vec<(String, bool)>> {
     c.prepare_cached(statement)
         .and_then(|mut query| {
             query
-                .query_map(
-                    params![source.connection_id(), context.consultation_record_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?
+                .query_map(params![connection, context.consultation_record_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
                 .collect()
         })
         .map_err(|_| Error::storage())
+}
+
+/// Refuse a private restriction that this handoff can't lift. Answers whether
+/// an earlier handoff already spent the invitation that once held this party.
+fn superseded(
+    store: &Store,
+    c: &Connection,
+    context: &NativeHandoffContext,
+    ended: &BTreeSet<String>,
+    connection: &str,
+    outgoing: &str,
+    retained: &str,
+) -> Result<bool> {
+    let runtime = store.runtime_epoch();
+    let mut passed_on = false;
+    // A handoff may replace its own known private audience, never an
+    // unrelated active/uncertain consultation or held remote route.
+    // The invitation through which the outgoing speaker once joined is
+    // spent when a completed handoff ended it by giving them the call.
+    let floors = records(
+        c,
+        "SELECT operation_record_id,is_candidate FROM native_private_content_floors
+         WHERE connection_id=?1 AND operation_record_id IS NOT ?2",
+        connection,
+        context,
+    )?;
+    for (floor, invited) in floors {
+        let spent = invited
+            && connection == outgoing
+            && occupancy::admitted_from(c, runtime, &context.session_id, &floor, connection)?;
+        if !spent {
+            return Err(Error::forbidden());
+        }
+        passed_on = true;
+    }
+    let holds = records(c, "SELECT n.operation_record_id,0 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN confirmed_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id IS NOT ?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL)", connection, context)?;
+    if holds
+        .iter()
+        .any(|(hold, _)| connection != retained || !ended.contains(hold))
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(passed_on)
 }
 
 fn resolve_in(
@@ -496,6 +594,7 @@ fn resolve_in(
     }
     context.source_connection_id = Some(outgoing.clone());
     context.target_connection_id = Some(incoming.clone());
+    let mut phone = phone::resolve(store, c, selection, &context, &actual, &mut scopes)?;
     let mut snapshots = BTreeMap::new();
     let mut actors = BTreeMap::new();
     let mut subscriptions = BTreeMap::new();
@@ -518,39 +617,15 @@ fn resolve_in(
             || source.connection_id() == incoming
             || source.connection_id() == retained
         {
-            // A handoff may replace its own known private audience, never an
-            // unrelated active/uncertain consultation or held remote route.
-            // The invitation through which the outgoing speaker once joined is
-            // spent when a completed handoff ended it by giving them the call.
-            let floors = records(
+            passed_on = superseded(
+                store,
                 c,
-                "SELECT operation_record_id,is_candidate FROM native_private_content_floors
-                 WHERE connection_id=?1 AND operation_record_id IS NOT ?2",
-                source,
                 &context,
+                &ended,
+                source.connection_id(),
+                &outgoing,
+                &retained,
             )?;
-            for (floor, invited) in floors {
-                let spent = invited
-                    && source.connection_id() == outgoing
-                    && occupancy::admitted_from(
-                        c,
-                        runtime,
-                        &context.session_id,
-                        &floor,
-                        source.connection_id(),
-                    )?;
-                if !spent {
-                    return Err(Error::forbidden());
-                }
-                passed_on = true;
-            }
-            let holds = records(c, "SELECT n.operation_record_id,0 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN confirmed_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id IS NOT ?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL)", source, &context)?;
-            if holds
-                .iter()
-                .any(|(hold, _)| source.connection_id() != retained || !ended.contains(hold))
-            {
-                return Err(Error::forbidden());
-            }
         }
         let physical = crate::identity::actor_from_connection(
             c,
@@ -635,11 +710,37 @@ fn resolve_in(
         scopes.extend(required);
         expires_at = expires_at.min(expiry);
     }
-    let remote = snapshots.get(&retained).ok_or_else(Error::forbidden)?;
-    if remote.connection.participant_id == context.source_participant
-        || remote.connection.participant_id == context.target_participant
-    {
-        return Err(Error::forbidden());
+    if let Some(phone) = &mut phone {
+        superseded(store, c, &context, &ended, &retained, &outgoing, &retained)?;
+        expires_at = expires_at.min(phone.expires_at);
+        if !actor.permits_recipient(&phone.identity) || !phone.may_receive() {
+            return Err(Error::forbidden());
+        }
+        // Everyone in the switch hears the phone by a right of their own. The
+        // ones outside it get none here, whatever they may hear today.
+        for source in &selection.sources {
+            let id = source.connection_id();
+            let observes = source.participant_id() == context.source_participant
+                && context.outgoing == OutgoingDisposition::Observe;
+            if id != incoming && !observes {
+                continue;
+            }
+            if quarantined.contains(id)
+                || !subscriptions[id]
+                || !actors[id].permits_recipient(&phone.identity)
+                || !phone.permits_recipient(&snapshots[id].session.actor.identity_id)
+            {
+                return Err(Error::forbidden());
+            }
+            phone.listeners.insert(id.to_owned());
+        }
+    } else {
+        let remote = snapshots.get(&retained).ok_or_else(Error::forbidden)?;
+        if remote.connection.participant_id == context.source_participant
+            || remote.connection.participant_id == context.target_participant
+        {
+            return Err(Error::forbidden());
+        }
     }
     let mut views = BTreeMap::new();
     for target in &selection.sources {
@@ -700,7 +801,13 @@ fn resolve_in(
             }
         }
     }
-    Ok((context, views, AuthorityScope::merged(&scopes)?, expires_at))
+    Ok(Scene {
+        context,
+        views,
+        phone,
+        scopes: AuthorityScope::merged(&scopes)?,
+        expires_at,
+    })
 }
 impl Store {
     /// Whether a private consultation took over the audience that this handoff
@@ -716,13 +823,11 @@ impl Store {
         &self,
         origin: &NativeHandoffOrigin,
         sources: &[Arc<NativeMediaOrigin>],
+        phones: &[SipAudienceOrigin],
         wait: &crate::AuthorityWait,
     ) -> Result<NativeHandoffRead> {
-        NativeHandoffSelection {
-            origin: origin.clone(),
-            sources: sources.to_vec(),
-        }
-        .planning_read(self, wait)
+        NativeHandoffSelection::new(origin.clone(), sources.to_vec(), phones.to_vec())
+            .planning_read(self, wait)
     }
 
     pub fn try_native_handoff_read(
@@ -730,22 +835,29 @@ impl Store {
         origin: &NativeHandoffOrigin,
         sources: &[Arc<NativeMediaOrigin>],
     ) -> Result<NativeHandoffRead> {
-        if let Some(owner) = origin.session_owner(self)? {
+        self.try_handoff_scene_read(NativeHandoffSelection::new(
+            origin.clone(),
+            sources.to_vec(),
+            Vec::new(),
+        ))
+    }
+
+    fn try_handoff_scene_read(
+        &self,
+        selection: NativeHandoffSelection,
+    ) -> Result<NativeHandoffRead> {
+        if let Some(owner) = selection.origin.session_owner(self)? {
+            selection.require_devices()?;
             return owner.planning_read(
                 self,
-                origin,
-                sources,
+                &selection.origin,
+                &selection.sources,
                 &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             );
         }
-
-        let selection = NativeHandoffSelection {
-            origin: origin.clone(),
-            sources: sources.to_vec(),
-        };
         let scopes = {
             let c = self.try_connection()?;
-            resolve(self, &c, &selection)?.2
+            resolve(self, &c, &selection)?.scopes
         };
         let held = self.try_acquire_authority(&scopes)?;
         let c = self.try_connection()?;
@@ -787,23 +899,29 @@ impl Store {
         plan: &serde_json::Value,
     ) -> Result<NativeHandoffRead> {
         let scene = resolve_in(self, tx, &selection, attempt)?;
-        let (context, views, scopes, _) = &scene;
-        let required = selection.authority_scopes(self, tx, scopes.clone(), true)?;
+        let required = selection.authority_scopes(self, tx, scene.scopes.clone(), true)?;
         if !self.authority_covers(&held, &required) {
             return Err(Error::forbidden());
         }
-        selection.validate_resolved_plan(self, tx, plan, context, views)?;
+        selection.validate_resolved_plan(self, tx, plan, &scene)?;
         self.native_handoff_read_from_scene(tx, selection, held, scene)
     }
 
     fn native_handoff_read_from_scene(
         &self,
         c: &Connection,
-        selection: NativeHandoffSelection,
+        mut selection: NativeHandoffSelection,
         held: Arc<crate::AuthorityGuardSet>,
-        (context, views, current, expires_at): Scene,
+        scene: Scene,
     ) -> Result<NativeHandoffRead> {
-        if !self.authority_covers(&held, &current) || crate::now() >= expires_at {
+        let Scene {
+            context,
+            views,
+            phone,
+            scopes,
+            expires_at,
+        } = scene;
+        if !self.authority_covers(&held, &scopes) || crate::now() >= expires_at {
             return Err(Error::forbidden());
         }
         let owner = self.require_runtime_owner()?;
@@ -825,6 +943,22 @@ impl Store {
         )?
         .is_some_and(|m| m.identity == member.identity_id);
         caller.actor = member;
+        let phone = phone
+            .map(|phone| {
+                let kept = phone::kept(&selection.phones, &context)?.ok_or_else(Error::storage)?;
+                let read = kept.read(self, c, held.clone(), expires_at)?;
+                selection.kept = Some(phone.slot);
+                Ok(phone::PhoneRead {
+                    connection: phone.connection,
+                    incoming: context
+                        .target_connection_id
+                        .clone()
+                        .ok_or_else(Error::storage)?,
+                    listeners: phone.listeners,
+                    read: Arc::new(read),
+                })
+            })
+            .transpose()?;
         let reads = views
             .into_iter()
             .map(|(key, (target, source, may_subscribe))| {
@@ -849,6 +983,7 @@ impl Store {
             selection,
             context,
             reads,
+            phone,
             expires_at,
             caller,
         })

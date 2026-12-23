@@ -16,7 +16,9 @@ use rusqlite::Connection;
 use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 mod credential_refresh;
+mod handoff_audio;
 mod private_audio;
+pub use handoff_audio::SipHandoffRequest;
 pub(crate) use private_audio::PreparedSipPair;
 pub use private_audio::SipPrivateRequest;
 

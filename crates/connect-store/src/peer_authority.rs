@@ -20,7 +20,7 @@ mod telephone_route;
 pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
-pub(crate) use connection_media::{same_origin, EstablishedSipPeer};
+pub(crate) use connection_media::{handed_phone_pair, is_phone, same_origin, EstablishedSipPeer};
 pub use connection_media::{
     ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
     RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
@@ -62,15 +62,14 @@ pub use connection_media::{
     AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
     AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
+    EstablishedRtpFootprint, EstablishedRtpFormat, HandoffSilenceEpoch, NativeAssistantContextRead,
     NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
     NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
     NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
     NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter,
     NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
     NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin,
-    HandoffSilenceEpoch, NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch,
-    NativeMediaSnapshotStamp,
+    NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
     NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,

@@ -1,10 +1,10 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
@@ -154,7 +154,7 @@ pub use peer_authority::{
     AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
     AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
+    EstablishedRtpFootprint, EstablishedRtpFormat, HandoffSilenceEpoch, NativeAssistantContextRead,
     NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
     NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
     NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
@@ -162,7 +162,7 @@ pub use peer_authority::{
     NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
     NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
     NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    HandoffSilenceEpoch, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
     NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
@@ -1377,7 +1377,7 @@ pub use initial_telephone_snapshot::{
 mod sip_established;
 pub use sip_established::{
     SipCutPeer, SipCutPermit, SipCutRequest, SipEstablishedMedia, SipEstablishedPacketEpoch,
-    SipPrivateRequest,
+    SipHandoffRequest, SipPrivateRequest,
 };
 
 mod replacement_preparation_snapshot;
