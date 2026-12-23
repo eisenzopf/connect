@@ -2,6 +2,7 @@
 use super::*;
 use crate::private_vapi::{AudioQueue, Rights};
 use connect_service::AssistantAudioRoute;
+use futures_util::FutureExt;
 
 /// The rights to everything this instance remembers, for as long as they last.
 fn rights(
@@ -37,6 +38,12 @@ pub(super) async fn forward(
     ended: &mut bool,
     capture: &mut Option<crate::agent_observations::Capture>,
 ) -> Result<bool> {
+    // Speech from before this call was not meant for it.
+    while native
+        .receive_pcmu()
+        .now_or_never()
+        .is_some_and(|packet| packet.is_ok())
+    {}
     let mut queue = AudioQueue::default();
     // PCMU frame pacing only. Authority has its own event and exact deadline.
     let mut tick = tokio::time::interval(Duration::from_millis(20));
