@@ -760,17 +760,8 @@ fn end(f: &Fixture, id: &str, request: &str) -> Operation {
         call_id: id.into(),
     }
 }
-/// The unknown call no longer holds the Conversation and a new one can start.
-fn takes_a_new_call(f: &Fixture, copy: &Store, old: &str) {
-    assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
-    let next = call(copy.execute(&f.key, &start(f, "new-in-copy")).unwrap());
-    assert_ne!(next.id, old);
-    let job = copy.claim_voice_job().unwrap().unwrap();
-    assert_eq!((job.action, &job.call.id), (VoiceAction::Start, &next.id));
-    assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
-}
 #[test]
-fn a_restored_copy_never_dials_a_call_the_original_accepted() {
+fn a_restored_copy_never_dials_a_call_still_queued_at_the_backup() {
     let f = fixture();
     let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
     let (copy, _writer) = restored(&f, "copy.sqlite3");
@@ -784,72 +775,92 @@ fn a_restored_copy_never_dials_a_call_the_original_accepted() {
     copy.recover_voice_calls().unwrap();
     assert!(copy.claim_voice_job().unwrap().is_none());
     let seen = copy.voice_evidence(&id).unwrap().0;
-    assert_eq!(seen.state, "uncertain");
-    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
-    takes_a_new_call(&f, &copy, &id);
+    assert_eq!(
+        (seen.state.as_str(), seen.ended_reason),
+        ("uncertain", None)
+    );
+    // This copy never sent it, so it holds nothing and a new call can start.
+    assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
+    let next = call(copy.execute(&f.key, &start(&f, "new-in-copy")).unwrap()).id;
+    let job = copy.claim_voice_job().unwrap().unwrap();
+    assert_eq!((job.action, &job.call.id), (VoiceAction::Start, &next));
+    assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
+    copy.finish_voice_job(&job, "failed", None, None, None)
+        .unwrap();
+    // Replaying the journal, here and in a copy of the copy, agrees.
+    let second = f._dir.path().join("second.sqlite3");
+    copy.backup(&second).unwrap();
+    let first = copy.path().to_owned();
+    drop(_writer);
+    drop(copy);
+    for path in [first, second] {
+        let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let _writer = copy.telephone_fixture().unwrap();
+        copy.recover_voice_calls().unwrap();
+        assert!(copy.claim_voice_job().unwrap().is_none());
+        assert_eq!(copy.voice_evidence(&id).unwrap().0.state, "uncertain");
+        assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
+    }
     // The original still dials its own call, exactly once.
     let job = f.store.claim_voice_job().unwrap().unwrap();
     assert_eq!((job.action, job.call.id), (VoiceAction::Start, id));
     assert!(f.store.claim_voice_job().unwrap().is_none());
 }
 #[test]
-fn a_copy_taken_during_a_dial_keeps_it_unknown_and_free() {
+fn a_restored_copy_holds_a_call_already_dispatched_at_the_backup() {
     let f = fixture();
     let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
     f.store.claim_voice_job().unwrap().unwrap();
     let (copy, _writer) = restored(&f, "copy.sqlite3");
     copy.recover_voice_calls().unwrap();
     assert!(copy.claim_voice_job().unwrap().is_none());
-    let seen = copy.voice_evidence(&id).unwrap().0;
-    assert_eq!(seen.state, "uncertain");
-    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
-    takes_a_new_call(&f, &copy, &id);
-    // Another backup and an ordinary reopen agree about what is held.
-    let path = copy.path().to_owned();
-    let second = f._dir.path().join("second.sqlite3");
-    copy.backup(&second).unwrap();
-    drop(_writer);
-    drop(copy);
-    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
-    let _writer = copy.telephone_fixture().unwrap();
+    assert_eq!(copy.voice_evidence(&id).unwrap().0.state, "uncertain");
     assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
-    let second = Store::open_owned_for_test(&second, Limits::default()).unwrap();
-    let _second = second.telephone_fixture().unwrap();
-    second.recover_voice_calls().unwrap();
-    assert!(second.claim_voice_job().unwrap().is_none());
-    assert!(!second.telephone_holds_for_test(&f.conversation).unwrap());
 }
 #[test]
-fn a_restored_copy_never_hangs_up_for_an_end_the_original_accepted() {
+fn a_restored_copy_reads_but_never_hangs_up_the_original_call() {
     let f = fixture();
     let id = ready_call(&f).id;
+    let (idle, _idle) = restored(&f, "idle.sqlite3");
     f.store.execute(&f.key, &end(&f, &id, "end")).unwrap();
-    let (copy, _writer) = restored(&f, "copy.sqlite3");
-    copy.recover_voice_calls().unwrap();
-    // Reading the known provider call changes nothing there. Ending it would.
-    let mut actions = Vec::new();
-    for _ in 0..4 {
-        if let Some(job) = copy.claim_voice_job().unwrap() {
-            assert_eq!(job.call.id, id);
-            actions.push(job.action);
+    let (asked, _asked) = restored(&f, "asked.sqlite3");
+    f.store.claim_voice_job().unwrap().unwrap();
+    let (ending, _ending) = restored(&f, "ending.sqlite3");
+    for copy in [&idle, &asked, &ending] {
+        copy.recover_voice_calls().unwrap();
+        let mut read = None;
+        for _ in 0..4 {
+            if let Some(job) = copy.claim_voice_job().unwrap() {
+                assert_eq!((job.action, &job.call.id), (VoiceAction::Poll, &id));
+                read = Some(job);
+            }
         }
+        // A read that finds the call live must not make it endable here.
+        copy.finish_voice_job(
+            &read.unwrap(),
+            "in-progress",
+            Some(PROVIDER_CALL),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(copy.voice_evidence(&id).unwrap().0.state, "in-progress");
+        assert_eq!(
+            copy.execute(&f.key, &end(&f, &id, "end-in-copy"))
+                .unwrap_err()
+                .code,
+            "provider-uncertain"
+        );
+        assert!(copy.claim_voice_job().unwrap().is_none());
+        assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
+        // A read that finds it ended releases it.
+        copy.request_voice_observation(&id).unwrap();
+        let read = copy.claim_voice_job().unwrap().unwrap();
+        assert_eq!(read.action, VoiceAction::Poll);
+        copy.finish_voice_job(&read, "ended", Some(PROVIDER_CALL), None, None)
+            .unwrap();
+        assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
     }
-    assert_eq!(actions, [VoiceAction::Poll]);
-    let seen = copy.voice_evidence(&id).unwrap().0;
-    assert_eq!(seen.state, "in-progress");
-    assert_eq!(seen.provider_id.as_deref(), Some(PROVIDER_CALL));
-    assert!(!seen.end_requested);
-    // Someone who asks this copy to end the call still can.
-    copy.execute(&f.key, &end(&f, &id, "end-in-copy")).unwrap();
-    assert_eq!(
-        copy.claim_voice_job().unwrap().unwrap().action,
-        VoiceAction::End
-    );
-    // The original's own end is untouched.
-    assert_eq!(
-        f.store.claim_voice_job().unwrap().unwrap().action,
-        VoiceAction::End
-    );
 }
 #[test]
 fn an_ordinary_reopen_still_dials_and_ends_accepted_calls() {

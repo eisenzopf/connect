@@ -324,6 +324,20 @@ impl Store {
         {
             let c = self.connection()?;
             exact(&c, origin)?;
+            if journal::get(&c, &origin.id)?.is_some_and(|call| call.foreign(self)) {
+                match action {
+                    ProviderSessionVoiceAction::Start => {
+                        return Err(Error::new(
+                            crate::RESTORED_COPY,
+                            "Another copy of this installation accepted this call",
+                        ))
+                    }
+                    // Only reads can follow, exactly as after an end that an
+                    // earlier run sent.
+                    ProviderSessionVoiceAction::End => return Ok(None),
+                    _ => (),
+                }
+            }
             if action == ProviderSessionVoiceAction::Start {
                 origin.current(self, &c)?;
             }

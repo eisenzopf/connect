@@ -359,22 +359,8 @@ fn restored(f: &Fixture) -> Store {
         .unwrap();
     copy
 }
-fn dial_again(f: &Fixture, copy: &Store, old: &str) {
-    assert!(!copy.telephone().unwrap().busy(&f.cid).unwrap());
-    let mut dial = f.dial.clone();
-    if let Operation::SipDial { request_id, .. } = &mut dial {
-        *request_id = "dial-in-copy".into();
-    }
-    let Outcome::SipLeg(next) = copy.execute(&f.caller, &dial).unwrap() else {
-        panic!()
-    };
-    assert_ne!(next.id, old);
-    let job = copy.claim_sip_leg_job().unwrap().unwrap();
-    assert_eq!((job.action, &job.leg.id), (SipLegAction::Start, &next.id));
-    assert!(copy.telephone().unwrap().busy(&f.cid).unwrap());
-}
 #[test]
-fn a_restored_copy_never_dials_a_leg_the_original_accepted() {
+fn a_restored_copy_never_dials_a_leg_still_queued_at_the_backup() {
     let f = Fixture::new();
     let leg = f.invoke();
     let copy = restored(&f);
@@ -386,37 +372,51 @@ fn a_restored_copy_never_dials_a_leg_the_original_accepted() {
     );
     copy.recover_sip_legs().unwrap();
     assert!(copy.claim_sip_leg_job().unwrap().is_none());
-    let seen = copy.telephone().unwrap().sip.row(&leg.id).unwrap().leg;
-    assert_eq!(seen.state, "uncertain");
-    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
-    dial_again(&f, &copy, &leg.id);
+    let index = copy.telephone().unwrap();
+    let seen = index.sip.row(&leg.id).unwrap().leg;
+    assert_eq!(
+        (seen.state.as_str(), seen.ended_reason),
+        ("uncertain", None)
+    );
+    // This copy never sent it, so it holds nothing and a new leg can start.
+    assert!(!index.busy(&f.cid).unwrap());
+    let mut dial = f.dial.clone();
+    if let Operation::SipDial { request_id, .. } = &mut dial {
+        *request_id = "dial-in-copy".into();
+    }
+    let Outcome::SipLeg(next) = copy.execute(&f.caller, &dial).unwrap() else {
+        panic!()
+    };
+    let job = copy.claim_sip_leg_job().unwrap().unwrap();
+    assert_eq!((job.action, job.leg.id), (SipLegAction::Start, next.id));
+    assert!(index.busy(&f.cid).unwrap());
     assert_eq!(f.store.claim_sip_leg_job().unwrap().unwrap().leg.id, leg.id);
 }
 #[test]
-fn a_copy_taken_during_a_sip_dial_keeps_it_unknown_and_free() {
-    let f = Fixture::new();
-    let leg = f.invoke();
-    f.store.claim_sip_leg_job().unwrap().unwrap();
-    let copy = restored(&f);
-    assert_eq!(copy.recover_sip_legs().unwrap(), 1);
-    assert!(copy.claim_sip_leg_job().unwrap().is_none());
-    let seen = copy.telephone().unwrap().sip.row(&leg.id).unwrap().leg;
-    assert_eq!(seen.state, "uncertain");
-    assert_eq!(seen.ended_reason.as_deref(), Some("restored-copy"));
-    dial_again(&f, &copy, &leg.id);
-}
-#[test]
-fn a_restored_copy_sends_nothing_for_a_live_sip_leg() {
-    let f = Fixture::new();
-    let leg = f.invoke();
-    let start = f.store.claim_sip_leg_job().unwrap().unwrap();
-    f.store.prepare_sip_leg(&start, "wire").unwrap();
-    assert!(f.store.sip_dispatch_allowed(&start).unwrap());
-    f.store.finish_sip_leg_job(&start, "active", None).unwrap();
-    f.store.execute(&f.caller, &f.end(&leg.id, "end")).unwrap();
-    let copy = restored(&f);
-    copy.recover_sip_legs().unwrap();
-    assert!(copy.claim_sip_leg_job().unwrap().is_none());
+fn a_restored_copy_holds_a_leg_already_dispatched_at_the_backup() {
+    for live in [false, true] {
+        let f = Fixture::new();
+        let leg = f.invoke();
+        let start = f.store.claim_sip_leg_job().unwrap().unwrap();
+        if live {
+            f.store.prepare_sip_leg(&start, "wire").unwrap();
+            assert!(f.store.sip_dispatch_allowed(&start).unwrap());
+            f.store.finish_sip_leg_job(&start, "active", None).unwrap();
+            f.store.execute(&f.caller, &f.end(&leg.id, "end")).unwrap();
+        }
+        let copy = restored(&f);
+        assert_eq!(copy.recover_sip_legs().unwrap(), 1);
+        assert!(copy.claim_sip_leg_job().unwrap().is_none());
+        let index = copy.telephone().unwrap();
+        assert_eq!(index.sip.row(&leg.id).unwrap().leg.state, "uncertain");
+        assert!(index.busy(&f.cid).unwrap());
+        assert_eq!(
+            copy.execute(&f.caller, &f.end(&leg.id, "end-in-copy"))
+                .unwrap_err()
+                .code,
+            "provider-uncertain"
+        );
+    }
 }
 #[test]
 fn an_ordinary_reopen_still_dials_an_accepted_leg() {

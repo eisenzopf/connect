@@ -103,6 +103,14 @@ outcome is `unknown`. Retain conflicting reservations across interruption and
 uncertainty until safe reconciliation. Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
 
+A backup is another copy of the installation, and the original may still be running.
+A copy never submits, cancels or ends an effect that another copy accepted. An
+effect still queued in the backup becomes `unknown` in the copy and releases its
+reservation there, because the copy never submitted it. An effect already submitted
+in the backup keeps its reservation until a provider read shows that it ended, or,
+where no read exists, until an attested release. A provider read is allowed because
+it changes nothing at the provider.
+
 ## External effects
 
 Record each effect's provider correlation key, submission attempt, known state,

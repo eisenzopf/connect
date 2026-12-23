@@ -33,6 +33,11 @@ struct Admission {
     policy: ProviderSessionVoicePolicy,
     expires: i64,
     principals: Vec<i64>,
+    /// The installation copy that accepted this call. Another copy of the
+    /// same state never dials or ends it, because the original may be on it.
+    /// Absent means unknown, so not this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_copy: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -569,6 +574,7 @@ pub(super) fn prepare(
         policy: origin.policy.clone(),
         expires: origin.expires,
         principals,
+        installation_copy: Some(store.authority.state_identity().into()),
     });
     commit(
         store,
@@ -772,6 +778,10 @@ pub(super) fn refuse(
     id: &str,
     code: &str,
 ) -> Result<bool> {
+    let code = match get(&tx, id)? {
+        Some(call) if call.foreign(store) => crate::RESTORED_COPY,
+        _ => code,
+    };
     commit(
         store,
         tx,

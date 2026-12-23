@@ -80,6 +80,7 @@ impl Command {
                     audience: audience.clone(),
                     end: None,
                     installation_copy: installation_copy.clone(),
+                    released: false,
                     claimed_here: false,
                     order: 0,
                     revision: 0,
@@ -236,10 +237,11 @@ fn decide(
                 return Err(Error::forbidden());
             }
             let dispatched = rows.dispatched.contains_key(sip_leg_id);
-            // Another copy may have dialled this leg. Never report it cancelled.
+            // The original may still dial or be on this leg, so this copy can
+            // neither cancel it nor hang it up.
             if row.leg.state == "uncertain"
                 || (row.leg.state == "ending" && dispatched)
-                || row.foreign_start(&rows.copy)
+                || (!row.terminal() && row.foreign(&rows.copy))
             {
                 return Err(Error::new(
                     "provider-uncertain",

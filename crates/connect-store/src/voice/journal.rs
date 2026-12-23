@@ -106,9 +106,6 @@ struct Intent {
     credential: String,
     status: Status,
     prior: String,
-    /// The installation copy that accepted this end.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    installation_copy: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,9 +119,14 @@ pub(super) struct Row {
     end: Option<Intent>,
     start_task: Option<String>,
     /// The installation copy that accepted this call. Another copy of the
-    /// same state must never dial it. Absent means unknown, so not this copy.
+    /// same state never dials or ends it, because the original may be on it.
+    /// Absent means unknown, so not this copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     installation_copy: Option<String>,
+    /// Still queued when this state was copied, so this copy never sent it
+    /// and holds nothing for it. What the original did with it is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    released: bool,
     #[serde(skip)]
     revision: i64,
     #[serde(skip)]
@@ -152,6 +154,7 @@ impl Row {
             end: None,
             start_task: None,
             installation_copy: Some(required(c)?.copy.clone()),
+            released: false,
             control: None,
             projection: None,
             revision: 0,
@@ -169,20 +172,11 @@ impl Row {
             "ended" | "failed" | "cancelled" | "forbidden"
         )
     }
-    /// This copy of the state did not accept the start and has no provider
-    /// call to observe, so the original may have dialled and only it can know.
-    fn foreign_start(&self, copy: &str) -> bool {
-        self.call.provider_id.is_none()
-            && matches!(
-                self.call.state.as_str(),
-                "pending" | "starting" | "uncertain"
-            )
-            && self.installation_copy.as_deref() != Some(copy)
+    fn foreign(&self, copy: &str) -> bool {
+        self.installation_copy.as_deref() != Some(copy)
     }
-    /// An unknown start of another copy stays unknown, but this copy has no
-    /// work left for it. It must not hold the Conversation.
-    fn open(&self, copy: &str) -> bool {
-        !self.terminal() && !(self.call.state == "uncertain" && self.foreign_start(copy))
+    fn holds_conversation(&self) -> bool {
+        !self.terminal() && !self.released
     }
     fn pending(&self) -> Option<(u8, i64, String)> {
         if self.terminal() || matches!(self.call.state.as_str(), "starting" | "ending") {
@@ -245,8 +239,6 @@ struct Decision {
 type Schedule = (u8, i64, String);
 #[derive(Default)]
 struct Rows {
-    /// This installation copy, from the Store's authority manager.
-    copy: String,
     heads: HashMap<String, (i64, [u8; 32])>,
     calls: HashMap<String, Row>,
     providers: HashMap<String, String>,
@@ -267,6 +259,7 @@ struct Rows {
 }
 pub(crate) struct Index {
     pub(crate) installation: String,
+    /// This installation copy, from the Store's authority manager.
     copy: String,
     pub(crate) sip: Arc<crate::sip_legs::journal::Index>,
     rows: RwLock<Rows>,
@@ -510,7 +503,7 @@ impl Rows {
                     if let Some(task) = old.pending() {
                         self.pending.remove(&task);
                     }
-                    if old.open(&self.copy) {
+                    if old.holds_conversation() {
                         let count = self
                             .active
                             .get_mut(&old.scope.cid)
@@ -526,7 +519,7 @@ impl Rows {
                         }
                     }
                 }
-                if row.open(&self.copy) {
+                if row.holds_conversation() {
                     *self.active.entry(row.scope.cid.clone()).or_default() += 1;
                 }
                 if let Some(i) = &row.end {
@@ -583,10 +576,7 @@ pub(crate) fn recover(
             r.get::<_, String>(0)
         })
         .map_err(err)?;
-    let mut rows = Rows {
-        copy: copy.into(),
-        ..Default::default()
-    };
+    let mut rows = Rows::default();
     let sip = Arc::new(crate::sip_legs::journal::Index::new(copy));
     let mut after = 0;
     // Provisioning may precede worker activation. Never infer the fate of an

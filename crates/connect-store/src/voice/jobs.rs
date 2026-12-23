@@ -8,9 +8,7 @@ impl Row {
         let now = crate::now();
         let (credential, permission, deadline) = if end {
             let intent = self.end.as_ref().ok_or_else(Error::forbidden)?;
-            // The original may still be on this call. Only an end that this
-            // copy accepted may hang it up.
-            if intent.installation_copy.as_ref() != Some(&required(c)?.copy) {
+            if self.foreign(&required(c)?.copy) {
                 return Err(Error::forbidden());
             }
             let index = crate::tasks::effect_journal::installed(c).ok_or_else(unavailable)?;
@@ -314,9 +312,6 @@ impl Store {
                 if current.revision != row.revision {
                     return Err(conflict());
                 }
-                if current.foreign_start(&index.copy) {
-                    current.call.ended_reason = Some(crate::RESTORED_COPY.into());
-                }
                 current.call.state = "uncertain".into();
                 current.observe_end();
                 index.save(self, tx, current, true, i64::MAX)?;
@@ -361,9 +356,9 @@ impl Store {
             VoiceAction::Poll
         } else {
             let end = task.0 == 0;
-            if !end && row.foreign_start(&index.copy) {
+            if !end && row.foreign(&index.copy) {
                 row.call.state = "uncertain".into();
-                row.call.ended_reason = Some(crate::RESTORED_COPY.into());
+                row.released = true;
                 index.save(self, tx, row, true, i64::MAX)?;
                 return Ok(None);
             }

@@ -50,6 +50,7 @@ fn admission() -> Admission {
         credential: "original-key".into(),
         expires: 120,
         principals: vec![3, 4],
+        installation_copy: None,
         policy: ProviderSessionVoicePolicy {
             endpoint_id: "phone".into(),
             endpoint_credential_id: "callee-credential".into(),

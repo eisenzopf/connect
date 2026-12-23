@@ -176,12 +176,22 @@ each copy, so messages still queued at the backup become uncertain in the restor
 copy instead of being sent twice. A plain file copy (`cp`, `rsync`, a disk snapshot)
 put back over the original carries no such mark and can send them again.
 
-A restored copy never dials a phone call or SIP leg that the original accepted, and
-never hangs up a call on the strength of an end the original accepted. Such a start
-becomes `uncertain` with `ended_reason` `restored-copy`: this copy did not dial, the
-original may have. It does not keep the Conversation busy, so a new call can start.
-The copy still reads the state of calls whose provider ID it knows, and a new end
-request made to the copy still hangs up.
+A restored copy never dials, cancels or hangs up a phone call that the original
+accepted, because the original may still be running it:
+
+- A call still queued at the backup becomes `uncertain`. The copy did not dial it and
+  the original may have. It does not block the Conversation, so a new call can start.
+- A call already dialled at the backup still blocks its Conversation in the copy. The
+  copy asks the provider for its state and releases it when the provider reports that
+  it ended.
+- A SIP leg already dialled at the backup becomes `uncertain`. Connect cannot ask
+  about it, so it keeps blocking its Conversation.
+
+If the original server is gone for good, nobody can hang up those live calls through
+Connect: an end request to the copy is refused with `provider-uncertain`. The person
+on the phone can hang up. Otherwise end the call with the voice provider or the SIP
+carrier directly. A provider call is then released by the next status read. A SIP
+leg has no such release yet.
 
 To upgrade, stop and take a verified backup, then run the **new** package's
 installer without `--initialize`. It installs a new version and atomically selects

@@ -55,6 +55,9 @@ pub(super) struct Row {
     pub audience: Vec<Member>,
     pub end: Option<Intent>,
     pub installation_copy: Option<String>,
+    /// Still queued when this state was copied, so this copy never sent it
+    /// and holds nothing for it. What the original did with it is unknown.
+    pub released: bool,
     // Never reconstructed from a journal claim. Only this installation may dispatch.
     pub claimed_here: bool,
     pub order: i64,
@@ -65,20 +68,11 @@ impl Row {
     pub fn terminal(&self) -> bool {
         matches!(self.leg.state.as_str(), "ended" | "failed" | "cancelled")
     }
-    /// Another copy of this state accepted the dial, and no connection here
-    /// can show what became of it.
-    pub fn foreign_start(&self, copy: &str) -> bool {
-        self.leg.connection_id.is_none()
-            && matches!(
-                self.leg.state.as_str(),
-                "pending" | "starting" | "uncertain"
-            )
-            && self.installation_copy.as_deref() != Some(copy)
+    pub fn foreign(&self, copy: &str) -> bool {
+        self.installation_copy.as_deref() != Some(copy)
     }
-    /// An unknown dial of another copy leaves no work here to hold the
-    /// Conversation for.
-    fn open(&self, copy: &str) -> bool {
-        !self.terminal() && !(self.leg.state == "uncertain" && self.foreign_start(copy))
+    fn holds_conversation(&self) -> bool {
+        !self.terminal() && !self.released
     }
     pub fn ready(&self) -> bool {
         self.leg.state == "pending" || (self.leg.state == "active" && self.leg.end_requested)
@@ -142,7 +136,10 @@ pub(super) enum Mutation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         installation_copy: Option<String>,
     },
-    End { generation: String, cancel: bool },
+    End {
+        generation: String,
+        cancel: bool,
+    },
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,7 +155,7 @@ pub(super) enum Change {
         reason: Option<String>,
     },
     Interrupted,
-    /// Another copy accepted the dial and may have sent it. This one did not.
+    /// Another copy accepted the dial, so this one can only leave it unknown.
     RestoredCopy,
 }
 #[derive(Serialize, Deserialize)]
@@ -306,9 +303,9 @@ impl Rows {
                 row.leg.ended_reason = Some("server-restarted".into());
                 row.leg.end_requested = false;
             }
-            Change::RestoredCopy if matches!(state, "pending" | "starting") => {
+            Change::RestoredCopy if state != "uncertain" => {
+                row.released = state == "pending";
                 row.leg.state = "uncertain".into();
-                row.leg.ended_reason = Some(crate::RESTORED_COPY.into());
                 row.leg.end_requested = false;
             }
             Change::Observe {
@@ -364,7 +361,7 @@ impl Rows {
                         .insert((d.id.clone(), intent.request.clone()), EffectState::Failed);
                 }
             }
-            if old.open(&self.copy) && !row.open(&self.copy) {
+            if old.holds_conversation() && !row.holds_conversation() {
                 let count = self
                     .active
                     .get_mut(&row.scope.cid)

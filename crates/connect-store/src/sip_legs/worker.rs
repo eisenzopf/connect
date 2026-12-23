@@ -132,7 +132,7 @@ impl Store {
         for (id, digest) in pending {
             self.with_sip_leg(&index, &id, |db, row| {
                 if row.digest == digest {
-                    let change = if row.foreign_start(&index.read()?.copy) {
+                    let change = if row.foreign(&index.read()?.copy) {
                         Change::RestoredCopy
                     } else {
                         Change::Interrupted
@@ -170,7 +170,7 @@ impl Store {
                 return Ok(None);
             }
             let end = row.leg.state == "active";
-            if row.foreign_start(&index.read()?.copy) {
+            if row.foreign(&index.read()?.copy) {
                 index.commit(self, db, &row, Change::RestoredCopy, i64::MAX)?;
                 return Ok(None);
             }

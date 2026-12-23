@@ -251,6 +251,7 @@ impl Batch {
             policy: origin.policy.clone(),
             expires: origin.expires,
             principals,
+            installation_copy: Some(store.authority.state_identity().into()),
         });
         let call = &receipt.call;
         let answer = Box::new(Answer {
