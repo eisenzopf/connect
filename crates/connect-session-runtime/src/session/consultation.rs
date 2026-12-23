@@ -684,6 +684,16 @@ impl Consultations {
         original: &OriginalId,
         report: Report,
     ) -> Result<Vec<Decision>, Refusal> {
+        // A person would hear one private talk while in another.
+        if let Report::Prepared { leg, .. } = &report {
+            let taken = self
+                .live
+                .values()
+                .any(|other| other.original != *original && other.holds(leg.connection()));
+            if taken && self.live.contains_key(original) {
+                return Err(Refusal::GuardRejected("privateScope"));
+            }
+        }
         let own = self.live.get_mut(original).ok_or(Refusal::OutOfState)?;
         own.follow(session);
         let reserved = matches!(report, Report::Reserved);

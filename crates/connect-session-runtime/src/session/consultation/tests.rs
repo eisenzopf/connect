@@ -216,7 +216,10 @@ fn yaml_181_a_consultation_needs_three_present_people_and_a_free_device() {
         ("finiteCapacity", change(|k| k.capacity = false)),
         ("privateScope", change(|k| k.consultant = p("customer"))),
         ("privateScope", change(|k| k.consultant = p("agent"))),
-        ("privateScope", change(|k| k.agent = Leg::Attached(c("nobody")))),
+        (
+            "privateScope",
+            change(|k| k.agent = Leg::Attached(c("nobody"))),
+        ),
         ("privateScope", change(|k| k.agent = Leg::Attached(c("r")))),
         ("privateScope", change(|k| k.deadline = 0)),
     ] {
@@ -1140,4 +1143,49 @@ fn a_call_with_an_attachment_uses_it() {
     let caller = session.attachment(&c("r")).unwrap().participant.clone();
     book.begin(&session, named(caller.as_str())).unwrap();
     assert!(book.get(&o("k")).unwrap().holds(&c("r")));
+}
+
+/// Two consultations may name the same consultant. One device or call serves
+/// only one of them, until that one is over.
+#[test]
+fn one_device_is_never_in_two_private_consultations() {
+    let mut session = session();
+    for (device, who) in [("r2", "customer2"), ("a2", "agent2")] {
+        session.permit(&p(who), permit(1));
+        session.attach(c(device), p(who)).unwrap();
+    }
+    let second = || Consult {
+        remote: Leg::Attached(c("r2")),
+        agent: Leg::Attached(c("a2")),
+        ..consult("second")
+    };
+    for leg in [Leg::Attached(c("b")), phone("call", "consultant")] {
+        let generation = session.attachment(&c("b")).unwrap().generation;
+        let prepared = || Report::Prepared {
+            leg: leg.clone(),
+            generation,
+        };
+        let mut book = Consultations::default();
+        for new in [consult("first"), second()] {
+            let id = new.original.clone();
+            book.begin(&session, new).unwrap();
+            book.report(&session, &id, Report::Reserved).unwrap();
+        }
+        let (first, other) = (o("first"), o("second"));
+        book.report(&session, &first, prepared()).unwrap();
+        book.report(&session, &first, Report::Applied).unwrap();
+        let taken = Err(Refusal::GuardRejected("privateScope"));
+        assert_eq!(book.report(&session, &other, prepared()), taken);
+        assert_eq!(book.get(&other).unwrap().at(), At::Preparing);
+        let back = Report::Return {
+            original: o("back"),
+            revision: 1,
+            authorized: true,
+        };
+        book.report(&session, &first, back).unwrap();
+        assert_eq!(book.report(&session, &other, prepared()), taken);
+        let restored = Report::ReturnApplied(o("back"));
+        book.report(&session, &first, restored).unwrap();
+        book.report(&session, &other, prepared()).unwrap();
+    }
 }
