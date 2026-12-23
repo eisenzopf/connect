@@ -34,12 +34,17 @@ pub(in crate::transitions) fn select(
 
 /// Evaluate both fresh admissions and authenticated recovery against the
 /// exact recorded facts and admission clock. This does not grant new IO.
+/// `standing` is where the journal says the named consultation stands. It is
+/// asked before an admission is saved. Replay passes `None`: an entry that is
+/// already in the journal must open again.
 pub(crate) fn admission(
     r: &TransitionRequest,
     a: &native_control::Admission,
     issuer: &str,
     now: i64,
+    standing: Option<Floor>,
 ) -> Result<()> {
+    let named = standing.unwrap_or(Floor::Private);
     let retained = a.connections.contains_key(r.intent.retained());
     let sources = r
         .connection_id
@@ -74,6 +79,7 @@ pub(crate) fn admission(
                 && private_participants
                     .iter()
                     .all(|id| a.members.contains_key(id));
+            // A new original has no record yet.
             select(
                 Floor::Public,
                 Event::SessionConsultDurable,
@@ -87,7 +93,7 @@ pub(crate) fn admission(
         } => {
             g.fact_private_scope = retained && sources && !consultation_record_id.is_empty();
             select(
-                Floor::Private,
+                named,
                 Event::SessionConsultReturn,
                 g,
                 &["core.restoreExactGraph"],
@@ -103,7 +109,7 @@ pub(crate) fn admission(
                 && a.members.contains_key(target_participant);
             g.fact_private_scope = linked && g.fact_transfer_scope;
             let (floor, event) = if linked {
-                (Floor::Private, Event::SessionHandoffLinked)
+                (named, Event::SessionHandoffLinked)
             } else {
                 (Floor::Public, Event::SessionHandoff)
             };

@@ -361,13 +361,14 @@ impl Original {
 impl State {
     #[cfg(test)]
     fn prepare(&self, data: &Control, attempt: Option<&Attempt>) -> Result<Update> {
-        self.prepare_step(data, attempt, None)
+        self.prepare_step(data, attempt, None, None)
     }
     fn prepare_step(
         &self,
         data: &Control,
         attempt: Option<&Attempt>,
         private: Option<private::Physical>,
+        standing: Option<private::standing::Floor>,
     ) -> Result<Update> {
         if (attempt.is_some() && data.progress.command != "session.handoff")
             || (private.is_some() && data.progress.command == "session.handoff")
@@ -457,7 +458,7 @@ impl State {
                     return Err(Error::storage());
                 }
                 crate::transitions::handoff_control::select_admission(
-                    &request, a, &p.issuer, data.at,
+                    &request, a, &p.issuer, data.at, standing,
                 )?;
                 for (kind, key, generation) in &a.resources {
                     if *generation == 0
@@ -710,6 +711,7 @@ impl State {
             d,
             attempts.get(&p.record).map(Arc::as_ref),
             private.physical(&p.record),
+            None,
         )?;
         if change.added {
             private.restore_parent(c, &change.original.parent(), entry.seq)?;
@@ -951,17 +953,35 @@ pub(crate) struct Pending {
     fact: Fact,
     owner: Arc<InstallationOwnership>,
 }
+/// The consultation that a return or a handoff being admitted names.
+fn consultation(d: &Control) -> Result<Option<String>> {
+    let Change::Admit(a) = &d.change else {
+        return Ok(None);
+    };
+    let intent: serde_json::Value = serde_json::from_str(&a.intent).map_err(err)?;
+    let named = match d.progress.command.as_str() {
+        "session.consult.return" => &intent["intent"]["consultation_record_id"],
+        "session.handoff" => &intent["payload_extensions"]["consultation_record_id"],
+        _ => return Ok(None),
+    };
+    Ok(named.as_str().filter(|id| !id.is_empty()).map(Into::into))
+}
+
 fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
     let owner = store.require_runtime_owner()?;
     let ledger = ledger(&owner)?;
     let prior = get(c, &d.progress.record)?;
     let physical = private::physical(c, &d.progress.record)?;
-    let update =
-        ledger
-            .controls
-            .read()
-            .map_err(err)?
-            .prepare_step(&d, prior.as_deref(), physical)?;
+    let standing = consultation(&d)?
+        .map(|id| private::standing::recorded(c, &id))
+        .transpose()?
+        .flatten();
+    let update = ledger.controls.read().map_err(err)?.prepare_step(
+        &d,
+        prior.as_deref(),
+        physical,
+        standing,
+    )?;
     let signed = Signed {
         seal: d.sign(&ledger.signer)?,
         data: d,
@@ -1360,6 +1380,33 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn a_handoff_from_an_ended_consultation_is_refused_before_it_is_saved() {
+        use private::standing::Floor;
+        let mut d = admission();
+        let Change::Admit(a) = &mut d.change else {
+            unreachable!()
+        };
+        let mut value: serde_json::Value = serde_json::from_str(&a.intent).unwrap();
+        value["payload_extensions"] = serde_json::json!({"consultation_record_id":"opr_consult"});
+        (d.progress.original_digest, a.intent) = crate::transitions::digest(&value).unwrap();
+        let state = State::default();
+        let from = |standing| state.prepare_step(&d, None, None, standing).is_ok();
+        assert_eq!(consultation(&d).unwrap().as_deref(), Some("opr_consult"));
+        assert!(from(Some(Floor::Private)));
+        for ended in [
+            Floor::Public,
+            Floor::Reserving,
+            Floor::Preparing,
+            Floor::Publishing,
+            Floor::Uncertain,
+            Floor::Restoring,
+        ] {
+            assert!(!from(Some(ended)), "{ended:?}");
+        }
+        // An entry that is already in the journal always opens again.
+        assert!(from(None));
+    }
     fn cancel(d: &mut Control) {
         let (digest, intent) =
             crate::transitions::digest(&serde_json::json!({"target_operation_id":"a"})).unwrap();
@@ -1429,11 +1476,11 @@ mod tests {
             steps: 2,
             spent: true,
         });
-        assert!(state.prepare_step(&d, None, observed).is_err());
+        assert!(state.prepare_step(&d, None, observed, None).is_err());
         d.progress.previous = 3;
         d.progress.revision = 4;
         assert!(
-            state.prepare_step(&d, None, observed).is_err(),
+            state.prepare_step(&d, None, observed, None).is_err(),
             "private submission cannot be labelled unsent"
         );
         d.progress.state = OperationState::Unknown;
@@ -1441,7 +1488,7 @@ mod tests {
             unreachable!()
         };
         decision.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
-        let update = state.prepare_step(&d, None, observed).unwrap();
+        let update = state.prepare_step(&d, None, observed, None).unwrap();
         assert!(!update.released && update.abort_original);
         state.publish(update);
         assert!(state.open.contains("opr_a"));

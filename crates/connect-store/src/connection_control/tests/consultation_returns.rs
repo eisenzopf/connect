@@ -1325,3 +1325,87 @@ fn native_return_metadata_keeps_identity_readers_through_reservation_begin_and_c
     );
     drop(reader);
 }
+
+/// A return names a consultation. The Store reads from its own record where
+/// that consultation stands, refuses a mismatch before anything is saved, and
+/// opens again in each of these states.
+#[test]
+fn the_record_says_where_a_consultation_stands_and_every_state_opens_again() {
+    use crate::transitions::private_execution::standing::{recorded, Floor};
+    let standing = |f: &Fixture, id: &str| recorded(&f.store.connection().unwrap(), id).unwrap();
+
+    // Before its audience is applied.
+    let (f, _, _, origin, _) =
+        consultation_audiences::unprepared_fixture(IdentityKind::Human, false);
+    assert_eq!(standing(&f, origin.record_id()), Some(Floor::Reserving));
+    f.restart();
+    let ((f, _, _, origin, _, _), started) = consultation_audiences::capture_started_fixture(
+        IdentityKind::Human,
+        |f, _, _, attempt, _| standing(f, attempt.record_id()),
+    );
+    assert_eq!(started, Some(Floor::Publishing));
+    assert_eq!(standing(&f, origin.record_id()), Some(Floor::Private));
+    f.restart();
+
+    for (stage, stands) in [
+        ("none", Floor::Private),
+        ("admitted", Floor::Private),
+        ("prepared", Floor::Private),
+        ("started", Floor::Restoring),
+        ("uncertain", Floor::Restoring),
+        ("applied", Floor::Public),
+    ] {
+        let (f, command, key, parent, sources) = fixture_full();
+        if stage == "admitted" {
+            f.store
+                .admit_transition_command(&key, command.clone())
+                .unwrap();
+        } else if stage != "none" {
+            let (lease, _) = prepared(&f, command.clone(), &key, &sources);
+            if stage != "prepared" {
+                let plan = lease.plan().unwrap();
+                let read = f
+                    .store
+                    .native_consultation_return_attempt_read(&lease)
+                    .unwrap();
+                let (attempt, read) = f
+                    .store
+                    .begin_native_consultation_return(lease, read)
+                    .unwrap();
+                drop(read);
+                if stage == "uncertain" {
+                    f.store
+                        .native_consultation_return_uncertain(&attempt)
+                        .unwrap();
+                } else if stage == "applied" {
+                    let seen = observation(&plan);
+                    let media =
+                        crate::native_stream_projection::unchanged_audience_metadata_for_test(
+                            &seen,
+                        );
+                    let receipt = attempt.applied(seen, media).unwrap();
+                    f.store
+                        .record_native_consultation_return_applied(&receipt)
+                        .unwrap();
+                }
+            }
+        }
+        assert_eq!(standing(&f, &parent), Some(stands), "{stage}");
+        if stands != Floor::Private {
+            let mut second = command;
+            second.operation_id = "a-second-return".into();
+            let before = Store::inspect_snapshot(f.store.path()).unwrap();
+            assert!(
+                f.store.admit_transition_command(&key, second).is_err(),
+                "{stage}"
+            );
+            assert_eq!(
+                Store::inspect_snapshot(f.store.path()).unwrap(),
+                before,
+                "{stage}: the refusal saved something"
+            );
+        }
+        let next = f.restart();
+        assert!(next.store.connection().is_ok(), "{stage}");
+    }
+}

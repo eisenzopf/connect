@@ -496,9 +496,8 @@ pub(super) fn origin(parent: &Parent) -> Origin {
 /// label, or uncertainty observation may grant a second publication.
 fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
     use crate::transitions::handoff_control::chart::select;
-    use connect_orchestration::typed::connection_selection::{
-        Event, GuardValues, SessionConsultation as Floor,
-    };
+    use connect_orchestration::typed::connection_selection::{Event, GuardValues};
+    let from = standing::attempt(previous);
     let mut grant = GuardValues {
         event_custody_matches_fact_custody: origin_for(parent) == e.origin,
         event_now: Some(e.at.try_into().map_err(err)?),
@@ -508,7 +507,7 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
         Change::Prepare { .. } => {
             grant.event_applied_witness = parent.revision > 0 && previous.is_none();
             select(
-                Floor::Reserving,
+                from,
                 Event::ConsultReserved,
                 grant,
                 &["adapter.preparePrivateLeg"],
@@ -525,7 +524,7 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
                 a.origin == e.origin && !a.started && a.runtime == parent.admission.runtime
             });
             select(
-                Floor::Preparing,
+                from,
                 Event::ConsultPrepared,
                 grant,
                 &["core.publishPrivateGraph"],
@@ -534,14 +533,14 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
         Change::Uncertain => {
             if e.origin.restore {
                 select(
-                    Floor::Restoring,
+                    from,
                     Event::ReturnUnknown,
                     grant,
                     &["executor.reconcileOriginalCut"],
                 )?;
             } else {
                 select(
-                    Floor::Publishing,
+                    from,
                     Event::ConsultUnknown,
                     grant,
                     &["executor.reconcileOriginalCut"],
@@ -554,19 +553,14 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
                 && json(v)?.is_object();
             if e.origin.restore {
                 select(
-                    Floor::Restoring,
+                    from,
                     Event::ReturnApplied,
                     grant,
                     &["adapter.joinPrivateCandidate", "journal.recordReturn"],
                 )?;
             } else {
-                let state = if previous.is_some_and(|a| a.uncertain) {
-                    Floor::Uncertain
-                } else {
-                    Floor::Publishing
-                };
                 select(
-                    state,
+                    from,
                     Event::ConsultApplied,
                     grant,
                     &["journal.recordConsult"],
