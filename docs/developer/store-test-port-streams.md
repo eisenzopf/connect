@@ -32,10 +32,45 @@ movement name no formats, so losing any format still ends them.
 | Withdraw Data from the Session, the offer, the sender or the receiver | The message in delivery stops; the connection stays | `data_reads::native_data_read_ends_when_data_is_withdrawn_while_both_people_stay_connected` |
 | The real upgrade command | The audio route keeps running | `established_route::a_real_additive_upgrade_keeps_the_established_audio` |
 | Add video, or withdraw an unused codec, before the first audio is recorded | The audio keeps running, the wait for real audio is woken, and the flow is recorded | `established_route::a_first_real_audio_is_recorded_across_changes_that_end_nobody` |
-| The same upgrade on a running server | Audio is counted through it | connect-server `gate6_canonical_runtime`: `production_accepted_live_video_upgrade_adds_connections_and_preserves_existing_audio` |
+| The same upgrade on a running server | 200 of 200 frames were heard, 66 of them after the change, and the longest gap was 22 ms. With the old rule, no frame arrived after the change. | connect-server `gate6_canonical_runtime`: `production_accepted_live_video_upgrade_adds_connections_and_preserves_existing_audio` |
 
 In the product, an accepted upgrade is the only change to the media list, and it
 only adds. The narrowing cases above are therefore reached by tests alone today.
+One of them is a changed rule: removing a medium used to end every route in the
+Session, and now ends only the routes that use it.
+
+### Three checks the old rule made for everyone
+
+All tests are in `established_route::`.
+
+| Question | Answer | Test |
+| --- | --- | --- |
+| Another person's epoch changes | It ends that person's own connection and what others hear from them. It used to end everyone's. | `a_changed_epoch_ends_only_that_persons_routes` |
+| The same identity returns as a new participant | Connections are kept by participant, and also need the same identity, kind and epoch. The new participant starts with none, and the old signed connection starts nothing. | `a_returning_person_does_not_inherit_their_old_connection` |
+| A person's own accepted answer changes | It is judged format by format. A route ends when its own format is withdrawn, and an answer that goes missing ends them all. | `a_persons_own_changed_answer_ends_only_what_it_withdraws` |
+
+The order of media and codecs has no meaning
+(`the_order_of_the_media_and_codecs_changes_nothing`).
+
+## Second fault: video on a connection that offered only audio
+
+An installed route was checked against what the Session, the person and the
+endpoint allow. It was not checked against the connection's own signed offer.
+Two people with audio-only connections could be given video routes, after an
+upgrade and in a call with video from the start. The fault is older than this
+change.
+
+A person now sends only what their connection's own offer names in that
+direction. They receive what it names, and what a later server offer added once
+they signed its answer (`established/negotiated.rs`,
+`session_offer/control_slot/answered.rs`). The rule is in
+`native-established-media.md`.
+
+| Case | Test |
+| --- | --- |
+| Video from the start; the connection offers none, send only, receive only or both; receive-only audio | `negotiated_media::a_call_with_video_gives_each_connection_only_what_it_offered` |
+| Video added by a real upgrade | `established_route::an_audio_only_connection_gains_no_video_from_an_upgrade` |
+| A later video offer: before the answer, after it, recorded, unsubscribed, in the wrong direction, answered late, and lost | `negotiated_media::a_later_offer_lets_its_person_receive_from_their_signed_answer` |
 
 ## Decisions
 
@@ -150,6 +185,8 @@ tests then failed, and passed again with the check in place.
 | | Permission to subscribe | `reconciliation::native_reconciliation_fresh_source_...` |
 | | A flow observation matches its connection | `flow_facts::original_flow_fact_...`, `flow_facts::activation::session_activation_excludes_...` |
 | | A lost connection wakes the owner | `flow_facts::reconnect_wakes::seed_and_later_loss_...` |
+| | Another person's epoch, a new participant's identity, the format-by-format answer, the order of media | One each of the three tests on the old rule, and the order test |
+| | The connection's own offer, its direction, the recorded result, a lost change, a late answer | `negotiated_media` (both tests) and `an_audio_only_connection_gains_no_video_...` |
 
 These checks could be taken away without a failure, because another check refuses
 the same case: the issuer, state and current-binding checks of an enrollment, the
