@@ -30,6 +30,9 @@ pub(crate) struct Projection {
     revision: u64,
     descriptor: Option<Arc<str>>,
     routed_from: Option<u64>,
+    // The Session owner describes its own receivers. It learns from here only
+    // which streams the last journaled change moved.
+    gates: Vec<AudienceStreamState>,
 }
 
 pub(crate) type Index = HashMap<String, Arc<Projection>>;
@@ -54,6 +57,7 @@ pub(crate) fn original(
             revision,
             routed_from: None,
             descriptor: metadata.map(|v| Arc::from(v.to_string())),
+            gates: Vec::new(),
         }),
     );
 }
@@ -85,6 +89,7 @@ pub(crate) fn sip_receive(
         revision: next,
         routed_from: None,
         descriptor: None,
+        gates: Vec::new(),
     }))
 }
 pub(crate) fn directory(owner: &InstallationOwnership) -> Result<&RwLock<Index>> {
@@ -125,9 +130,13 @@ impl Projection {
 
     /// Tell the Session owner about its own receiver once this is committed.
     pub(crate) fn publish(&self, owner: &InstallationOwnership, session: &str) {
-        owner
-            .session_offers
-            .audience_applied(session, &self.connection, self.base, self.revision);
+        owner.session_offers.audience_applied(
+            session,
+            &self.connection,
+            self.base,
+            self.revision,
+            &self.gates,
+        );
     }
     fn covers(&self, generation: u64, epoch: &str, base: u64) -> bool {
         self.generation == generation && self.epoch == epoch && self.base == base
@@ -193,6 +202,7 @@ impl PrivateReceiver {
             revision: after,
             descriptor: p.routed_descriptor(after)?.map(Arc::from),
             routed_from: Some(p.routed_from.unwrap_or(before)),
+            gates: Vec::new(),
         };
         Ok(Some((before, Arc::new(next))))
     }
@@ -469,6 +479,7 @@ pub(crate) fn project(
             revision: change.revision,
             routed_from: None,
             descriptor,
+            gates: change.gates.clone(),
         }));
     }
     connect_protocol::native_audience::validate(&gates, &receivers)?;
@@ -564,6 +575,7 @@ mod tests {
             revision: 4,
             routed_from: None,
             descriptor: None,
+            gates: Vec::new(),
         };
         assert!(p.covers(7, "boot", 3));
         assert!(!p.covers(8, "boot", 3));

@@ -71,6 +71,7 @@ mod first_flow;
 mod history;
 mod issuer;
 mod publication;
+mod streams;
 use issuer::original;
 
 #[tokio::test]

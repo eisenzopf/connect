@@ -8,7 +8,9 @@ use crate::{
 use connect_protocol::{Error, Result};
 use connect_session_runtime::{AttachmentState, ConnectionId as AttachmentId, Session};
 use rvoip_core::{
-    orchestrator::participant_control::ParticipantRuntimeEvent, relationships::BindingState,
+    orchestrator::participant_control::ParticipantRuntimeEvent,
+    relationships::BindingState,
+    staged_streams::{audience::AudioAudienceCommit, StreamController},
 };
 use tokio::sync::broadcast;
 
@@ -302,6 +304,7 @@ impl Successor {
                                 &controller,
                                 before,
                                 after,
+                                crate::canonical_runtime::changed_gates(commit, id)?,
                             ),
                         )
                         .map_err(|_| Error::forbidden())?;
@@ -312,6 +315,11 @@ impl Successor {
             return Err(Error::forbidden());
         }
         let started = root.started.get().ok_or_else(Error::forbidden)?;
+        // A missing description leaves the new device's streams unlisted. It
+        // never refuses a move whose media already changed over.
+        if let Err(error) = self.describe_streams(&started.controller, commit, &root.candidate) {
+            tracing::debug!(?error, "Replacement streams have no complete description");
+        }
         // Prepare the target-specific writer before taking the registry lock.
         // The pending observer is the one already attached to the transport.
         // Scope mismatch refuses adoption while Start still owns teardown.
@@ -612,6 +620,26 @@ impl Successor {
             runtime.media.remove_private_rtp_member(target);
         }
         true
+    }
+
+    /// The new device's streams, exactly as this cut installed them. They stay
+    /// unpublished until the journal confirms the same revision.
+    fn describe_streams(
+        &self,
+        controller: &StreamController,
+        commit: &AudioAudienceCommit,
+        candidate: &ConnectionId,
+    ) -> Result<()> {
+        let revision = controller.revision();
+        let bindings = controller.active_bindings();
+        if controller.revision() != revision {
+            return Err(Error::storage());
+        }
+        self.entry.origin.prepare_successor_streams(
+            revision,
+            &crate::canonical_native_streams::codec_bindings(&bindings)?,
+            &crate::canonical_runtime::changed_gates(commit, candidate)?,
+        )
     }
 
     /// Under the owning shard. No SQL, Core callbacks or transport calls.

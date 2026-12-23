@@ -2,6 +2,7 @@
 //! A historical receipt reconstructs public facts but cannot authorize media.
 use super::*;
 use crate::canonical_media::Connection;
+use connect_protocol::native_audience::AudienceStreamState;
 use rvoip_core::staged_streams::StreamController;
 
 pub(crate) fn retained_receipt(
@@ -26,6 +27,7 @@ pub(crate) struct RetainedReceiver {
     receipt: serde_json::Value,
     before: u64,
     after: u64,
+    gates: Vec<AudienceStreamState>,
 }
 
 impl RetainedReceiver {
@@ -34,6 +36,7 @@ impl RetainedReceiver {
         controller: &Arc<StreamController>,
         before: u64,
         after: u64,
+        gates: Vec<AudienceStreamState>,
     ) -> Arc<Self> {
         Arc::new(Self {
             entry: Arc::downgrade(entry),
@@ -41,6 +44,7 @@ impl RetainedReceiver {
             receipt: retained_receipt(&entry.origin, before, after),
             before,
             after,
+            gates,
         })
     }
 
@@ -57,7 +61,7 @@ impl RetainedReceiver {
         // revision under the control slot. Never retarget by a public ID.
         entry
             .origin
-            .observe_replacement_receiver(self.before, self.after)
+            .observe_replacement_receiver(self.before, self.after, &self.gates)
     }
 }
 

@@ -118,6 +118,30 @@ impl NativeMediaOrigin {
         }))
     }
 
+    /// The current streams of a connection that the caller has already shown
+    /// to this reader, with the control revision that they describe. Nothing
+    /// is listed once the connection stopped or was replaced.
+    pub(crate) fn published_streams(
+        &self,
+        parent: &mut connect_protocol::events::ConnectionState,
+    ) -> Result<Vec<connect_protocol::events::StreamState>> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        if !active.data_ready()
+            || self.connection_id() != parent.connection_id
+            || self.session_id() != parent.session_id
+            || self.generation() != parent.generation
+            || self.participant_id() != parent.participant_id
+            || self.membership_epoch() != parent.membership_epoch
+        {
+            return Ok(Vec::new());
+        }
+        let _control = active.control.lock().map_err(|_| Error::storage())?;
+        let revision = active.revision()?;
+        let streams = active.streams()?.current(revision, parent);
+        parent.stream_revision = Some(revision);
+        Ok(streams)
+    }
+
     pub(in crate::peer_authority::connection_media) fn session_active(
         &self,
     ) -> Option<&Arc<Active>> {

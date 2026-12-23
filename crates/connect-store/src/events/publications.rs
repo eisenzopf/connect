@@ -123,6 +123,50 @@ pub(super) fn visible(
     endpoint_visible(c, actor, cid, state, None)
 }
 
+/// The same check for a later page. It can narrow the first capture only.
+pub(super) fn connection_visible(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    state: &ConnectionState,
+) -> Result<bool> {
+    Ok(
+        crate::connection_control::private_consultation::visible(c, actor, &state.connection_id)?
+            && visible(c, actor, cid, state)?,
+    )
+}
+
+/// A stream is never visible without its connection. The end of a retired
+/// connection is final. A live one must still have this stream, because its
+/// owner may have changed since the first page.
+pub(super) fn stream_visible(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    parent: &ConnectionState,
+    stream: &StreamState,
+) -> Result<bool> {
+    if stream.connection_id.as_ref() != Some(&parent.connection_id)
+        || stream.session_id != parent.session_id
+        || stream.participant_id != parent.participant_id
+        || !connection_visible(c, actor, cid, parent)?
+    {
+        return Ok(false);
+    }
+    if parent.state == "retired" {
+        return Ok(stream.state == "ended");
+    }
+    Ok(store
+        .session_streams(&mut parent.clone())?
+        .iter()
+        .any(|now| {
+            now.stream_id == stream.stream_id
+                && now.medium == stream.medium
+                && now.revision >= stream.revision
+        }))
+}
+
 fn transferred(item: &SnapshotItem, cut: &RuntimePublication) -> bool {
     let SnapshotItem::Connection(old) = item else {
         return false;
@@ -204,6 +248,7 @@ impl Reader {
             })
             .collect();
         let mut retired = HashSet::new();
+        let mut successors = HashMap::new();
         for cut in chain {
             let existing = index.get(&cut.target.connection_id).copied();
             if existing.is_some_and(|n| !transferred(&items[n], &cut)) {
@@ -235,12 +280,21 @@ impl Reader {
             if let Some(identity) = cut.current_identity {
                 // The signed live origin already checked the exact participant
                 // epoch, credentials and endpoint without a Connection lookup.
-                if !actor.permits_recipient(&identity) {
+                // A moved private leg stays as private as the one it replaced.
+                if !actor.permits_recipient(&identity)
+                    || !crate::connection_control::private_consultation::visible(
+                        c,
+                        actor,
+                        &target.connection_id,
+                    )?
+                {
                     continue;
                 }
+                let streams = store.session_streams(&mut target)?;
+                successors.insert(target.connection_id.clone(), streams);
             } else {
                 retire(&mut target)?;
-                if !visible(c, actor, cid, &target)? {
+                if !connection_visible(c, actor, cid, &target)? {
                     continue;
                 }
             }
@@ -252,8 +306,23 @@ impl Reader {
                 items.push(SnapshotItem::Connection(target));
             }
         }
-        // A retired physical generation cannot keep its stream observations.
-        items.retain(|item|!matches!(item,SnapshotItem::Stream(s) if s.connection_id.as_ref().is_some_and(|v|retired.contains(v))));
+        // A replaced physical generation keeps only streams that its own
+        // release ended. Every other stream directly follows its connection.
+        let mut ordered = Vec::with_capacity(items.len());
+        for item in items.drain(..) {
+            if matches!(&item, SnapshotItem::Stream(s) if s.state != "ended"
+                && s.connection_id.as_ref().is_some_and(|v| retired.contains(v)))
+            {
+                continue;
+            }
+            let streams = match &item {
+                SnapshotItem::Connection(v) => successors.remove(&v.connection_id),
+                _ => None,
+            };
+            ordered.push(item);
+            ordered.extend(streams.into_iter().flatten().map(SnapshotItem::Stream));
+        }
+        *items = ordered;
         let mut projected = Vec::new();
         *bytes = 0;
         for (n, item) in items.iter().enumerate() {

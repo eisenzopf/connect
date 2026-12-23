@@ -78,11 +78,16 @@ pub(crate) async fn finish(
     }
 }
 
-pub(super) async fn retire(runtime: &Runtime, open: &Open, fact: &ConnectionFact) -> Result<()> {
+pub(super) async fn retire(
+    runtime: &Runtime,
+    open: &Open,
+    fact: &ConnectionFact,
+    ended: &[durable::device_ledger::EndedStream],
+) -> Result<()> {
     let mut recovery = Recovery::new(runtime.durable.write_progress());
     loop {
         recovery.attempt();
-        let mut pending = open.retire(runtime.media.store.clone(), fact)?;
+        let mut pending = open.retire_with(runtime.media.store.clone(), fact, ended)?;
         match pending.wait().await {
             Ok(_) => return Ok(()),
             Err(error) => recovery.after(runtime, error).await?,

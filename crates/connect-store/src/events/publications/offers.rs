@@ -1,7 +1,27 @@
 //! Public Session observations. Only a live, confirmed physical owner
 //! may publish readiness. Read the roster after every cached base capture.
 use super::*;
+use crate::connection_control::private_consultation;
 mod history;
+
+/// One connection and the block of its streams that directly follows it.
+struct Publication {
+    parent: ConnectionState,
+    streams: Vec<StreamState>,
+}
+impl Publication {
+    fn charged(
+        parent: ConnectionState,
+        streams: Vec<StreamState>,
+        bytes: &mut usize,
+    ) -> Result<Self> {
+        snapshots::charge(bytes, &SnapshotItem::Connection(parent.clone()))?;
+        for stream in &streams {
+            snapshots::charge(bytes, &SnapshotItem::Stream(stream.clone()))?;
+        }
+        Ok(Self { parent, streams })
+    }
+}
 
 pub(super) fn merge(
     store: &Store,
@@ -34,12 +54,17 @@ pub(super) fn merge(
             continue;
         }
         for origin in store.session_origins(cid, &session.id)? {
-            let Some(state) = origin.session_publication(actor, &member)? else {
+            let Some(mut state) = origin.session_publication(actor, &member)? else {
                 continue;
             };
+            // The signed audience already excludes other members from a
+            // hidden preparation or a private leg. Ask its owner as well.
+            if !private_consultation::visible(c, actor, &state.connection_id)? {
+                continue;
+            }
             let id = state.connection_id.clone();
-            let fact = SnapshotItem::Connection(state);
-            snapshots::charge(&mut bytes, &fact)?;
+            let streams = origin.published_streams(&mut state)?;
+            let fact = Publication::charged(state, streams, &mut bytes)?;
             if additions.insert(id, fact).is_some() {
                 return Err(Error::storage());
             }
@@ -50,7 +75,8 @@ pub(super) fn merge(
     }
     for (id, item) in additions {
         changed.insert(id);
-        items.push(item);
+        items.push(SnapshotItem::Connection(item.parent));
+        items.extend(item.streams.into_iter().map(SnapshotItem::Stream));
     }
     Ok(changed)
 }

@@ -553,6 +553,29 @@ impl Store {
         })
     }
 
+    /// What the Session owner knows now about the streams of one published
+    /// connection. The caller decides whether its reader may see that parent.
+    /// No answer is an empty list: a gone owner is not evidence of an end.
+    pub(crate) fn session_streams(
+        &self,
+        parent: &mut connect_protocol::events::ConnectionState,
+    ) -> Result<Vec<connect_protocol::events::StreamState>> {
+        let owner = self.require_runtime_owner()?;
+        let origin = match owner
+            .session_offers
+            .lookup(&parent.session_id, &parent.connection_id)
+        {
+            Ok(Some(origin)) => origin,
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) if error.code == "forbidden" => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        if check_original_runtime(&origin, &owner).is_err() {
+            return Ok(Vec::new());
+        }
+        origin.published_streams(parent)
+    }
+
     /// A direct signal listener may survive a change to its media grants.
     /// The caller still needs current named permission under the actual
     /// identity intervals before observing or delivering the signal.
