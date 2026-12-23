@@ -166,6 +166,82 @@ async fn negative_cut_ack_never_certifies_a_late_success() {
     r.stop.cancel();
 }
 
+/// The phone's own steps after its transfer ended: neither another dial nor
+/// another switch starts, and the saved result stays as it was.
+#[tokio::test]
+async fn a_late_phone_success_after_unknown_or_cancel_starts_no_second_attempt() {
+    for cancelled in [false, true] {
+        let (r, stamp, plan, receiver) = if cancelled {
+            let (r, stamp, stop) = allocated().await;
+            let (_, dialled) = r
+                .replacer
+                .telephone_begin(&stamp, &dial(&r, &stamp))
+                .await
+                .unwrap();
+            assert!(dialled);
+            r.replacer.cancel(stamp.slot, &stamp.original);
+            eventually("cancel decided", || stop.is_cancelled()).await;
+            assert!(r.carriers.telephone_done(&stamp, Physical::Gone));
+            (r, stamp, None, None)
+        } else {
+            let (r, stamp, plan, receiver) = offered().await;
+            assert!(r.replacer.deliver_telephone(r.slot, &plan));
+            r.replacer
+                .complete_cut(r.slot, &plan.attempt, CutOutcome::Uncertain);
+            assert!(r.carriers.telephone_done(&stamp, Physical::Uncertain));
+            (r, stamp, Some(plan), Some(receiver))
+        };
+        eventually("settled", || finished(&r, "phone-1").is_some()).await;
+        let settled = || {
+            let writes = r.sink.writes();
+            (
+                finished(&r, "phone-1").unwrap(),
+                writes.externals,
+                writes.finishes,
+            )
+        };
+        let before = settled();
+        assert_eq!(
+            before.0.state,
+            if cancelled {
+                DurableState::Cancelled
+            } else {
+                DurableState::Unknown
+            }
+        );
+        let cuts = r.media.cuts.lock().unwrap().len();
+        assert_eq!(cuts, usize::from(!cancelled));
+
+        let again = Durable::BeginDial {
+            revision: 0,
+            call_id: "a-second-dialog".into(),
+        };
+        let dialled = r.replacer.telephone_begin(&stamp, &again).await;
+        assert!(dialled.is_none_or(|(_, confirmed)| !confirmed));
+        assert!(r.replacer.telephone_ready(&stamp).is_none());
+        r.carriers.report(
+            stamp.slot,
+            vec![MediaEffect::Prepared {
+                original: stamp.original.as_str().to_owned(),
+            }],
+        );
+        if let Some(plan) = &plan {
+            assert!(!r.replacer.published(
+                r.slot,
+                &plan.attempt,
+                r#"{"generation":2}"#.into(),
+                |_| { true }
+            ));
+            assert!(!r.carriers.telephone_published(&stamp, &plan.attempt));
+        }
+        ordering::next_session_barrier(&r).await;
+        assert!(settled() == before);
+        assert_eq!(r.media.cuts.lock().unwrap().len(), cuts);
+        drop(receiver);
+        r.stop.cancel();
+    }
+}
+
 #[tokio::test]
 async fn a_physical_cut_without_a_receipt_detaches_only_the_issued_successor_and_waits_for_cleanup()
 {
