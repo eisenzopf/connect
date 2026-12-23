@@ -1135,6 +1135,15 @@
       "origin": "normalized",
       "source": "custody.release"
     },
+    "custody.release:copy": {
+      "fields": {
+        "attributedEvidence": "bool",
+        "custody": "token",
+        "originalStopped": "bool"
+      },
+      "origin": "normalized",
+      "source": "custody.release:copy"
+    },
     "decoder-ready": {
       "fields": {
         "binding": "token",
@@ -2329,6 +2338,7 @@
     }
   },
   "facts": {
+    "acceptedElsewhere": "bool",
     "allAcceptedReady": "bool",
     "allowedOverlap": "bool",
     "audienceAndReplyValid": "bool",
@@ -2395,6 +2405,12 @@
   },
   "format": "connect-orchestration-design/1",
   "guards": {
+    "acceptedElsewhere": {
+      "left": "fact.acceptedElsewhere",
+      "meaning": "The original call was accepted by a named copy of this installation that is not this one. A call that names no copy passes only if the deciding person accepted that in a field of its own.",
+      "operator": "true",
+      "right": null
+    },
     "allowedOverlap": {
       "left": "fact.allowedOverlap",
       "meaning": "Both private receive delivery and continuing incumbent delivery are currently authorized, with supported evidence/profile.",
@@ -2647,6 +2663,12 @@
       "operator": "eq",
       "right": "fact.publication"
     },
+    "originalStopped": {
+      "left": "event.originalStopped",
+      "meaning": "The deciding person stated in a field of its own that the original server is stopped or no longer has the call, or an operator recorded the provider takeover for this exact copy. Time passing never satisfies this guard.",
+      "operator": "true",
+      "right": null
+    },
     "originalSubscription": {
       "left": "event.subscription",
       "meaning": "The internal plan names the last committed explicit selector on this physical connection.",
@@ -2852,7 +2874,7 @@
       "right": null
     }
   },
-  "model_sha256": "ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8",
+  "model_sha256": "709db1f2c7fe1efe54ba4a230f31aa6c061e25b9a17c31025ef9f3279db163d8",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -10508,6 +10530,37 @@
       ],
       "id": "ORCH-OPERATION/custody-release",
       "on": "custody.release",
+      "proof": "COS-T09"
+    },
+    {
+      "assign": {
+        "Capacity.hold": "released"
+      },
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.recordCustodyRelease"
+      ],
+      "family": "ORCH-OPERATION",
+      "from": {
+        "Capacity.hold": [
+          "unknown"
+        ],
+        "Operation.effect": [
+          "unknown"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentAuthority",
+        "acceptedElsewhere",
+        "originalStopped",
+        "attributedEvidence"
+      ],
+      "id": "ORCH-OPERATION/custody-release-copy",
+      "on": "custody.release:copy",
       "proof": "COS-T09"
     }
   ],

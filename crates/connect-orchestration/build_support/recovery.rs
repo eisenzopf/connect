@@ -72,6 +72,8 @@ impl Catalog {
                     "185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b",
                     // Lost calls add no native handoff inputs or transitions.
                     "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
+                    // Calls another copy accepted add no native handoff inputs or transitions.
+                    "ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8",
                 ],
                 _ => &[],
             };

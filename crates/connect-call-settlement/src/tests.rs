@@ -304,3 +304,140 @@ fn the_chart_itself_refuses_a_decision_that_lacks_any_one_fact() {
         );
     }
 }
+
+const HERE: &str = "copy-here";
+
+fn copied() -> CopiedCall<'static> {
+    CopiedCall {
+        accepted_by: Some("copy-original"),
+        uncertain: true,
+        released: false,
+    }
+}
+
+fn stopped() -> CopyRequest {
+    CopyRequest {
+        authorized: true,
+        original_stopped: true,
+        accepted_by_unknown: false,
+        evidence: Attestation::new("cred_1", "The old machine is switched off").unwrap(),
+    }
+}
+
+#[test]
+fn a_copied_call_is_released_only_when_its_original_is_stopped() {
+    let done = release_copied(&copied(), HERE, stopped()).unwrap();
+    assert_eq!(done.evidence(), &stopped().evidence);
+    let refused = |call: CopiedCall<'_>, here: &str, request| {
+        release_copied(&call, here, request).unwrap_err()
+    };
+    let silent = CopyRequest {
+        original_stopped: false,
+        ..stopped()
+    };
+    assert_eq!(
+        refused(copied(), HERE, silent),
+        CopyRefused::OriginalNotStopped
+    );
+    let own = CopiedCall {
+        accepted_by: Some(HERE),
+        ..copied()
+    };
+    assert_eq!(refused(own, HERE, stopped()), CopyRefused::AcceptedHere);
+    let known = CopiedCall {
+        uncertain: false,
+        ..copied()
+    };
+    assert_eq!(refused(known, HERE, stopped()), CopyRefused::NotUncertain);
+    let again = CopiedCall {
+        released: true,
+        ..copied()
+    };
+    assert_eq!(
+        refused(again, HERE, stopped()),
+        CopyRefused::AlreadyReleased
+    );
+}
+
+#[test]
+fn a_call_or_copy_without_a_name_is_in_doubt() {
+    for (accepted_by, here) in [
+        (None, HERE),
+        (Some(""), HERE),
+        (Some("copy-original"), ""),
+        (Some(""), ""),
+    ] {
+        let call = CopiedCall {
+            accepted_by,
+            ..copied()
+        };
+        assert_eq!(
+            release_copied(&call, here, stopped()).unwrap_err(),
+            CopyRefused::IdentityInDoubt
+        );
+    }
+}
+
+#[test]
+fn a_caller_without_rights_learns_nothing_about_a_copied_call() {
+    for call in [
+        copied(),
+        CopiedCall {
+            accepted_by: None,
+            ..copied()
+        },
+        CopiedCall {
+            uncertain: false,
+            released: true,
+            ..copied()
+        },
+    ] {
+        for original_stopped in [false, true] {
+            let request = CopyRequest {
+                authorized: false,
+                original_stopped,
+                ..stopped()
+            };
+            assert_eq!(
+                release_copied(&call, HERE, request).unwrap_err(),
+                CopyRefused::Forbidden
+            );
+        }
+    }
+}
+
+#[test]
+fn a_call_that_names_no_copy_needs_that_accepted_explicitly() {
+    let unnamed = CopiedCall {
+        accepted_by: None,
+        ..copied()
+    };
+    let explicit = CopyRequest {
+        accepted_by_unknown: true,
+        ..stopped()
+    };
+    assert!(release_copied(&unnamed, HERE, explicit.clone()).is_ok());
+    let running = CopyRequest {
+        original_stopped: false,
+        ..explicit.clone()
+    };
+    assert_eq!(
+        release_copied(&unnamed, HERE, running).unwrap_err(),
+        CopyRefused::OriginalNotStopped
+    );
+    assert_eq!(
+        release_copied(&unnamed, "", explicit.clone()).unwrap_err(),
+        CopyRefused::IdentityInDoubt
+    );
+    // It is no way around the name that a call does carry.
+    for accepted_by in ["copy-original", HERE] {
+        let named = CopiedCall {
+            accepted_by: Some(accepted_by),
+            ..copied()
+        };
+        assert_eq!(
+            release_copied(&named, HERE, explicit.clone()).unwrap_err(),
+            CopyRefused::AcceptedByKnown
+        );
+    }
+}

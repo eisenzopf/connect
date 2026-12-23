@@ -85,7 +85,7 @@ fn no_transition_leaves_the_terminal_unknown_operation() {
 
     // Structure: only V3 rows enter `unknown`, and no row that reads it
     // assigns another Operation.effect. The readers are the D7 re-hold and the
-    // two lost call rows (ALIGN-029). They change Capacity.hold alone.
+    // three lost call rows (ALIGN-029). They change Capacity.hold alone.
     let mut readers = Vec::new();
     for row in chart["transitions"].as_array().unwrap() {
         let id = row["id"].as_str().unwrap();
@@ -117,6 +117,7 @@ fn no_transition_leaves_the_terminal_unknown_operation() {
             "ORCH-OPERATION/restart-unknown-kept",
             "ORCH-OPERATION/restart-unknown-released",
             "ORCH-OPERATION/custody-release",
+            "ORCH-OPERATION/custody-release-copy",
         ]
     );
 

@@ -36,18 +36,21 @@ fn leaves(chart: &Value, hold: &str) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// This covers paths of any length: if the only step out of `unknown` is the
-/// attributed release, and `released` has no step out, then no sequence of
+/// This covers paths of any length: if the only steps out of `unknown` are the
+/// attributed releases, and `released` has no step out, then no sequence of
 /// events reaches another value by another way.
 #[test]
 fn an_unknown_hold_ends_only_through_an_attributed_release() {
     let chart: Value = serde_json::from_str(CHART).unwrap();
     assert_eq!(
         leaves(&chart, "unknown"),
-        BTreeSet::from([(
-            "ORCH-OPERATION/custody-release".to_owned(),
-            "released".to_owned()
-        )])
+        BTreeSet::from(
+            [
+                "ORCH-OPERATION/custody-release",
+                "ORCH-OPERATION/custody-release-copy",
+            ]
+            .map(|row| (row.to_owned(), "released".to_owned()))
+        )
     );
     assert_eq!(leaves(&chart, "released"), BTreeSet::new());
 }
@@ -176,4 +179,53 @@ fn the_ringing_bound_is_one_exact_tick() {
     facts.fact_ringing_deadline = Some(u64::MAX);
     facts.event_now = Some(u64::MAX - 1);
     assert!(!facts.ringing_over(Event::CustodyRelease));
+}
+
+/// Every fact that ends the hold of a call another copy accepted.
+fn copied() -> GuardValues {
+    GuardValues {
+        event_custody_matches_fact_custody: true,
+        fact_current_authority: true,
+        fact_accepted_elsewhere: true,
+        event_original_stopped: true,
+        event_attributed_evidence: true,
+        ..GuardValues::default()
+    }
+}
+
+#[test]
+fn a_copied_call_needs_the_original_stopped_and_never_a_time() {
+    type Break = fn(&mut GuardValues);
+    let broken: [(&str, Break); 5] = [
+        ("correlated", |g| {
+            g.event_custody_matches_fact_custody = false
+        }),
+        ("currentAuthority", |g| g.fact_current_authority = false),
+        ("acceptedElsewhere", |g| g.fact_accepted_elsewhere = false),
+        ("originalStopped", |g| g.event_original_stopped = false),
+        ("attributedEvidence", |g| {
+            g.event_attributed_evidence = false
+        }),
+    ];
+    let state = lost(OperationEffect::Unknown, CapacityHold::Unknown);
+    let (next, row) = step(state, Event::CustodyReleaseCopy, &copied()).unwrap();
+    assert_eq!(next, lost(OperationEffect::Unknown, CapacityHold::Released));
+    assert_eq!(row.effects, [Effect::JournalRecordCustodyRelease]);
+    for (guard, change) in broken {
+        // Ringing that must be over does not stand in for anything here.
+        let mut facts = GuardValues {
+            fact_lost_call: true,
+            event_now: Some(u64::MAX),
+            fact_ringing_deadline: Some(0),
+            ..copied()
+        };
+        change(&mut facts);
+        assert_eq!(
+            step(state, Event::CustodyReleaseCopy, &facts).unwrap_err(),
+            Refusal::GuardRejected(guard)
+        );
+    }
+    // Neither release accepts the statement made for the other.
+    assert!(step(state, Event::CustodyRelease, &copied()).is_err());
+    assert!(step(state, Event::CustodyReleaseCopy, &allowed()).is_err());
 }

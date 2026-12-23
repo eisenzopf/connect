@@ -2039,6 +2039,15 @@
         "now": "u64",
         "attributedEvidence": "bool"
       }
+    },
+    "custody.release:copy": {
+      "origin": "normalized",
+      "source": "custody.release:copy",
+      "fields": {
+        "custody": "token",
+        "originalStopped": "bool",
+        "attributedEvidence": "bool"
+      }
     }
   },
   "guards": {
@@ -2497,6 +2506,18 @@
       "left": "event.attributedEvidence",
       "right": null,
       "meaning": "A current credential attested the release in the same decision, or an authenticated adapter read the provider's record of this exact attempt. A SIP message never satisfies this guard."
+    },
+    "acceptedElsewhere": {
+      "operator": "true",
+      "left": "fact.acceptedElsewhere",
+      "right": null,
+      "meaning": "The original call was accepted by a named copy of this installation that is not this one. A call that names no copy passes only if the deciding person accepted that in a field of its own."
+    },
+    "originalStopped": {
+      "operator": "true",
+      "left": "event.originalStopped",
+      "right": null,
+      "meaning": "The deciding person stated in a field of its own that the original server is stopped or no longer has the call, or an operator recorded the provider takeover for this exact copy. Time passing never satisfies this guard."
     }
   },
   "effects": {
@@ -10450,6 +10471,37 @@
         "contracts/connect-transitions.md"
       ],
       "proof": "COS-T09"
+    },
+    {
+      "id": "ORCH-OPERATION/custody-release-copy",
+      "family": "ORCH-OPERATION",
+      "on": "custody.release:copy",
+      "from": {
+        "Operation.effect": [
+          "unknown"
+        ],
+        "Capacity.hold": [
+          "unknown"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentAuthority",
+        "acceptedElsewhere",
+        "originalStopped",
+        "attributedEvidence"
+      ],
+      "assign": {
+        "Capacity.hold": "released"
+      },
+      "emit": [
+        "journal.recordCustodyRelease"
+      ],
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "proof": "COS-T09"
     }
   ],
   "facts": {
@@ -10515,7 +10567,8 @@
     "pairingDeadline": "u64",
     "pairingLatestDeadline": "u64",
     "lostCall": "bool",
-    "ringingDeadline": "u64"
+    "ringingDeadline": "u64",
+    "acceptedElsewhere": "bool"
   },
   "wire_bindings": {
     "codegen_target": "crates/connect-orchestration",

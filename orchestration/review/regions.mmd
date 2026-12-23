@@ -1,4 +1,4 @@
-%% Model SHA-256 ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8
+%% Model SHA-256 709db1f2c7fe1efe54ba4a230f31aa6c061e25b9a17c31025ef9f3279db163d8
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -70,6 +70,7 @@ flowchart TD
     r2s2 -->|"ORCH-OPERATION/capacity-live-started"| r2s4
     r2s0 -->|"ORCH-OPERATION/restart-connected"| r2s3
     r2s3 -->|"ORCH-OPERATION/custody-release"| r2s5
+    r2s3 -->|"ORCH-OPERATION/custody-release-copy"| r2s5
   end
   subgraph r3["Connection.selection"]
     start3((Start))

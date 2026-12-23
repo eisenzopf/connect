@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8`
+Model SHA-256 `709db1f2c7fe1efe54ba4a230f31aa6c061e25b9a17c31025ef9f3279db163d8`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -275,3 +275,4 @@ Model SHA-256 `ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8`
 | ORCH-OPERATION/restart-connected | operation.restart:connected | Capacity.hold ∈ {absent}; Operation.effect ∈ {applied} | correlated, lostCall | Capacity.hold = unknown |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-connected-released | operation.restart:connected | Capacity.hold ∈ {released}; Operation.effect ∈ {applied} | correlated, lostCall |  |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/custody-release | custody.release | Capacity.hold ∈ {unknown}; Operation.effect ∈ {unknown, applied} | correlated, currentAuthority, lostCall, ringingOver, attributedEvidence | Capacity.hold = released | journal.recordCustodyRelease | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |
+| ORCH-OPERATION/custody-release-copy | custody.release:copy | Capacity.hold ∈ {unknown}; Operation.effect ∈ {unknown} | correlated, currentAuthority, acceptedElsewhere, originalStopped, attributedEvidence | Capacity.hold = released | journal.recordCustodyRelease | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |

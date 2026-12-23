@@ -7,11 +7,13 @@
 //! The generated chart step decides. The callers supply facts from their own
 //! signed journals and write the result there. No SIP message, tag, Call-ID or
 //! address is an input, so a late or forged reply has nothing to pass in.
+mod copied;
 mod evidence;
 mod release;
 #[cfg(test)]
 mod tests;
 
+pub use copied::{release_copied, CopiedCall, CopyRefused, CopyRelease, CopyRequest};
 pub use evidence::{Attestation, InvalidAttestation};
 pub use release::{release, Refused, Release, Request};
 

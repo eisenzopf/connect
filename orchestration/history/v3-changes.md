@@ -365,3 +365,23 @@ The [previous release](v3-before-lost-calls.yaml) keeps its first 265
 transition rows intact. Original handoff records for its SHA-256
 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
 remain readable under the release catalog.
+
+## December 23 · Calls another copy accepted
+
+Row 272 serves ALIGN-029 for a restored backup. The
+[addendum](../../docs/developer/telephone-release-addendum.md) explains it. The
+original of a restored copy may still be on the call or dial it later, so the
+end of a ringing time proves nothing. `custody-release-copy` therefore has its
+own event and never reads a clock. It needs current authority, a call that a
+named other copy accepted (or one that names no copy, if the person accepts
+that explicitly), the statement that the original server is stopped or
+no longer has the call, and attributed evidence. It assigns no
+`Operation.effect`.
+
+The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
+checks every guard, and that neither release accepts the other's facts.
+
+The [previous release](v3-before-copied-calls.yaml) keeps its first 271
+transition rows intact. Original handoff records for its SHA-256
+`ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8`
+remain readable under the release catalog.
