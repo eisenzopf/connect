@@ -276,7 +276,8 @@ impl Runtime {
                 .map(|offer| offer.released(&self))
                 .transpose()?
                 .unwrap_or_default();
-            operation.released(&self, fact.as_ref()).await?;
+            let command = explicit_end.as_ref().map(|claim| claim.deadline());
+            operation.released(&self, fact.as_ref(), command).await?;
             if let Some(notice) = &retirement_notice {
                 notice.committed();
             }

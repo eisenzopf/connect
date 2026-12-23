@@ -68,7 +68,7 @@ impl State {
                 receiver.close();
                 while let Some(job) = next.take().or_else(|| receiver.blocking_recv()) {
                     if let Job::Write { run, .. } = job {
-                        Self::fail_unrun(run);
+                        Self::fail_unrun(run, Error::Storage);
                     }
                 }
                 break;
@@ -81,6 +81,21 @@ impl State {
             .and_then(|mut s| s.execute([]))
             .map(|_| ())
             .map_err(storage)
+    }
+
+    fn begin(&self, db: &rusqlite::Connection) -> Result<()> {
+        if self.fenced {
+            return Err(Error::Storage);
+        }
+        db.prepare_cached("BEGIN IMMEDIATE")
+            .and_then(|mut s| s.execute([]))
+            .map(|_| ())
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                    Error::Contended
+                }
+                _ => Error::Storage,
+            })
     }
 
     /// A failed COMMIT may have persisted all of its writes. Autocommit
@@ -123,9 +138,7 @@ impl State {
         let writes = self.published.writes.clone();
         let turn = writes.begin_turn();
         let begin = meter::snapshot();
-        if self.fenced || Self::execute(&self.connection, "BEGIN IMMEDIATE").is_err() {
-            return Err(Error::Storage);
-        }
+        self.begin(&self.connection)?;
         let mut prepared = Some((run, turn));
         pin(&mut || {
             // The pin controls when the one job runs, never its verdict.
@@ -161,9 +174,9 @@ impl State {
                 None => {
                     let turn = self.published.writes.begin_turn();
                     let begin_at = meter::snapshot();
-                    if self.fenced || Self::execute(db, "BEGIN IMMEDIATE").is_err() {
+                    if let Err(error) = self.begin(db) {
                         for run in jobs {
-                            Self::fail_unrun(run);
+                            Self::fail_unrun(run, error.clone());
                         }
                         return;
                     }
@@ -183,7 +196,7 @@ impl State {
                 self.live.originals.retired.suspend();
                 let _ = Self::execute(db, "ROLLBACK");
                 for run in jobs {
-                    Self::fail_unrun(run)
+                    Self::fail_unrun(run, Error::Storage)
                 }
                 return;
             }
@@ -198,7 +211,7 @@ impl State {
             for run in jobs.by_ref() {
                 let started = meter::snapshot();
                 if !lone && Self::execute(db, "SAVEPOINT job").is_err() {
-                    Self::fail_unrun(run);
+                    Self::fail_unrun(run, Error::Storage);
                     aborted = true;
                     break;
                 }
@@ -230,7 +243,7 @@ impl State {
                     #[cfg(feature = "fault-injection")]
                     fault_hit: false,
                 };
-                let Some(ran) = run(Some(&mut tx)) else {
+                let Some(ran) = run(Ok(&mut tx)) else {
                     continue;
                 };
                 // A job can lose the transaction while it still owns staged
@@ -441,7 +454,7 @@ impl State {
                 }
                 if aborted || self.fenced {
                     for run in jobs.by_ref() {
-                        Self::fail_unrun(run);
+                        Self::fail_unrun(run, Error::Storage);
                     }
                 }
                 continue;
@@ -573,8 +586,8 @@ impl State {
     }
 
     /// A job that never ran because its transaction could not start.
-    fn fail_unrun(run: WriteRun) {
-        let _ = run(None);
+    fn fail_unrun(run: WriteRun, error: Error) {
+        let _ = run(Err(error));
     }
 
     /// Wake the waiters this commit satisfied.
