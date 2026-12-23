@@ -45,6 +45,9 @@ use assistant_support::*;
 #[path = "assistant_recovery.rs"]
 mod recovery;
 
+#[path = "assistant_group.rs"]
+mod group;
+
 fn payload(kind: &str, value: Value) -> rvoip_uctp::v2::payloads::Payload {
     serde_json::from_value(json!({"type":kind,"payload":value})).unwrap()
 }

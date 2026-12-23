@@ -5,7 +5,7 @@ use crate::media_authorization::installed_audio::{self, Checked, InstalledAudio}
 use crate::runtime_membership::Generation;
 use std::collections::BTreeSet;
 
-/// The assistant's own call, and exactly the people it was admitted with.
+/// The assistant's own call, and exactly the people of the last check.
 struct Call {
     audience: Generation,
     view: Arc<PeerConnectionProjection>,
@@ -51,9 +51,6 @@ impl installed_audio::Original for Original {
     type Live = Call;
     fn check(&self, store: &Store, c: &Connection) -> Result<Checked<Call>> {
         let context = &self.context;
-        // Taken first, so that nobody can join unseen after the check.
-        let session = context.origin.session_id();
-        let audience = crate::runtime_membership::adapters::audience(c, session)?;
         // Only the journal announces changes to the instance itself.
         if journal::get(c, &context.delivery)?.is_none() {
             return Err(Error::forbidden());
@@ -71,7 +68,7 @@ impl installed_audio::Original for Original {
         Ok(Checked {
             keys: self.keys(c, &facts)?,
             live: Call {
-                audience,
+                audience: facts.group.clone(),
                 view: Arc::new(facts.view),
             },
             scopes: facts.scopes,

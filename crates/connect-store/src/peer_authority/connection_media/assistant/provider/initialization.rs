@@ -129,11 +129,14 @@ impl Store {
             &context.endpoint,
             Some(saved.watermark),
         )?;
-        if endpoint != crate::provisioning::canonical_json(&read.endpoint)?
-            || audience != serde_json::to_string(&read.audience).map_err(|_| Error::storage())?
-            || serde_json::from_str::<Value>(&read.json).map_err(|_| Error::storage())?
-                != serde_json::to_value(saved).map_err(|_| Error::storage())?
-        {
+        if endpoint != crate::provisioning::canonical_json(&read.endpoint)? {
+            return Err(Error::forbidden());
+        }
+        let smaller = context
+            .listeners
+            .keep(&audience, &read.audience, &read.group)?;
+        let current = serde_json::from_str(&read.json).map_err(|_| Error::storage())?;
+        if !still_visible(&saved, &current, smaller)? {
             return Err(Error::forbidden());
         }
         read.native.expires_at = read.native.expires_at.min(expires);
@@ -145,6 +148,7 @@ impl Store {
             interest: None,
             context: context.clone(),
             read,
+            smaller,
             provider_ref: Some(reference),
             initialization_admitted: false,
             update: None,

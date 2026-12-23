@@ -208,9 +208,9 @@ mod provisioning;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
-    AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff, ConfirmedTopology,
-    MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster, RuntimeRosterMember,
-    RuntimeTelephoneRole,
+    AssistantGroup, AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff,
+    ConfirmedTopology, MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster,
+    RuntimeRosterMember, RuntimeTelephoneRole,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]

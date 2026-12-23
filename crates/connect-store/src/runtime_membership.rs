@@ -8,7 +8,7 @@ pub use topology::{
 };
 mod assistant;
 pub(crate) mod releases;
-pub use assistant::AssistantJoin;
+pub use assistant::{AssistantGroup, AssistantJoin};
 mod controller;
 mod controls;
 mod ending;

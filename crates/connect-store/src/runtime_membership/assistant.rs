@@ -59,6 +59,19 @@ impl AssistantJoin {
     }
 }
 
+/// The people in one Session at one moment. Nothing is polled: the join or
+/// leave that ends this group also wakes its waiters.
+pub struct AssistantGroup(Generation);
+
+impl AssistantGroup {
+    pub fn current(&self) -> bool {
+        self.0.current()
+    }
+    pub async fn changed(&self) {
+        self.0.invalidated().await;
+    }
+}
+
 impl Session {
     pub(super) fn transfer_assistant(
         &self,
@@ -337,6 +350,20 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// Take this before a check of the group, then wait on it after a refusal.
+    pub fn assistant_group(&self, session_id: &str) -> Result<AssistantGroup> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::forbidden)?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        let session = directory
+            .sessions
+            .get(session_id)
+            .ok_or_else(Error::forbidden)?;
+        Ok(AssistantGroup(
+            session.audience.get_or_init(Generation::default).clone(),
+        ))
     }
 
     /// Match a committed Accept notification to the current original member.

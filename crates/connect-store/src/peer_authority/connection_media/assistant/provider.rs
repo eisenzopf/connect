@@ -18,6 +18,7 @@ pub struct AssistantProviderContext {
     attempt: String,
     runtime: String,
     initialization: bool,
+    listeners: Listeners,
     routing: Option<(
         crate::DiscoveryRuntime,
         connect_protocol::routing::ReachabilityPolicy,
@@ -27,6 +28,8 @@ pub struct AssistantProviderRead {
     interest: Option<crate::media_authorization::assistant_reads::Interest>,
     context: AssistantProviderContext,
     read: NativeAssistantContextRead,
+    /// Somebody the call was made for has left.
+    smaller: bool,
     provider_ref: Option<String>,
     initialization_admitted: bool,
     update: Option<String>,
@@ -53,8 +56,10 @@ pub struct AssistantProviderApplied {
 macro_rules! redacted {($($t:ty),*)=>{$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 mod initialization;
 mod installed;
+mod listeners;
 mod media_route;
 use crate::assistant_lifecycle::{self as journal, Change};
+use listeners::{still_visible, Listeners};
 mod observations;
 mod updates;
 pub use initialization::AssistantProviderInitialization;
@@ -422,12 +427,13 @@ impl Store {
         };
         if crate::now() >= facts.expires
             || endpoint != crate::provisioning::canonical_json(&facts.endpoint)?
-            || audience != serde_json::to_string(&facts.audience).map_err(|_| Error::storage())?
         {
             return Err(Error::forbidden());
         }
-        updates::validate_saved(self, c, facts, context, &json)?;
-        updates::validate_rows(self, c, facts, context, own)?;
+        let listeners = &applied.context.listeners;
+        let smaller = listeners.keep(&audience, &facts.audience, &facts.group)?;
+        updates::validate_saved(self, c, facts, context, &json, smaller)?;
+        updates::validate_rows(self, c, facts, context, own, smaller)?;
         if crate::now() >= facts.expires {
             return Err(Error::new(
                 "authority-busy",
@@ -550,6 +556,7 @@ impl Store {
                 attempt: row.seed.attempt.clone(),
                 runtime: self.runtime_epoch().into(),
                 initialization: timing == AssistantProviderTiming::Initialization,
+                listeners: Listeners::new(&facts.group),
                 routing,
             };
             installed::check(&tx, &context, &row).map_err(|_| {
@@ -620,6 +627,7 @@ impl Store {
                     attempt,
                     runtime,
                     initialization,
+                    listeners: Listeners::new(&facts.group),
                     routing,
                 });
             }
@@ -659,6 +667,7 @@ impl Store {
             attempt: format!("aca_{}", uuid::Uuid::new_v4()),
             runtime: self.runtime_epoch().into(),
             initialization,
+            listeners: Listeners::new(&facts.group),
             routing,
         };
         if journal::installed(&tx).is_some() {
@@ -881,19 +890,19 @@ impl Store {
                 )?;
             }
         }
-        if endpoint != crate::provisioning::canonical_json(&read.endpoint)?
-            || audience != serde_json::to_string(&read.audience).map_err(|_| Error::storage())?
-        {
+        if endpoint != crate::provisioning::canonical_json(&read.endpoint)? {
             return Err(Error::forbidden());
         }
-        if serde_json::from_str::<Value>(&read.json).map_err(|_| Error::storage())?
-            != serde_json::to_value(saved).map_err(|_| Error::storage())?
-        {
+        let smaller = context
+            .listeners
+            .keep(&audience, &read.audience, &read.group)?;
+        let current = serde_json::from_str(&read.json).map_err(|_| Error::storage())?;
+        if !still_visible(&saved, &current, smaller)? {
             return Err(Error::forbidden());
         }
         read.json = json;
         if memory.is_some() {
-            self.validate_assistant_updates(&context, &read, allow_update)?;
+            self.validate_assistant_updates(&context, &read, allow_update, smaller)?;
         }
         let c = self.assistant_connection()?;
         if let Some(until) = memory_deadline(&c, context)? {
@@ -915,6 +924,7 @@ impl Store {
             interest,
             context: context.clone(),
             read,
+            smaller,
             provider_ref: reference,
             initialization_admitted: false,
             update: None,

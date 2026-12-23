@@ -1,5 +1,6 @@
 //! Explicit actual native assistant destination and its current public audience.
 use super::*;
+use crate::runtime_membership::Generation;
 use serde_json::Value;
 mod admission;
 mod provider;
@@ -25,6 +26,7 @@ pub struct NativeAssistantContextRead {
     json: String,
     endpoint: Value,
     audience: Vec<(String, String, u64)>,
+    group: Generation,
     routing: Option<(
         crate::DiscoveryRuntime,
         connect_protocol::routing::ReachabilityPolicy,
@@ -113,6 +115,8 @@ struct Facts {
     delegate: crate::Actor,
     endpoint: Value,
     audience: Vec<(String, String, u64)>,
+    /// Ends when somebody joins or leaves after `audience` was read.
+    group: Generation,
 }
 /// A live connection's grants name only its own dependencies. Memory is read
 /// from, and transcripts are published to, the whole Conversation, so an
@@ -181,6 +185,8 @@ fn resolve_installed(
         ));
     }
     crate::runtime_membership::adapters::ready(c, cid, origin.session_id())?;
+    // Taken first, so that nobody can join unseen after this read.
+    let group = crate::runtime_membership::adapters::audience(c, origin.session_id())?;
     let mut audience = crate::runtime_membership::adapters::roster(c, origin.session_id())?
         .into_iter()
         .map(|m| (m.identity, m.participant, m.epoch))
@@ -234,6 +240,7 @@ fn resolve_installed(
         delegate,
         endpoint,
         audience,
+        group,
     })
 }
 impl Store {
@@ -391,6 +398,7 @@ impl Store {
             json,
             endpoint: f.endpoint,
             audience: f.audience,
+            group: f.group,
             routing,
         };
         if !read.current() {

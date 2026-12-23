@@ -53,6 +53,16 @@ pub(crate) struct Target {
     pub ready_sequence: i64,
     pub audience: Vec<(String, String, u64)>,
 }
+impl Target {
+    /// An update of this same call. People may have left it, nobody joined.
+    fn covers(&self, update: &Self) -> bool {
+        let same = Self {
+            audience: self.audience.clone(),
+            ..update.clone()
+        };
+        &same == self && update.audience.iter().all(|p| self.audience.contains(p))
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Seed {

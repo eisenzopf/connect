@@ -145,6 +145,10 @@ impl Call {
             .session_control(member, "session-change", revision, action)
             .unwrap();
     }
+    fn leave(&self) {
+        let participant_id = self.f.pids[self.listener()].clone();
+        self.session(self.listener(), Action::Leave { participant_id });
+    }
     fn provision(&self, command: ProvisioningCommand) {
         self.f
             .store
@@ -328,27 +332,92 @@ async fn a_rolled_back_change_gives_the_assistant_back() {
 }
 
 #[tokio::test]
-async fn someone_leaving_ends_the_assistant() {
+async fn the_people_who_remain_keep_the_same_call_when_someone_leaves() {
+    // A message the listener never saw becomes visible for the others only.
+    let (call, _) = call_after(|f, target| {
+        let pids = [0, target].map(|n| f.pids[n].clone());
+        say(f, 0, "both", MessageAudience::All(AllAudience::All));
+        say(f, 0, "aside", MessageAudience::Participants(pids.into()));
+    })
+    .await;
+    call.leave();
+    assert!(call.route.ended(), "audio went on before the new check");
+    assert!(call.context.group_changed());
+    let route = call.install().unwrap();
+    assert!(route.current() && !call.context.group_changed());
+    assert!(!call.given.contains("aside"));
+
+    // What the model learns now is only between the people who remain.
+    let sending = call.update();
+    call.applied.sending(&sending.update).unwrap();
+    let export = call.export(&sending);
+    call.f
+        .store
+        .record_native_assistant_update_delivered(&export.acknowledged(&sending.json).unwrap())
+        .unwrap();
+    assert!(route.current());
+    let receipts = |member: usize| {
+        let request = connect_protocol::Operation::ContextDeliveries {
+            conversation_id: call.f.cid.clone(),
+            before: None,
+            limit: 10,
+        };
+        let seen = call.f.store.execute(&call.f.keys[member], &request);
+        serde_json::to_string(&seen.unwrap()).unwrap()
+    };
+    let update = sending.update.delivery_id();
+    assert!(receipts(0).contains(update));
+    assert!(!receipts(call.listener()).contains(update));
+}
+
+#[tokio::test]
+async fn a_right_lost_while_someone_leaves_ends_the_assistant() {
     let call = call().await;
-    let member = call.listener();
-    call.session(
-        member,
-        Action::Leave {
-            participant_id: call.f.pids[member].clone(),
-        },
-    );
+    call.leave();
+    call.revoke(&call.context_key);
     call.assert_lost();
 }
 
 #[tokio::test]
-async fn someone_joining_ends_the_assistant() {
+async fn someone_joining_ends_this_call_for_good() {
     let (call, _) = call_after(|f, target| listener_is(f, 3 - target, "left")).await;
     listener_is(&call.f, call.listener(), "present");
     call.assert_lost();
+    assert!(call.context.group_changed());
+    // The call heard speech the newcomer did not. It does not come back
+    // when they leave again; a new call takes over.
+    listener_is(&call.f, call.listener(), "left");
+    call.assert_lost();
+    assert!(call.context.group_changed());
 }
 
 #[tokio::test]
-async fn someone_removed_from_the_conversation_ends_the_assistant() {
+async fn someone_who_comes_back_ends_the_call_that_went_on_without_them() {
+    let call = call().await;
+    listener_is(&call.f, call.listener(), "left");
+    assert!(call.install().unwrap().current());
+    listener_is(&call.f, call.listener(), "present");
+    assert!(call.install().is_err());
+    assert!(call.context.group_changed());
+}
+
+#[tokio::test]
+async fn waiting_for_another_group_needs_no_timer() {
+    let call = call().await;
+    let session = call.lease.origin().session_id();
+    let group = call.f.store.assistant_group(session).unwrap();
+    let changed = group.changed();
+    tokio::pin!(changed);
+    say(&call.f, 0, "talk", MessageAudience::All(AllAudience::All));
+    let nothing = tokio::time::timeout(Duration::from_millis(50), &mut changed).await;
+    assert!(nothing.is_err(), "a message is not another group");
+    call.leave();
+    let left = tokio::time::timeout(Duration::from_secs(1), changed).await;
+    assert!(left.is_ok(), "nobody told the waiting assistant");
+}
+
+#[tokio::test]
+async fn removing_someone_silences_the_assistant_until_the_smaller_group_is_known() {
     let call = call().await;
     membership(
         &call.f,
@@ -356,7 +425,9 @@ async fn someone_removed_from_the_conversation_ends_the_assistant() {
         "leave",
         MembershipAction::Leave {},
     );
-    call.assert_lost();
+    assert!(call.route.ended(), "audio went on before the new check");
+    // The Session host has not published the smaller group yet.
+    assert_eq!(call.install().unwrap_err().code, "authority-busy");
 }
 
 #[tokio::test]

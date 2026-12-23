@@ -74,9 +74,10 @@ impl Rows {
             if p.seed.parent.is_some()
                 || !p.delivered
                 || !p.live()
-                || &p.seed.target != t
+                || !p.seed.target.covers(t)
                 || (p.tenant, p.actor, p.room) != (d.tenant, d.actor, d.room)
-                || *p.principals != a.principals
+                || !a.principals.iter().all(|k| p.principals.contains(k))
+                || a.principals.len() != t.audience.len()
             {
                 return Err(Error::forbidden());
             }
