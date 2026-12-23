@@ -276,6 +276,21 @@ Cancellation, stale topology, policy denial and uncertainty are not readiness re
 request, declared ready row or generic receipt cannot stand in for actual decoded
 duplex readiness, current policy or the actual role/media commit.
 
+### When a prepared handoff can no longer switch
+
+A Rust Session-owned handoff that is reserved but has not switched ends at once
+as failed with `forbidden`, and its unsent effect is cancelled, when one of these
+is lost: the connection of the current agent, the caller or the new device, or
+the requester's permission. The same happens when any member is removed from the
+Conversation, also one who has no part in the handoff, because the switch names
+the member revision it was planned for. Revoking only the credential of an
+uninvolved member leaves the handoff open.
+
+A cancelled handoff leaves its prepared device connected and muted, because a
+later handoff may use the same preparation. The server's test silence to that
+device can therefore continue after the cancel, for up to 30 seconds from its
+start or until the first packet is delivered.
+
 ### Recovering an original under a different model
 
 For a Rust Session-owned native Observe handoff, the admission transaction records

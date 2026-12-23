@@ -607,33 +607,75 @@ fn rust_session_owner_reserved_stale_candidate_preserves_a_confirmed_original() 
     assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Confirmed)).is_none());
 }
 
+/// A handoff that is reserved on the Session's owner and has not started.
+pub(super) struct Reserved {
+    /// The current agent, the caller and the candidate.
+    pub(super) legs: [Arc<NativeMediaOrigin>; 3],
+    pub(super) command: TransitionCommand,
+    origin: crate::NativeHandoffOrigin,
+    plan: Value,
+    pub(super) lease: crate::NativeHandoffLease,
+    owner: Arc<crate::NativeSessionOwner>,
+}
+
+impl Reserved {
+    pub(super) fn new(
+        f: &Fixture,
+        consultation: &str,
+        chosen: &[Arc<NativeMediaOrigin>; 3],
+        requester: usize,
+        wait: &crate::AuthorityWait,
+    ) -> Self {
+        let owner = enroll(f, "session", consultation, chosen);
+        let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
+        let command = handoff_command(f, consultation, &legs);
+        admit_owned_handoff_by(f, &command, requester);
+        let origin = f
+            .store
+            .owned_native_handoff_origin(&f.keys[requester], command.clone(), wait)
+            .unwrap();
+        let disposition = connect_protocol::transitions::OutgoingDisposition::Observe;
+        let plan = super::super::handoff_custody::plan_with(
+            f,
+            &legs,
+            &origin,
+            disposition,
+            owner.receiver_revisions_for_test(),
+            false,
+        );
+        let authority = owner.planning_read(&f.store, &origin, &legs, wait).unwrap();
+        let lease = f
+            .store
+            .prepare_owned_native_handoff(authority, plan.clone(), &owner)
+            .unwrap()
+            .unwrap();
+        Self {
+            legs,
+            command,
+            origin,
+            plan,
+            lease,
+            owner,
+        }
+    }
+}
+
 fn reserved_retirement(
     f: &Fixture,
     consultation: &str,
     chosen: [Arc<NativeMediaOrigin>; 3],
     point: RetirementPoint,
 ) {
-    use connect_protocol::transitions::{
-        EffectState, OperationAction, OperationState, OutgoingDisposition,
-    };
-    let owner = enroll(f, "session", consultation, &chosen);
-    let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
-    let command = handoff_command(f, consultation, &legs);
-    admit_owned_handoff_by(f, &command, 2);
+    use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
-    let origin = f
-        .store
-        .owned_native_handoff_origin(&f.keys[2], command.clone(), &wait)
-        .unwrap();
-    let plan = super::super::handoff_custody::plan(f, &legs, &origin, OutgoingDisposition::Observe);
-    let authority = owner
-        .planning_read(&f.store, &origin, &legs, &wait)
-        .unwrap();
-    let lease = f
-        .store
-        .prepare_owned_native_handoff(authority, plan.clone(), &owner)
-        .unwrap()
-        .unwrap();
+    let Reserved {
+        legs,
+        command,
+        origin,
+        plan,
+        lease,
+        owner,
+    } = Reserved::new(f, consultation, &chosen, 2, &wait);
     let (_, _, effect) = lease.attempt_binding();
     assert!(
         !f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),
