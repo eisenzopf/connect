@@ -271,7 +271,7 @@ impl Store {
         let result = entries.install(next, &index.limits);
         if let Some(prior) = previous {
             let current = entries.sessions.get(id.as_ref());
-            prior.transfer_controls(current, Refresh::Membership, &mut retired);
+            prior.transfer_controls(current, &mut retired);
             prior.transfer_presence(current, defer_resume, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
