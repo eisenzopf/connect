@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `e529d43b785f7c6b561db222ba61fcbe148bc0d6a54023e795a650b94c7912d2`
+Model SHA-256 `1653cc9eef35d1bdd4cee80ead2406775f3e831022f37eecabb14258e64edf7c`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -290,3 +290,4 @@ Model SHA-256 `e529d43b785f7c6b561db222ba61fcbe148bc0d6a54023e795a650b94c7912d2`
 | ORCH-RETURN/restored-with-agent-consultant-gone | return.applied:with-agent-consultant-gone | Session.consultation ∈ {restoring} | correlated, appliedWitness, consultantGone, notRemoteAlone | Session.consultation = public | authority.fenceCandidate, adapter.discardCandidate, journal.recordReturn | contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md | COS-T02 |
 | ORCH-RETURN/restored-remote-alone | return.applied:remote-alone | Session.consultation ∈ {restoring} | correlated, appliedWitness, consultantPresent, remoteAlone | Session.consultation = public | adapter.joinPrivateCandidate, journal.recordReturn, notify.remoteAlone | contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md | COS-T02 |
 | ORCH-RETURN/restored-remote-alone-consultant-gone | return.applied:remote-alone-consultant-gone | Session.consultation ∈ {restoring} | correlated, appliedWitness, consultantGone, remoteAlone | Session.consultation = public | authority.fenceCandidate, adapter.discardCandidate, journal.recordReturn, notify.remoteAlone | contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md | COS-T02 |
+| ORCH-OPERATION/abort-applied | effect-completion:applied | Operation.effect ∈ {cancelling, expiring} | correlated, appliedWitness | Operation.effect = applied | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |

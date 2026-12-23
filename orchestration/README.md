@@ -43,7 +43,9 @@ The [chart before contact pairing](history/v3-before-contact-pairing.yaml) is re
 
 The [previous chart](history/v3-before-party-gone.yaml) is readable for original handoff witnesses too. Twenty-one new rules decide what happens when a person is gone from a private consultation, as the [contract](../contracts/private-consultation.md#when-someone-is-gone) describes.
 
-The compiled registry contains the full history of 286 rows. The [supersession manifest](superseded-v2-rows.json) excludes 18 V2 rows, the previous activating `session.open:solo` shortcut and ten previous consultation and return rows from runtime groups and typed steps. The resulting 257 rows are eligible for runtime dispatch. Its fifteen `history_only` entries are refused by the service interpreter as well. Callers normalize the physical facts for one selector. Prior chart bytes can identify handoff evidence, never start a new owner.
+One more rule, row 287, lets an operation that is being cancelled or has expired still finish as applied, when its exact confirmation arrives.
+
+The compiled registry contains the full history of 287 rows. The [supersession manifest](superseded-v2-rows.json) excludes 18 V2 rows, the previous activating `session.open:solo` shortcut and ten previous consultation and return rows from runtime groups and typed steps. The resulting 258 rows are eligible for runtime dispatch. Its fifteen `history_only` entries are refused by the service interpreter as well. Callers normalize the physical facts for one selector. Prior chart bytes can identify handoff evidence, never start a new owner.
 
 The [V3 change record](history/v3-changes.md) lists each V3 addition with its approved rule or inventory row and the runtime code it states. Transitions do not carry a note field (the chart format rejects unknown fields), so each row's rule reference is kept in that record.
 

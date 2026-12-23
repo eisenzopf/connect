@@ -2999,7 +2999,7 @@
       "right": null
     }
   },
-  "model_sha256": "e529d43b785f7c6b561db222ba61fcbe148bc0d6a54023e795a650b94c7912d2",
+  "model_sha256": "1653cc9eef35d1bdd4cee80ead2406775f3e831022f37eecabb14258e64edf7c",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -11090,6 +11090,32 @@
       "id": "ORCH-RETURN/restored-remote-alone-consultant-gone",
       "on": "return.applied:remote-alone-consultant-gone",
       "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Operation.effect": "applied"
+      },
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.finishOriginalOperation"
+      ],
+      "family": "ORCH-OPERATION",
+      "from": {
+        "Operation.effect": [
+          "cancelling",
+          "expiring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness"
+      ],
+      "id": "ORCH-OPERATION/abort-applied",
+      "on": "effect-completion:applied",
+      "proof": "COS-T06"
     }
   ],
   "wire_bindings": {

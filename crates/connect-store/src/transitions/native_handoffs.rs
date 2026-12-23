@@ -111,6 +111,7 @@ pub(super) fn recovery_started(
     if row.unsupported_handoff_model
         || row.record.state.terminal()
         || row.record.state == OperationState::Unknown
+        || attempts::reporter::awaited(c, &row.record.record_id)?
     {
         return Ok(None);
     }
@@ -178,6 +179,7 @@ pub struct NativeHandoffLease {
 }
 pub struct NativeHandoffAttempt {
     lease: NativeHandoffLease,
+    reporter: Arc<attempts::reporter::Reporter>,
     original_until: i64,
 }
 /// Same-attempt read routing only; never an outcome or current authority.
@@ -201,6 +203,7 @@ pub struct NativeHandoffApplied {
     hash: String,
     observation: String,
     metadata: connect_protocol::native_audience::AudienceMetadata,
+    _reporter: Arc<attempts::reporter::Reporter>,
 }
 impl std::fmt::Debug for NativeHandoffLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -418,6 +421,7 @@ impl NativeHandoffAttempt {
             hash: self.lease.hash,
             observation: encoded,
             metadata,
+            _reporter: self.reporter,
         })
     }
 }
@@ -487,11 +491,12 @@ impl Store {
         if row.record.state == OperationState::Completed {
             return Ok(Some(row.record));
         }
+        // A finished `unknown` takes no later result.
+        if row.record.state == OperationState::Unknown {
+            return Ok(None);
+        }
         row.require_handoff_model()?;
-        if !matches!(
-            row.record.state,
-            OperationState::Preparing | OperationState::Unknown
-        ) {
+        if row.record.state != OperationState::Preparing {
             return Err(conflict());
         }
         let request = rows::request(&row)?;
@@ -1315,6 +1320,7 @@ impl Store {
             }
             Ok(())
         };
+        let reporter = attempts::reporter::take(&self.require_runtime_owner()?, lease.record_id())?;
         let before_commit_us = started.elapsed().as_micros() as u64;
         if let Some((p, issue)) = pending {
             p.commit_with_issue(
@@ -1345,6 +1351,7 @@ impl Store {
         Ok(Some((
             NativeHandoffAttempt {
                 lease,
+                reporter,
                 original_until: cutoff,
             },
             read,
