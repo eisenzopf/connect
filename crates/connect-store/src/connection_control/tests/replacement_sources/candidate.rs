@@ -462,6 +462,7 @@ fn candidate_retirement_uncertainty_cannot_accept_operator_asserted_replacement_
                     target_operation_id: p.command.operation_id.clone(),
                     outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
                     evidence_id: "operator-assertion".into(),
+                    release: None,
                 },
             )
             .unwrap_err();

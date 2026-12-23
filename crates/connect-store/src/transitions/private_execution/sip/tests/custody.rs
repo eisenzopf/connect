@@ -58,9 +58,10 @@ fn ask(state: &State) -> Ask {
 fn release(state: &State, ask: &Ask) -> super::super::custody::Release {
     let child = &state.sip.children["record"];
     let mut intent = json!({"action":"reconcile","target_operation_id":child.start.operation,
-        "outcome":ask.outcome,"expected_revision":ask.revision,"attestation":ask.text});
+        "outcome":ask.outcome,
+        "release":{"expected_revision":ask.revision,"attestation":ask.text}});
     if ask.without_ring_limit {
-        intent["without_ring_limit"] = json!(true);
+        intent["release"]["without_ring_limit"] = json!(true);
     }
     let (digest, intent) = crate::transitions::digest(&intent).unwrap();
     serde_json::from_value(json!({

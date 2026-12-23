@@ -323,6 +323,7 @@ fn replacement_preparation_begins_once_and_unknown_never_authorizes_another_atte
                 target_operation_id: command.operation_id,
                 outcome: ReconcileOutcome::Completed,
                 evidence_id: "caller-ready-claim".into(),
+                release: None,
             },
         )
         .unwrap_err();

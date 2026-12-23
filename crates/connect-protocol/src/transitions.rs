@@ -460,8 +460,52 @@ pub enum OperationAction {
         operation_id: String,
         target_operation_id: String,
         outcome: ReconcileOutcome,
+        /// Evidence recorded earlier. Absent for `unresolved`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         evidence_id: String,
+        /// Present for `unresolved`, and only then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<CustodyRelease>,
     },
+}
+/// Ends what the server still holds for a telephone call lost in a restart.
+/// The call's recorded outcome does not change, and nothing is sent.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustodyRelease {
+    /// The revision of the call that this decision was made for.
+    pub expected_revision: u64,
+    /// What the caller knows about the call: 1 to 512 bytes, no control
+    /// characters. It is kept as the caller's claim and not shown to others.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 512)))]
+    pub attestation: String,
+    /// The caller knows that this call was dialled without a ring limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_ring_limit: bool,
+}
+impl OperationAction {
+    /// A reconcile names recorded evidence or releases a lost call, never both.
+    pub fn well_formed(&self) -> bool {
+        match self {
+            Self::Reconcile {
+                outcome,
+                evidence_id,
+                release,
+                ..
+            } => match release {
+                Some(release) => {
+                    *outcome == ReconcileOutcome::Unresolved
+                        && evidence_id.is_empty()
+                        && !release.attestation.is_empty()
+                        && release.attestation.len() <= 512
+                        && !release.attestation.chars().any(char::is_control)
+                }
+                None => *outcome != ReconcileOutcome::Unresolved && !evidence_id.is_empty(),
+            },
+            _ => true,
+        }
+    }
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -470,6 +514,8 @@ pub enum ReconcileOutcome {
     Completed,
     Cancelled,
     Failed,
+    /// The recorded outcome stays. Only what the server holds ends.
+    Unresolved,
 }
 impl ReconcileOutcome {
     pub fn state(self) -> OperationState {
@@ -477,6 +523,7 @@ impl ReconcileOutcome {
             Self::Completed => OperationState::Completed,
             Self::Cancelled => OperationState::Cancelled,
             Self::Failed => OperationState::Failed,
+            Self::Unresolved => OperationState::Unknown,
         }
     }
 }

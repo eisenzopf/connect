@@ -71,6 +71,7 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
             target_operation_id: record.operation_id.clone(),
             outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
             evidence_id: "fact".into(),
+            release: None,
         },
     ] {
         let claim = PeerOperationClaim {

@@ -772,6 +772,7 @@ impl Store {
             target_operation_id: operation.into(),
             outcome: ReconcileOutcome::Completed,
             evidence_id: evidence.into(),
+            release: None,
         };
         let mut value = serde_json::to_value(action).map_err(|_| invalid())?;
         value

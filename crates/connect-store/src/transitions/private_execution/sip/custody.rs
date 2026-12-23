@@ -3,6 +3,7 @@
 //! this file binds it to the signed chain of the original call.
 use super::*;
 use connect_call_settlement::{self as settlement, Attestation, Call as Facts, Custody, Refused};
+use connect_protocol::transitions::{CustodyRelease, ReconcileOutcome};
 
 pub(crate) const COMMAND: &str = "operation.reconcile";
 const DISPOSITION: &str = "custody_released";
@@ -26,11 +27,8 @@ pub(crate) struct Release {
 struct Intent {
     action: String,
     target_operation_id: String,
-    outcome: String,
-    expected_revision: u64,
-    attestation: String,
-    #[serde(default)]
-    without_ring_limit: bool,
+    outcome: ReconcileOutcome,
+    release: CustodyRelease,
 }
 
 fn seconds(at: i64) -> Option<u64> {
@@ -65,10 +63,10 @@ impl Child {
         let facts = self.facts().ok_or(Refused::NotLost)?;
         let intent: Intent =
             serde_json::from_str(&release.decision.intent).map_err(|_| Refused::NotLost)?;
-        let evidence = Attestation::new(&release.credential, &intent.attestation)
+        let evidence = Attestation::new(&release.credential, &intent.release.attestation)
             .map_err(|_| Refused::NotLost)?;
         if intent.action != "reconcile"
-            || intent.outcome != "unresolved"
+            || intent.outcome != ReconcileOutcome::Unresolved
             || intent.target_operation_id != self.start.operation
             || release.decision.command != COMMAND
             || release.evidence.is_empty()
@@ -84,8 +82,8 @@ impl Child {
                 // The writer checked current rights in this transaction. The
                 // seal shows on replay that it did.
                 authorized: true,
-                expected_revision: intent.expected_revision,
-                without_ring_limit: intent.without_ring_limit,
+                expected_revision: intent.release.expected_revision,
+                without_ring_limit: intent.release.without_ring_limit,
                 evidence,
             },
         )

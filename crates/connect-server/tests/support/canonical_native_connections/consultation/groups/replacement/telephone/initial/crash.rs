@@ -253,6 +253,7 @@ async fn submitted(algorithm: &str) {
             target_operation_id: original.0.clone(),
             outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
             evidence_id: "caller-declared-completion".into(),
+            release: None,
         },
     );
     assert_eq!(reconcile.unwrap_err().code, "reconciliation-required");

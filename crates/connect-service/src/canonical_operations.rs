@@ -56,6 +56,7 @@ pub(crate) fn action(request: &Envelope) -> Result<Option<OperationAction>> {
                 OperationReconcileOutcome::Failed => ReconcileOutcome::Failed,
             },
             evidence_id: input.evidence_id.as_str().into(),
+            release: None,
         },
         _ => return Ok(None),
     }))

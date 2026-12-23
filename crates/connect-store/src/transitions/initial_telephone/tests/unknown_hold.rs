@@ -1,11 +1,12 @@
-//! What a call holds after the process that dialled it is gone. This records
-//! today's behaviour for docs/developer/telephone-unknown-settlement.md. The
-//! settlement change turns the refusals below into admissions after a release.
+//! What a call holds after the process that dialled it is gone, and how the
+//! caller's release returns it. The rules are in
+//! docs/developer/telephone-unknown-settlement.md.
 use super::*;
 use crate::connection_control::occupied_connections;
 use connect_protocol::{
     connection_control::{OfferIntent, PrepareRequest},
     provisioning::EndpointTransport,
+    transitions::{CustodyRelease, OperationRecord, ReconcileOutcome},
 };
 use session_control::Action;
 
@@ -73,15 +74,28 @@ impl Caller {
     }
 }
 fn state(store: &Store, key: &str, operation: &str) -> OperationState {
+    read(store, key, operation).state
+}
+
+fn release(id: &str, dial: &str, revision: u64) -> OperationAction {
+    OperationAction::Reconcile {
+        operation_id: id.into(),
+        target_operation_id: dial.into(),
+        outcome: ReconcileOutcome::Unresolved,
+        evidence_id: String::new(),
+        release: Some(CustodyRelease {
+            expected_revision: revision,
+            attestation: "The trunk console shows no call".into(),
+            without_ring_limit: true,
+        }),
+    }
+}
+
+fn read(store: &Store, key: &str, operation: &str) -> OperationRecord {
+    let operation_id = operation.into();
     store
-        .execute_operation_action(
-            key,
-            OperationAction::Get {
-                operation_id: operation.into(),
-            },
-        )
+        .execute_operation_action(key, OperationAction::Get { operation_id })
         .unwrap()
-        .state
 }
 
 fn occupied(store: &Store) -> usize {
@@ -214,6 +228,63 @@ fn a_lost_dial_keeps_its_connection_slot_and_its_session_after_every_restart() {
     // came from the lost dials and nothing else.
     store.limits.connections = 3;
     store.execute(key, &prepare("free")).unwrap();
-    store.limits.connections = 4;
-    caller.dial(&store, &untouched, 1).unwrap();
+    assert_eq!(occupied(&store), 3);
+
+    // The owner says what it knows about the first call.
+    let ask = |store: &Store, key: &str, id: &str, revision: u64| {
+        store.execute_operation_action(key, release(id, &dials[0], revision))
+    };
+    let lost = read(&store, key, &dials[0]);
+    let early = ask(&store, key, "early", lost.revision).unwrap_err();
+    assert_eq!(early.code, "reconciliation-required");
+    let clock = crate::test_clock::Clock::at(crate::now() + 180 + 32 + 32);
+    let stale = ask(&store, key, "stale", lost.revision + 1).unwrap_err();
+    assert_eq!(stale.code, "conflict");
+    // Someone else learns no more than from a call that does not exist.
+    let theirs = ask(&store, &caller.keys[1], "theirs", lost.revision).unwrap_err();
+    let missing = store
+        .execute_operation_action(&caller.keys[1], release("theirs", "no-such-dial", 1))
+        .unwrap_err();
+    assert_eq!(
+        (theirs.code, &theirs.message),
+        (missing.code, &missing.message)
+    );
+    assert_eq!(occupied(&store), 3);
+
+    let answer = ask(&store, key, "release", lost.revision).unwrap();
+    let result = answer.result.as_ref().unwrap();
+    assert_eq!(result["disposition"], "custody_released");
+    assert_eq!(result["state_at_decision"], "unknown");
+    assert_eq!(occupied(&store), 2);
+    // The same request gets the same answer, and a new one is refused.
+    let again = ask(&store, key, "release", lost.revision).unwrap();
+    assert_eq!(again.record_id, answer.record_id);
+    let now = read(&store, key, &dials[0]);
+    assert_eq!(now.state, OperationState::Unknown);
+    let twice = ask(&store, key, "twice", now.revision).unwrap_err();
+    assert_eq!(twice.code, "conflict");
+
+    for restart in 1..=2 {
+        let path = store.path.clone();
+        drop(store);
+        let saved = host.stop_for_restart();
+        store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        host = store.restored_session_host_for_test(saved, key);
+        let kept = [&dials[0], &dials[1]].map(|dial| state(&store, key, dial));
+        assert_eq!(kept, [OperationState::Unknown; 2], "restart {restart}");
+        let again = ask(&store, key, "release", lost.revision).unwrap();
+        assert_eq!(again.record_id, answer.record_id, "restart {restart}");
+        // Only the call that was released stopped holding its Session.
+        store
+            .require_session_provider_releases(&first.conversation_id, &first.session_id)
+            .unwrap();
+        let ending =
+            store.require_session_provider_releases(&second.conversation_id, &second.session_id);
+        assert_eq!(ending.unwrap_err().code, "reconciliation-required");
+        let refused = caller.dial(&store, &second, 2).err().unwrap();
+        assert_eq!(refused.code, "reconciliation-required");
+    }
+    drop(clock);
+    // The next phone of the released Session can be called again.
+    caller.dial(&store, &first, 2).unwrap();
 }

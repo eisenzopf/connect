@@ -591,7 +591,8 @@ fn initial_cancel_after_submission_preserves_unknown_quota_and_forbids_generic_c
                     operation_id: "fake-completion".into(),
                     target_operation_id: signal.origin().operation_id().into(),
                     outcome: ReconcileOutcome::Completed,
-                    evidence_id: "admin-says-ready".into()
+                    evidence_id: "admin-says-ready".into(),
+                    release: None
                 }
             )
             .unwrap_err()

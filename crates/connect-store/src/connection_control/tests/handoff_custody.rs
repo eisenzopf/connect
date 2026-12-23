@@ -347,7 +347,8 @@ fn handoff_custody_unknown_submission_remains_reserved_without_another_attempt()
                 operation_id: "generic-cannot-assert-handoff".into(),
                 target_operation_id: origin.request().operation_id.clone(),
                 outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
-                evidence_id: "unattributed".into()
+                evidence_id: "unattributed".into(),
+                release: None
             }
         )
         .is_err());

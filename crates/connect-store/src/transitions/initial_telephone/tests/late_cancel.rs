@@ -317,6 +317,7 @@ fn a_finished_owner_command_has_no_evidence_to_reconcile() {
                         target_operation_id: target.into(),
                         outcome,
                         evidence_id: "late-evidence".into(),
+                        release: None,
                     },
                 )
                 .unwrap_err();

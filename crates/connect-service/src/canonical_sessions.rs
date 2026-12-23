@@ -450,6 +450,7 @@ mod http_projection_tests {
                 target_operation_id: "invite".into(),
                 outcome: ReconcileOutcome::Completed,
                 evidence_id: "evidence".into(),
+                release: None,
             },
         ] {
             claim.action = action;
