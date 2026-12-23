@@ -262,7 +262,9 @@ fn checked_registration(
         Registration {
             candidate: leg.clone(),
             digest: origin.hash.clone(),
-            active: attempt.filter(|a| a.started).and_then(|a| a.plan.clone()),
+            active: attempt
+                .filter(|a| a.submitted())
+                .and_then(|a| a.plan.clone()),
             applied: attempt.is_some_and(|a| a.applied.is_some()),
         },
     ))
@@ -387,6 +389,7 @@ fn mounted_private_floor_withdraws_on_observed_return_without_sql() {
         plan: None,
         remote: None,
         started: true,
+        unchanged: false,
         uncertain: true,
         applied: None,
         decoded: false,

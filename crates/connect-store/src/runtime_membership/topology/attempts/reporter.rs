@@ -57,7 +57,10 @@ pub(crate) fn take(owner: &Arc<InstallationOwnership>, record: &str) -> Result<A
 /// that lets a deadline settle a movement asks this first, so a status read
 /// and the recovery agree.
 pub(crate) fn awaited(c: &Connection, record: &str) -> Result<bool> {
-    Ok(control::reporting(c, record)? && present(c, record)?)
+    // A provider reports its own end. This reporter answers for the switch.
+    let switch = !crate::transitions::private_execution::physical(c, record)?
+        .is_some_and(|physical| physical.provider_only);
+    Ok(switch && control::reporting(c, record)? && present(c, record)?)
 }
 
 fn present(c: &Connection, record: &str) -> Result<bool> {

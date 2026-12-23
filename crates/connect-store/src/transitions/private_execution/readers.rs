@@ -47,7 +47,7 @@ pub(crate) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
             "selection_json"=>text(p.map(|p|&p.selection)),
             "plan_json"=>text(p.map(|p|&p.plan)),
             "plan_digest"=>text(p.map(|p|&p.digest)),
-            "started"=>Value::Integer(i64::from(a.started)),
+            "started"=>Value::Integer(i64::from(a.submitted())),
             "applied_json"=>text(a.applied.as_deref()),
             "decoded_audio_observed"=>Value::Integer(i64::from(a.decoded)),
             "media_failure"=>text(a.failure.as_ref()),

@@ -80,6 +80,17 @@ impl NativeConsultationReturnLease {
     }
 }
 impl NativeConsultationReturnAttempt {
+    pub(crate) fn proof(&self) -> execution::NotApplied<'_> {
+        let origin = &self.lease.selection.origin;
+        execution::NotApplied {
+            owner: &origin.owner,
+            runtime: &origin.runtime,
+            record: &origin.record,
+            attempt: &self.lease.attempt,
+            effect: &self.lease.effect,
+            digest: &self.lease.hash,
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at
     }
@@ -781,6 +792,15 @@ impl Store {
             return execution::commit(self, tx, Some(pending));
         }
         Err(Error::storage())
+    }
+    /// The media engine was never entered for this return, or refused it before
+    /// its first effect. The consultation stays private and connected, and
+    /// another return may follow.
+    pub fn record_native_consultation_return_not_applied(
+        &self,
+        attempt: &NativeConsultationReturnAttempt,
+    ) -> Result<()> {
+        self.record_private_switch_not_applied(attempt.proof())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.
