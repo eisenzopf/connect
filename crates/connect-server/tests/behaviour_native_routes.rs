@@ -163,6 +163,52 @@ async fn observer_loses_only_its_send_routes_and_old_generation_stays_invalid() 
     finish(call).await;
 }
 
+/// The new role is saved, but the roster that shows it is lost. The old
+/// roster must not keep the observer's voice in the call, and nobody else
+/// may pay for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_role_that_could_not_be_shown_still_silences_the_observer() {
+    let mut call = call().await;
+    pair(&call, true, true).await;
+    let service = &call.f.server.service;
+    let store = call.f.server.store.clone();
+    let peer = store
+        .membership_snapshot(
+            &store.authenticate(&call.f.client.credential).unwrap(),
+            &call.cid,
+        )
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|p| p.identity_id == call.f.peer.identity_id)
+        .unwrap()
+        .participant_id;
+    let revision = topology_revision(&call).await;
+    store.lose_next_runtime_roster_for_test();
+    let answer = call
+        .old
+        .session_command(Request {
+            operation_id: "route-role-lost".into(),
+            conversation_id: call.cid.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: peer,
+                role: "observer".into(),
+            },
+        })
+        .await;
+    assert!(answer.is_err(), "a lost roster is not a success");
+    // No waiting: the audio ends before the answer goes out.
+    let heard = service.native_audio_pair_for_test(OLD, RETAINED);
+    assert!(
+        heard.is_none_or(|(_, back)| back.is_none()),
+        "the observer is still heard: {heard:?}"
+    );
+    finish(call).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn authoritative_end_releases_the_live_owner_and_replay_cannot_reopen_it() {
     let call = call().await;

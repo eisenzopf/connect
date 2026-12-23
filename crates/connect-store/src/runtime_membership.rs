@@ -165,6 +165,9 @@ struct Installed {
     // A later joined handle cannot raise the original installation bound.
     limits: Limits,
     directory: RwLock<Directory>,
+    /// The next roster publication is lost, as after a storage fault.
+    #[cfg(any(test, feature = "test-support"))]
+    lose_next: std::sync::atomic::AtomicBool,
 }
 
 /// A pending ticket ceases to match if a later writer replaces it.
@@ -308,6 +311,8 @@ impl Store {
             owner: Arc::downgrade(&owner),
             standalone_retention: RwLock::new(retention),
             limits: self.limits().clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            lose_next: Default::default(),
             directory: RwLock::new(Directory {
                 providers,
                 ..Default::default()

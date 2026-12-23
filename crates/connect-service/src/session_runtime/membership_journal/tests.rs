@@ -567,6 +567,11 @@ async fn storage_failure_resolves_only_the_exact_committed_original() {
             posts.load(Ordering::Acquire),
             matches!(evidence, Committed) as usize
         );
+        // Only an outcome that stays unclear ends anybody's audio.
+        assert_eq!(
+            w.host.silenced.load(Ordering::Acquire),
+            matches!(evidence, WrongEpoch | WrongSequence) as usize
+        );
     }
 }
 

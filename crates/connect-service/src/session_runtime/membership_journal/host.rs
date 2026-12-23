@@ -26,11 +26,88 @@ pub(crate) struct Host {
     pub(super) closes: std::sync::RwLock<HashMap<String, close_journal::Record>>,
     pub(super) close_receipts: AtomicU64,
     ready: OnceCell<()>,
+    #[cfg(test)]
+    pub(super) silenced: std::sync::atomic::AtomicUsize,
 }
 
 /// The named fault point after an end's private attempt is committed.
 #[cfg(any(test, feature = "fault-injection"))]
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
+
+/// What the Store loses if one change is saved but its roster never gets
+/// there, or if nobody can say whether it was saved. The roster is computed
+/// from the staged change before the commit, so no command needs a list of
+/// the people it may silence.
+pub(super) struct Loss {
+    host: Arc<Host>,
+    session: String,
+    /// `None` proves nothing, so everybody in the Session loses.
+    next: Option<connect_store::RuntimeRoster>,
+}
+
+impl Loss {
+    pub(super) fn new(
+        host: &Arc<Host>,
+        session: &str,
+        next: Option<connect_store::RuntimeRoster>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host: host.clone(),
+            session: session.into(),
+            next,
+        })
+    }
+
+    /// Every command and movement in these tests compares what was foreseen
+    /// before its commit with the roster it really published.
+    #[cfg(test)]
+    pub(super) fn assert_foreseen(&self, views: &projection::Views, dir: &Directory, k: i64) {
+        type Row = (String, u64, String, String, Option<serde_json::Value>);
+        let rows = |roster: &connect_store::RuntimeRoster| -> Vec<Row> {
+            let row = |m: &connect_store::RuntimeRosterMember| {
+                (
+                    m.member.participant_id.clone(),
+                    m.member.membership_epoch,
+                    m.state.clone(),
+                    m.role.clone(),
+                    m.accepted.clone(),
+                )
+            };
+            roster.members.iter().map(row).collect()
+        };
+        let Ok(actual) = views.snapshot(dir, k) else {
+            return;
+        };
+        let Some(next) = &self.next else {
+            // Only an opening has no earlier roster to start from.
+            assert_eq!(actual.session.topology_revision, 0);
+            return;
+        };
+        assert_eq!(rows(next), rows(&actual));
+        assert_eq!(next.session.media, actual.session.media);
+        assert_eq!(
+            next.session.capabilities_offer,
+            actual.session.capabilities_offer
+        );
+        assert_eq!(
+            next.session.topology_revision,
+            actual.session.topology_revision
+        );
+    }
+
+    /// `projected` says that this owner's own views hold the change.
+    pub(super) fn silence(&self, projected: bool) {
+        #[cfg(test)]
+        self.host.silenced.fetch_add(1, MemoryOrder::AcqRel);
+        // Without a Store no media was ever granted from this roster.
+        let Some(store) = self.host.store.as_ref().and_then(Weak::upgrade) else {
+            return;
+        };
+        if let Err(error) = store.lose_runtime_roster(&self.session, self.next.clone(), projected) {
+            tracing::error!(code = %error.code, "Lost Session roster could not end its audio");
+        }
+    }
+}
 
 impl Host {
     /// A role receipt advances only the bindings captured before its append.

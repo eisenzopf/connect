@@ -608,10 +608,21 @@ impl Views {
             .sessions
             .get_mut(&(dir.tenant_k, k))
             .ok_or(Refusal::WrongScope)?;
+        if live.seq >= seq {
+            return Err(Refusal::Conflict);
+        }
+        live.moved(effect, at)?;
+        live.seq = seq;
+        Ok(())
+    }
+}
+
+impl Live {
+    fn moved(&mut self, effect: &connect_store::ConfirmedTopology, at: i64) -> Result<(), Refusal> {
+        let live = self;
         if live.session.id != effect.session
             || live.session.conversation_id != effect.conversation
             || live.session.topology_revision != effect.base
-            || live.seq >= seq
             || terminal(&live.session.state)
         {
             return Err(Refusal::Conflict);
@@ -647,7 +658,6 @@ impl Views {
             .checked_add(1)
             .ok_or(Refusal::Conflict)?;
         live.session.updated_at = at.div_euclid(1000);
-        live.seq = seq;
         Ok(())
     }
 }

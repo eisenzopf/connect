@@ -216,7 +216,22 @@ impl Presence {
 }
 
 #[cfg(test)]
+impl Presence {
+    pub(crate) fn grant_for_test(self: &Arc<Self>) -> RoleGrant {
+        RoleGrant {
+            presence: self.clone(),
+            role: self.role_generation(),
+        }
+    }
+}
+
+#[cfg(test)]
 impl Index {
+    pub(crate) fn present_for_test(&self, sid: &str, pid: &str) -> bool {
+        let directory = self.0.get().unwrap().directory.read().unwrap();
+        directory.sessions[sid].original[pid].present_role.is_some()
+    }
+
     pub(crate) fn presence_for_test(&self, sid: &str, pid: &str) -> Arc<Presence> {
         self.inspect(sid, |live| {
             let member = live.original.get(pid).ok_or_else(Error::forbidden)?;
@@ -236,6 +251,115 @@ impl Session {
                 event.notify(usize::MAX);
             }
         }
+    }
+
+    /// The same people in the same Session, still open for media.
+    fn continues(&self, new: &Session) -> bool {
+        self.id == new.id
+            && self.tenant == new.tenant
+            && self.source == new.source
+            && self.view.initiator_identity == new.view.initiator_identity
+            && self.view.session.conversation_id == new.view.session.conversation_id
+            && self.view.conversation_k == new.view.conversation_k
+            && new.view.is_open()
+            && matches!(
+                new.view.session.state.as_str(),
+                "accepted" | "ready" | "active"
+            )
+            && self.view.session.media == new.view.session.media
+            && self.view.session.capabilities_offer == new.view.session.capabilities_offer
+            && new
+                .original
+                .iter()
+                .filter(|(_, m)| m.active)
+                .all(|(pid, member)| {
+                    // Adding a genuinely new participant changes the
+                    // audience of future offers. It cannot retire an
+                    // unrelated current physical appearance. An existing
+                    // identity or participant at a new epoch still fences.
+                    match self.original.get(pid) {
+                        None => !self.identities.contains(&member.identity),
+                        Some(old) => {
+                            old.active
+                                && old.epoch == member.epoch
+                                && old.identity == member.identity
+                        }
+                    }
+                })
+    }
+
+    /// The appearance of this member that lives on in `new`, and its role.
+    fn carried<'a>(
+        &self,
+        new: &'a Session,
+        pid: &str,
+        prior: &Member,
+    ) -> Option<(&'a Member, &'a String)> {
+        let member = new.original.get(pid)?;
+        let role = member.present_role.as_ref()?;
+        (member.active
+            && member.epoch == prior.epoch
+            && member.identity == prior.identity
+            && member.kind == prior.kind
+            && member.accepted == prior.accepted)
+            .then_some((member, role))
+    }
+
+    /// Take away what a roster that never arrived would have taken. This
+    /// roster stays installed for everybody else. True if anybody lost.
+    pub(super) fn lose(
+        &mut self,
+        next: Option<&Session>,
+        projected: bool,
+        withdrawals: &mut Withdrawals,
+    ) -> bool {
+        let compatible = next.filter(|new| self.continues(new));
+        let mut lost = Vec::new();
+        for (pid, prior) in &self.original {
+            if prior.kind == connect_protocol::provisioning::IdentityKind::Ai {
+                self.transfer_assistant(pid, prior, next, withdrawals);
+            }
+            let Some(role) = &prior.present_role else {
+                continue;
+            };
+            let same = compatible
+                .and_then(|new| self.carried(new, pid, prior))
+                .is_some_and(|(member, now)| now == role && member.role == prior.role);
+            if !same {
+                let presence = prior.presence(self, role);
+                withdrawals.invalidate(&presence.life);
+                presence.settle(withdrawals);
+                lost.push(pid.clone());
+            }
+        }
+        if lost.is_empty() {
+            return false;
+        }
+        for pid in &lost {
+            if let Some(member) = self.original.get_mut(pid) {
+                member.present_role = None;
+                if projected {
+                    member.presence.take();
+                }
+            }
+        }
+        // Commands, moves and calls prepared for the larger group end with
+        // it. The people who stay prepare new ones.
+        self.withdraw_controls(withdrawals);
+        self.status_reads.take();
+        self.connection_ends.take();
+        self.controls.take();
+        for grant in [self.enrollment.take(), self.audience.take()]
+            .into_iter()
+            .flatten()
+        {
+            withdrawals.invalidate(&grant);
+        }
+        if self.generation.current() {
+            withdrawals.invalidate(&self.generation);
+            self.generation = Generation::default();
+        }
+        true
     }
 
     /// Everyone present, each in one appearance.
@@ -278,39 +402,7 @@ impl Session {
                     .store(true, std::sync::atomic::Ordering::Release);
             }
         }
-        let compatible = next.filter(|new| {
-            self.id == new.id
-                && self.tenant == new.tenant
-                && self.source == new.source
-                && self.view.initiator_identity == new.view.initiator_identity
-                && self.view.session.conversation_id == new.view.session.conversation_id
-                && self.view.conversation_k == new.view.conversation_k
-                && new.view.is_open()
-                && matches!(
-                    new.view.session.state.as_str(),
-                    "accepted" | "ready" | "active"
-                )
-                && self.view.session.media == new.view.session.media
-                && self.view.session.capabilities_offer == new.view.session.capabilities_offer
-                && new
-                    .original
-                    .iter()
-                    .filter(|(_, m)| m.active)
-                    .all(|(pid, member)| {
-                        // Adding a genuinely new participant changes the
-                        // audience of future offers. It cannot retire an
-                        // unrelated current physical appearance. An existing
-                        // identity or participant at a new epoch still fences.
-                        match self.original.get(pid) {
-                            None => !self.identities.contains(&member.identity),
-                            Some(old) => {
-                                old.active
-                                    && old.epoch == member.epoch
-                                    && old.identity == member.identity
-                            }
-                        }
-                    })
-        });
+        let compatible = next.filter(|new| self.continues(new));
         for (pid, prior) in &self.original {
             if prior.kind == connect_protocol::provisioning::IdentityKind::Ai {
                 self.transfer_assistant(pid, prior, next, withdrawals);
@@ -319,14 +411,8 @@ impl Session {
                 continue;
             };
             let Some((new, member, role)) = compatible.and_then(|new| {
-                let member = new.original.get(pid)?;
-                let role = member.present_role.as_ref()?;
-                (member.active
-                    && member.epoch == prior.epoch
-                    && member.identity == prior.identity
-                    && member.kind == prior.kind
-                    && member.accepted == prior.accepted)
-                    .then_some((new, member, role))
+                let (member, role) = self.carried(new, pid, prior)?;
+                Some((new, member, role))
             }) else {
                 withdrawals.invalidate(&shared.life);
                 shared.settle(withdrawals);

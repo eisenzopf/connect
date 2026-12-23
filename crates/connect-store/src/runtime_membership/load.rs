@@ -2,6 +2,7 @@
 //! live rights from a second set of SQLite Session rows.
 use super::*;
 use connect_protocol::{membership::MemberView, session_control::SessionView};
+use std::sync::atomic::Ordering;
 
 /// The accepted manager decision identifies policy work. Physical
 /// application still requires a witnessed connection-specific result.
@@ -14,6 +15,7 @@ pub struct RuntimeCodecPolicy {
     pub revision: u64,
 }
 
+#[derive(Clone)]
 pub struct RuntimeRoster {
     pub closed: bool,
     pub codec_policy: Option<RuntimeCodecPolicy>,
@@ -30,6 +32,7 @@ pub struct RuntimeRoster {
     pub members: Vec<RuntimeRosterMember>,
 }
 
+#[derive(Clone)]
 pub struct RuntimeRosterMember {
     pub invitation: Option<Arc<RuntimeInvitation>>,
     pub member: MemberView,
@@ -128,6 +131,10 @@ impl Store {
     pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if index.lose_next.swap(false, Ordering::AcqRel) {
+            return Err(Error::storage());
+        }
         let mut terminal = terminal_records::Pending::capture(&roster, index)?;
         if roster.closed && terminal.is_none() {
             return Err(Error::forbidden());
@@ -254,6 +261,54 @@ impl Store {
         if wake {
             owner.store_changed(&[crate::StoreChange::RecordWork], false, &[]);
         }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_next_runtime_roster_for_test(&self) {
+        let owner = self.require_runtime_owner().unwrap();
+        let index = owner.memberships.0.get().unwrap();
+        assert!(!index.lose_next.swap(true, Ordering::AcqRel));
+    }
+
+    /// A change was saved or may have been saved, and its roster never came.
+    /// Compare that roster with the one still installed here. Whatever it
+    /// would have ended or narrowed ends now. Whatever it would have given
+    /// is not given. Without a roster to compare, everybody loses.
+    ///
+    /// `projected` says that the owner's own projection holds the change.
+    /// Then its next roster is true and decides. Otherwise the outcome is
+    /// unclear, the owner may still project the old role, and no later
+    /// roster brings these people back in the same appearance.
+    /// Memory only, so it cannot fail because storage is slow or gone.
+    pub fn lose_runtime_roster(
+        &self,
+        sid: &str,
+        next: Option<RuntimeRoster>,
+        projected: bool,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        // A roster that could not have been installed proves nothing.
+        let next = next.and_then(|roster| roster.build(None).ok());
+        let next = next.filter(|new| new.id.as_ref() == sid);
+        let over = next.as_ref().is_none_or(|new| !new.blocks_idle());
+        let mut ended = Withdrawals::default();
+        // A writer that panicked must not keep anybody's audio open.
+        let mut entries = index.directory.write().unwrap_or_else(|e| e.into_inner());
+        let Directory {
+            sessions, bindings, ..
+        } = &mut *entries;
+        if let Some(live) = sessions.get_mut(sid) {
+            if live.lose(next.as_ref(), projected, &mut ended) {
+                bindings.reconcile(live);
+            }
+        }
+        drop(entries);
+        if over {
+            owner.session_offers.release_private_moves(sid, None);
+        }
+        drop(ended);
         Ok(())
     }
 
