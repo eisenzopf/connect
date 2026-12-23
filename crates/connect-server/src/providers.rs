@@ -35,8 +35,12 @@ async fn wait_for_work(
 pub struct Worker {
     stop: CancellationToken,
     role: Arc<connect_store::ProviderWorkerOwnership>,
-    task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    // Present only when a connector can answer a status question.
+    check: Option<Arc<tokio::sync::Notify>>,
+    tasks: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
+/// One explicit status pass reads at most this many original sends.
+const STATUS_PASS: usize = 64;
 impl Worker {
     pub async fn start(service: Arc<Service>) -> anyhow::Result<Self> {
         let mut drivers: Vec<Arc<dyn Connector>> = Vec::new();
@@ -231,6 +235,29 @@ impl Worker {
         let stop = CancellationToken::new();
         let cancelled = stop.clone();
         let owned_role = role.clone();
+        let readable: Vec<_> = drivers
+            .iter()
+            .zip(&contracts)
+            .filter(|(_, (_, manifest))| can_check(manifest))
+            .map(|(driver, _)| driver.clone())
+            .collect();
+        let mut tasks = Vec::new();
+        let check = (!readable.is_empty()).then(|| {
+            let requested = Arc::new(tokio::sync::Notify::new());
+            tasks.push(crate::worker::spawn(
+                service.readiness.clone(),
+                "provider-status",
+                stop.clone(),
+                check_when_requested(
+                    service.clone(),
+                    role.clone(),
+                    readable,
+                    requested.clone(),
+                    stop.clone(),
+                ),
+            ));
+            requested
+        });
         let task = crate::worker::spawn(
             service.readiness.clone(),
             "provider-delivery",
@@ -391,11 +418,36 @@ impl Worker {
                 Ok(())
             },
         );
+        tasks.push(task);
         Ok(Self {
             stop,
             role,
-            task: Some(task),
+            check,
+            tasks,
         })
+    }
+    /// Explicit host request for one bounded status pass over this
+    /// installation's uncertain sends. It carries no job, route or outcome.
+    /// A request during a pass starts one more pass after it; others coalesce.
+    pub fn request_reconciliation(&self) -> connect_protocol::Result<()> {
+        if self.stop.is_cancelled() || self.tasks.iter().any(|task| task.is_finished()) {
+            return Err(connect_protocol::Error::new(
+                "authority-unavailable",
+                "Provider worker is stopping",
+            ));
+        }
+        let Some(check) = &self.check else {
+            return Err(connect_protocol::Error::new(
+                "unsupported-connector-operation",
+                "No configured connector can report the status of a message",
+            ));
+        };
+        check.notify_one();
+        Ok(())
+    }
+    #[cfg(unix)]
+    pub(crate) fn checks_status(&self) -> bool {
+        self.check.is_some()
     }
     /// Explicit read-only reconciliation of an existing logical attempt. Callers
     /// use the same trusted adapter composition as dispatch; uncertain sends are
@@ -405,14 +457,18 @@ impl Worker {
         driver: &dyn Connector,
         mutation_id: &str,
     ) -> anyhow::Result<connect_connector_api::lifecycle::Apply> {
-        use connect_connector_api::{lifecycle::Verification, manifest::ConnectorOperation};
+        Self::reconcile_until(service, driver, mutation_id, &CancellationToken::new()).await
+    }
+    /// Shutdown ends the provider read. It never abandons a captured answer.
+    async fn reconcile_until(
+        service: &Service,
+        driver: &dyn Connector,
+        mutation_id: &str,
+        stop: &CancellationToken,
+    ) -> anyhow::Result<connect_connector_api::lifecycle::Apply> {
+        use connect_connector_api::lifecycle::Verification;
         let (descriptor, manifest) = driver_contract(driver)?;
-        anyhow::ensure!(
-            manifest
-                .operations
-                .contains(&ConnectorOperation::MessageStatus),
-            "Connector has no status operation"
-        );
+        anyhow::ensure!(can_check(&manifest), "Connector has no status operation");
         let extension = driver
             .message_extension()
             .ok_or_else(|| anyhow::anyhow!("Connector has no normalized message extension"))?;
@@ -432,11 +488,13 @@ impl Worker {
         .await??;
         let id = admission.job.id;
         let deadline = admission.permit.deadline();
-        let receipt = tokio::time::timeout_at(
-            deadline.into(),
-            extension.message_status(&id, admission.permit),
-        )
-        .await
+        let receipt = tokio::select! {
+            _ = stop.cancelled() => anyhow::bail!("Connector reconciliation stopped"),
+            answer = tokio::time::timeout_at(
+                deadline.into(),
+                extension.message_status(&id, admission.permit),
+            ) => answer,
+        }
         .map_err(|_| anyhow::anyhow!("Connector reconciliation timed out"))?
         .map_err(|_| anyhow::anyhow!("Connector reconciliation unavailable"))?;
         anyhow::ensure!(
@@ -510,20 +568,68 @@ impl Worker {
     pub async fn shutdown(mut self) -> anyhow::Result<()> {
         self.role.retire();
         self.stop.cancel();
-        crate::worker::drain(
-            self.task.take().into_iter().collect(),
-            Duration::from_secs(5),
-        )
-        .await
+        crate::worker::drain(std::mem::take(&mut self.tasks), Duration::from_secs(5)).await
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.role.retire();
         self.stop.cancel();
-        if let Some(task) = self.task.take() {
+        for task in self.tasks.drain(..) {
             task.abort();
         }
+    }
+}
+fn can_check(manifest: &connect_connector_api::manifest::Manifest) -> bool {
+    manifest
+        .operations
+        .contains(&connect_connector_api::manifest::ConnectorOperation::MessageStatus)
+}
+/// Passes run one after another, only when the host asked for one. A refused or
+/// unclear answer leaves the original job uncertain, and nothing is sent again.
+async fn check_when_requested(
+    service: Arc<Service>,
+    role: Arc<connect_store::ProviderWorkerOwnership>,
+    drivers: Vec<Arc<dyn Connector>>,
+    requested: Arc<tokio::sync::Notify>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    let names: Vec<_> = drivers.iter().map(|d| d.name().to_owned()).collect();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(()),
+            _ = requested.notified() => {}
+        }
+        let (store, role, names) = (service.store.clone(), role.clone(), names.clone());
+        let selected = tokio::task::spawn_blocking(move || {
+            store.uncertain_provider_jobs(&role, &names, STATUS_PASS)
+        })
+        .await?;
+        let Ok(jobs) = selected else {
+            tracing::warn!("Uncertain messages are unavailable; no status was requested");
+            continue;
+        };
+        let (found, mut recorded) = (jobs.len(), 0);
+        for (id, connector) in jobs {
+            if stop.is_cancelled() {
+                return Ok(());
+            }
+            let Some(driver) = drivers.iter().find(|d| d.name() == connector) else {
+                continue;
+            };
+            if Worker::reconcile_until(&service, driver.as_ref(), &id, &stop)
+                .await
+                .is_ok()
+            {
+                recorded += 1;
+            }
+        }
+        tracing::info!(
+            found,
+            recorded,
+            "Finished the requested message status pass"
+        );
     }
 }
 

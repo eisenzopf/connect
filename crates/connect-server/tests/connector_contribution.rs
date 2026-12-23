@@ -673,3 +673,153 @@ async fn normalized_cancelled_task_reconciliation_retains_unassigned_reply_and_s
     drop(owner);
     server.shutdown().await.unwrap();
 }
+
+/// Prism with a status read that waits, so a test can overlap requests.
+struct HeldStatus {
+    prism: Arc<Prism>,
+    reads: std::sync::atomic::AtomicUsize,
+    entered: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+#[async_trait::async_trait]
+impl Connector for HeldStatus {
+    fn name(&self) -> &'static str {
+        Connector::name(self.prism.as_ref())
+    }
+    fn descriptor(&self) -> connect_connector_api::Descriptor {
+        Connector::descriptor(self.prism.as_ref())
+    }
+    fn manifest(&self) -> connect_connector_api::manifest::Manifest {
+        Connector::manifest(self.prism.as_ref())
+    }
+    fn configuration(&self) -> std::collections::BTreeMap<String, String> {
+        Connector::configuration(self.prism.as_ref())
+    }
+    async fn deliver(
+        &self,
+        request: &connect_connector_api::DeliveryRequest,
+        permit: connect_connector_api::DispatchPermit,
+    ) -> Result<connect_connector_api::Completion, connect_connector_api::Failure> {
+        self.prism.deliver(request, permit).await
+    }
+    fn message_extension(&self) -> Option<&dyn connect_connector_api::lifecycle::MessageExtension> {
+        Some(self)
+    }
+    async fn deliver_observed(
+        &self,
+        id: &str,
+        request: &connect_connector_api::DeliveryRequest,
+        permit: connect_connector_api::DispatchPermit,
+    ) -> Result<connect_connector_api::lifecycle::MessageReceipt, connect_connector_api::Failure>
+    {
+        self.prism.deliver_observed(id, request, permit).await
+    }
+}
+#[async_trait::async_trait]
+impl connect_connector_api::lifecycle::MessageExtension for HeldStatus {
+    async fn message_status(
+        &self,
+        id: &str,
+        permit: connect_connector_api::DispatchPermit,
+    ) -> Result<connect_connector_api::lifecycle::MessageReceipt, connect_connector_api::Failure>
+    {
+        let earlier = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.entered.add_permits(1);
+        self.release.acquire().await.unwrap().forget();
+        if earlier == 0 {
+            return Err(connect_connector_api::Failure::Uncertain);
+        }
+        self.prism.message_status(id, permit).await
+    }
+    async fn send(
+        &self,
+        request: &connect_connector_api::lifecycle::MessageRequest,
+        permit: connect_connector_api::DispatchPermit,
+    ) -> Result<connect_connector_api::lifecycle::MessageReceipt, connect_connector_api::Failure>
+    {
+        self.prism.send(request, permit).await
+    }
+}
+#[tokio::test]
+async fn requested_status_passes_run_one_at_a_time_and_never_send_again() {
+    let (_tmp, server, mut client, cid, prism) = fixture().await;
+    prism.inject(Injection::UncertainMessage);
+    let provider = Arc::new(HeldStatus {
+        prism: prism.clone(),
+        reads: Default::default(),
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let reads = || provider.reads.load(std::sync::atomic::Ordering::SeqCst);
+    let worker = Worker::with_drivers(server.service.clone(), vec![provider.clone()])
+        .await
+        .unwrap();
+    client
+        .request(Operation::Send {
+            request_id: "status-pass".into(),
+            conversation_id: cid.clone(),
+            message: connect_protocol::messages::MessageDraft::text_all("Unclear provider answer"),
+        })
+        .await
+        .unwrap();
+    let id = delivery(&mut client, &cid, "uncertain").await;
+    assert_eq!(reads(), 0, "no status is read before the host asks");
+
+    worker.request_reconciliation().unwrap();
+    let wait = Duration::from_secs(5);
+    let entered = || async {
+        tokio::time::timeout(wait, provider.entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+    };
+    entered().await;
+    // Two more requests while the first read is held make one later pass.
+    worker.request_reconciliation().unwrap();
+    worker.request_reconciliation().unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(reads(), 1);
+    // The first answer is unclear, so the original stays uncertain.
+    provider.release.add_permits(1);
+    entered().await;
+    assert_eq!(delivery(&mut client, &cid, "uncertain").await, id);
+    provider.release.add_permits(1);
+    assert_eq!(delivery(&mut client, &cid, "delivered").await, id);
+    // A settled send is not read again.
+    worker.request_reconciliation().unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(reads(), 2);
+    assert_eq!(prism.effects(&id), 1);
+    worker.shutdown().await.unwrap();
+    drop(client);
+    server.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn a_connector_without_a_status_operation_refuses_a_requested_pass() {
+    struct SendOnly;
+    #[async_trait::async_trait]
+    impl Connector for SendOnly {
+        fn name(&self) -> &'static str {
+            "send-only"
+        }
+        async fn deliver(
+            &self,
+            _: &connect_connector_api::DeliveryRequest,
+            _: connect_connector_api::DispatchPermit,
+        ) -> Result<connect_connector_api::Completion, connect_connector_api::Failure> {
+            Err(connect_connector_api::Failure::Rejected)
+        }
+    }
+    let (_tmp, server, client, _cid, _provider) = fixture().await;
+    let worker = Worker::with_drivers(server.service.clone(), vec![Arc::new(SendOnly)])
+        .await
+        .unwrap();
+    assert_eq!(
+        worker.request_reconciliation().unwrap_err().code,
+        "unsupported-connector-operation"
+    );
+    worker.shutdown().await.unwrap();
+    drop(client);
+    server.shutdown().await.unwrap();
+}

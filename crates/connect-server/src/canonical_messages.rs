@@ -205,6 +205,10 @@ impl Host {
             worker: Some(worker),
         })
     }
+    #[cfg(unix)]
+    pub(crate) fn worker(&self) -> Option<&crate::providers::Worker> {
+        self.worker.as_ref()
+    }
     pub fn callback_address(&self) -> Option<SocketAddr> {
         self.callback.as_ref().map(|c| c.address)
     }

@@ -47,6 +47,10 @@ impl RunningServer {
     pub(crate) fn telephone_worker(&self) -> Option<&crate::voice::Worker> {
         self.voice.as_ref()
     }
+    #[cfg(unix)]
+    pub(crate) fn message_worker(&self) -> Option<&crate::providers::Worker> {
+        self.providers.as_ref()
+    }
     pub(crate) fn media_registrar(&self) -> Result<crate::media_lifecycle::MediaRegistrar> {
         Ok(self
             .media_lifecycle
