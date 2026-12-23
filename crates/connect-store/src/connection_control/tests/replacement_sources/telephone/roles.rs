@@ -18,9 +18,19 @@ fn acquire(
     sources: &[Arc<crate::NativeMediaOrigin>],
     endpoint: &str,
 ) -> RuntimeControllerMembership {
+    acquire_for(f, [0, 1], sources, endpoint)
+}
+/// The first member moves to the telephone while the second stays.
+fn acquire_for(
+    f: &Fixture,
+    [moving, staying]: [usize; 2],
+    sources: &[Arc<crate::NativeMediaOrigin>],
+    endpoint: &str,
+) -> RuntimeControllerMembership {
     let store = &f.store;
-    let actor = store.revalidate(&key(f)).unwrap();
-    let retained_owner = store.revalidate(&f.keys[1]).unwrap().identity_id;
+    let actor = store.revalidate(&key_of(f, moving)).unwrap();
+    let initiator = store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let retained_owner = store.revalidate(&f.keys[staying]).unwrap().identity_id;
     let target = store
         .endpoint_directory()
         .unwrap()
@@ -28,11 +38,11 @@ fn acquire(
         .unwrap();
     let pair = RuntimeController {
         candidate: None,
-        source: sources[0].clone(),
-        retained: sources[1].clone(),
+        source: sources[moving].clone(),
+        retained: sources[staying].clone(),
         tenant: target.tenant.clone(),
         durable_keys: (1, 2),
-        initiator: actor.identity_id.clone(),
+        initiator,
         retained_owner,
         target,
     };

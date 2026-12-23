@@ -7,6 +7,8 @@ use crate::{
 use TelephoneSignalDirection::{FromTelephone, ToTelephone};
 
 struct Phone {
+    /// Whose phone it is, by place in the fixture's keys and connections.
+    member: usize,
     f: Fixture,
     scope: Arc<RuntimeControllerMembership>,
     sources: Vec<Arc<crate::NativeMediaOrigin>>,
@@ -24,6 +26,7 @@ impl Phone {
         f.set_operations(&f.keys[1], &allowed);
         let scope = Arc::new(acquire(&f, &sources, &endpoint));
         Self {
+            member: 0,
             f,
             scope,
             sources,
@@ -32,7 +35,7 @@ impl Phone {
         }
     }
     fn facts(&self) -> InstalledTelephone {
-        let moved = &self.sources[0];
+        let moved = &self.sources[self.member];
         InstalledTelephone {
             record_id: "moved-operation".into(),
             connection_id: "conn_moved_phone".into(),
@@ -46,7 +49,7 @@ impl Phone {
             identity_id: self
                 .f
                 .store
-                .revalidate(&self.f.keys[0])
+                .revalidate(&self.f.keys[self.member])
                 .unwrap()
                 .identity_id,
             route_credential_id: self.route.clone(),
@@ -160,4 +163,123 @@ fn an_origin_found_before_a_loss_cannot_pass_the_final_check() {
             "{name}"
         );
     }
+}
+
+/// Whether the phone and a device may exchange tones, in both directions.
+fn exchange(
+    p: &Phone,
+    phone: &Arc<InstalledTelephoneOrigin>,
+    native: &Arc<crate::NativeMediaOrigin>,
+) -> [bool; 2] {
+    [ToTelephone, FromTelephone].map(|direction| match p.read(phone, native, direction) {
+        Ok(current) => current,
+        Err(error) => {
+            assert_eq!(error.code, "forbidden");
+            false
+        }
+    })
+}
+
+/// Two people talk in private while a third waits on a phone. Every digit is
+/// checked again just before it is sent, so this same check also stops a tone
+/// chosen before the private talk opened, and one still waiting at its end.
+#[test]
+fn a_phone_on_hold_exchanges_no_tones_with_a_private_pair() {
+    use crate::connection_control::tests::{consultation_audiences, consultation_returns};
+    const NO: [bool; 2] = [false; 2];
+    const YES: [bool; 2] = [true; 2];
+    let (primary, held, candidate) = (0, 1, 3);
+    let (f, sources, consulted, root, execution) =
+        consultation_audiences::unprepared_fixture(IdentityKind::Human, false);
+    for member in [primary, 2] {
+        let mut allowed = f
+            .store
+            .revalidate(&f.keys[member])
+            .unwrap()
+            .scope
+            .operations;
+        allowed.extend(["dtmf.send".into(), "dtmf.receive".into()]);
+        f.set_operations(&f.keys[member], &allowed);
+    }
+    let (endpoint, route) = destination_of(&f, held);
+    f.engage_session();
+    let scope = Arc::new(acquire_for(&f, [held, primary], &sources, &endpoint));
+    let mut p = Phone {
+        member: held,
+        f,
+        scope,
+        sources,
+        endpoint,
+        route,
+    };
+    let phone = p.install(p.facts()).unwrap();
+    assert_eq!(
+        exchange(&p, &phone, &p.sources[primary]),
+        YES,
+        "public call"
+    );
+    assert_eq!(
+        exchange(&p, &phone, &consulted),
+        NO,
+        "invited, not yet talking"
+    );
+
+    let (receipt, ()) =
+        consultation_audiences::establish(&p.f, &p.sources, &consulted, &root, |_, _, _, _, _| ());
+    assert_eq!(exchange(&p, &phone, &p.sources[primary]), NO, "talk begins");
+    assert_eq!(exchange(&p, &phone, &consulted), NO, "talk begins");
+
+    let Phone {
+        f,
+        sources,
+        scope,
+        endpoint,
+        route,
+        ..
+    } = p;
+    let (f, command, key, _, sources) =
+        consultation_returns::completed((f, sources, consulted, root, execution, receipt));
+    p = Phone {
+        member: held,
+        f,
+        scope,
+        sources,
+        endpoint,
+        route,
+    };
+    for private in [primary, candidate] {
+        assert_eq!(
+            exchange(&p, &phone, &p.sources[private]),
+            NO,
+            "private talk"
+        );
+    }
+
+    let (lease, _) = consultation_returns::prepared(&p.f, command, &key, &p.sources);
+    let plan = lease.plan().unwrap();
+    let store = &p.f.store;
+    let read = store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, read) = store.begin_native_consultation_return(lease, read).unwrap();
+    drop(read);
+    for private in [primary, candidate] {
+        assert_eq!(exchange(&p, &phone, &p.sources[private]), NO, "returning");
+    }
+    let observed = consultation_returns::observation(&plan);
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    assert_eq!(
+        exchange(&p, &phone, &p.sources[primary]),
+        YES,
+        "public again"
+    );
+    assert_eq!(
+        exchange(&p, &phone, &p.sources[candidate]),
+        NO,
+        "after the talk"
+    );
 }

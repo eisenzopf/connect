@@ -68,7 +68,7 @@ pub(super) fn fixture_full() -> ReturnFixture {
     completed(consultation_audiences::established_fixture())
 }
 
-fn completed(
+pub(super) fn completed(
     (f, mut sources, candidate, origin, execution, receipt): consultation_audiences::EstablishedFixture,
 ) -> ReturnFixture {
     f.store
