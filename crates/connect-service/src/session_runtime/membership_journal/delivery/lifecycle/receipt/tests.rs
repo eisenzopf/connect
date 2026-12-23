@@ -194,6 +194,52 @@ async fn final_observation_guard_refuses_a_stale_flow_or_directory_before_publis
 }
 
 #[tokio::test]
+async fn an_observation_the_journal_lost_is_made_again_by_the_next_commit_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lost.sqlite");
+    let w = writer(&path);
+    let d = named_room("Original name");
+    w.delivery.prepare();
+    first(&w, &d).await;
+    let events = w.delivery.events.get().unwrap();
+    let now = 1_765_432_101_000;
+    let database = rusqlite::Connection::open(&path).unwrap();
+    database
+        .execute_batch(&format!(
+            "CREATE TRIGGER lose BEFORE INSERT ON durable_journal_facts
+             WHEN NEW.subject_kind={SUBJECT_LIFECYCLE}
+             BEGIN SELECT RAISE(ABORT,'isolated storage failure'); END;"
+        ))
+        .unwrap();
+    events.lock().ready.clear();
+    for attempt in 1..=PROMPT_REPEATS + 1 {
+        let event = appearance(&w, &d, "spf_lost", now);
+        assert_eq!(append(&w, &d, event, now).await, Err(Refusal::Unavailable));
+        let mut q = events.lock();
+        assert_eq!(q.ready.pop_first().is_some(), attempt <= PROMPT_REPEATS);
+        assert!(q.sessions["call"].joined.is_empty());
+    }
+    // Several prompt repeats, then nothing until the writer commits again.
+    let mut next = Box::pin(w.delivery.next_session());
+    for _ in 0..2 {
+        poll_fn(|cx| {
+            assert!(next.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+    database.execute_batch("DROP TRIGGER lose").unwrap();
+    w.journal.write(|_| Ok(())).await.unwrap();
+    let woken = tokio::time::timeout(Duration::from_secs(5), next).await;
+    assert_eq!(woken.unwrap().as_deref(), Some("call"));
+    let event = appearance(&w, &d, "spf_kept", now);
+    append(&w, &d, event, now).await.unwrap();
+    let q = events.lock();
+    assert!(q.sessions["call"].joined.contains_key("pid1"));
+    assert!(q.unsaved.is_empty() && q.sessions["call"].refused == 0);
+}
+
+#[tokio::test]
 async fn provisioning_lost_before_submit_cannot_publish_an_old_profile_at_the_new_generation() {
     use crate::session_runtime::durable_open::TestStore;
     let tmp = tempfile::tempdir().unwrap();

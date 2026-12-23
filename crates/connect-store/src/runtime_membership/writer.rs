@@ -96,6 +96,17 @@ impl Refresh {
 }
 
 impl Session {
+    /// The answer where a retired roster or one of its grants would have
+    /// allowed a reader. It never authorizes anything. While its owner still
+    /// has to publish the next one, that is not yet a final loss of access.
+    pub(super) fn retired(&self) -> Error {
+        if self.awaits_owner {
+            Error::new("authority-busy", "Session membership is being published")
+        } else {
+            Error::forbidden()
+        }
+    }
+
     fn dependencies(&self) -> impl Iterator<Item = Key> + '_ {
         ["conversation", "conversation-view"]
             .into_iter()
@@ -146,12 +157,16 @@ impl Directory {
     }
 }
 
+type Enrolled = (String, Option<HashMap<(String, u64), usize>>);
+
 impl Index {
     pub(crate) fn suspend(&self, changes: &BTreeSet<Key>, pending: &mut Suspended) -> Result<()> {
         let Some(index) = self.0.get() else {
             return Ok(());
         };
         let mut touched = std::collections::BTreeMap::new();
+        let mut provisioned = BTreeSet::new();
+        let mut enrolled = BTreeSet::new();
         {
             let entries = index.directory.read().map_err(|_| Error::storage())?;
             for key in changes {
@@ -165,6 +180,9 @@ impl Index {
                         .map(|sid| (sid, Refresh::Enrollment))
                 };
                 if let Some((sid, refresh)) = changed {
+                    if refresh == Refresh::Enrollment {
+                        enrolled.insert(sid.to_owned());
+                    }
                     touched
                         .entry(sid.to_owned())
                         .or_insert(refresh)
@@ -172,6 +190,9 @@ impl Index {
                 }
                 if let Some(ids) = entries.dependents.get(key) {
                     touched.extend(ids.iter().map(|id| (id.to_string(), Refresh::Membership)));
+                    // These keys also retire the conversation's provisioning,
+                    // whose owner must then publish or refuse each roster.
+                    provisioned.extend(ids.iter().cloned());
                 }
             }
         }
@@ -186,7 +207,11 @@ impl Index {
             {
                 return Err(load::capacity());
             }
+            let mut awaits_owner = provisioned.contains(sid.as_str());
+            let mut enrolls = enrolled.contains(&sid);
             if let Some(ticket) = entries.suspended.get(&sid) {
+                awaits_owner |= ticket.awaits_owner;
+                enrolls |= ticket.enrolls;
                 refresh.include(ticket.refresh);
                 if let Some(settled) = ticket.settled.get() {
                     retired.invalidate(settled);
@@ -206,6 +231,8 @@ impl Index {
             }
             let ticket = Arc::new(Ticket {
                 refresh,
+                awaits_owner,
+                enrolls,
                 movement: OnceLock::new(),
                 settled: OnceLock::new(),
             });
@@ -215,12 +242,75 @@ impl Index {
         Ok(())
     }
 
-    pub(crate) fn settle(&self, _c: &Connection, pending: Suspended, clean: bool) {
+    /// Members of the retired rosters whose removal has committed. They lose
+    /// access now, not when the owner publishes the roster without them.
+    fn departed(index: &Installed, c: &Connection, pending: &Suspended) -> Vec<(String, String)> {
+        let mut listed = Vec::new();
+        if let Ok(entries) = index.directory.read() {
+            for id in pending.iter().filter(|(_, t)| t.awaits_owner).map(|p| p.0) {
+                let Some(session) = entries.sessions.get(id.as_str()) else {
+                    continue;
+                };
+                let cid = &session.view.session.conversation_id;
+                for (pid, m) in session.original.iter().filter(|(_, m)| m.active) {
+                    let member = (cid.clone(), m.identity.clone(), m.epoch);
+                    listed.push(((id.clone(), pid.clone()), member));
+                }
+            }
+        }
+        listed.retain(|(_, (cid, identity, epoch))| {
+            match crate::audience::member(c, identity, cid, true) {
+                Ok(current) => current.membership_epoch != *epoch,
+                Err(refused) => refused.code == "forbidden",
+            }
+        });
+        listed.into_iter().map(|(place, _)| place).collect()
+    }
+
+    /// The live connections each member still has on the older path, read
+    /// from the commit that changed them.
+    fn enrolled(index: &Installed, c: &Connection, pending: &Suspended) -> Vec<Enrolled> {
+        let Some(owner) = index.owner.upgrade() else {
+            return Vec::new();
+        };
+        let changed = pending.iter().filter(|(_, t)| t.enrolls).map(|p| p.0);
+        changed
+            .map(|sid| {
+                let count = crate::peer_authority::legacy_connection_counts;
+                (sid.clone(), count(c, sid, owner.runtime_epoch()).ok())
+            })
+            .collect()
+    }
+
+    pub(crate) fn settle(&self, c: &Connection, pending: Suspended, clean: bool) {
         let Some(index) = self.0.get() else { return };
+        let departed = if clean {
+            Self::departed(index, c, &pending)
+        } else {
+            Vec::new()
+        };
+        let enrolled = Self::enrolled(index, c, &pending);
         let mut retired = Withdrawals::default();
         let Ok(mut entries) = index.directory.write() else {
             return;
         };
+        for (id, pid) in departed {
+            let session = entries.sessions.get_mut(id.as_str());
+            if let Some(member) = session.and_then(|s| s.original.get_mut(&pid)) {
+                member.active = false;
+            }
+        }
+        for (id, counts) in enrolled {
+            if let Some(session) = entries.sessions.get_mut(id.as_str()) {
+                for (pid, member) in &mut session.original {
+                    // An unreadable count matches no list of connections.
+                    member.enrolled = counts.as_ref().map_or(usize::MAX, |counts| {
+                        let key = (pid.clone(), member.epoch);
+                        counts.get(&key).copied().unwrap_or(0)
+                    });
+                }
+            }
+        }
         for (id, ticket) in pending {
             if !entries
                 .suspended
@@ -258,6 +348,7 @@ impl Index {
                     current.suspend_presence();
                     current.withdraw_controls(&mut retired);
                     retired.invalidate(&current.generation);
+                    current.awaits_owner |= ticket.awaits_owner;
                 }
             }
         }

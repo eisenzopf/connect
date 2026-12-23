@@ -69,6 +69,14 @@ impl EndpointTransport {
             Self::Connector => "connector",
         }
     }
+    /// The substrate name used in public Session events. A browser's media
+    /// is reached through its WebSocket signalling.
+    pub fn event_substrate(&self) -> &'static str {
+        match self {
+            Self::Webrtc => "websocket+webrtc",
+            other => other.as_str(),
+        }
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

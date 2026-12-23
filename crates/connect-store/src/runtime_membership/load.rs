@@ -97,6 +97,7 @@ impl RuntimeRoster {
         }
         Ok(Session {
             closing_hosts: Default::default(),
+            awaits_owner: false,
             codec_policy: self.codec_policy.map(Arc::new),
             counterpart: self.counterpart_identity,
             id: self.session.id.as_str().into(),
@@ -222,7 +223,7 @@ impl Store {
         let result = entries.install(next, &index.limits);
         if let Some(prior) = previous {
             let current = entries.sessions.get(id.as_ref());
-            prior.transfer_controls(current, Refresh::Membership, &mut retired);
+            prior.transfer_controls(current, &mut retired);
             prior.transfer_presence(current, defer_resume, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
@@ -251,6 +252,26 @@ impl Store {
         }
         if wake {
             owner.store_changed(&[crate::StoreChange::RecordWork], false, &[]);
+        }
+        Ok(())
+    }
+
+    /// The owner cannot publish the rosters that a provisioning change retired.
+    /// Their readers must learn that this is final instead of waiting for it.
+    /// A later publication still installs a complete new generation.
+    pub fn refuse_awaited_rosters(&self, cid: &str, only: Option<&str>) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let _settled = crate::wake::Released(self.authority.release_signal().clone());
+        let room = Key::new("conversation", cid, None);
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        let entries = &mut *entries;
+        for id in entries.dependents.get(&room).into_iter().flatten() {
+            if only.is_none_or(|sid| sid == id.as_ref()) {
+                if let Some(session) = entries.sessions.get_mut(id) {
+                    session.awaits_owner = false;
+                }
+            }
         }
         Ok(())
     }

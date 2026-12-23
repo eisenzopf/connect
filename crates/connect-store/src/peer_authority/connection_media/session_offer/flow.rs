@@ -66,7 +66,7 @@ impl Store {
                     connection: SessionActiveConnection {
                         connid: origin.connection_id().into(),
                         participant_id: origin.participant_id().into(),
-                        transport: active.view.endpoint_transport.as_str().into(),
+                        transport: active.view.endpoint_transport.event_substrate().into(),
                     },
                     epoch: origin.membership_epoch(),
                     observed_at_millis: flow.observed_at_millis,

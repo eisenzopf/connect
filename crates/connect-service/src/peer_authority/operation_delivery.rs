@@ -136,7 +136,9 @@ impl Registry {
         frame: &Envelope,
         change: &OperationStateChange,
     ) -> Option<Flight> {
-        let visibility = tokio::time::timeout(Duration::from_millis(500), listener.visible())
+        // The read that armed this listener settles its visibility. Losing the
+        // route for a slow read would also cancel what the route is setting up.
+        let visibility = tokio::time::timeout(MAX_DISPATCH_WAIT, listener.visible())
             .await
             .ok()??;
         if !visibility.grant.matches(change)

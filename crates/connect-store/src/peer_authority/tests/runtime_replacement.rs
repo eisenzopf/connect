@@ -550,6 +550,10 @@ mod target;
 
 mod membership;
 
+mod publication_gap;
+
+mod publication_controls;
+
 mod replay;
 
 #[test]

@@ -8,6 +8,16 @@ pub(super) fn change(
     original: &RuntimeReplacement,
     action: impl FnOnce(&Arc<crate::AuthorityGuardSet>),
 ) {
+    // Rejoining members are absent from the active room roster.
+    change_with(f, original, &original.owner, action);
+}
+
+pub(super) fn change_with(
+    f: &Fixture,
+    original: &RuntimeReplacement,
+    absent: &str,
+    action: impl FnOnce(&Arc<crate::AuthorityGuardSet>),
+) {
     let scopes = f
         .store
         .stable_authority(&wait(), || {
@@ -17,9 +27,8 @@ pub(super) fn change(
                 &original.conversation,
                 AuthorityMode::Write,
             )?;
-            // Rejoining members are absent from the active room roster.
             scopes.push(crate::AuthorityScope::identity(
-                &original.owner,
+                absent,
                 AuthorityMode::Write,
             )?);
             crate::AuthorityScope::merged(&scopes)
@@ -1112,6 +1121,11 @@ fn handoff_publication(leave: bool, confirmed: bool, clean: bool) {
         assert!(!observer.current());
         owner.memberships.settle(&c, withdrawal, true);
         assert!(!observer.current());
+        assert_eq!(read().err().unwrap().code, "authority-busy");
+        // Without an owner to publish the next roster the loss is final.
+        f.store
+            .refuse_awaited_rosters(&original.conversation, None)
+            .unwrap();
         assert_eq!(read().err().unwrap().code, "forbidden");
     });
 }

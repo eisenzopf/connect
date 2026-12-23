@@ -323,12 +323,23 @@ pub(crate) fn visible(
             && (original || crate::membership::journal::shared(c, &m, kind, id)?));
     }
     if kind == ContentKind::Session {
-        let Some((owner, original)) = session_runtime(c)?.memberships.session_access(
+        let access = match session_runtime(c)?.memberships.session_access(
             conversation,
             id,
             Some(&actor.identity_id),
-        )?
-        else {
+        ) {
+            // The next roster is still being published. A committed removal
+            // is already final and does not wait for it.
+            Err(busy) if busy.code == "authority-busy" => {
+                return match member(c, &actor.identity_id, conversation, true) {
+                    Err(e) if e.code == "forbidden" => Ok(false),
+                    Err(e) => Err(e),
+                    Ok(_) => Err(busy),
+                };
+            }
+            access => access?,
+        };
+        let Some((owner, original)) = access else {
             return Ok(false);
         };
         return Ok(actor.permits_recipient(&owner)

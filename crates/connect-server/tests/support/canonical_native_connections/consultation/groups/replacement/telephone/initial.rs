@@ -8,6 +8,8 @@ mod dtmf;
 mod gateways;
 #[path = "initial/journal.rs"]
 pub(super) mod journal;
+#[path = "initial/membership.rs"]
+mod membership;
 #[cfg(feature = "test-support")]
 #[path = "initial/native_cut.rs"]
 mod native_cut;

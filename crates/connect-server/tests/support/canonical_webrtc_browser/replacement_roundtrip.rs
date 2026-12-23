@@ -1,5 +1,5 @@
 //! Genuine public SDK move-and-return through the same original Devices.
-use super::replacement_terminal::{browser, target};
+use super::replacement_terminal::{browser, enrolled_target};
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationState};
 use futures_util::FutureExt;
@@ -32,8 +32,17 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
             .with_writer(std::io::stderr)
             .try_init();
     }
-    let mut f =
-        Fixture::with_extra_scopes("EdDSA", 12, true, true, true, &["connection.replace"]).await;
+    // The return needs the first Device's own listen permission too: a Device
+    // that takes over a call hears it only under its own grant.
+    let mut f = Fixture::with_extra_scopes(
+        "EdDSA",
+        12,
+        true,
+        true,
+        true,
+        &["connection.replace", "stream.subscribe"],
+    )
+    .await;
     let ca = certificate(&mut f);
     f.server.shutdown().await.unwrap();
     let asset = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -68,32 +77,9 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
         vec!["audio".into(), "video".into()],
         true,
     );
-    let target = target(&f).await;
-    for (index, config) in [&f.client, &other].into_iter().enumerate() {
-        enroll(&f, config, 710 + index).await;
-    }
-    let target_endpoint: String = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT id FROM endpoints WHERE device_id=?1 AND transport='webrtc'",
-        [&target.device_id],
-        |row| row.get(0),
-    )
-    .unwrap();
-    let original_endpoint: String = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT id FROM endpoints WHERE device_id=?1 AND transport='webrtc'",
-        [&f.client.device_id],
-        |row| row.get(0),
-    )
-    .unwrap();
+    let (target, target_endpoint) = enrolled_target(&f).await;
+    let original_endpoint = enroll(&f, &f.client, 710).await;
+    enroll(&f, &other, 711).await;
     let mut native = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut create =
         connect_client::conversations::CreateRequest::persistent(vec![other.identity_id.clone()]);
@@ -216,43 +202,38 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
             }
         }).await.expect("bounded original roundtrip browser report");
         let moves=complete["moves"].as_array().unwrap();assert_eq!(moves.len(),4);
-        let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let (states,connections)=public_state(&f,&f.client.credential,&room.id).await;
         let source_credentials=[f.server.store.authenticate(&f.client.credential).unwrap().credential_id,
             f.server.store.authenticate(&target.credential).unwrap().credential_id];
         for phase in 0..2 {for sid in 0..2 {
             let operation_id=format!("{ORIGINAL}-{phase}-{sid}");
             let proof=moves.iter().find(|row|row["operation_id"]==operation_id).unwrap();
-            let root=f.server.store.execute_operation_action(&source_credentials[phase],OperationAction::Get{operation_id:operation_id.clone()}).unwrap();
+            // The Session runtime holds a move and answers its status; the
+            // older operations table never has it.
+            let root = f
+                .server
+                .service
+                .replace_operation_for_test(
+                    &source_credentials[phase],
+                    OperationAction::Get { operation_id: operation_id.clone() },
+                )
+                .await
+                .unwrap()
+                .expect("a move is held by the Session runtime");
             assert_eq!(root.state,OperationState::Completed);assert_eq!(root.record_id,proof["record_id"]);
-            let commits: Vec<_> = root
-                .effects
-                .iter()
-                .filter(|effect| effect.provider == "native-replacement-commit")
-                .collect();
-            assert_eq!(
-                commits.len(),
-                1,
-                "{operation_id}: expected one final commit attempt on record {}",
-                root.record_id
-            );
-            assert_eq!(
-                commits[0].state,
-                connect_protocol::transitions::EffectState::Confirmed,
-                "{operation_id}: final commit was not confirmed"
-            );
-            let (source,candidate,generation):(String,String,u64)=db.query_row(
-                "SELECT o.connection_id,n.candidate_connection_id,n.generation FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1",[&root.record_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
-            assert_eq!(source,proof["source"]);assert_eq!(candidate,proof["target"]);assert_eq!(generation,phase as u64+2);
-            let (source_state,source_generation):(String,u64)=db.query_row("SELECT state,generation FROM connections WHERE id=?1",[&source],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
-            assert_eq!(source_state,"retired");assert_eq!(source_generation,phase as u64+2);
-            let (candidate_state,actual_generation,endpoint,device):(String,u64,String,String)=db.query_row(
-                "SELECT c.state,c.generation,c.endpoint_id,e.device_id FROM connections c JOIN endpoints e ON e.id=c.endpoint_id WHERE c.id=?1",[&candidate],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
-            // The outbound candidate is itself retired by the completed return;
-            // its immutable first reservation stays2 but current row becomes3.
-            assert_eq!(actual_generation,3);
-            assert_eq!(candidate_state,if phase==0 {"retired"}else{"ready"});
-            assert_eq!(endpoint,if phase==0 {target_endpoint.clone()}else{original_endpoint.clone()});
-            assert_eq!(device,if phase==0 {target.device_id.clone()}else{f.client.device_id.clone()});
+            let receipt = root.result.as_ref().unwrap();
+            assert_eq!(receipt["activation_state"], "ready", "{operation_id}");
+            assert_eq!(receipt["connection_id"], proof["target"], "{operation_id}");
+            let source=&connections[proof["source"].as_str().unwrap()];
+            let candidate=&connections[proof["target"].as_str().unwrap()];
+            assert_eq!(candidate.replaces.as_deref(),Some(source.connection_id.as_str()));
+            assert_eq!(source.state,"retired");
+            // The outbound candidate is itself retired by the completed return.
+            assert_eq!(candidate.state,if phase==0 {"retired"}else{"ready"});
+            assert_eq!(candidate.endpoint_id,if phase==0 {target_endpoint.as_str()}else{original_endpoint.as_str()});
+            assert_eq!(candidate.device_id,if phase==0 {target.device_id.as_str()}else{f.client.device_id.as_str()});
+            assert_eq!(candidate.generation,phase as u64+2);
+            assert_eq!((source.participant_id.as_str(),candidate.participant_id.as_str()),(mine.as_str(),mine.as_str()));
             assert_eq!(proof["generation"],phase as u64+2);assert_eq!(proof["readiness"]["video"]["decoder_startup"],"fresh-peer-first-decoded-frame");
             assert!(proof["readiness"]["audio"]["decoded_samples"].as_u64().unwrap()>=960);
             let public_ready = &proof["public_video_ready"];
@@ -265,10 +246,14 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
                 assert!(decoded["decoded_keyframes"].as_u64().unwrap() > 0);
             }
         }}
-        for index in [1,3] {let (state,generation):(String,u64)=db.query_row("SELECT state,generation FROM connections WHERE id=?1",[format!("browser-wire-connection-{index}")],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();assert_eq!((state.as_str(),generation),("ready",1));}
-        for sid in &sessions {let state:String=db.query_row("SELECT state FROM sessions WHERE id=?1",[sid],|row|row.get(0)).unwrap();assert_eq!(state,"accepted");}
+        for index in [1,3] {let retained=&connections[&format!("browser-wire-connection-{index}")];assert_eq!((retained.state.as_str(),retained.generation),("ready",1));}
+        // Real audio in both directions started each call, once.
+        for sid in sessions {
+            assert_eq!(states[sid].state,"active");
+            let (started,_)=f.server.store.session_started_template(&room.id,sid).unwrap();
+            assert!(started.active_connections.iter().all(|c|c.transport=="websocket+webrtc"));
+        }
         assert_eq!(host.adapter().route_count(),4);assert_eq!(host.available_slots(),2);
-        drop(db);
         let pending=directory.join("roundtrip-complete.ack.pending");
         init::private_write(&pending,&serde_json::to_vec(&json!({"stage":"roundtrip-complete","operation_id":ORIGINAL})).unwrap()).unwrap();
         std::fs::rename(pending,directory.join("roundtrip-complete.ack.json")).unwrap();

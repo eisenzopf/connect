@@ -123,6 +123,8 @@ async fn socket_at(
 #[path = "canonical_websocket_control/release_retries.rs"]
 mod release_retries;
 struct Peer {
+    /// Public Session notices pushed on this socket, in arrival order.
+    notices: Vec<Value>,
     releases: Option<release_retries::Releases>,
     socket: Socket,
     signer: Sig9421Signer,
@@ -160,6 +162,7 @@ impl Peer {
             },
         );
         let mut peer = Self {
+            notices: Vec::new(),
             releases: None,
             socket: socket_at(address, &config.trust_certificate, MOUNT, &[ORIGIN], true)
                 .await
@@ -208,7 +211,22 @@ impl Peer {
         .unwrap();
         id
     }
+    /// A Session starts by itself once every accepted participant's media
+    /// flows, so its notices can arrive between any two command replies.
     async fn read_verified(&mut self) -> Envelope {
+        loop {
+            let frame = self.read_frame().await;
+            let notice = matches!(
+                frame.kind(),
+                "session.started" | "session.participant.joined" | "session.participant.left"
+            );
+            if !notice || frame.original().get("in_reply_to").is_some() {
+                return frame;
+            }
+            self.notices.push(frame.original().clone());
+        }
+    }
+    async fn read_frame(&mut self) -> Envelope {
         let text = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match self.socket.next().await {

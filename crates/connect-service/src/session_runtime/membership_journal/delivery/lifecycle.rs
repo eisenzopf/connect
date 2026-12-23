@@ -2,6 +2,7 @@
 //! survive recovery. Committed appearances and activation receipts do.
 use super::*;
 use crate::canonical_runtime::Runtime as Server;
+use connect_durable::WriteProgress;
 use connect_orchestration::typed::connection_selection::{
     step, Event, GuardValues, SessionEngagement, State,
 };
@@ -108,9 +109,16 @@ pub(super) struct Live {
     grace: Option<(u64, i64)>,
     terminal: bool,
     generation: u64,
+    /// Attempts in a row the journal provably did not keep.
+    refused: u32,
 }
 
 impl Live {
+    fn kept(&mut self, seq: i64) {
+        self.published_through = seq;
+        self.refused = 0;
+    }
+
     /// The movement itself proves the old connection retired. Preserve
     /// its lineage for history and never infer a Ready successor from it.
     fn retire_predecessor(&mut self, source: &str, participant: &str, epoch: u64) {
@@ -220,9 +228,30 @@ struct Queue {
     ready: BTreeSet<String>,
     deadlines: BTreeSet<(Instant, String)>,
     by_session: HashMap<String, Instant>,
+    /// Observations the journal provably did not keep, oldest attempt first.
+    /// Each waits for a commit newer than its own attempt.
+    unsaved: BTreeSet<(u64, String)>,
 }
 
+/// A passing fault may be the last write of a quiet installation. Repeat
+/// this often at once, then wait for the writer to commit again.
+const PROMPT_REPEATS: u32 = 3;
+
 impl Queue {
+    /// The flow is still live, so another attempt observes it again. Neither
+    /// media nor its owner has to act for that.
+    fn refuse(&mut self, sid: &str, before: u64) {
+        let Some(live) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        live.refused = live.refused.saturating_add(1);
+        if live.refused <= PROMPT_REPEATS {
+            self.dirty(sid);
+        } else {
+            self.unsaved.insert((before, sid.into()));
+        }
+    }
+
     fn resume_topology(&mut self, sid: &str, revision: u64, wake: &Notify) {
         let Some(live) = self.sessions.get_mut(sid) else {
             return;
@@ -254,6 +283,7 @@ pub(crate) struct Events {
     announced: OnceLock<mpsc::Sender<Hint>>,
     queue: Mutex<Queue>,
     wake: Notify,
+    writes: OnceLock<Arc<WriteProgress>>,
 }
 
 impl DeliveryIndex {
@@ -467,23 +497,43 @@ impl DeliveryIndex {
     pub(crate) async fn next_session(&self) -> Option<String> {
         let events = self.events.get()?;
         loop {
-            let at = {
+            let (at, parked) = {
                 let mut q = events.lock();
                 if let Some(sid) = q.ready.pop_first() {
                     return Some(sid);
                 }
-                match q.deadlines.first().cloned() {
+                let at = match q.deadlines.first().cloned() {
                     Some((at, sid)) if at <= Instant::now() => {
                         q.unschedule(&sid);
                         return Some(sid);
                     }
                     deadline => deadline.map(|d| d.0),
+                };
+                (at, q.unsaved.first().map(|(before, _)| *before))
+            };
+            let deadline = async {
+                match at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
                 }
             };
-            if let Some(at) = at {
-                tokio::select! {_=events.wake.notified()=>{},_=tokio::time::sleep_until(at)=>{}}
-            } else {
-                events.wake.notified().await;
+            let saved = async {
+                match parked.zip(events.writes.get()) {
+                    Some((before, writes)) => writes.after(before).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = events.wake.notified() => {},
+                _ = deadline => {},
+                // One attempt for one commit. Its own success is the commit
+                // that wakes the next, so a broken journal is never stormed.
+                () = saved => {
+                    let mut q = events.lock();
+                    if let Some((_, sid)) = q.unsaved.pop_first() {
+                        q.dirty(&sid);
+                    }
+                },
             }
         }
     }

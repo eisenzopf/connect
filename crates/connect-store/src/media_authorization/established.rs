@@ -26,7 +26,11 @@ impl Key {
         (self.relation == "session-observation").then_some(&self.id)
     }
     pub(crate) fn enrollment_session(&self) -> Option<&str> {
-        (self.relation == "owner-session").then_some(&self.id)
+        matches!(
+            self.relation.as_str(),
+            "owner-session" | "native-enrollment"
+        )
+        .then_some(&self.id)
     }
     pub(crate) fn endpoint_id(&self) -> Option<&str> {
         (self.relation == "endpoint").then_some(&self.id)

@@ -642,6 +642,11 @@ impl Writer {
                                     && crate::canonical_sessions::terminal(&view.state)
                             })
                         {
+                            // No owner is left to publish this Session again.
+                            runtime.media.store.refuse_awaited_rosters(
+                                directory.conversation.as_str(),
+                                Some(key.session.as_str()),
+                            )?;
                             continue;
                         }
                     }
@@ -669,8 +674,14 @@ impl Writer {
         tokio::spawn(async move {
             tokio::select! { _=stop.cancelled()=>return, _=input.invalidated()=>{} }
             let Some(server) = weak.upgrade() else { return };
-            if let Err(error) = server.refresh_membership(&input.conversation).await {
+            if let Err(error) = server.renew_membership(&input.conversation).await {
                 tracing::warn!(target:"connect_service::membership",code=%error.code,"Session authority invalidated. Access remains fenced");
+                // Readers of the retired rosters were told to wait for the
+                // publication that this failure has just cancelled.
+                let store = server.media.store.clone();
+                if let Err(error) = store.refuse_awaited_rosters(&input.conversation, None) {
+                    tracing::warn!(target:"connect_service::membership",code=%error.code,"Retired Session rosters keep their readers waiting");
+                }
             }
         });
     }
@@ -790,13 +801,35 @@ impl Server {
             .operation(identity, operation)
     }
 
-    async fn refresh_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<Arc<Directory>> {
+    async fn provision(&self, conversation: &str) -> ApiResult<Provisioning> {
         let store = self.media.store.clone();
         let cid = conversation.to_owned();
-        let provision = tokio::task::spawn_blocking(move || store.runtime_session_directory(&cid))
+        tokio::task::spawn_blocking(move || store.runtime_session_directory(&cid))
             .await
-            .map_err(|_| Error::storage())??;
+            .map_err(|_| Error::storage())?
+    }
+
+    async fn refresh_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<Arc<Directory>> {
+        let provision = self.provision(conversation).await?;
         self.membership_writer()?.activate(self, provision).await
+    }
+
+    /// Replace provisioning that a committed change retired. A further change
+    /// can retire the replacement before it is installed. That change has no
+    /// owner of its own yet, so this one follows it. Each pass needs another
+    /// commit; every other failure is final.
+    async fn renew_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<()> {
+        loop {
+            let provision = self.provision(conversation).await?;
+            match self
+                .membership_writer()?
+                .activate(self, provision.clone())
+                .await
+            {
+                Err(_) if !provision.current() && !self.stop.is_cancelled() => {}
+                outcome => return outcome.map(|_| ()),
+            }
+        }
     }
 
     pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {

@@ -19,7 +19,7 @@ impl Index {
             grant
                 .current()
                 .then(|| grant.clone())
-                .ok_or_else(Error::forbidden)
+                .ok_or_else(|| session.retired())
         })
     }
 
@@ -36,7 +36,7 @@ impl Index {
             grant
                 .current()
                 .then(|| grant.clone())
-                .ok_or_else(Error::forbidden)
+                .ok_or_else(|| session.retired())
         })?
         .ok_or_else(Error::forbidden)
     }
@@ -55,12 +55,7 @@ impl Session {
         }
     }
 
-    pub(super) fn transfer_controls(
-        &self,
-        next: Option<&Session>,
-        refresh: Refresh,
-        retired: &mut Withdrawals,
-    ) {
+    pub(super) fn transfer_controls(&self, next: Option<&Session>, retired: &mut Withdrawals) {
         // A completed cut advances topology while its status response or
         // wake can still be in flight. Reconnect grace can likewise be
         // retired by the very offer being observed. Preserve only reads,
@@ -105,8 +100,9 @@ impl Session {
         let Some(grant) = self.controls.get() else {
             return;
         };
-        if refresh == Refresh::Observation
-            && grant.current()
+        // A start or a later join republishes the roster without changing
+        // what anyone may do. A change of member, role or topology does.
+        if grant.current()
             && next.is_some_and(|new| {
                 self.reconnect_deadline == new.reconnect_deadline
                     && self.same_access(new)
