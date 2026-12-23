@@ -5,6 +5,8 @@ use connect_protocol::{Limits, Operation, Outcome};
 
 struct Fixture {
     _directory: tempfile::TempDir,
+    // Session commands run in the installed Session host.
+    host: crate::connection_control::TaskSessionHost,
     store: Store,
     owner: String,
     key: IssuedCredential,
@@ -47,6 +49,7 @@ impl Fixture {
         else {
             panic!("conversation");
         };
+        let host = store.session_host_for_test();
         let Outcome::Session(session) = store
             .execute(
                 &key.id,
@@ -73,6 +76,7 @@ impl Fixture {
             .unwrap();
         Self {
             _directory: directory,
+            host,
             store,
             owner,
             key,

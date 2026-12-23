@@ -960,7 +960,12 @@ fn views_for_with_runtime(
         }
         let (source_view, source_scopes, source_expiry) =
             facts_for_with_runtime(store, c, source, purpose, writer_owner)?;
-        require_current_pair(store, c, target, source, &view, &source_view)?;
+        // Only a private seal reads for this purpose, never an ordinary reader.
+        if matches!(purpose, ReadPurpose::InstalledPrivateMedia) {
+            require_installed_pair(store, c, target, source, &view, &source_view)?;
+        } else {
+            require_current_pair(store, c, target, source, &view, &source_view)?;
+        }
         scopes.extend(source_scopes);
         expires = expires.min(source_expiry);
         Some(source_view)
@@ -969,7 +974,28 @@ fn views_for_with_runtime(
     };
     Ok((view, source, AuthorityScope::merged(&scopes)?, expires))
 }
+/// An ordinary read. A prospective credential grants none until Core selects it.
 fn require_current_pair(
+    store: &Store,
+    c: &Connection,
+    target: &NativeMediaOrigin,
+    source: &NativeMediaOrigin,
+    view: &PeerConnectionProjection,
+    source_view: &PeerConnectionProjection,
+) -> Result<()> {
+    if target.session_active().is_some()
+        && source.session_active().is_some()
+        && (target.rtp_credential_projection.is_some()
+            || source.rtp_credential_projection.is_some())
+    {
+        return Err(Error::forbidden());
+    }
+    require_installed_pair(store, c, target, source, view, source_view)
+}
+/// A sealed route may also hold the exact credential that its own rotation
+/// staged, as an ordinary Session route does in `Capture::session`.
+/// `credential_matches` ends that right with a failed or later rotation.
+fn require_installed_pair(
     store: &Store,
     c: &Connection,
     target: &NativeMediaOrigin,
@@ -982,8 +1008,6 @@ fn require_current_pair(
             || !from.current()
             || !target.credential_matches()
             || !source.credential_matches()
-            || target.rtp_credential_projection.is_some()
-            || source.rtp_credential_projection.is_some()
             || view.handoff_preparation
             || source_view.handoff_preparation
         {
@@ -1422,6 +1446,26 @@ impl Store {
             false
         };
         Ok((view, expiry, public_handoff))
+    }
+    /// The grant of one port as handoff `own` reads it again at its cut. The
+    /// Store never admits two unfinished handoffs in one Session, so a test
+    /// names the second one here.
+    #[cfg(test)]
+    pub(crate) fn handoff_cut_port_for_test(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        own: &str,
+    ) -> Result<()> {
+        facts_for_without_connection_dependency_in(
+            self,
+            c,
+            origin,
+            ReadPurpose::Media,
+            Some(own),
+            None,
+        )
+        .map(drop)
     }
     #[cfg(test)]
     pub(crate) fn native_media_derivations_for_test(

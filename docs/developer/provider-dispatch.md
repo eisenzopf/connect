@@ -39,7 +39,8 @@ Telnyx/Vapi message creation preserves SDK payload and reply types, using a
 Connect-owned dedicated HTTP/1 connection with WebPKI TLS and a guarded actual
 socket. There are no retries, redirects or pooled connections. Each socket write,
 vectored write and flush checks nonblocking current role/expiry/cancellation before
-polling. Caller cancellation signals the connection driver; the driver owns its
+polling. A stalled connection waits on the host's `ended` signal and the actual
+deadline, never on a repeated check. Caller cancellation signals the connection driver; the driver owns its
 socket and guards through actual cleanup. Plain HTTP is restricted to loopback
 configuration and a loopback peer. Bodies are bounded to 1 MiB. A read-only Vapi
 assistant lookup can precede the one chat creation under the same permit.

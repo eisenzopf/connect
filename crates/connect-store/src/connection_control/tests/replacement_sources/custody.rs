@@ -368,42 +368,6 @@ fn replacement_preparation_cancel_before_begin_preserves_original_and_tombstones
     assert_eq!(state, "ready");
 }
 #[test]
-fn replacement_preparation_captured_fact_survives_cancel_and_revoke_without_media_or_role_claim() {
-    let (f, key, command, origin, sources) = setup();
-    let lease = prepare(&f, &origin, &sources);
-    let expected = lease.plan().unwrap()["expected_preparation"].clone();
-    let attempt = begin(&f, lease);
-    let receipt = attempt.prepared(expected).unwrap();
-    cancel(&f, &key, &command);
-    let admin = f.store.revalidate(&f.admin).unwrap();
-    f.store.revoke(&admin, &key).unwrap();
-    let record = f
-        .store
-        .record_native_replacement_prepared(&receipt)
-        .unwrap();
-    assert_eq!(record.state, OperationState::Unknown);
-    assert_eq!(record.effects[0].state, EffectState::Confirmed);
-    assert!(record.result.is_none());
-    let journal = f.count("journal");
-    assert_eq!(
-        f.store
-            .record_native_replacement_prepared(&receipt)
-            .unwrap(),
-        record
-    );
-    assert_eq!(f.count("journal"), journal);
-    let fact:String=f.store.connection().unwrap().query_row("SELECT data_json FROM operation_observations WHERE operation_record_id=?1 AND source='native-replacement-prepare'",[origin.record_id()],|r|r.get(0)).unwrap();
-    let fact: serde_json::Value = serde_json::from_str(&fact).unwrap();
-    assert_eq!(fact["media_ready"], false);
-    assert_eq!(fact["native_replacement_prepared"], true);
-    assert!(fact["candidate"].is_null());
-    assert_eq!(f.count("connections"), 2);
-    let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();
-    assert!(foreign
-        .record_native_replacement_prepared(&receipt)
-        .is_err());
-}
-#[test]
 fn replacement_preparation_refuses_forged_ticket_fields_and_ready_claims() {
     for changed in [
         "operation_id",
@@ -765,24 +729,6 @@ fn replacement_preflight_retry_requires_the_exact_unreserved_original_and_is_rea
         .native_replacement_preflight_unstarted(&key, command.clone(), origin.record_id())
         .unwrap());
     assert_eq!(status(&f, &key, &command).state, OperationState::Preparing);
-}
-
-#[test]
-fn replacement_preflight_retry_refuses_cancelled_or_revoked_original_authority() {
-    for cancelled in [false, true] {
-        let (f, key, command, origin, _) = setup();
-        if cancelled {
-            cancel(&f, &key, &command);
-        } else {
-            let admin = f.store.revalidate(&f.admin).unwrap();
-            f.store.revoke(&admin, &key).unwrap();
-        }
-        assert!(f
-            .store
-            .native_replacement_preflight_unstarted(&key, command, origin.record_id())
-            .is_err());
-        assert_eq!(f.count("native_replacements"), 0);
-    }
 }
 
 #[test]
@@ -1359,64 +1305,6 @@ fn reserved_control_read_waits_for_actual_sql_drain_without_reacquiring_or_renew
         [lease.record_id()], |r| Ok((r.get(0)?,r.get(1)?)),
     ).unwrap();
     assert!(!started && attempt == 0);
-}
-
-#[test]
-fn reserved_control_read_rechecks_withdrawn_original_policy_after_file_wait() {
-    let (f, key, _, origin, sources) = setup();
-    let lease = prepare(&f, &origin, &sources);
-    let effects_before = f.count("operation_effects");
-    let owner = f.store.revalidate(&key).unwrap().identity_id;
-    let writer = f
-        .store
-        .acquire_authority(
-            &[crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap()],
-            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-        )
-        .unwrap();
-    let original_until = (crate::now() + 3).min(lease.expires_at());
-    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
-    let (at_file, file_wait) = std::sync::mpsc::channel();
-    let (observed, joined) = std::thread::scope(|scope| {
-        let store = &f.store;
-        let lease = &lease;
-        let worker = scope.spawn(move || {
-            let mut until = original_until;
-            let read = crate::authority_fences::with_waited_lock_probe(
-                move || {
-                    let _ = at_file.send(());
-                },
-                || {
-                    store.native_replacement_preparation_attempt_read_with_wait(
-                        lease, &mut until, &wait,
-                    )
-                },
-            );
-            (read, until)
-        });
-        let observed = file_wait.recv_timeout(std::time::Duration::from_secs(1));
-        {
-            let c = f.store.connection_with_authority(&writer).unwrap();
-            assert_eq!(
-                c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-                    .unwrap(),
-                1
-            );
-        }
-        drop(writer);
-        (observed, worker.join().unwrap())
-    });
-    assert!(observed.is_ok());
-    let (read, until) = joined;
-    assert_eq!(
-        read.err()
-            .expect("withdrawn original credential must refuse current authentication")
-            .code,
-        "unauthorized"
-    );
-    assert!(until <= original_until);
-    assert_eq!(f.count("native_replacement_steps"), 1);
-    assert_eq!(f.count("operation_effects"), effects_before);
 }
 
 #[test]

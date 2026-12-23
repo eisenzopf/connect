@@ -335,3 +335,85 @@ fn prepared_reservation_rejects_a_stale_candidate_revision_without_creating_an_a
     assert_eq!(record.effects.len(), 1);
     assert_eq!(record.effects[0].attempt, 0);
 }
+
+/// A handoff that met a busy Session model reads its own ports again. On
+/// Session-held ports the live owner supplies the grants, so the handoff cut
+/// itself must refuse while another started handoff has no recorded outcome.
+#[tokio::test]
+async fn a_started_handoff_on_session_held_ports_waits_only_for_another_unrecorded_handoff() {
+    use native_wire::session_dispatch as held;
+    let mut f = Fixture::new();
+    let writer = held::open(&f);
+    let _ = f.store.bind_session_writer(&writer);
+    let _ = f.store.load_runtime_memberships();
+    let _ = f.store.endpoint_directory();
+    let mut leases = Vec::new();
+    for member in 0..3 {
+        leases.push(held::session_ready(&mut f, &writer, member, false).await);
+    }
+    let sources = leases
+        .iter()
+        .map(|lease| lease.origin().clone())
+        .collect::<Vec<_>>();
+    f.engage_session();
+    let revision = f.runtime_session().session.topology_revision;
+    let command = |operation: &str| {
+        let mut command =
+            handoff_reads::command(&f, &sources, OutgoingDisposition::Observe, revision);
+        command.operation_id = operation.into();
+        command
+    };
+    f.store
+        .admit_transition_command(&f.keys[0], command("handoff-a"))
+        .unwrap();
+    let origin = f
+        .store
+        .native_handoff_origin(&f.keys[0], command("handoff-a"))
+        .unwrap();
+    // Each port reported stream revision 1 when it became ready.
+    let revisions = sources
+        .iter()
+        .map(|s| (s.runtime_connection_id().to_owned(), 1))
+        .collect();
+    let observe = OutgoingDisposition::Observe;
+    let plan = plan_with(&f, &sources, &origin, observe, revisions, false);
+    let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
+    let lease = f.store.prepare_native_handoff(read, plan).unwrap().unwrap();
+    // The ports as handoff `own` reads them again at its cut.
+    let ports = |own: &str| {
+        let c = f.store.connection().unwrap();
+        sources
+            .iter()
+            .map(|port| {
+                f.store
+                    .handoff_cut_port_for_test(&c, port, own)
+                    .map_err(|e| e.code)
+            })
+            .collect::<Vec<_>>()
+    };
+    let open = vec![Ok(()); 3];
+    let pending = vec![Err("handoff-pending".to_owned()); 3];
+    assert_eq!(ports("handoff-b"), open, "nothing has started");
+
+    let first = begin(&f, lease);
+    for _ in 0..2 {
+        let again = f.store.try_native_handoff_started_scene_write(
+            &first.admission(),
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        );
+        assert_eq!(again.map(drop).map_err(|e| e.code), Ok(()));
+    }
+    assert_eq!(ports(origin.record_id()), open, "its own start");
+    assert_eq!(ports("handoff-b"), pending);
+    // Admission is the first guard: it keeps the Session for handoff A.
+    let refused = f
+        .store
+        .admit_transition_command(&f.keys[0], command("handoff-b"));
+    assert_eq!(refused.unwrap_err().code, "conflict");
+
+    let observed = observation(&sources, &origin, &first.plan().unwrap());
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = first.applied(observed, metadata).unwrap();
+    f.store.record_native_handoff_applied(&receipt).unwrap();
+    assert_eq!(ports("handoff-b"), open, "its outcome is recorded");
+}

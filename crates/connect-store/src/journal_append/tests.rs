@@ -445,9 +445,14 @@ fn one_append_runs_one_statement() {
             AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap()
         ])
         .unwrap();
-    let mut c = f.store.connection_with_authority(&proof).unwrap();
     for kind in ["conversation_changed", "operation_updated", "voice_x"] {
+        // One command, one Store unit: the unit's release publishes its
+        // journal order, so the next append reads no table to recover it.
+        let mut c = f.store.connection_with_authority(&proof).unwrap();
         TRACED.with(|t| t.borrow_mut().clear());
+        // Every command appends inside its own transaction. Open it here so
+        // the trace holds the append alone, not the fallback transaction.
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
         // SQLite has one trace observer: the Store's profile hook is replaced
         // for this one statement and installed again after it.
         c.trace(Some(traced));
@@ -456,6 +461,7 @@ fn one_append_runs_one_statement() {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::watch(&mut c);
         result.unwrap();
+        c.execute_batch("COMMIT").unwrap();
         let lines = TRACED.with(|t| t.borrow().clone());
         let statements = lines
             .iter()

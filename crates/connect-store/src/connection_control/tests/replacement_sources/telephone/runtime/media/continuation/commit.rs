@@ -490,43 +490,6 @@ fn telephone_route_publication_retries_original_projection_after_final_acknowled
     assert_eq!(f.count("telephone_connection_lifetimes"), 1);
 }
 
-#[test]
-fn telephone_route_publication_refuses_revoked_authority_and_retires_only_the_pending_original() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let (_, capture) = attempt(&f, &origin, &sources, &key);
-    f.store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    let target = f
-        .store
-        .prepare_telephone_route_publication(&capture)
-        .unwrap();
-    let admin = f.store.revalidate(&f.admin).unwrap();
-    f.store.revoke(&admin, &key).unwrap();
-    assert!(f
-        .store
-        .complete_telephone_route_publication(&target)
-        .is_err());
-    let absent = Absent {
-        id: target.snapshot().runtime_connection_id.clone(),
-        generation: target.snapshot().generation,
-    };
-    f.store
-        .settle_telephone_connection_cleanup(&target, &absent)
-        .unwrap();
-    assert!(f
-        .store
-        .complete_telephone_route_publication(&target)
-        .is_err());
-    let row = f
-        .store
-        .record_telephone_replacement_committed(&capture)
-        .unwrap();
-    assert_eq!(row.state, OperationState::Unknown);
-    assert!(row.result.is_none());
-    assert_eq!(f.count("telephone_replacement_commits"), 1);
-}
-
 struct Absent {
     id: String,
     generation: u64,

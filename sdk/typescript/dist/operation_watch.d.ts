@@ -13,13 +13,11 @@ export declare class OperationWatch {
     constructor(release: (watch: OperationWatch) => void, wants?: (state: unknown) => boolean);
     notify(): void;
     take(): boolean;
-    next(maximumMs: number): Promise<void>;
+    next(maximumMs: number): Promise<Wake>;
     /** @internal A local decoder wake or cancellation is never a server hint. */
     waitForChange(maximumMs: number, signal?: AbortSignal): Promise<Wake>;
     close(): void;
 }
-/** The next replay time, unless it already passed: then only news helps. */
-export declare function until(next: number): number;
 /** One client's watches, keyed by operation. */
 export declare class OperationWatches {
     private readonly watches;

@@ -255,6 +255,114 @@ fn mounted_inbox_skips_later_ordinary_allocations_without_losing_the_boundary() 
     f.store.connection().unwrap().trace(None);
 }
 
+/// A page that stops at the hidden-receipt bound must not take a later
+/// ordinary event, or its cursor would pass a message that was never read.
+#[test]
+fn an_inbox_page_that_stops_among_hidden_receipts_takes_nothing_after_them() {
+    use connect_protocol::receipts::ClientReceiptState;
+    let f = Fixture::new();
+    let page = |cursor: Option<String>, limit| {
+        let Outcome::Inbox { events, cursor } = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::Inbox {
+                    cursor,
+                    wait_ms: 0,
+                    limit,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("missing inbox")
+        };
+        (events, cursor)
+    };
+    let ordinary = |id: &str| {
+        let c = f.conversation_fixture_writer();
+        let row = JournalRow::new(id, &f.ids[0], &f.cid, "conversation_changed");
+        assert_eq!(append_new(&c, &[row]).unwrap(), 1);
+    };
+    let preferences = |id: &str, on: bool| {
+        f.store
+            .execute(
+                &f.keys[1],
+                &Operation::ReceiptPreferencesSet {
+                    request_id: id.into(),
+                    conversation_id: f.cid.clone(),
+                    delivery: on,
+                    read: on,
+                },
+            )
+            .unwrap();
+    };
+    let send = |key: &str, id: &str, to: usize| {
+        let Outcome::Accepted { message_id, .. } = f
+            .store
+            .execute(
+                key,
+                &Operation::Send {
+                    request_id: id.into(),
+                    conversation_id: f.cid.clone(),
+                    message: MessageDraft::text(
+                        MessageAudience::Participants(vec![f.participant(to)]),
+                        id,
+                    ),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("missing message")
+        };
+        message_id
+    };
+    preferences("on", true);
+    let messages = (0..129)
+        .map(|n| send(&f.keys[0], &format!("sent-{n}"), 1))
+        .collect::<Vec<_>>();
+    let mut start = None;
+    loop {
+        let (events, next) = page(start.clone(), 100);
+        if events.is_empty() && next == start {
+            break;
+        }
+        start = next;
+    }
+    ordinary("early");
+    // Two reports on each message: 258 receipts, two more than one read scans.
+    for (n, message) in messages.iter().enumerate() {
+        for (name, state) in [
+            ("delivered", ClientReceiptState::Delivered),
+            ("read", ClientReceiptState::Read),
+        ] {
+            f.store
+                .execute(
+                    &f.keys[1],
+                    &Operation::MessageReceipt {
+                        request_id: format!("{name}-{n}"),
+                        conversation_id: f.cid.clone(),
+                        message_id: message.clone(),
+                        state,
+                    },
+                )
+                .unwrap();
+        }
+    }
+    preferences("off", false);
+    let visible = send(&f.keys[1], "visible", 0);
+    ordinary("late");
+
+    let (first, next) = page(start, 3);
+    assert_eq!(
+        first.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        ["early"]
+    );
+    let (second, _) = page(next, 3);
+    assert_eq!(second.len(), 2);
+    assert_eq!(second[0].message.as_ref().unwrap().id, visible);
+    assert_eq!(second[1].id, "late");
+}
+
 #[test]
 fn event_page_skips_only_ordinary_rows_beyond_visible_lookahead() {
     thread_local! {

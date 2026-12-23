@@ -940,3 +940,159 @@ fn last_public_loss_restores_negotiation_before_start_and_resumes_active_only_af
     assert_eq!(m.end_from().unwrap(), EndFrom::Active);
     assert_eq!(m.confirm_start(&s, "c1", "s1", 1), Err(Refusal::WrongState));
 }
+
+/// Bob moves to a second device while Alice's handoff to Carol waits for
+/// Carol's media. However the move fails, once his first device is really
+/// gone Bob is gone too, the reconnect deadline counts from that loss, and
+/// the handoff neither notices nor needs to be asked for again.
+#[test]
+fn a_failed_device_move_leaves_no_ghost_no_extra_grace_and_the_waiting_handoff() {
+    use crate::moves::{Disposition, MovePhase, MoveRequest, MoveVariant, RoleScope};
+    use crate::session::{AdmitOutcome, Direction, TrackKey};
+    let rx = TrackKey {
+        track: audio(),
+        direction: Direction::Receive,
+    };
+    let (bob, mv, handoff) = (p("bob"), orig("mv").id, orig("handoff").id);
+    for failure in ["cancelled", "expired", "stopped at its cut"] {
+        let (mut m, mut s, _) = opened("alice", &["bob", "carol", "dave"]);
+        for (revision, who) in ["bob", "carol", "dave"].into_iter().enumerate() {
+            let accepted = m.accept(&mut s, &orig(who), &a(who), Some(revision as u64));
+            applied(accepted);
+        }
+        for (who, device) in [
+            ("alice", "alice-1"),
+            ("bob", "bob-1"),
+            ("bob", "bob-2"),
+            ("carol", "carol-1"),
+            ("dave", "dave-1"),
+        ] {
+            m.attach(&mut s, &a(who), c(device)).unwrap();
+        }
+        m.subscribe(&mut s, edge("alice-1", "bob-1")).unwrap();
+        m.subscribe(&mut s, edge("alice-1", "dave-1")).unwrap();
+        // Only Bob's first device has been observed in the call so far.
+        let first = s.attachment(&c("bob-1")).unwrap().generation;
+        assert!(m.public_flow(&mut s, &c("bob-1"), first).unwrap());
+        m.confirm_start(&s, "c1", "s1", m.revision()).unwrap();
+
+        let admit = |s: &mut Session, original: &OriginalId, variant, hears: &str, deadline| {
+            let AdmitOutcome::Accepted(effects) = s
+                .admit(MoveRequest {
+                    engagement: crate::SessionEngagement::Active,
+                    expected_revision: s.topology_revision(),
+                    original: original.clone(),
+                    digest: "d".into(),
+                    variant,
+                    required: vec![rx.clone()],
+                    deadline,
+                    drain: None,
+                    durable: false,
+                    successor_may_receive: [c(hears)].into(),
+                })
+                .unwrap()
+            else {
+                panic!("{failure}: replayed")
+            };
+            effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::Prepare { generation, .. } => Some(*generation),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let carol = admit(
+            &mut s,
+            &handoff,
+            MoveVariant::TransferResponsibility {
+                from: p("alice"),
+                from_connection: c("alice-1"),
+                to: p("carol"),
+                to_connection: c("carol-1"),
+                disposition: Disposition::Observe,
+                scope: RoleScope::Session,
+            },
+            "dave-1",
+            50_000,
+        );
+        let second = admit(
+            &mut s,
+            &mv,
+            MoveVariant::ReplaceAttachment {
+                participant: bob.clone(),
+                old: c("bob-1"),
+                new: c("bob-2"),
+            },
+            "alice-1",
+            100,
+        );
+        s.observe_ready(&mv, &rx, second);
+        let waits = |s: &Session| {
+            assert_eq!(s.phase(&handoff), Some(&MovePhase::Preparing), "{failure}");
+            assert!(s.in_move(&c("alice-1")) && s.in_move(&c("carol-1")));
+            assert!(s.attachment(&c("alice-1")).unwrap().sends);
+            assert!(s.edges().any(|e| e == &edge("alice-1", "dave-1")));
+        };
+        waits(&s);
+
+        let lost_at = if failure == "stopped at its cut" {
+            // The old device goes while the media cut is out. Until the cut
+            // answers, Bob may still turn out to have moved.
+            let plan = s.begin_cut(&mv, 10).unwrap();
+            s.at(20);
+            m.detach(&mut s, &c("bob-1")).unwrap();
+            assert!(s.has_public_appearance(&bob));
+            assert_eq!(s.public_devices(&bob), 0);
+            assert!(s.cancel(&mv).is_err(), "the cut is already out");
+            assert_eq!(m.grace_timer().unwrap().at, 30_020);
+            s.complete_cut(&plan.attempt, crate::CutOutcome::Unpublished, 60)
+                .unwrap();
+            20
+        } else {
+            if failure == "cancelled" {
+                s.at(10);
+                s.cancel(&mv).unwrap();
+                assert!(s.cancel(&mv).unwrap().is_empty(), "repeated");
+            } else {
+                assert!(!s.expire(&mv, crate::TimerKind::Preparation, 100).is_empty());
+            }
+            // The failed move took nothing from the device Bob is using.
+            assert_eq!(s.public_devices(&bob), 1, "{failure}");
+            assert!(s.edges().any(|e| e == &edge("alice-1", "bob-1")));
+            assert!(m.grace_timer().is_none(), "{failure}");
+            s.at(200);
+            m.detach(&mut s, &c("bob-1")).unwrap();
+            200
+        };
+        assert!(s.phase(&mv).unwrap().is_terminal(), "{failure}");
+        waits(&s);
+
+        // The second device never carried Bob, so nothing stands for him.
+        assert!(!s.has_public_appearance(&bob), "{failure}");
+        assert_eq!(s.public_participants(), 0, "{failure}");
+        let timer = m.grace_timer().unwrap().clone();
+        assert_eq!(timer.at, lost_at + 30_000, "{failure}");
+        s.at(300);
+        let _ = s.cancel(&mv);
+        m.detach(&mut s, &c("bob-2")).unwrap();
+        assert_eq!(m.grace_timer(), Some(&timer), "{failure}");
+        waits(&s);
+
+        // The same handoff completes when Carol's media arrives.
+        s.observe_ready(&handoff, &rx, carol);
+        let plan = s.begin_cut(&handoff, 400).unwrap();
+        s.complete_cut(&plan.attempt, crate::CutOutcome::Published, 401)
+            .unwrap();
+        assert!(s.phase(&handoff).unwrap().published(), "{failure}");
+        assert!(s.edges().any(|e| e == &edge("carol-1", "dave-1")));
+        assert!(!s.edges().any(|e| e == &edge("alice-1", "dave-1")));
+
+        // Nobody came back: the call may end at the first deadline, not before.
+        assert_eq!(m.grace_timer(), Some(&timer), "{failure}");
+        s.at(timer.at - 1);
+        assert!(m.grace_expiry(&mut s, &timer, false).is_err(), "{failure}");
+        s.at(timer.at);
+        m.grace_expiry(&mut s, &timer, false).unwrap();
+    }
+}

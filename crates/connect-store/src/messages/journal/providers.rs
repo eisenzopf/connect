@@ -10,7 +10,8 @@ pub(crate) mod early;
 #[cfg(test)]
 mod tests;
 pub(crate) use context::{
-    context_count, context_messages, contexts, merge_contexts, selection, task_message_rank,
+    context_count, context_entry, context_messages, contexts, contexts_before, merge_contexts,
+    selection, task_message_rank, PrivateSource,
 };
 use discard::Discard;
 pub(crate) use discard::{discard, discard_event};
@@ -321,7 +322,7 @@ pub(super) struct Routes {
     historical_sms: HashMap<String, Vec<String>>,
     pending: BTreeSet<(i64, String)>,
     pending_sms: HashMap<String, BTreeSet<(i64, String)>>,
-    anchors: Vec<i64>,
+    anchors: crate::context::Ranks,
     contexts: HashMap<(String, String, u64), Vec<(i64, String)>>,
     sending: HashSet<String>,
     busy: HashSet<String>,
@@ -723,14 +724,8 @@ impl Routes {
         }
         if let Some(c) = p.claim {
             if c.context.is_some() {
-                if c.anchor < 0 || self.anchors.last().is_some_and(|a| *a > c.anchor) {
-                    return Err(Error::storage());
-                }
-                let rank = c
-                    .anchor
-                    .checked_add(self.anchors.len() as i64 + 1)
-                    .ok_or_else(Error::storage)?;
-                self.anchors.push(c.anchor);
+                self.anchors.next(c.anchor).ok_or_else(Error::storage)?;
+                let rank = self.anchors.push(c.anchor, seq);
                 self.contexts
                     .entry((j.cid.clone(), j.sender.participant.clone(), j.sender.epoch))
                     .or_default()

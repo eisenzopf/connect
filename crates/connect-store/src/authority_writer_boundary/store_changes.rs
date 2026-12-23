@@ -101,6 +101,8 @@ pub struct OperationStateChange {
 pub enum StoreChange {
     /// A terminal record or its retention deadline may need attention.
     RecordWork,
+    /// Ephemeral bytes now expire at this second, before any other.
+    PayloadExpiry(i64),
     /// A native stream attempt changed its recovery needs. The coordinator
     /// must still read the committed original before doing any work.
     NativeStreamWork,

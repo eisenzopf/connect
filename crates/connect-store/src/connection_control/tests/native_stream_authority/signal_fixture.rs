@@ -24,8 +24,8 @@ mod native_finish;
 mod registration;
 mod topology;
 pub(super) use registration::{
-    commanded_pair, commanded_trio, native_pair, signal_pair_roster, signal_trio,
-    signal_trio_late_listener, CodecPair,
+    commanded_pair, commanded_trio, gateway_pair_room, gateway_room, native_pair,
+    signal_pair_roster, signal_trio, signal_trio_late_listener, withheld_source, CodecPair,
 };
 
 pub(super) struct Setup {
@@ -60,6 +60,8 @@ impl Store {
 
 enum RoomKind {
     Signal { telephone: bool },
+    Gateway,
+    GatewayPair,
     NativePair,
     NativeTrio,
     CodecPair,
@@ -77,7 +79,10 @@ struct Room {
 }
 
 fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
-    let telephone = matches!(kind, RoomKind::Signal { telephone: true });
+    let telephone = matches!(
+        kind,
+        RoomKind::Signal { telephone: true } | RoomKind::Gateway | RoomKind::GatewayPair
+    );
     let movement = matches!(kind, RoomKind::Movement);
     let device = matches!(kind, RoomKind::Device);
     let pair = matches!(kind, RoomKind::NativePair | RoomKind::CodecPair);
@@ -141,8 +146,10 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
         // Enroll before the directory pins both signed principals.
         let _ = f.native_request_for(1, 600, "signal-recipient");
     }
-    if matches!(kind, RoomKind::NativeTrio) {
-        for actor in 1..3 {
+    if matches!(kind, RoomKind::NativeTrio | RoomKind::Gateway) {
+        // The Gateway room's second person answers by telephone.
+        let first = if telephone { 2 } else { 1 };
+        for actor in first..3 {
             let person = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
             let mut scope = Scope::collaboration(vec!["*".into()]);
             scope
@@ -157,7 +164,7 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
         }
     }
     let mut request = f.native_request(600);
-    let participants = if movement || device || pair {
+    let participants = if movement || device || pair || matches!(kind, RoomKind::GatewayPair) {
         2
     } else {
         f.pids.len()
@@ -479,6 +486,16 @@ struct Owner {
     created: i64,
     phone: Option<crate::RuntimeTelephoneFlow>,
     public_loss_deadline: Option<i64>,
+    // The exact Session originals this owner committed for consultations and
+    // movements, with what each one published. The host decodes only these.
+    committed: Vec<CommittedControl>,
+}
+
+struct CommittedControl {
+    body: Vec<u8>,
+    issuer: String,
+    operation: Option<String>,
+    data: connect_protocol::events::JournalData,
 }
 
 // This fixture has no physical edges. A membership change whose decision
@@ -519,6 +536,7 @@ impl Owner {
             created: crate::now(),
             phone: None,
             public_loss_deadline: None,
+            committed: Vec::new(),
         }
     }
 
@@ -596,9 +614,19 @@ impl Owner {
         let capabilities = match &resolved.action {
             Action::Invite {
                 participants,
+                medium,
                 capabilities,
                 ..
             } if self.invitation.is_none() && request.expected_revision.is_none() => {
+                // As the service host does: at least one kind of the medium
+                // must name a codec this installation carries.
+                let kinds = connect_protocol::session_control::media(medium)?;
+                if !crate::session_control::supports(capabilities, capabilities, &kinds) {
+                    return Err(Error::new(
+                        "unsupported-feature",
+                        "Session media profile is unavailable",
+                    ));
+                }
                 self.created = now;
                 let invited = participants
                     .iter()
@@ -673,6 +701,12 @@ impl Owner {
                 reason_code,
                 reason,
             } if self.phone.is_none() => {
+                // The Store's own End admission: the caller must reach
+                // everyone that this ending affects.
+                store
+                    .require_runtime_owner()?
+                    .memberships
+                    .session_end(&proof.actor, request)?;
                 let membership::EndDispatch::Join { ticket, effects } = self
                     .roster
                     .begin_end(
@@ -1176,8 +1210,9 @@ impl crate::RuntimeSessionMedia for Mutex<Owner> {
 
 /// The Store-level test host's Sessions, observed as the service host's
 /// media owner. Each command publishes its roster before it returns, so no
-/// committed Session entry is ever pending publication. It decodes no
-/// Session journal original and supplies no physical flow.
+/// committed Session entry is ever pending publication. It decodes only the
+/// Session originals that consultation joins and movements committed, and
+/// refuses every other one. It supplies no physical flow.
 pub(crate) struct HostedSessions(Mutex<std::collections::HashMap<String, Owner>>);
 
 impl crate::RuntimeSessionMedia for HostedSessions {
@@ -1218,10 +1253,10 @@ impl crate::RuntimeSessionMedia for HostedSessions {
     }
     fn journal(
         &self,
+        subject: i64,
         _: i64,
-        _: i64,
-        _: &[u8],
-        _: &crate::Actor,
+        body: &[u8],
+        actor: &crate::Actor,
         _: &str,
         _: u64,
     ) -> Result<
@@ -1231,7 +1266,25 @@ impl crate::RuntimeSessionMedia for HostedSessions {
             Option<String>,
         )>,
     > {
-        Err(Error::forbidden())
+        let owners = self.0.lock().unwrap();
+        let Some((sid, control)) = owners
+            .iter()
+            .flat_map(|(sid, owner)| owner.committed.iter().map(move |c| (sid, c)))
+            .find(|(_, c)| subject == 7 && c.body == body)
+        else {
+            return Err(Error::forbidden());
+        };
+        if !actor.permits("session_get") || !actor.permits_recipient(&control.issuer) {
+            return Ok(None);
+        }
+        Ok(Some((
+            sid.clone(),
+            control.data.clone(),
+            control
+                .operation
+                .clone()
+                .filter(|_| control.issuer == actor.identity_id),
+        )))
     }
     fn event(
         &self,
@@ -1367,6 +1420,16 @@ impl Store {
         let media: Arc<dyn crate::RuntimeSessionMedia> = host.owners.clone();
         self.install_runtime_media(Arc::downgrade(&media)).unwrap();
         host
+    }
+
+    /// Session history for a store no second reader can open, such as an
+    /// ephemeral one. It has no Sessions and serves no command. Hold it
+    /// while the fixture reads.
+    pub(crate) fn empty_session_history_for_test(&self) -> Arc<dyn crate::RuntimeSessionMedia> {
+        let media: Arc<dyn crate::RuntimeSessionMedia> =
+            Arc::new(HostedSessions(Mutex::new(Default::default())));
+        self.install_runtime_media(Arc::downgrade(&media)).unwrap();
+        media
     }
 
     /// The same host as `task_media_host_for_test`, keeping its Session

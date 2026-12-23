@@ -31,7 +31,7 @@ fn release_runtime(f: &mut Fixture) {
 /// The child is gone. Replay as its successor, which owns the capacity that
 /// a new admission must spend.
 fn resume_runtime(f: &mut Fixture) {
-    f.store = Store::open(f.store.path(), Limits::default()).unwrap();
+    f.store = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
 }
 
 #[test]
@@ -163,7 +163,8 @@ fn terminated_recipient_preserves_reply_message_binding_and_wake_before_ack() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert_eq!(count(&f, "task_replies"), u64::from(committed));
+        // The message journal owns a reply. Its retired table stays empty.
+        assert_eq!(reply_events(&f, &task.id).len(), usize::from(committed));
         assert_eq!(count(&f, "messages"), 1 + u64::from(committed));
         assert_eq!(
             Fixture::record(f.run(&grants::get(&task)).unwrap()).state,
@@ -175,7 +176,8 @@ fn terminated_recipient_preserves_reply_message_binding_and_wake_before_ack() {
         );
         let receipt = f.store.execute_task(&human.id, &request).unwrap();
         assert_eq!(f.store.execute_task(&human.id, &request).unwrap(), receipt);
-        assert_eq!(count(&f, "task_replies"), 1);
+        assert_eq!(reply_events(&f, &task.id).len(), 1);
+        assert_eq!(retired_count(&f, "task_replies"), 0);
         assert_eq!(count(&f, "messages"), 2);
         assert!(matches!(
             f.run(&ask).unwrap(),

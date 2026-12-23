@@ -21,7 +21,7 @@ fn measure<T>(store: &Store, label: &str, expected: (u64, u64), apply: impl FnOn
     value
 }
 
-fn restart(mut f: Fixture) -> Fixture {
+pub(super) fn restart(mut f: Fixture) -> Fixture {
     f.offers.clear();
     let path = f.store.path().to_owned();
     let saved = f._session_host.take().unwrap().stop_for_restart();

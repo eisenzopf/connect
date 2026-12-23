@@ -32,6 +32,7 @@ pub(crate) use control::{
     bind_return, hydrate, issued_return, physical, prepare_parent, IssuedReturn, Physical, Return,
 };
 mod readers;
+pub(crate) mod receipts;
 mod streams;
 use crate::runtime_membership::topology::attempts::media;
 pub(crate) use readers::{install, register};
@@ -324,6 +325,7 @@ struct State {
     links: links::Directory,
     sip: sip::Directory,
     providers: HashMap<String, Arc<provider::Provider>>,
+    receipts: receipts::Receipts,
     records: HashMap<String, Arc<Attempt>>,
     native_candidates: HashMap<String, candidate::Issued>,
     attempts: HashSet<String>,

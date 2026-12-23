@@ -79,8 +79,7 @@ impl Capture {
         let mut resolve = |origin: &NativeMediaOrigin| {
             check_original_runtime(origin, owner)?;
             if !origin.credential_matches()
-                || (origin.rtp_credential_projection.is_some()
-                    && !matches!(&origin.attempt, NativeMediaAdmission::Session(_)))
+                || (origin.rtp_credential_projection.is_some() && origin.session_active().is_none())
             {
                 return Err(Error::forbidden());
             }

@@ -284,13 +284,26 @@ fn fresh_schema_snapshot_digest_includes_keys_bindings_and_real_issuance() {
         .resolve_peer_signing_key(&f.credential, &tenant, "key", "EdDSA")
         .is_ok());
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), snapshot);
-    let c = Connection::open(&path).unwrap();
-    c.execute(
-        "UPDATE peer_signing_keys SET revoked=1,revision=1 WHERE key_id='key'",
-        [],
-    )
-    .changed();
-    drop(c);
+    // Only an owner can revoke the key. Reopening alone keeps the digest, so
+    // the revocation is what changes it.
+    let owned = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    drop(owned);
+    assert_eq!(
+        Store::inspect_snapshot(&path).unwrap().digest,
+        snapshot.digest
+    );
+    let owned = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    owned
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeSigningKey {
+                operation_id: "revoke".into(),
+                key_id: "key".into(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    drop(owned);
     assert_ne!(
         Store::inspect_snapshot(&path).unwrap().digest,
         snapshot.digest

@@ -16,6 +16,7 @@ use std::{
 };
 struct Gate {
     active: AtomicBool,
+    ended: tokio_util::sync::CancellationToken,
     until: Instant,
 }
 impl Authority for Gate {
@@ -25,10 +26,14 @@ impl Authority for Gate {
     fn deadline(&self) -> Instant {
         self.until
     }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.ended.clone()
+    }
 }
 fn permit(ttl: Duration, readonly: bool) -> (Arc<Gate>, DispatchPermit) {
     let g = Arc::new(Gate {
         active: AtomicBool::new(true),
+        ended: Default::default(),
         until: Instant::now() + ttl,
     });
     let p = if readonly {
@@ -270,6 +275,7 @@ pub(crate) async fn revocation_expiry_and_backpressure_fence_media_instead_of_in
             .remove(0);
         if mode == 0 {
             gate.active.store(false, Ordering::Release);
+            gate.ended.cancel();
         }
         until(|| !stream.source_ready()).await;
         // Observe the transport's own termination before requesting cleanup.

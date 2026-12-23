@@ -4,6 +4,7 @@ use crate::{NativeHandoffAttempt, NativeHandoffLease, NativeHandoffOrigin, Nativ
 use connect_protocol::transitions::{
     EffectState, OperationAction, OperationState, OutgoingDisposition,
 };
+use rusqlite::OptionalExtension as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -28,6 +29,49 @@ pub(super) fn plan(
     origin: &NativeHandoffOrigin,
     disposition: OutgoingDisposition,
 ) -> serde_json::Value {
+    let c = f.store.connection().unwrap();
+    let revisions = sources
+        .iter()
+        .map(|s| {
+            let revision: u64 = c
+                .query_row(
+                    "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,
+                            json_extract(readiness_json,'$.stream_revision'))
+                     FROM current_native_connections WHERE id=?1",
+                    [s.connection_id()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap()
+                // A signed Session offer has no row. Its first grant is 1.
+                .unwrap_or(1);
+            (s.runtime_connection_id().to_owned(), revision)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let prepared: bool = c
+        .query_row(
+            "SELECT json_extract(offer_json,'$.handoff_preparation.profile')
+                    IS 'connect-handoff-preparation-v1'
+             FROM current_native_offers WHERE connection_id=?1",
+            [sources[2].connection_id()],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+        .unwrap_or(false);
+    drop(c);
+    plan_with(f, sources, origin, disposition, revisions, prepared)
+}
+/// The same plan for ports whose receiver revisions the caller already knows,
+/// such as Session-held ports, which have no Store connection row.
+fn plan_with(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    origin: &NativeHandoffOrigin,
+    disposition: OutgoingDisposition,
+    revisions: BTreeMap<String, u64>,
+    prepared: bool,
+) -> serde_json::Value {
     let (old, remote, new) = (
         sources[0].runtime_connection_id(),
         sources[1].runtime_connection_id(),
@@ -40,32 +84,7 @@ pub(super) fn plan(
     } else {
         vec![]
     };
-    let c = f.store.connection().unwrap();
-    let incoming_role = role(&c, sources[0].participant_id());
-    let revisions = sources
-        .iter()
-        .map(|s| {
-            let revision: u64 = c
-                .query_row(
-                    "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,
-                            json_extract(readiness_json,'$.stream_revision'))
-                     FROM current_native_connections WHERE id=?1",
-                    [s.connection_id()],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            (s.runtime_connection_id(), revision)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let prepared: bool = c
-        .query_row(
-            "SELECT json_extract(offer_json,'$.handoff_preparation.profile')
-                    IS 'connect-handoff-preparation-v1'
-             FROM current_native_offers WHERE connection_id=?1",
-            [sources[2].connection_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let incoming_role = role(&f.store.connection().unwrap(), sources[0].participant_id());
     json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":group,"receivers":{old:outgoing,remote:[new],new:[remote]},"activate_muted":if prepared {Some(new)} else {None},"expected_receiver_revisions":revisions,"handoff":{"outgoing":old,"incoming":new,"retained":remote,"participant_revision":1,"incoming_role":incoming_role,"disposition":disposition}})
 }
 pub(super) fn prepare(

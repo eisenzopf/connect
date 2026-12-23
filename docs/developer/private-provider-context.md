@@ -153,8 +153,11 @@ future content grant.
 `private_content_sources` preserves Connection/root provenance for private
 transcripts and context deliveries. Ordinary provider conversation projections,
 task-context exports and export revalidation exclude these sources. A matching
-private context can select earlier private sources only when every original
-target participant, at the current membership epoch, may read them. Projection
+private context can select the transcript of an earlier private consultation only
+when it was between exactly the same people and each of them may still read it,
+at their current membership epoch or through an explicit history share. The
+[private consultation contract](../../contracts/private-consultation.md#read-an-earlier-private-transcript)
+states the rule. Projection
 and export revalidation enforce the same audience rule for every selected source,
 including ordinary messages. The original private audience is checked even when
 the AI is both context owner and delegate. Revoking the human listener's history

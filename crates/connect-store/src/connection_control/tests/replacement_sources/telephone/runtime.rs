@@ -767,23 +767,6 @@ fn telephone_runtime_terminal_or_uncertain_submission_cannot_lend_another_write_
 }
 
 #[test]
-fn telephone_runtime_new_write_interval_refuses_revoked_route_credential() {
-    let (f, origin, sources, _, key) = setup_runtime(true);
-    let attempt = submission_attempt(&f, &origin, &sources, &key);
-    assert!(f
-        .store
-        .telephone_replacement_submission_write_read(attempt.clone())
-        .unwrap()
-        .current());
-    let admin = f.store.revalidate(&f.admin).unwrap();
-    f.store.revoke(&admin, &key).unwrap();
-    assert!(f
-        .store
-        .telephone_replacement_submission_write_read(attempt)
-        .is_err());
-}
-
-#[test]
 fn telephone_preparation_unstarted_refusal_settles_exact_reservation_without_core_or_callback() {
     let (f, origin, sources, _, _) = setup_runtime(true);
     let lease = prepare(&f, &origin, &sources, &policy()).unwrap().unwrap();

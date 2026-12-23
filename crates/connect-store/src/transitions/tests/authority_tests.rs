@@ -290,13 +290,11 @@ fn operation_action_reuses_only_owned_sufficient_proof_and_rechecks_current_auth
 #[test]
 fn cleanup_settlement_fences_both_target_owner_and_repair_receipt_owner() {
     for repair_owner in [false, true] {
-        let f = Fixture::new();
-        let record = f.admit("one");
-        let lease = f.claim("one");
-        let effect = f.effect(&lease, "creation");
-        f.store
-            .advance_transition(&f.keys[0], &lease, OperationState::Unknown)
-            .unwrap();
+        // Only a movement that predates the mounted owner has a worker.
+        let (f, request) = prior_consult();
+        let record = f.get(&request.operation_id);
+        let effect = record.effects[0].clone();
+        prior_unknown(&f);
         let identity = &f.ids[usize::from(repair_owner)];
         let read = f
             .store
@@ -331,7 +329,10 @@ fn cleanup_settlement_fences_both_target_owner_and_repair_receipt_owner() {
             let decision = worker.join().unwrap().unwrap();
             assert_eq!(decision.result.unwrap()["state_at_decision"], "cancelled");
         });
-        assert_eq!(f.get("one").state, OperationState::Cancelled);
+        assert_eq!(
+            f.get(&request.operation_id).state,
+            OperationState::Cancelled
+        );
     }
 }
 
@@ -804,7 +805,66 @@ fn mounted_historical_movements_are_read_only() {
 // A historical worker already owns its resources when the Session writer
 // takes over. Publish a real room roster and import the prior receipt under
 // coordinated fixture authority. No retired Session API or provider IO.
-fn prior_consult() -> (Fixture, TransitionRequest) {
+fn publish_prior_roster(
+    store: &Store,
+    ids: &[String],
+    present: &[String],
+    cid: &str,
+    sid: &str,
+    revision: u64,
+) {
+    let c = store.connection().unwrap();
+    let (conversation_k, tenant, conversation_revision) = c
+        .query_row(
+            "SELECT conversation_k,tenant_id,revision FROM conversations WHERE id=?1",
+            [cid],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let members = present
+        .iter()
+        .map(|id| crate::RuntimeRosterMember {
+            invitation: None,
+            member: crate::audience::member(&c, id, cid, true).unwrap(),
+            state: "present".into(),
+            role: "participant".into(),
+            accepted: None,
+        })
+        .collect::<Vec<_>>();
+    drop(c);
+    store
+        .publish_runtime_roster(crate::RuntimeRoster {
+            closed: false,
+            codec_policy: None,
+            record_retention: None,
+            terminal_reason_code: None,
+            record_connections: Vec::new(),
+            counterpart_identity: ids[1].clone(),
+            session: connect_protocol::session_control::SessionView {
+                id: sid.into(),
+                conversation_id: cid.into(),
+                state: "accepted".into(),
+                media: vec!["audio".into()],
+                intent: None,
+                capabilities_offer: None,
+                codec_preferences: vec![],
+                is_main: false,
+                revision,
+                topology_revision: 1,
+                created_at: crate::now(),
+                updated_at: crate::now(),
+                ended_reason: None,
+            },
+            reconnect_deadline: None,
+            initiator_identity: ids[0].clone(),
+            conversation_k,
+            conversation_revision,
+            tenant,
+            members,
+        })
+        .unwrap();
+}
+pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
     let dir = tempfile::tempdir().unwrap();
     let store =
         Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
@@ -852,60 +912,17 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
     }
     let sid = "prior-session".to_owned();
     store.load_runtime_memberships().unwrap();
-    let c = store.connection().unwrap();
-    let (conversation_k, tenant, conversation_revision) = c
-        .query_row(
-            "SELECT conversation_k,tenant_id,revision FROM conversations WHERE id=?1",
-            [&cid],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    let members = ids
-        .iter()
-        .map(|id| crate::RuntimeRosterMember {
-            invitation: None,
-            member: crate::audience::member(&c, id, &cid, true).unwrap(),
-            state: "present".into(),
-            role: "participant".into(),
-            accepted: None,
-        })
-        .collect::<Vec<_>>();
-    drop(c);
-    let parts = members
-        .iter()
-        .map(|m| m.member.participant_id.clone())
-        .collect();
-    store
-        .publish_runtime_roster(crate::RuntimeRoster {
-            closed: false,
-            codec_policy: None,
-            record_retention: None,
-            terminal_reason_code: None,
-            record_connections: Vec::new(),
-            counterpart_identity: ids[1].clone(),
-            session: connect_protocol::session_control::SessionView {
-                id: sid.clone(),
-                conversation_id: cid.clone(),
-                state: "accepted".into(),
-                media: vec!["audio".into()],
-                intent: None,
-                capabilities_offer: None,
-                codec_preferences: vec![],
-                is_main: false,
-                revision: 1,
-                topology_revision: 1,
-                created_at: crate::now(),
-                updated_at: crate::now(),
-                ended_reason: None,
-            },
-            reconnect_deadline: None,
-            initiator_identity: ids[0].clone(),
-            conversation_k,
-            conversation_revision,
-            tenant,
-            members,
-        })
-        .unwrap();
+    publish_prior_roster(&store, &ids, &ids, &cid, &sid, 1);
+    let parts = {
+        let c = store.connection().unwrap();
+        ids.iter()
+            .map(|id| {
+                crate::audience::member(&c, id, &cid, true)
+                    .unwrap()
+                    .participant_id
+            })
+            .collect()
+    };
     let f = Fixture {
         offers: vec![],
         _session_host: None,
@@ -960,6 +977,39 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
     (f, request)
 }
 
+/// The owner's revocation as the prior installation stored it. Provisioning
+/// itself now needs the mounted owner, which such a movement predates.
+pub(super) fn revoke_prior_owner(f: &Fixture) {
+    let owner = AuthorityScope::identity(&f.ids[0], AuthorityMode::Write).unwrap();
+    let proof = f
+        .store
+        .acquire_authority(&[owner], &AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
+    let c = f.store.connection_with_authority(&proof).unwrap();
+    assert_eq!(
+        c.execute(
+            "UPDATE main.identities SET revoked=1,revision=revision+1 WHERE id=?1 AND revoked=0",
+            [&f.ids[0]],
+        )
+        .unwrap(),
+        1
+    );
+    drop(c);
+    drop(proof);
+    // The Session owner answers with a roster that no longer names them.
+    publish_prior_roster(&f.store, &f.ids, &f.ids[1..], &f.cid, &f.sid, 2);
+}
+
+/// The outcome that prior worker recorded before it stopped: the same row
+/// change and released claim as `advance_transition` to unknown.
+pub(super) fn prior_unknown(f: &Fixture) {
+    let mut c = fixture_write(&f.store, &f.cid);
+    let tx = c.transaction().unwrap();
+    let row = rows::by_record(&tx, "prior-record").unwrap();
+    rows::change(&tx, &row, OperationState::Unknown, None, &f.store).unwrap();
+    workers::invalidate(&tx, "prior-record").unwrap();
+    tx.commit().unwrap();
+}
 #[test]
 fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_worker() {
     let (f, request) = prior_consult();

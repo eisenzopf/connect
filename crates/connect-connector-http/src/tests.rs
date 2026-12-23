@@ -12,6 +12,7 @@ use tokio::{
 };
 struct Lease {
     alive: Arc<AtomicBool>,
+    ended: CancellationToken,
     end: Instant,
     drop: Option<oneshot::Sender<()>>,
 }
@@ -21,6 +22,9 @@ impl Authority for Lease {
     }
     fn deadline(&self) -> Instant {
         self.end
+    }
+    fn ended(&self) -> CancellationToken {
+        self.ended.clone()
     }
 }
 impl Drop for Lease {
@@ -36,6 +40,7 @@ fn permit(ttl: Duration) -> (DispatchPermit, Arc<AtomicBool>, oneshot::Receiver<
     (
         DispatchPermit::from_host(Arc::new(Lease {
             alive: alive.clone(),
+            ended: CancellationToken::new(),
             end: Instant::now() + ttl,
             drop: Some(drop),
         })),
@@ -254,6 +259,7 @@ async fn read_only_status_permit_refuses_creation_and_retains_socket_until_cance
     let (drop, done) = oneshot::channel();
     let p = DispatchPermit::from_host_readonly(Arc::new(Lease {
         alive: Arc::new(AtomicBool::new(true)),
+        ended: CancellationToken::new(),
         end: Instant::now() + Duration::from_secs(3),
         drop: Some(drop),
     }));
@@ -300,4 +306,41 @@ async fn read_only_status_permit_refuses_creation_and_retains_socket_until_cance
         .await
         .unwrap()
         .unwrap();
+}
+
+/// Host retirement closes a stalled request at once. Nothing rechecks the
+/// custody on a timer, so an unsignalled change must not close it either.
+#[tokio::test]
+async fn host_retirement_closes_a_stalled_request_without_a_timer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::new(&base, "fixture-secret").unwrap();
+    let (alive, ended) = (Arc::new(AtomicBool::new(true)), CancellationToken::new());
+    let p = DispatchPermit::from_host(Arc::new(Lease {
+        alive: alive.clone(),
+        ended: ended.clone(),
+        end: Instant::now() + Duration::from_secs(20),
+        drop: None,
+    }));
+    let task = tokio::spawn(async move {
+        client
+            .request(Method::POST, &["effect"], None, p)
+            .await
+    });
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut buf = [0; 2048];
+    assert!(peer.read(&mut buf).await.unwrap() > 0);
+    alive.store(false, Ordering::Release);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(60), peer.read(&mut buf))
+            .await
+            .is_err(),
+        "a timer rechecked the custody"
+    );
+    ended.cancel();
+    let read = tokio::time::timeout(Duration::from_secs(2), peer.read(&mut buf))
+        .await
+        .expect("retirement did not close the socket");
+    assert!(matches!(read, Ok(0) | Err(_)));
+    assert!(matches!(task.await.unwrap(), Err(Failure::Uncertain)));
 }

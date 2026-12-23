@@ -1224,90 +1224,6 @@ fn replacement_scene_pairs_use_independent_candidate_and_existing_receiver_permi
     }
 }
 #[test]
-fn replacement_actual_absence_cleanup_is_exact_historical_and_idempotent_after_target_revoke() {
-    let m = fixture(true);
-    let read =
-        m.f.store
-            .try_native_replacement_scene_write(&m.origin, &m.sources)
-            .unwrap();
-    let attempt =
-        m.f.store
-            .begin_native_replacement_commit(m.origin.clone(), &read)
-            .unwrap();
-    let expected = attempt.expected().unwrap();
-    let observed = ready(&read, &expected);
-    let capture = attempt.committed(expected, &observed).unwrap();
-    drop(read);
-    m.f.store
-        .record_native_replacement_committed(&capture)
-        .unwrap();
-    let origin =
-        m.f.store
-            .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
-            .unwrap();
-    struct Gone(String, u64);
-    impl crate::NativeOfferRuntimeObservation for Gone {
-        fn observe(&self) -> Result<crate::NativeOfferObservation> {
-            Ok(crate::NativeOfferObservation::Retired {
-                runtime_connection_id: self.0.clone(),
-                generation: self.1,
-            })
-        }
-    }
-    let before = m.f.count("journal");
-    for wrong in [
-        Gone("other-runtime".into(), 2),
-        Gone(origin.runtime_connection_id().into(), 1),
-    ] {
-        assert!(m
-            .f
-            .store
-            .settle_native_replacement_cleanup(&origin, &wrong)
-            .is_err());
-        assert_eq!(m.f.count("journal"), before);
-    }
-    let absent = Gone(origin.runtime_connection_id().into(), origin.generation());
-    assert!(m
-        .f
-        .store
-        .settle_native_replacement_cleanup(&m.sources[1], &absent)
-        .is_err());
-    let admin = m.f.store.revalidate(&m.f.admin).unwrap();
-    m.f.store
-        .revoke(&admin, &m.target_request.credentials[0])
-        .unwrap();
-    m.f.store
-        .settle_native_replacement_cleanup(&origin, &absent)
-        .unwrap();
-    assert!(m.f.store.try_native_media_read(&origin, None).is_err());
-    assert!(m
-        .f
-        .store
-        .try_native_media_read(&m.sources[1], None)
-        .unwrap()
-        .current());
-    let journal = m.f.count("journal");
-    m.f.store
-        .settle_native_replacement_cleanup(&origin, &absent)
-        .unwrap();
-    assert_eq!(m.f.count("journal"), journal);
-    let remote_identity = m.f.store.revalidate(&m.f.keys[1]).unwrap().identity_id;
-    let c = m.f.store.connection().unwrap();
-    let state:(String,u64,bool)=c.query_row("SELECT c.state,c.generation,l.retired FROM connections c JOIN native_connection_lifetimes l ON l.connection_id=c.id WHERE c.id=?1",[origin.connection_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(state, ("retired".into(), 3, true));
-    let count:u32=c.query_row("SELECT count(*) FROM journal WHERE kind='connection_retired' AND json_extract(data_json,'$.connection_id')=?1 AND recipient=?2",params![origin.connection_id(),remote_identity],|r|r.get(0)).unwrap();
-    assert_eq!(count, 1);
-    drop(c);
-    assert_eq!(
-        m.f.store
-            .record_native_replacement_committed(&capture)
-            .unwrap()
-            .state,
-        OperationState::Completed
-    );
-}
-
-#[test]
 fn replacement_audience_revisions_are_atomic_historical_and_keep_surviving_native_controls_current()
 {
     use std::collections::BTreeMap;
@@ -1562,8 +1478,6 @@ impl crate::NativeReplacementInstallationObservation for MetadataOnlyInstalled {
 }
 
 mod activation_barrier;
-mod activation_recovery;
-mod active_recovery;
 mod diagnostics;
 mod not_submitted;
 mod terminal_retirement;

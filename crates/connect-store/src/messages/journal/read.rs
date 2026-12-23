@@ -298,6 +298,18 @@ fn published(c: &Connection, seq: i64) -> Result<Arc<Change>> {
     state.public.get(&seq).cloned().ok_or_else(Error::storage)
 }
 
+/// Receipts the reader may not see take no page slot, so one read passes over
+/// at most this many of them from each stream before it returns.
+pub(crate) const HIDDEN_RECEIPT_SCAN: usize = 256;
+
+#[derive(Default)]
+pub(crate) struct InboxPositions {
+    /// Each position in order, and whether it is a receipt hidden from the reader.
+    pub positions: Vec<(i64, bool)>,
+    /// The scan bound ended the read; later positions were not looked at.
+    pub stopped: bool,
+}
+
 /// Merge positions before materializing bodies. Never scan other principals'
 /// deliveries, including for a principal with no messages.
 pub(crate) fn inbox_positions(
@@ -305,15 +317,44 @@ pub(crate) fn inbox_positions(
     actor: &Actor,
     after: i64,
     limit: usize,
-) -> Result<Vec<i64>> {
+) -> Result<InboxPositions> {
     actor.require("inbox")?;
-    let index = index(c).ok_or_else(Error::storage)?;
-    let state = index.0.read().map_err(storage)?;
-    let Some(positions) = state.addressed.get(&actor.identity_id) else {
-        return Ok(vec![]);
+    let candidates: Vec<i64> = {
+        let index = index(c).ok_or_else(Error::storage)?;
+        let state = index.0.read().map_err(storage)?;
+        let Some(positions) = state.addressed.get(&actor.identity_id) else {
+            return Ok(InboxPositions::default());
+        };
+        let start = positions.partition_point(|&seq| seq <= after);
+        positions[start..]
+            .iter()
+            .take(limit + HIDDEN_RECEIPT_SCAN)
+            .copied()
+            .collect()
     };
-    let start = positions.partition_point(|&seq| seq <= after);
-    Ok(positions[start..].iter().take(limit).copied().collect())
+    let mut found = InboxPositions::default();
+    let (mut slots, mut hidden) = (0, 0);
+    for seq in candidates {
+        let receipt = matches!(
+            published(c, seq)?.operation,
+            Operation::MessageReceipt { .. }
+        );
+        let skip = receipt && inbox_event(c, actor, seq)?.is_none();
+        found.positions.push((seq, skip));
+        if skip {
+            hidden += 1;
+        } else {
+            slots += 1;
+        }
+        if slots == limit {
+            break;
+        }
+        if hidden == HIDDEN_RECEIPT_SCAN {
+            found.stopped = true;
+            break;
+        }
+    }
+    Ok(found)
 }
 
 pub(crate) fn inbox_event(
