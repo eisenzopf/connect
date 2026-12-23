@@ -400,10 +400,20 @@ impl Registry {
         let removed = session
             .members
             .get(name)
-            .is_some_and(|item| item.lease.ptr_eq(&Arc::downgrade(origin)));
+            // A moved device is retired by the signer installed at its end,
+            // an original offer by the lease that admitted it.
+            .is_some_and(|item| {
+                let exact = Arc::downgrade(origin);
+                item.lease.ptr_eq(&exact)
+                    || item.origin.ptr_eq(&exact)
+                    || item
+                        .origin
+                        .upgrade()
+                        .is_some_and(|now| now.same_session_lease(origin))
+            });
         if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
-            session.members.remove(name);
+            let route = session.members.remove(name);
             self.occupied
                 .fetch_sub(1, std::sync::atomic::Ordering::Release);
             if let NativeMediaAdmission::Runtime(runtime) = &origin.attempt {
@@ -435,8 +445,7 @@ impl Registry {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 if let Some(origins) = names.get_mut(name) {
-                    let exact = Arc::downgrade(origin);
-                    origins.retain(|o| !o.ptr_eq(&exact));
+                    origins.retain(|o| route.as_ref().is_none_or(|r| !o.ptr_eq(&r.origin)));
                     if origins.is_empty() {
                         names.remove(name);
                     }
@@ -626,11 +635,31 @@ impl Registry {
                 .and_then(|lane| lane.get_mut(old.session_id()))
                 .expect("locked Session");
             publish();
+            let (exact, next) = (Arc::downgrade(old), Arc::downgrade(next));
+            let id = old.connection_id();
+            let mut names = self
+                .observations(id)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for seen in names.get_mut(id).into_iter().flatten() {
+                if seen.ptr_eq(&exact) {
+                    *seen = next.clone();
+                }
+            }
+            drop(names);
+            let mut moves = self
+                .successors(id)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(moved) = moves.get_mut(id).filter(|moved| moved.ptr_eq(&exact)) {
+                *moved = next.clone();
+            }
+            drop(moves);
             session
                 .members
-                .get_mut(old.connection_id())
+                .get_mut(id)
                 .expect("locked connection")
-                .origin = Arc::downgrade(next);
+                .origin = next;
             invalidated.invalidate(&std::mem::take(&mut session.generation));
         }
         drop(locked);
