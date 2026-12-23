@@ -4248,7 +4248,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-dtmf-source-lock-release.patch",
-      "sha256": "229f86d0cb60d95fc3e1e64f707c181cd80841bf76feaad81f0ade2d261feaaf",
+      "sha256": "73744cb84fa106dfe0f0aea3b3dd9679a6699f88699e89d32c5ab1767c9445db",
       "source": "Give the confirmed revision that signal writes check its own release-recording lock beside NativeFlow.state, whose packet path stays unchanged. A refused signal write waits for the refusing lock's own release or its deadline and never counts as a pass."
     }
   ]
