@@ -240,8 +240,16 @@ fn protected_initializer_target_is_current_original_member_metadata_without_an_i
     assert!(view.present && view.registered);
     let (other, _, _, _, _) = fresh_fixture();
     assert!(other.store.native_consultation_target(&origin).is_err());
-    f.change_fixture().execute("UPDATE session_participants SET state='invited' WHERE session_id='session' AND participant_id=?1",[candidate.participant_id()]).changed();
-    assert!(!f.store.native_consultation_target(&origin).unwrap().present);
+    f.leave_session(2);
+    // The Session changed under the consultation, so it gives no target now.
+    assert_eq!(
+        f.store
+            .native_consultation_target(&origin)
+            .err()
+            .unwrap()
+            .code,
+        "conflict"
+    );
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[0]).unwrap();
     assert!(f.store.native_consultation_target(&origin).is_err());
@@ -1132,7 +1140,7 @@ fn private_ai_completion_requires_independent_context_and_decoded_audio_then_fol
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("native_private_lifetimes"), 0);
+    assert_eq!(f.count("confirmed_private_lifetimes"), 0);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
@@ -2226,7 +2234,11 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
             )
             .unwrap();
     }
-    f.store
+    let Outcome::Accepted {
+        message_id: message,
+        ..
+    } = f
+        .store
         .execute(
             &f.keys[2],
             &Operation::Send {
@@ -2238,17 +2250,10 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
                 ),
             },
         )
-        .unwrap();
-    let message: String = f
-        .store
-        .connection()
         .unwrap()
-        .query_row(
-            "SELECT id FROM messages WHERE conversation_id=?1 AND body='REVOKABLE-SHARED-CONTEXT'",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+    else {
+        panic!("private source")
+    };
     use connect_protocol::membership::*;
     let MembershipOutcome::Sharing { sharing_id, .. } = f
         .store
@@ -2289,7 +2294,7 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT selection_json FROM context_deliveries WHERE id=?1",
+            "SELECT selection_json FROM issued_private_context_deliveries WHERE id=?1",
             [context.delivery_id()],
             |r| r.get(0),
         )

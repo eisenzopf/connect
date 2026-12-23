@@ -577,7 +577,7 @@ impl Fixture {
         self.session_control(
             actor,
             &format!("leave-{actor}"),
-            3,
+            self.runtime_session().session.topology_revision,
             Action::Leave { participant_id },
         )
         .unwrap();
