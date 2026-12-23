@@ -109,23 +109,89 @@ fn a_reader_finishes_what_an_interrupted_report_left() {
     }
 }
 
+/// The media engine may have switched, so nothing opens the private floor
+/// again: no cancellation, no deadline, and no proof that comes too late.
 #[test]
 fn a_consultation_that_ended_unknown_is_not_changed_by_a_late_proof() {
+    for cancelled in [false, true] {
+        let (f, sources, _, origin) = fixture();
+        let attempt = begin(&f, prepare(&f, &sources, &origin));
+        if cancelled {
+            cancel(&f);
+            assert_eq!(status(&f).state, OperationState::Preparing);
+            assert!(!heard(&f, &sources));
+        }
+        crate::runtime_membership::topology::attempts::reporter::lose_for_test(
+            &f.store.connection().unwrap(),
+            origin.record_id(),
+        );
+        let expires = status(&f).expires_at.unwrap();
+        let clock = crate::test_clock::Clock::at(expires + 1);
+        f.store.recover_transition_work(10).unwrap();
+        drop(clock);
+        let done = status(&f);
+        assert_eq!(done.state, OperationState::Unknown);
+        f.store
+            .record_native_consultation_not_applied(&attempt)
+            .unwrap();
+        assert_eq!(status(&f), done);
+        assert!(!heard(&f, &sources));
+    }
+}
+
+#[test]
+fn a_begin_whose_answer_was_lost_ends_as_unchanged_once_nobody_can_use_it() {
+    let (f, sources, _, origin) = fixture();
+    let lease = prepare(&f, &sources, &origin);
+    let proof = lease.preparation();
+    let attempt = begin(&f, lease);
+    let settle = || f.store.settle_unentered_native_consultation(&proof);
+    // While an attempt exists, somebody may still enter the media engine.
+    assert_eq!(settle().unwrap_err().code, "forbidden");
+    assert_eq!(status(&f).state, OperationState::Preparing);
+    drop(attempt);
+    assert!(settle().unwrap());
+    let done = status(&f);
+    assert_eq!(done.state, OperationState::Failed);
+    assert_eq!(done.effects[0].state, EffectState::Failed);
+    assert!(heard(&f, &sources));
+    assert!(!settle().unwrap());
+}
+
+#[test]
+fn only_the_exact_attempt_can_say_that_nothing_changed() {
     let (f, sources, _, origin) = fixture();
     let attempt = begin(&f, prepare(&f, &sources, &origin));
-    crate::runtime_membership::topology::attempts::reporter::lose_for_test(
-        &f.store.connection().unwrap(),
-        origin.record_id(),
-    );
-    let expires = status(&f).expires_at.unwrap();
-    let clock = crate::test_clock::Clock::at(expires + 1);
-    f.store.recover_transition_work(10).unwrap();
-    drop(clock);
-    let done = status(&f);
-    assert_eq!(done.state, OperationState::Unknown);
+    for part in ["attempt", "effect", "digest", "runtime"] {
+        let mut proof = attempt.proof();
+        match part {
+            "attempt" => proof.attempt = "another",
+            "effect" => proof.effect = "another",
+            "digest" => proof.digest = "another",
+            _ => proof.runtime = "another",
+        }
+        let refused = f.store.record_private_switch_not_applied(proof);
+        assert_eq!(refused.unwrap_err().code, "forbidden", "{part}");
+    }
+    assert_eq!(status(&f).state, OperationState::Preparing);
+    assert!(!heard(&f, &sources));
+}
+
+#[test]
+fn a_recorded_switch_cannot_be_called_unchanged_later() {
+    let (f, sources, _, origin) = fixture();
+    let lease = prepare(&f, &sources, &origin);
+    let proof = lease.preparation();
+    let attempt = begin(&f, lease);
+    let seen = observed(&plan(&sources, &origin));
+    let media = crate::native_stream_projection::unchanged_audience_metadata_for_test(&seen);
+    let receipt = attempt.applied(seen, media).unwrap();
     f.store
-        .record_native_consultation_not_applied(&attempt)
+        .record_native_consultation_applied(&receipt)
         .unwrap();
-    assert_eq!(status(&f), done);
+    drop(receipt);
+    let refused = f.store.settle_unentered_native_consultation(&proof);
+    assert_eq!(refused.unwrap_err().code, "forbidden");
+    assert_eq!(status(&f).effects[0].state, EffectState::Confirmed);
     assert!(!heard(&f, &sources));
 }

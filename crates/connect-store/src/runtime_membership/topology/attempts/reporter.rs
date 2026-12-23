@@ -63,7 +63,7 @@ pub(crate) fn awaited(c: &Connection, record: &str) -> Result<bool> {
     Ok(switch && control::reporting(c, record)? && present(c, record)?)
 }
 
-fn present(c: &Connection, record: &str) -> Result<bool> {
+pub(crate) fn present(c: &Connection, record: &str) -> Result<bool> {
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(false);
     };

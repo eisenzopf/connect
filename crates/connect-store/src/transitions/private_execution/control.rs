@@ -327,8 +327,7 @@ fn find(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {
 pub(super) fn exact(c: &Connection, proof: &unchanged::Proof<'_>) -> Result<Arc<Attempt>> {
     find(c, proof.record)?
         .filter(|a| {
-            a.started
-                && a.runtime == proof.runtime
+            a.runtime == proof.runtime
                 && a.plan.as_ref().is_some_and(|p| {
                     p.attempt == proof.attempt
                         && p.effect == proof.effect

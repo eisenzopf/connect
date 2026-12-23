@@ -3,7 +3,7 @@
 //! original ended. A reader that finds only the first one writes the second.
 use super::*;
 use crate::{
-    runtime_membership::topology::attempts::control as native_control,
+    runtime_membership::topology::attempts::{self, control as native_control},
     transitions::{admission, handoff_control, rows},
 };
 use rusqlite::TransactionBehavior;
@@ -26,6 +26,16 @@ pub(crate) fn problem(command: &str) -> serde_json::Value {
         "native-consultation"
     };
     serde_json::json!({"code":format!("{source}-not-applied"),"source":source})
+}
+
+/// Why an original ended whose switch was prepared and never submitted.
+fn stopped(command: &str) -> serde_json::Value {
+    if command == "session.consult.return" {
+        let source = "native-consultation-return";
+        serde_json::json!({"code":format!("{source}-preflight-stopped"),"source":source})
+    } else {
+        crate::transitions::native_consultations::preflight_stopped()
+    }
 }
 
 impl Store {
@@ -52,29 +62,52 @@ impl Store {
         }
     }
 
+    /// The begin gave no attempt back, so Core cannot have been entered. The
+    /// journal, read under the writer, says whether that begin was saved. Its
+    /// answer cannot change later: the lease was used up.
+    pub(crate) fn settle_private_switch_never_entered(&self, proof: Proof<'_>) -> Result<bool> {
+        let held = self.private_recording_authority(&proof)?;
+        let mut c = self.connection_with_authority(&held)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let row = rows::by_record(&tx, proof.record)?;
+        admission::require_row(self, &held, &row)?;
+        let attempt = control::exact(&tx, &proof)?;
+        if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+            return Ok(false);
+        }
+        if attempts::reporter::present(&tx, proof.record)? {
+            return Err(Error::forbidden());
+        }
+        if attempt.started {
+            drop(tx);
+            drop(c);
+            drop(held);
+            self.record_private_switch_not_applied(proof)?;
+            return Ok(true);
+        }
+        if control::provider_ending(&tx, self, proof.record)? {
+            return Ok(false);
+        }
+        let spent = control::physical(&tx, proof.record)?.is_some_and(|p| p.spent);
+        native_control::settle(
+            self,
+            &tx,
+            &row,
+            (!spent).then(|| stopped(&row.record.command_type)),
+            None,
+        )?
+        .commit(self, tx, || Ok(()))?;
+        Ok(true)
+    }
+
     /// `None` when the original already ended `unknown`.
     pub(crate) fn mark_private_switch_unchanged(
         &self,
         proof: &Proof<'_>,
     ) -> Result<Option<Arc<crate::AuthorityGuardSet>>> {
-        let owner = self.require_runtime_owner()?;
-        if proof.runtime != self.runtime_epoch()
-            || !owner.current()
-            || !proof
-                .owner
-                .upgrade()
-                .is_some_and(|p| Arc::ptr_eq(&p, &owner))
-        {
-            return Err(Error::forbidden());
-        }
-        // The old audience is heard again, so its readers are drained first.
-        let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                admission::mutation_row_scopes(&rows::by_record(&c, proof.record)?)
-            },
-        )?;
+        let held = self.private_recording_authority(proof)?;
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -94,7 +127,33 @@ impl Store {
                 return Err(Error::storage());
             }
             commit(self, tx, pending)?;
+        } else if !attempt.unchanged {
+            return Err(Error::forbidden());
         }
         Ok(Some(held))
+    }
+
+    fn private_recording_authority(
+        &self,
+        proof: &Proof<'_>,
+    ) -> Result<Arc<crate::AuthorityGuardSet>> {
+        let owner = self.require_runtime_owner()?;
+        if proof.runtime != self.runtime_epoch()
+            || !owner.current()
+            || !proof
+                .owner
+                .upgrade()
+                .is_some_and(|p| Arc::ptr_eq(&p, &owner))
+        {
+            return Err(Error::forbidden());
+        }
+        // The old audience is heard again, so its readers are drained first.
+        self.stable_authority(
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            || {
+                let c = self.connection()?;
+                admission::mutation_row_scopes(&rows::by_record(&c, proof.record)?)
+            },
+        )
     }
 }

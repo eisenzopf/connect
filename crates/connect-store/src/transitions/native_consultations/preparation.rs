@@ -116,6 +116,25 @@ impl Store {
     }
 }
 
+impl Store {
+    /// The begin of this preparation gave no attempt back. If the journal has
+    /// that begin after all, the original still ends as unchanged, because
+    /// nobody could enter the media engine for it.
+    pub fn settle_unentered_native_consultation(
+        &self,
+        proof: &NativeConsultationPreparation,
+    ) -> Result<bool> {
+        self.settle_private_switch_never_entered(execution::NotApplied {
+            owner: &proof.owner,
+            runtime: &proof.runtime,
+            record: &proof.record,
+            attempt: &proof.attempt,
+            effect: &proof.effect,
+            digest: &proof.hash,
+        })
+    }
+}
+
 /// Called in the actual provider-termination observation transaction. It can
 /// settle only a previously abandoned no-IO native preparation, never a possible
 /// audience submission or an unconfirmed provider shutdown.

@@ -471,3 +471,50 @@ fn a_refused_return_leaves_the_consultation_private_and_another_may_follow() {
         );
     }
 }
+
+#[test]
+fn a_return_that_was_never_entered_fails_at_once() {
+    for saved in [false, true] {
+        let (f, command, key, _, sources) = consultation_returns::fixture_full();
+        let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
+        let lease = std::sync::Arc::new(lease);
+        if saved {
+            let read = f
+                .store
+                .native_consultation_return_attempt_read(&lease)
+                .unwrap();
+            let begun = f
+                .store
+                .try_begin_native_consultation_return_with_wait(
+                    lease.clone(),
+                    read,
+                    lease.expires_at(),
+                    &crate::AuthorityWait::new(std::time::Duration::from_secs(5)),
+                )
+                .unwrap();
+            assert!(begun.is_some());
+        }
+        assert!(f
+            .store
+            .settle_unentered_native_consultation_return(&lease)
+            .unwrap());
+        let done = get(&f, &key, &command.operation_id);
+        assert_eq!(done.state, OperationState::Failed);
+        assert_eq!(
+            done.problem.unwrap()["code"],
+            if saved {
+                "native-consultation-return-not-applied"
+            } else {
+                "native-consultation-return-preflight-stopped"
+            }
+        );
+        // Still private, and the next return is accepted.
+        assert!(f
+            .store
+            .try_native_media_read(&sources[0], Some(&sources[1]))
+            .is_err());
+        let mut again = command.clone();
+        again.operation_id = "return-again".into();
+        consultation_returns::prepared(&f, again, &key, &sources);
+    }
+}

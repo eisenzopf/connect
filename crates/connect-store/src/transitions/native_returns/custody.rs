@@ -69,6 +69,17 @@ impl NativeConsultationReturnApplied {
     }
 }
 impl NativeConsultationReturnLease {
+    fn proof(&self) -> execution::NotApplied<'_> {
+        let origin = &self.selection.origin;
+        execution::NotApplied {
+            owner: &origin.owner,
+            runtime: &origin.runtime,
+            record: &origin.record,
+            attempt: &self.attempt,
+            effect: &self.effect,
+            digest: &self.hash,
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
@@ -81,15 +92,7 @@ impl NativeConsultationReturnLease {
 }
 impl NativeConsultationReturnAttempt {
     pub(crate) fn proof(&self) -> execution::NotApplied<'_> {
-        let origin = &self.lease.selection.origin;
-        execution::NotApplied {
-            owner: &origin.owner,
-            runtime: &origin.runtime,
-            record: &origin.record,
-            attempt: &self.lease.attempt,
-            effect: &self.lease.effect,
-            digest: &self.lease.hash,
-        }
+        self.lease.proof()
     }
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at
@@ -801,6 +804,14 @@ impl Store {
         attempt: &NativeConsultationReturnAttempt,
     ) -> Result<()> {
         self.record_private_switch_not_applied(attempt.proof())
+    }
+    /// The begin of this return gave no attempt back, so nobody could enter the
+    /// media engine for it. The consultation stays private and connected.
+    pub fn settle_unentered_native_consultation_return(
+        &self,
+        lease: &NativeConsultationReturnLease,
+    ) -> Result<bool> {
+        self.settle_private_switch_never_entered(lease.proof())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.
