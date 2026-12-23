@@ -336,3 +336,32 @@ The [previous release](v3-before-contact-pairing.yaml) keeps its first 256
 transition rows intact. Original handoff records for its SHA-256
 `185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`
 remain readable under the release catalog.
+
+## December 23 · Calls lost in a restart
+
+Rows 266–271 serve ALIGN-029. The
+[settlement design](../../docs/developer/telephone-unknown-settlement.md)
+explains them. A lost call is one whose dial was sent by an earlier runtime
+and never retired. What this installation holds for it and what happened to
+it are separate facts, so no row here assigns `Operation.effect`.
+
+- `capacity-release-known` and `capacity-live-started` replace
+  `capacity-release` and `capacity-live` under new event names. The earlier
+  rows also accepted an `unknown` hold with no check of who ends it. They stay
+  in the history and are listed in `history_only`.
+- `custody-release` ends an `unknown` hold on an attributed decision. It needs
+  current authority, a lost call, the end of its ringing time and attributed
+  evidence. `Capacity.hold` becomes the new last value `released`, which no
+  row leaves.
+- `restart-connected` holds a lost call that had been answered.
+  `restart-connected-released` and `restart-unknown-released` keep a release
+  at every later restart.
+
+`custody-release` and both `restart-connected` rows have no caller in the
+product yet. The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
+checks every guard and shows that an `unknown` hold has no other way out.
+
+The [previous release](v3-before-lost-calls.yaml) keeps its first 265
+transition rows intact. Original handoff records for its SHA-256
+`c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
+remain readable under the release catalog.

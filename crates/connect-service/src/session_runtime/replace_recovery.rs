@@ -182,6 +182,8 @@ async fn recover_with_cost(
                     epoch: record.owner_epoch.to_string().into(),
                     expires_at: record.expires_at.and_then(|at| u64::try_from(at).ok()),
                     reservation: reservation(record),
+                    // No journal record can release custody yet.
+                    released: false,
                 });
             }
             let mut by_effect = HashMap::with_capacity(effects.len());

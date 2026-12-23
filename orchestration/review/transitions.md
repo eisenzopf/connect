@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
+Model SHA-256 `ee4a19b523d5765f082c2d7e643ac1b3bfd2af834c11e2856fd9617894da3fc8`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -269,3 +269,9 @@ Model SHA-256 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
 | ORCH-OPERATION/contact-verify | contact.present.match | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4} | pairingPeer, pairingLive, pairingMatch | Contact.pairing = verifiedNative | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
 | ORCH-OPERATION/contact-expire | contact.present.expired | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4} | pairingPeer, pairingExpired | Contact.pairing = expired | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
 | ORCH-OPERATION/contact-revoke | contact.revoke | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4, verifiedNative, attemptsExceeded, expired, revoked} | pairingOwner | Contact.pairing = revoked | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/capacity-release-known | capacity.release:known | Capacity.hold ∈ {held, inFlight, live} | correlated | Capacity.hold = absent |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |
+| ORCH-OPERATION/capacity-live-started | capacity.live:started | Capacity.hold ∈ {inFlight} | correlated | Capacity.hold = live |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |
+| ORCH-OPERATION/restart-unknown-released | operation.restart:unknown | Capacity.hold ∈ {released}; Operation.effect ∈ {unknown} | correlated |  |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/restart-connected | operation.restart:connected | Capacity.hold ∈ {absent}; Operation.effect ∈ {applied} | correlated, lostCall | Capacity.hold = unknown |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/restart-connected-released | operation.restart:connected | Capacity.hold ∈ {released}; Operation.effect ∈ {applied} | correlated, lostCall |  |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/custody-release | custody.release | Capacity.hold ∈ {unknown}; Operation.effect ∈ {unknown, applied} | correlated, currentAuthority, lostCall, ringingOver, attributedEvidence | Capacity.hold = released | journal.recordCustodyRelease | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |

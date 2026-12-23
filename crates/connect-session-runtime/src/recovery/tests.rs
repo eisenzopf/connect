@@ -12,6 +12,7 @@ fn op(record: &str, phase: OperationPhase) -> OperationRecord {
         epoch: DEAD.into(),
         expires_at: None,
         reservation: None,
+        released: false,
     }
 }
 
@@ -480,6 +481,7 @@ fn an_unknown_operation_can_still_finish_with_the_quota_full() {
         ),
     ];
     for (reservation, finish) in cases {
+        let reservation_kind = reservation.as_ref().unwrap().kind;
         let mut a = op("a", OperationPhase::Committing);
         a.reservation = reservation;
         let plan = run(std::slice::from_ref(&a), &[]);
@@ -516,9 +518,18 @@ fn an_unknown_operation_can_still_finish_with_the_quota_full() {
         let (journal, receipts) = budgets(none);
         assert!(!ledger.fits(Scope::All, journal, receipts, one_row));
 
-        // Reconciliation finishes it: the entry is released for its finish,
-        // which fits.
-        assert_eq!(ledger.release(&entry.record), Some(held));
+        // An ordinary release ends the kinds whose ledger entry carries no
+        // outcome, and never a native entry left unknown.
+        if matches!(reservation_kind, Reserved::Native { .. }) {
+            assert_eq!(ledger.release(&entry.record), None);
+            assert_eq!(ledger.held(Scope::All), held);
+        } else {
+            assert_eq!(ledger.release(&entry.record), Some(held));
+        }
+
+        // Once an attributed decision has ended it, what it held is exactly
+        // enough for its finish.
+        let ledger: CapacityLedger<Box<str>> = CapacityLedger::new();
         assert!(ledger.fits(Scope::All, journal, receipts, finish));
 
         // Counter-case, a flat two-unit share: other work takes the rest of
@@ -684,6 +695,7 @@ fn generate(rng: &mut Rng) -> (Vec<OperationRecord>, Vec<EffectRecord>) {
                     },
                 ),
             },
+            released: false,
         })
         .collect();
     let n_fx = rng.below(16) as usize;
@@ -1011,5 +1023,40 @@ fn missing_attempt_custody_refuses_the_whole_recovery_plan() {
             effects: &[lost],
         });
         assert_eq!(result, Err(RecoveryError::RejectedRecord("a".into())));
+    }
+}
+
+#[test]
+fn a_released_unknown_is_not_held_again_and_keeps_its_outcome() {
+    let mut kept = op("kept", OperationPhase::Unknown);
+    kept.reservation = reserve("t1", 3);
+    let mut released = op("released", OperationPhase::Unknown);
+    released.reservation = reserve("t1", 3);
+    released.released = true;
+    // Every further start reads the same records and decides the same.
+    for _ in 0..3 {
+        let plan = run(&[kept.clone(), released.clone()], &[]);
+        assert!(plan.operations.is_empty(), "no outcome changes");
+        let held: Vec<_> = plan.rehold.iter().map(|r| &*r.record).collect();
+        assert_eq!(held, ["kept"]);
+    }
+}
+
+#[test]
+fn a_release_on_an_operation_that_never_closed_unknown_is_rejected() {
+    for phase in [OperationPhase::Accepted, OperationPhase::Committing] {
+        let mut bad = op("bad", phase);
+        bad.reservation = reserve("t1", 3);
+        bad.released = true;
+        let input = RecoveryInput {
+            current_epoch: LIVE,
+            now: 100,
+            operations: std::slice::from_ref(&bad),
+            effects: &[],
+        };
+        assert_eq!(
+            recover(&input).unwrap_err(),
+            RecoveryError::RejectedRecord("bad".into())
+        );
     }
 }

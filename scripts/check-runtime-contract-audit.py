@@ -448,4 +448,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 265 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 271 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')
