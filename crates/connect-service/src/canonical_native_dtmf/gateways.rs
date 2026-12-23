@@ -76,10 +76,16 @@ impl Policy {
         // Prepare engine metadata before acquiring any Store readers. The
         // exact source/route physical guards will surround each actual poll.
         let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-        let fence = runtime
-            .core
-            .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
-            .map_err(|_| DtmfWriteError::Refused)?;
+        let fence = wait::metadata(&runtime.stop, &runtime.stop, self.deadline, || {
+            if self.leg.cancelled() {
+                return Err(DtmfWriteError::Refused);
+            }
+            runtime
+                .core
+                .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
+                .map_err(wait::audience_refused)
+        })
+        .await?;
         // The existing frame lease includes writer admission. A lock wake
         // must not restart it or extend the original route deadline.
         let mut deadline = self
@@ -238,11 +244,16 @@ pub(super) async fn deliver(
         touched: Arc::new(AtomicBool::new(false)),
     });
     let cancel = runtime.stop.child_token();
-    let result = match runtime.prepare_original_dtmf_route(
-        &observed,
-        ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
-        deadline,
-    ) {
+    let route = runtime
+        .prepare_original_dtmf_route(
+            &observed,
+            ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
+            &cancel,
+            deadline,
+            || policy.leg.cancelled(),
+        )
+        .await;
+    let result = match route {
         Ok(route) => {
             runtime
                 .core

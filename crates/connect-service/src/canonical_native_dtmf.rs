@@ -186,19 +186,26 @@ impl Runtime {
         attempt()
     }
 
-    fn prepare_original_dtmf_route(
+    /// Several recipients of one tone prepare at the same time, and other
+    /// work also holds these locks. Wait for the one that refused, inside
+    /// the delivery's own bound. Nothing has been written yet, so preparing
+    /// again cannot send a tone twice.
+    async fn prepare_original_dtmf_route(
         &self,
         observed: &NativeDtmfObservation,
         recipient: ConnectionId,
+        physical: &CancellationToken,
         deadline: Instant,
+        retired: impl Fn() -> bool,
     ) -> std::result::Result<DtmfRoute, DtmfWriteError> {
-        if self.stop.is_cancelled() {
-            return Err(DtmfWriteError::Refused);
-        }
-        if Instant::now() >= deadline {
-            return Err(DtmfWriteError::DeadlineBeforeWrite);
-        }
-        observed.prepare_core_route(&self.core, recipient)
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        wait::metadata(&self.stop, physical, deadline, || {
+            if retired() {
+                return Err(DtmfWriteError::Refused);
+            }
+            observed.prepare_core_route(&self.core, recipient.clone())
+        })
+        .await
     }
 
     pub(crate) fn enable_native_dtmf(
@@ -640,11 +647,16 @@ impl Runtime {
             touched: Arc::new(AtomicBool::new(false)),
         });
         let cancel = self.stop.child_token();
-        let result = match self.prepare_original_dtmf_route(
-            &observed,
-            ConnectionId::from_string(target.origin().runtime_connection_id()),
-            deadline,
-        ) {
+        let route = self
+            .prepare_original_dtmf_route(
+                &observed,
+                ConnectionId::from_string(target.origin().runtime_connection_id()),
+                &policy.target.physical,
+                deadline,
+                || !policy.target.registration.current(),
+            )
+            .await;
+        let result = match route {
             Ok(route) => {
                 self.core
                     .route_dtmf(&route, policy.clone(), cancel.clone(), deadline)
@@ -971,10 +983,16 @@ impl Policy {
             // Actual IO still composes this original/current scene fence with the
             // subsequently acquired exact fresh source/recipient Store interval.
             let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-            let fence = runtime
-                .core
-                .native_dtmf_audience_fence(disclosure, actual)
-                .map_err(|_| DtmfWriteError::Refused)?;
+            let fence = wait::metadata(&runtime.stop, &self.target.physical, self.deadline, || {
+                if !self.target.registration.current() {
+                    return Err(DtmfWriteError::Refused);
+                }
+                runtime
+                    .core
+                    .native_dtmf_audience_fence(disclosure, actual)
+                    .map_err(wait::audience_refused)
+            })
+            .await?;
             // The existing frame lease includes writer admission. A lock wake
             // must not restart it or extend the original route deadline.
             let mut deadline = self.deadline.min(
