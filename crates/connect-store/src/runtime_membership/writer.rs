@@ -96,6 +96,17 @@ impl Refresh {
 }
 
 impl Session {
+    /// The answer where a retired roster or one of its grants would have
+    /// allowed a reader. It never authorizes anything. While its owner still
+    /// has to publish the next one, that is not yet a final loss of access.
+    pub(super) fn retired(&self) -> Error {
+        if self.awaits_owner {
+            Error::new("authority-busy", "Session membership is being published")
+        } else {
+            Error::forbidden()
+        }
+    }
+
     fn dependencies(&self) -> impl Iterator<Item = Key> + '_ {
         ["conversation", "conversation-view"]
             .into_iter()
@@ -152,6 +163,7 @@ impl Index {
             return Ok(());
         };
         let mut touched = std::collections::BTreeMap::new();
+        let mut provisioned = BTreeSet::new();
         {
             let entries = index.directory.read().map_err(|_| Error::storage())?;
             for key in changes {
@@ -172,6 +184,9 @@ impl Index {
                 }
                 if let Some(ids) = entries.dependents.get(key) {
                     touched.extend(ids.iter().map(|id| (id.to_string(), Refresh::Membership)));
+                    // These keys also retire the conversation's provisioning,
+                    // whose owner must then publish or refuse each roster.
+                    provisioned.extend(ids.iter().cloned());
                 }
             }
         }
@@ -186,7 +201,9 @@ impl Index {
             {
                 return Err(load::capacity());
             }
+            let mut awaits_owner = provisioned.contains(sid.as_str());
             if let Some(ticket) = entries.suspended.get(&sid) {
+                awaits_owner |= ticket.awaits_owner;
                 refresh.include(ticket.refresh);
                 if let Some(settled) = ticket.settled.get() {
                     retired.invalidate(settled);
@@ -206,6 +223,7 @@ impl Index {
             }
             let ticket = Arc::new(Ticket {
                 refresh,
+                awaits_owner,
                 movement: OnceLock::new(),
                 settled: OnceLock::new(),
             });
@@ -215,12 +233,48 @@ impl Index {
         Ok(())
     }
 
-    pub(crate) fn settle(&self, _c: &Connection, pending: Suspended, clean: bool) {
+    /// Members of the retired rosters whose removal has committed. They lose
+    /// access now, not when the owner publishes the roster without them.
+    fn departed(index: &Installed, c: &Connection, pending: &Suspended) -> Vec<(String, String)> {
+        let mut listed = Vec::new();
+        if let Ok(entries) = index.directory.read() {
+            for id in pending.iter().filter(|(_, t)| t.awaits_owner).map(|p| p.0) {
+                let Some(session) = entries.sessions.get(id.as_str()) else {
+                    continue;
+                };
+                let cid = &session.view.session.conversation_id;
+                for (pid, m) in session.original.iter().filter(|(_, m)| m.active) {
+                    let member = (cid.clone(), m.identity.clone(), m.epoch);
+                    listed.push(((id.clone(), pid.clone()), member));
+                }
+            }
+        }
+        listed.retain(|(_, (cid, identity, epoch))| {
+            match crate::audience::member(c, identity, cid, true) {
+                Ok(current) => current.membership_epoch != *epoch,
+                Err(refused) => refused.code == "forbidden",
+            }
+        });
+        listed.into_iter().map(|(place, _)| place).collect()
+    }
+
+    pub(crate) fn settle(&self, c: &Connection, pending: Suspended, clean: bool) {
         let Some(index) = self.0.get() else { return };
+        let departed = if clean {
+            Self::departed(index, c, &pending)
+        } else {
+            Vec::new()
+        };
         let mut retired = Withdrawals::default();
         let Ok(mut entries) = index.directory.write() else {
             return;
         };
+        for (id, pid) in departed {
+            let session = entries.sessions.get_mut(id.as_str());
+            if let Some(member) = session.and_then(|s| s.original.get_mut(&pid)) {
+                member.active = false;
+            }
+        }
         for (id, ticket) in pending {
             if !entries
                 .suspended
@@ -258,6 +312,7 @@ impl Index {
                     current.suspend_presence();
                     current.withdraw_controls(&mut retired);
                     retired.invalidate(&current.generation);
+                    current.awaits_owner |= ticket.awaits_owner;
                 }
             }
         }

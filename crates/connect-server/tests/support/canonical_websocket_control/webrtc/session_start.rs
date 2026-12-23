@@ -13,6 +13,8 @@ use connect_protocol::{
     },
 };
 
+#[path = "membership_change.rs"]
+mod membership_change;
 #[path = "../../canonical_native_connections/identities.rs"]
 mod party;
 

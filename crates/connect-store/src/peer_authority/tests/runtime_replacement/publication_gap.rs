@@ -1,0 +1,166 @@
+//! Between a committed membership change and the roster its owner publishes
+//! for it. Nothing is granted then, yet only a real loss may look final.
+use super::membership::{change, change_with, revoke};
+use super::*;
+use crate::runtime_membership::{adapters, Suspended};
+use connect_protocol::membership::ContentKind;
+use std::future::Future;
+
+/// What a connection's own lifetime check and a telephone's media check see.
+struct Reader {
+    user: String,
+}
+
+impl Reader {
+    fn owner(f: &Fixture) -> Self {
+        Self {
+            user: f.user.clone(),
+        }
+    }
+    fn retained(f: &Fixture, original: &RuntimeReplacement) -> Self {
+        let scope = Scope::collaboration(vec!["*".into()]);
+        let issued = f
+            .store
+            .issue(&original.retained_owner, scope, crate::now() + 600);
+        Self {
+            user: issued.unwrap().id,
+        }
+    }
+    fn code(&self, f: &Fixture, original: &RuntimeReplacement) -> &'static str {
+        let actor = f.store.revalidate(&self.user).unwrap();
+        let c = f.store.connection().unwrap();
+        let (cid, sid) = (&original.conversation, &original.session);
+        let lifetime =
+            crate::audience::require_original(&c, &actor, cid, ContentKind::Session, sid);
+        let telephone = adapters::ready(&c, cid, sid).map(|_| ());
+        let code = |read: connect_protocol::Result<()>| match read.err().map(|e| e.code) {
+            None => "ok",
+            Some(code) if code == "authority-busy" => "authority-busy",
+            Some(code) if code == "forbidden" => "forbidden",
+            Some(code) => panic!("{code}"),
+        };
+        let lifetime = code(lifetime);
+        // A status reader holds its own grant, which the change withdrew.
+        let owner = f.store.require_runtime_owner().unwrap();
+        let status = owner.memberships.permit_status(&actor, original);
+        if actor.identity_id == original.owner {
+            assert_eq!(code(status.map(|_| ())), lifetime);
+        }
+        // The telephone check itself does not name one member.
+        if lifetime != "forbidden" {
+            assert_eq!(code(telephone), lifetime);
+        }
+        lifetime
+    }
+}
+
+fn add_newcomer(f: &Fixture, original: &RuntimeReplacement) {
+    let person = f.store.create_identity("newcomer").unwrap().id;
+    change_with(f, original, &person, |held| {
+        let expected = crate::membership::provisioned_revision(
+            &f.store.connection().unwrap(),
+            &original.conversation,
+        );
+        f.store
+            .execute_membership_with_authority(
+                &f.admin,
+                MembershipRequest {
+                    operation_id: "add-newcomer".into(),
+                    conversation_id: original.conversation.clone(),
+                    expected_revision: expected.unwrap(),
+                    change: MembershipAction::Add {
+                        identity_id: person.clone(),
+                        kind: IdentityKind::Human,
+                        role: "participant".into(),
+                    },
+                },
+                held,
+            )
+            .unwrap();
+    });
+}
+
+/// Runs one step and reports whether it woke a reader that was told to wait.
+fn wakes(f: &Fixture, step: impl FnOnce()) -> bool {
+    let mut wait = f.store.release_scope().busy();
+    let mut poll = || {
+        std::pin::Pin::new(&mut wait)
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_ready()
+    };
+    assert!(!poll());
+    step();
+    poll()
+}
+
+#[test]
+fn adding_a_person_makes_present_members_wait_only_for_the_next_roster() {
+    let (f, original) = setup();
+    let readers = [Reader::owner(&f), Reader::retained(&f, &original)];
+    let read = || readers.each_ref().map(|r| r.code(&f, &original));
+    assert_eq!(read(), ["ok"; 2]);
+    let mut next = roster(&f, &original, 2);
+    add_newcomer(&f, &original);
+    assert_eq!(read(), ["authority-busy"; 2]);
+    next.conversation_revision += 1;
+    assert!(wakes(&f, || f.store.publish_runtime_roster(next).unwrap()));
+    assert_eq!(read(), ["ok"; 2]);
+}
+
+#[test]
+fn a_removed_person_is_refused_before_the_next_roster_and_after_it() {
+    let (f, original) = setup();
+    let readers = [Reader::owner(&f), Reader::retained(&f, &original)];
+    let read = || readers.each_ref().map(|r| r.code(&f, &original));
+    let mut next = roster(&f, &original, 2);
+    next.members
+        .retain(|entry| entry.member.participant_id != original.participant);
+    // Someone else's change is still unpublished when the removal commits.
+    add_newcomer(&f, &original);
+    change(&f, &original, |held| revoke(&f, held, &original));
+    assert_eq!(read(), ["forbidden", "authority-busy"]);
+    next.conversation_revision += 2;
+    f.store.publish_runtime_roster(next).unwrap();
+    assert_eq!(read(), ["forbidden", "ok"]);
+}
+
+#[test]
+fn an_owner_that_cannot_publish_gives_every_reader_a_final_answer() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let read = || reader.code(&f, &original);
+    let mut next = roster(&f, &original, 2);
+    add_newcomer(&f, &original);
+    let refuse = |only: Option<&str>| {
+        f.store
+            .refuse_awaited_rosters(&original.conversation, only)
+            .unwrap()
+    };
+    refuse(Some("another-session"));
+    assert_eq!(read(), "authority-busy");
+    assert!(wakes(&f, || refuse(Some(&original.session))));
+    assert_eq!(read(), "forbidden");
+    // A late publication is complete and may still restore access.
+    next.conversation_revision += 1;
+    f.store.publish_runtime_roster(next).unwrap();
+    assert_eq!(read(), "ok");
+    // Refusing a roster nobody waits for changes nothing.
+    refuse(None);
+    assert_eq!(read(), "ok");
+}
+
+#[test]
+fn a_change_without_a_provisioning_owner_stays_final() {
+    use crate::media_authorization::established::Key;
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let owner = f.store.require_runtime_owner().unwrap();
+    let changes = [Key::new("session-view", &original.session, None)].into();
+    change(&f, &original, |held| {
+        let c = f.store.connection_with_authority(held).unwrap();
+        let mut ticket = Suspended::new();
+        owner.memberships.suspend(&changes, &mut ticket).unwrap();
+        owner.memberships.settle(&c, ticket, true);
+    });
+    assert_eq!(reader.code(&f, &original), "forbidden");
+}
