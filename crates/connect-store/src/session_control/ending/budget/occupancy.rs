@@ -238,6 +238,48 @@ impl Store {
 }
 
 impl Book {
+    /// Compare the resident count with a direct count of the same rows, after
+    /// a Store SQL unit. Set `CONNECT_TEST_COUNT_AUDIT` to a file name to add
+    /// each mismatch to that file with the name of its test. Another writer can
+    /// commit between the two counts, so only a lasting difference is reported.
+    #[cfg(test)]
+    pub(crate) fn audit(&self, c: &Connection) {
+        use std::io::Write as _;
+        let Some(report) = std::env::var_os("CONNECT_TEST_COUNT_AUDIT") else {
+            return;
+        };
+        let mut found = None;
+        for _ in 0..5 {
+            let resident = self
+                .2
+                .lock()
+                .unwrap()
+                .counts()
+                .map(|n| (n.events, n.receipts));
+            let (Some(resident), Ok(stored)) = (resident, crate::tasks::budget::restore(c)) else {
+                return;
+            };
+            if resident == stored {
+                return;
+            }
+            found = Some((resident, stored));
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let thread = std::thread::current();
+        let mut report = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(report)
+            .unwrap();
+        let (resident, stored) = found.unwrap();
+        writeln!(
+            report,
+            "{}\tresident {resident:?}\tstored {stored:?}",
+            thread.name().unwrap_or("unnamed")
+        )
+        .unwrap();
+    }
+
     pub(crate) fn movement(
         self: &Arc<Self>,
         c: &Connection,
