@@ -648,7 +648,10 @@ fn a_recorded_release_that_does_not_fit_its_leg_is_refused() {
                     participant: peer.clone(),
                     task: None,
                     decision: Ok(Mutation::Release {
-                        decided_by: decided_by.into(),
+                        decided_by: crate::copied_calls::Decider {
+                            copy: decided_by.into(),
+                            taken_over: false,
+                        },
                     }),
                 })),
             )
@@ -667,4 +670,41 @@ fn a_recorded_release_that_does_not_fit_its_leg_is_refused() {
         &actor
     ));
     assert!(!plan(&here, f.end(&held.id, "end"), &actor));
+}
+
+#[test]
+fn a_takeover_speaks_for_the_original_until_the_next_restore() {
+    let f = Fixture::new();
+    let (copy, held) = copied(&f);
+    let silent = change(release(&f, &held.id, "release"), |r| {
+        r.original_stopped = false
+    });
+    assert_eq!(
+        refused(&copy, &f.caller, &silent),
+        "reconciliation-required"
+    );
+    let first = copy.path().to_owned();
+    drop(copy);
+    let owner = crate::InstallationOwnership::acquire(&first).unwrap();
+    assert!(Store::take_over_provider_account(&owner, &first).unwrap());
+    drop(owner);
+    let second = f._dir.path().join("second.sqlite3");
+    let copy = Store::open_owned_for_test(&first, Limits::default()).unwrap();
+    copy.backup(&second).unwrap();
+
+    // A copy made after the takeover needs its own statement or takeover.
+    let restored = Store::open_owned_for_test(&second, Limits::default()).unwrap();
+    assert_eq!(
+        refused(&restored, &f.caller, &silent),
+        "reconciliation-required"
+    );
+    assert!(restored.telephone().unwrap().busy(&f.cid).unwrap());
+
+    copy.execute(&f.caller, &silent).unwrap();
+    assert!(!copy.telephone().unwrap().busy(&f.cid).unwrap());
+    // The signed decision names the takeover, so it reads back without one.
+    let third = f._dir.path().join("third.sqlite3");
+    copy.backup(&third).unwrap();
+    let restored = Store::open_owned_for_test(&third, Limits::default()).unwrap();
+    assert!(!restored.telephone().unwrap().busy(&f.cid).unwrap());
 }

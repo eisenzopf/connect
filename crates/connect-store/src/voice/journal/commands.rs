@@ -164,7 +164,7 @@ fn prepare(
                 return Err(Error::forbidden());
             }
             // The original audience of the call was checked before this.
-            crate::copied_calls::decide(actor, true, &row.copied(), &index.copy, release)?;
+            crate::copied_calls::decide(actor, true, &row.copied(), &index.decider(), release)?;
             row.released = true;
             Ok((row, false))
         }
@@ -220,7 +220,7 @@ pub(crate) fn stage(
         participant: (member.participant_id, member.membership_epoch),
         outcome: outcome.clone(),
         released_by: releases.then(|| Releaser {
-            copy: index.copy.clone(),
+            by: index.decider(),
             credential: actor.credential_id.clone(),
         }),
     };

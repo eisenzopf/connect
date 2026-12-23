@@ -192,9 +192,31 @@ accepted, because the original may still be running it:
   copy asks the provider for its state and releases it when the provider reports that
   it ended.
 - A SIP leg already dialled at the backup becomes `uncertain`. Connect cannot ask
-  about it, so it keeps blocking its Conversation.
+  about it, so it keeps blocking its Conversation until you release it.
 
 At start the server logs how many unfinished calls and SIP legs another copy accepted.
+
+### Release a call that still blocks a Conversation
+
+A SIP leg, or a route call without a provider ID, can stay `uncertain` for ever in a
+copy. While it blocks the Conversation, the Conversation can't be closed. When you know
+that the original server is stopped or no longer has the call, end the block with
+`sip_release` or `call_release` ([fields](../contracts/connect-control-v1.md)):
+
+- Set `original_stopped: true` and say in `attestation` how you know. Connect keeps the
+  text and doesn't show it to other participants. After a takeover of this copy (below)
+  you can leave out `original_stopped`, because the takeover already says it.
+- You need the rights `operation.reconcile` and `operation.observe`. For a SIP leg you
+  must be the person who dialled it or the other person in its Session. For a route call
+  you must be one of the call's original participants. A delegated task can't do it.
+- The call stays `uncertain`, because nobody knows how it ended. Connect sends nothing
+  and never dials or hangs it up afterwards. The block does not come back, also not in a
+  later backup.
+- A call saved by an old version may not say which server accepted it. The release is then
+  refused with that reason. If no server that may have accepted it still has the call,
+  repeat it with `accepted_by_unknown: true` and `original_stopped: true`.
+- A route call with a provider ID is refused, because the provider can still report how
+  it ended.
 
 ### Take over the incoming calls
 
@@ -225,7 +247,7 @@ After the next start the copy takes calls that ring from the moment of the takeo
 It can also hang up a call that the original accepted and the backup contains, each
 time only after the provider reports that this call is live. A provider call whose
 Session is no longer live is ended this way at start, as after any restart. The copy
-still never dials or sends what the original had queued. A SIP leg cannot be read, so it stays `uncertain`.
+still never dials or sends what the original had queued. A SIP leg cannot be read, so it stays `uncertain` until you release it.
 
 Connect does not show calls that the original took or dialled after the backup. Look
 for live ones in the console of the voice provider or the SIP carrier and end them

@@ -1,6 +1,6 @@
 # Addendum: three more holds that a person may release
 
-**Status: kinds 1 and 2 are accepted, with the conditions below, and may be built. Kind 3
+**Status: kinds 1 and 2 are built, with the conditions below, and wait for review. Kind 3
 is text only.** Keeping Core's own answer to each switch comes first, and is separate
 work. It settles most of these holds, so kind 3 is built only if enough are left. This
 page extends
@@ -37,26 +37,29 @@ restored copy may still be running. It can be on the call, or dial it later. So:
   the original server is stopped or no longer has the call. Free text cannot stand in
   for it, because the server cannot check text. Without it the release is refused. The
   receipt repeats it.
-- Where an operator already ran `connect provider-takeover` on this copy, the release
-  names that record instead of asking again. The server finds the record itself. A
-  request that carries the field as well is accepted, and the receipt names the record.
-- **A takeover record counts only if it is newer than the held call.** An older one was
-  made for another restore, and would vouch for a call that a later backup brought in.
-  "Newer" means a later place in this copy's journal, never a later time. The original
-  dated the call and the copy dated the takeover, and two clocks can differ.
+- Where an operator already ran `connect provider-takeover` for this copy, the record
+  stands in for the field. No order has to be compared: every backup and restore clears
+  the record, so one that is valid for this copy is newer than every call the copy
+  brought with it. The signed decision says that the takeover was used.
 - The ring limit is not used, and `without_ring_limit` is refused for these calls.
 
 **"Another copy" has one definition**: the shared function of PR 24, which compares
 copy ID, file number and owner. The release calls it in one place. Copying a file or
 restoring it in place can make an installation disown its own calls, so when that
 function cannot tell, the release is refused and says why. The file number alone is
-never enough. This is a second,
+never enough. A call that names no copy has a way out: the person repeats the request
+with `accepted_by_unknown: true`, which says that `original_stopped` speaks for every
+server that may have accepted it. A takeover does not stand in for that. This is a second,
 explicit case beside "an earlier runtime dialled", not a wider version of it. A leg
 that this copy itself left `uncertain` after a crash is not covered here.
 
 **Where it is written.** Both kinds are rows in the telephone journal and not
 `operations` records, so `operation.reconcile` cannot name them. They need a request
-that names the leg or the call and carries the same `release` object. The decision is
+that names the leg or the call: `sip_release` and `call_release`, with a `release`
+object of their own (`attestation`, `original_stopped`, `accepted_by_unknown`). It has no
+`expected_revision`, because these rows show none, and an uncertain call can only become
+settled, which the same check refuses. They need `operation.reconcile` and
+`operation.observe`, and the right to end this exact call. The decision is
 one more signed change in that journal. It sets the `released` mark that PR 24 adds,
 which already gives the Conversation's place back. The mark then has two causes, so
 the change must say which: never sent by this copy, or released by a person.
@@ -228,8 +231,8 @@ journal entry a second form that names the move's own effect in place of a dial.
 1. Each hold, then a release: the held place or lock comes back once, the outcome is
    unchanged, also after two more restarts.
 2. Kinds 1 and 2 without `original_stopped` and without a takeover record: refused.
-   With a takeover record newer than the call: accepted, and the receipt names it. With
-   an older one: refused. With an identity in doubt: refused, with a reason.
+   With a takeover of this copy: accepted, and the decision says so. After a backup and
+   restore of that copy: refused again. With an identity in doubt: refused, with a reason.
 3. A call that this copy accepted: refused as kind 1 or 2.
 4. The original is still running and hangs up or answers after the release: this copy
    dials nothing and ends nothing.

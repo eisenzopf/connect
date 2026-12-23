@@ -319,6 +319,7 @@ fn stopped() -> CopyRequest {
     CopyRequest {
         authorized: true,
         original_stopped: true,
+        taken_over: false,
         accepted_by_unknown: false,
         evidence: Attestation::new("cred_1", "The old machine is switched off").unwrap(),
     }
@@ -440,4 +441,34 @@ fn a_call_that_names_no_copy_needs_that_accepted_explicitly() {
             CopyRefused::AcceptedByKnown
         );
     }
+}
+
+#[test]
+fn a_recorded_takeover_stands_in_for_the_statement_about_a_named_copy_only() {
+    let silent = CopyRequest {
+        original_stopped: false,
+        taken_over: true,
+        ..stopped()
+    };
+    assert!(release_copied(&copied(), HERE, silent.clone()).is_ok());
+    let own = CopiedCall {
+        accepted_by: Some(HERE),
+        ..copied()
+    };
+    assert_eq!(
+        release_copied(&own, HERE, silent.clone()).unwrap_err(),
+        CopyRefused::AcceptedHere
+    );
+    let unnamed = CopiedCall {
+        accepted_by: None,
+        ..copied()
+    };
+    let explicit = CopyRequest {
+        accepted_by_unknown: true,
+        ..silent
+    };
+    assert_eq!(
+        release_copied(&unnamed, HERE, explicit).unwrap_err(),
+        CopyRefused::OriginalNotStopped
+    );
 }

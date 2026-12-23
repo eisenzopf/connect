@@ -198,6 +198,23 @@ impl ConnectClient {
         })
         .await
     }
+    /// End the hold on a SIP leg that another copy of the installation accepted.
+    /// The leg stays uncertain and nothing is sent.
+    pub async fn sip_release(
+        &mut self,
+        request_id: &str,
+        conversation_id: &str,
+        sip_leg_id: &str,
+        release: crate::transitions::CopiedCallRelease,
+    ) -> Result<crate::SipLeg> {
+        self.sip_operation(Operation::SipRelease {
+            request_id: request_id.into(),
+            conversation_id: conversation_id.into(),
+            sip_leg_id: sip_leg_id.into(),
+            release,
+        })
+        .await
+    }
     /// Record termination intent for an outbound SIP leg.
     pub async fn sip_end(
         &mut self,
@@ -478,6 +495,23 @@ impl ConnectClient {
         self.call_operation(Operation::CallStatus {
             conversation_id: conversation_id.into(),
             call_id: call_id.into(),
+        })
+        .await
+    }
+    /// End the hold on a call that another copy of the installation accepted.
+    /// The call stays uncertain and nothing is sent.
+    pub async fn call_release(
+        &mut self,
+        request_id: &str,
+        conversation_id: &str,
+        call_id: &str,
+        release: crate::transitions::CopiedCallRelease,
+    ) -> Result<crate::Call> {
+        self.call_operation(Operation::CallRelease {
+            request_id: request_id.into(),
+            conversation_id: conversation_id.into(),
+            call_id: call_id.into(),
+            release,
         })
         .await
     }

@@ -288,11 +288,11 @@ fn decide(
                 actor,
                 row.may_end(&actor.identity_id),
                 &row.copied(),
-                &rows.copy,
+                &rows.decider(),
                 release,
             )?;
             Ok(Mutation::Release {
-                decided_by: rows.copy.clone(),
+                decided_by: rows.decider(),
             })
         }
         _ => Err(Error::storage()),

@@ -155,8 +155,7 @@ pub(super) enum Mutation {
     },
     /// A person ended the hold. The command carries what they stated.
     Release {
-        /// The installation copy that decided, never the one that accepted.
-        decided_by: String,
+        decided_by: crate::copied_calls::Decider,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -226,6 +225,8 @@ impl Decision {
 pub(super) struct Rows {
     /// This installation copy, from the Store's authority manager.
     pub copy: String,
+    /// An operator told this copy to take over from the original.
+    pub takes_over: bool,
     pub legs: HashMap<String, Row>,
     pub connections: HashMap<String, String>,
     pub prepared: HashMap<String, String>,
@@ -243,6 +244,12 @@ pub(crate) struct Index {
     pub(super) work: tokio::sync::Notify,
 }
 impl Rows {
+    pub fn decider(&self) -> crate::copied_calls::Decider {
+        crate::copied_calls::Decider {
+            copy: self.copy.clone(),
+            taken_over: self.takes_over,
+        }
+    }
     fn plan(&self, d: &Decision) -> Result<Option<Row>> {
         let old = self.legs.get(&d.id);
         if d.previous != old.map(|r| r.digest)
@@ -449,10 +456,11 @@ pub(super) struct Candidate {
     pub row: Option<Row>,
 }
 impl Index {
-    pub(crate) fn new(copy: &str) -> Self {
+    pub(crate) fn new(copy: &str, takes_over: bool) -> Self {
         Self {
             rows: RwLock::new(Rows {
                 copy: copy.into(),
+                takes_over,
                 ..Default::default()
             }),
             work: Default::default(),

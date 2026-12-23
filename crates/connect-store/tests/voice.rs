@@ -1153,3 +1153,27 @@ fn a_call_the_provider_can_report_on_or_this_server_accepted_is_not_released() {
     assert_eq!(error.code, "reconciliation-required");
     assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
 }
+#[test]
+fn a_takeover_of_this_copy_stands_in_for_the_statement_until_the_next_restore() {
+    let f = fixture();
+    let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
+    f.store.claim_voice_job().unwrap().unwrap();
+    let (copy, writer) = restored(&f, "copy.sqlite3");
+    let (copy, writer) = taken_over(copy, writer);
+    let silent = release(&f, &id, "release", false);
+    let second = f._dir.path().join("second.sqlite3");
+    copy.backup(&second).unwrap();
+    copy.execute(&f.operator, &silent).unwrap();
+    assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
+    drop(writer);
+    drop(copy);
+
+    let restored = Store::open_owned_for_test(&second, Limits::default()).unwrap();
+    let _writer = restored.telephone_fixture().unwrap();
+    restored.recover_voice_calls().unwrap();
+    assert_eq!(
+        restored.execute(&f.operator, &silent).unwrap_err().code,
+        "reconciliation-required"
+    );
+    assert!(restored.telephone_holds_for_test(&f.conversation).unwrap());
+}

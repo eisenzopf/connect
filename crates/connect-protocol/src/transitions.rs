@@ -510,7 +510,8 @@ pub struct CopiedCallRelease {
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 512)))]
     pub attestation: String,
     /// The original server is stopped or no longer has the call. Without this
-    /// the release is refused.
+    /// the release is refused, unless an operator recorded for this copy that
+    /// it takes over from the original.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub original_stopped: bool,
     /// The caller knows that the call does not say which server accepted it,

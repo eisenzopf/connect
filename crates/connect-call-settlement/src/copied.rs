@@ -1,7 +1,7 @@
 //! A call that another copy of this installation accepted, held after a backup
 //! was restored. The original may still be on the call or dial it later, so no
 //! time that passes here proves anything. A person says that the original is
-//! stopped or no longer has the call.
+//! stopped or no longer has the call, or an operator already recorded that.
 use super::{Attestation, CapacityHold, OperationEffect, State};
 use connect_orchestration::{
     typed::{
@@ -27,7 +27,12 @@ pub struct CopiedCall<'a> {
 pub struct CopyRequest {
     /// Current rights to this exact call.
     pub authorized: bool,
+    /// The person states that the original is stopped or no longer has the call.
     pub original_stopped: bool,
+    /// An operator recorded, for this exact copy, that the original is stopped.
+    /// Every backup and restore clears that record, so it is always newer than
+    /// the calls that this copy brought with it.
+    pub taken_over: bool,
     /// The caller knows that the call does not name the copy that accepted it,
     /// and that `original_stopped` speaks for every server that may have.
     pub accepted_by_unknown: bool,
@@ -93,7 +98,10 @@ pub fn release_copied(
         event_custody_matches_fact_custody: true,
         fact_current_authority: true,
         fact_accepted_elsewhere: accepted_by != Some(this_copy),
-        event_original_stopped: request.original_stopped,
+        // The record speaks for the copy that a call names, not for an
+        // unnamed server.
+        event_original_stopped: request.original_stopped
+            || (request.taken_over && accepted_by.is_some()),
         event_attributed_evidence: true,
         ..GuardValues::default()
     };

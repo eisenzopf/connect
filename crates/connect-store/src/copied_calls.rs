@@ -7,15 +7,28 @@ use connect_call_settlement::{
     release_copied, Attestation, CopiedCall, CopyRefused, CopyRelease, CopyRequest,
 };
 use connect_protocol::{transitions::CopiedCallRelease, Error, Result};
+use serde::{Deserialize, Serialize};
+
+/// The installation copy that decides, never the one that accepted the call.
+/// The signed decision keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decider {
+    pub copy: String,
+    /// An operator recorded for this copy that the original is stopped.
+    pub taken_over: bool,
+}
 
 fn request(
     credential: &str,
     authorized: bool,
+    by: &Decider,
     asked: &CopiedCallRelease,
 ) -> std::result::Result<CopyRequest, Error> {
     Ok(CopyRequest {
         authorized,
         original_stopped: asked.original_stopped,
+        taken_over: by.taken_over,
         accepted_by_unknown: asked.accepted_by_unknown,
         evidence: Attestation::new(credential, &asked.attestation).map_err(|_| {
             Error::new(
@@ -32,7 +45,7 @@ pub(crate) fn decide(
     actor: &Actor,
     may_end: bool,
     call: &CopiedCall<'_>,
-    this_copy: &str,
+    by: &Decider,
     asked: &CopiedCallRelease,
 ) -> Result<CopyRelease> {
     let authorized =
@@ -42,8 +55,8 @@ pub(crate) fn decide(
     }
     release_copied(
         call,
-        this_copy,
-        request(&actor.credential_id, authorized, asked)?,
+        &by.copy,
+        request(&actor.credential_id, authorized, by, asked)?,
     )
     .map_err(refusal)
 }
@@ -53,10 +66,10 @@ pub(crate) fn decide(
 pub(crate) fn replay(
     credential: &str,
     call: &CopiedCall<'_>,
-    this_copy: &str,
+    by: &Decider,
     asked: &CopiedCallRelease,
 ) -> Result<CopyRelease> {
-    release_copied(call, this_copy, request(credential, true, asked)?).map_err(refusal)
+    release_copied(call, &by.copy, request(credential, true, by, asked)?).map_err(refusal)
 }
 
 fn refusal(refused: CopyRefused) -> Error {

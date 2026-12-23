@@ -162,6 +162,20 @@ class Operations(TaskOperations, ABC):
         return self.request({"op": "call_end", "request_id": request_id,
                              "conversation_id": conversation_id, "call_id": call_id})["data"]
 
+    def call_release(self, request_id, conversation_id, call_id, attestation,
+                     original_stopped, accepted_by_unknown=False):
+        """End the hold on a call that another copy of the installation accepted.
+
+        The call stays uncertain and nothing is sent. Pass original_stopped=True
+        only when the original server is stopped or no longer has it.
+        """
+        release = {"attestation": attestation, "original_stopped": original_stopped}
+        if accepted_by_unknown:
+            release["accepted_by_unknown"] = True
+        return self.request({"op": "call_release", "request_id": request_id,
+                             "conversation_id": conversation_id, "call_id": call_id,
+                             "release": release})["data"]
+
     def session_invite(self, request_id, conversation_id, participant_id, media):
         return self.request({"op": "session_invite", "request_id": request_id,
                              "conversation_id": conversation_id,
@@ -202,6 +216,20 @@ class Operations(TaskOperations, ABC):
         return self.request({"op": "sip_end", "request_id": request_id,
                              "conversation_id": conversation_id,
                              "sip_leg_id": sip_leg_id})["data"]
+
+    def sip_release(self, request_id, conversation_id, sip_leg_id, attestation,
+                     original_stopped, accepted_by_unknown=False):
+        """End the hold on a SIP leg that another copy of the installation accepted.
+
+        The SIP leg stays uncertain and nothing is sent. Pass original_stopped=True
+        only when the original server is stopped or no longer has it.
+        """
+        release = {"attestation": attestation, "original_stopped": original_stopped}
+        if accepted_by_unknown:
+            release["accepted_by_unknown"] = True
+        return self.request({"op": "sip_release", "request_id": request_id,
+                             "conversation_id": conversation_id, "sip_leg_id": sip_leg_id,
+                             "release": release})["data"]
 
     def context_view(self, conversation_id, limit=100):
         return self.request({"op": "context_view", "conversation_id": conversation_id,

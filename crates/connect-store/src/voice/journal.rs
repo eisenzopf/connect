@@ -20,6 +20,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 mod commands;
+#[cfg(test)]
+mod tests;
 #[path = "jobs.rs"]
 mod worker;
 pub(crate) use commands::{event, inbox, members, original, owner, saved, source_revision, stage};
@@ -226,14 +228,14 @@ struct Command {
     task: Option<crate::artifact_links::TaskLinkContext>,
     participant: (String, u64),
     outcome: Result<Call>,
-    /// For a release: the installation copy that decided and its credential.
+    /// Only for a release: who decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     released_by: Option<Releaser>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Releaser {
-    copy: String,
+    by: crate::copied_calls::Decider,
     credential: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -326,6 +328,12 @@ impl Index {
             .values()
             .filter(|row| !row.terminal() && row.foreign(&self.copy))
             .count())
+    }
+    fn decider(&self) -> crate::copied_calls::Decider {
+        crate::copied_calls::Decider {
+            copy: self.copy.clone(),
+            taken_over: self.takes_over,
+        }
     }
     pub(crate) fn busy(&self, cid: &str) -> Result<bool> {
         Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0 || self.sip.busy(cid)?)
@@ -420,7 +428,7 @@ impl Decision {
             let Some(old) = old.filter(|old| *call_id == old.call.id) else {
                 return Ok(false);
             };
-            crate::copied_calls::replay(&by.credential, &old.copied(), &by.copy, release)?;
+            crate::copied_calls::replay(&by.credential, &old.copied(), &by.by, release)?;
             let released = Row {
                 released: true,
                 ..old.clone()
@@ -659,7 +667,7 @@ pub(crate) fn recover(
         })
         .map_err(err)?;
     let mut rows = Rows::default();
-    let sip = Arc::new(crate::sip_legs::journal::Index::new(copy));
+    let sip = Arc::new(crate::sip_legs::journal::Index::new(copy, account_since.is_some()));
     let mut after = 0;
     // Provisioning may precede worker activation. Never infer the fate of an
     // ordinary in-flight call from an empty durable log.
