@@ -383,6 +383,44 @@ async fn begin_connection_request(
     retained: &str,
     candidate: usize,
 ) -> (TransitionCommand, connect_store::IssuedCredential, String) {
+    let mut ready = prepare_connection_request(
+        f,
+        peers,
+        cid,
+        name,
+        primary_identity,
+        primary_participant,
+        primary_connection,
+        retained,
+        candidate,
+    )
+    .await;
+    ready
+        .controller
+        .transition(ready.command.clone())
+        .await
+        .unwrap();
+    wait_state(f, &ready.key.id, &ready.command.operation_id, false).await;
+    (ready.command, ready.key, ready.record)
+}
+/// The consultant's own leg is up. Sending the command once more starts it.
+struct Ready {
+    controller: CanonicalHttpClient,
+    command: TransitionCommand,
+    key: connect_store::IssuedCredential,
+    record: String,
+}
+async fn prepare_connection_request(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    name: &str,
+    primary_identity: &str,
+    primary_participant: &str,
+    primary_connection: &str,
+    retained: &str,
+    candidate: usize,
+) -> Ready {
     let mut grant = Scope::collaboration(vec!["*".into()]);
     grant.operations.extend([
         "session.consult".into(),
@@ -451,9 +489,12 @@ async fn begin_connection_request(
     let answer = negotiate_media_payload(&mut peers[candidate].client, cid, &op, &id, offer).await;
     wait_native_operation(f, &cfg.credential, cid, &op).await;
     peers[candidate].handle = handle(&answer);
-    controller.transition(command.clone()).await.unwrap();
-    wait_state(f, &key.id, &command.operation_id, false).await;
-    (command, key, origin.record_id().into())
+    Ready {
+        controller,
+        command,
+        key,
+        record: origin.record_id().into(),
+    }
 }
 async fn restore(f: &Fixture, peers: &mut [Peer], cid: &str, group: &Group) {
     let mut cfg = canonical_http_config(f);
@@ -789,14 +830,18 @@ async fn production_private_candidate_revocation_stops_exact_audio_keeps_disjoin
 #[path = "groups/credential_refresh.rs"]
 mod credential_refresh;
 
-async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
-    let codecs::Running {
-        mut f,
-        mut clients,
-        cid,
-        sh,
-        th,
-    } = codecs::setup().await;
+#[cfg(feature = "test-support")]
+#[path = "groups/lost_roster.rs"]
+mod lost_roster;
+
+/// The two devices of the original call, in the order `RA`, `PA`.
+async fn original_pair(
+    f: &Fixture,
+    mut clients: Vec<CanonicalClient>,
+    cid: &str,
+    sh: u16,
+    th: u16,
+) -> Vec<Peer> {
     let room = clients[1]
         .list_conversations(Default::default())
         .await
@@ -826,7 +871,7 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         sequence: 1,
         live: true,
     };
-    let mut peers = vec![
+    vec![
         make(
             ra,
             f.peer.identity_id.clone(),
@@ -841,7 +886,18 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
             "codec-target",
             th,
         ),
-    ];
+    ]
+}
+
+async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
+    let codecs::Running {
+        mut f,
+        clients,
+        cid,
+        sh,
+        th,
+    } = codecs::setup().await;
+    let mut peers = original_pair(&f, clients, &cid, sh, th).await;
     // A signed receiver can select only members in its captured offer
     // audience. Both ends of B must accept before either offer is admitted.
     for (index, name) in [

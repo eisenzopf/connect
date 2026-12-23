@@ -6,7 +6,11 @@ mod observation_host;
 #[path = "chain/worker.rs"]
 mod worker;
 
-async fn prepare(peer: Peer, cid: &str, operation: &str) -> PreparedHandoffNativeAudio {
+pub(in super::super) async fn prepare(
+    peer: Peer,
+    cid: &str,
+    operation: &str,
+) -> PreparedHandoffNativeAudio {
     peer.client.prepare_handoff_native_audio(CommandScope {
         conversation_id:Some(cid.into()),session_id:Some("native-session".into()),
         connection_id:Some(peer.id),operation_id:Some(operation.into()),expected_revision:Some(0),

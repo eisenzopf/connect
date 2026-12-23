@@ -279,4 +279,4 @@ async fn production_target_owned_human_ai_and_observer_preparation_stays_muted_a
 mod takeover;
 
 #[path = "preparation/chain.rs"]
-mod chain;
+pub(super) mod chain;
