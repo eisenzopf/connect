@@ -1,13 +1,13 @@
 //! Controlled attribution/rollback fixtures; production owns actual IO proof.
 use super::*;
 mod activation;
-struct Observation(crate::NativeConnectionFlowFact);
+pub(super) struct Observation(crate::NativeConnectionFlowFact);
 impl crate::NativeConnectionFlowObservation for Observation {
     fn observe(&self) -> crate::Result<crate::NativeConnectionFlowFact> {
         Ok(self.0.clone())
     }
 }
-fn observed(origin: &crate::NativeMediaOrigin) -> Observation {
+pub(super) fn observed(origin: &crate::NativeMediaOrigin) -> Observation {
     Observation(crate::NativeConnectionFlowFact {
         runtime_connection_id: origin.runtime_connection_id().into(),
         generation: origin.generation(),
@@ -20,7 +20,7 @@ fn observed(origin: &crate::NativeMediaOrigin) -> Observation {
 }
 /// What the Session owner would count now: each connection whose first flow
 /// this process observed and whose authority is still current.
-fn ready(f: &Fixture) -> Vec<(String, u64)> {
+pub(super) fn ready(f: &Fixture) -> Vec<(String, u64)> {
     f.store
         .observed_session_offers(&f.cid, "session", None)
         .unwrap()

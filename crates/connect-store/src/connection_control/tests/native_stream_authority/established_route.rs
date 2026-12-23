@@ -372,6 +372,90 @@ impl TwoPeople {
     }
 }
 
+/// The first real audio is recorded through an upgrade. A reader refused
+/// because its format was withdrawn is woken to record again.
+#[test]
+fn a_first_real_audio_is_recorded_across_changes_that_end_nobody() {
+    use super::flow_facts::{observed, ready};
+    let (f, _, leases, call) = signal_fixture::signal_pair_roster();
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let second = leases[1].origin().participant_id();
+    // This room has no command handler, so the test publishes for its owner.
+    let publish = |step: u64, media: &[&str], audio: Value| {
+        let mut session = call.session.clone();
+        session.media = media.iter().map(|medium| medium.to_string()).collect();
+        session.revision += step;
+        session.topology_revision += step;
+        let members = call.members.iter().map(|m| crate::RuntimeRosterMember {
+            invitation: m.invitation.clone(),
+            member: m.member.clone(),
+            state: m.state.clone(),
+            role: m.role.clone(),
+            accepted: m.accepted.clone(),
+        });
+        let mut roster = crate::RuntimeRoster {
+            closed: call.closed,
+            codec_policy: call.codec_policy.clone(),
+            record_retention: call.record_retention.clone(),
+            terminal_reason_code: call.terminal_reason_code,
+            record_connections: call.record_connections.clone(),
+            counterpart_identity: call.counterpart_identity.clone(),
+            session,
+            reconnect_deadline: call.reconnect_deadline,
+            initiator_identity: call.initiator_identity.clone(),
+            conversation_k: call.conversation_k,
+            conversation_revision: call.conversation_revision,
+            tenant: call.tenant.clone(),
+            members: members.collect(),
+        };
+        accepted(&mut roster, second)["audio"] = audio;
+        f.store.publish_runtime_roster(roster).unwrap();
+    };
+    publish(1, &["audio"], json!(["opus", "g.711-mu"]));
+    let footprint = crate::EstablishedRtpFootprint {
+        target: audio_rtp("opus"),
+        source: None,
+    };
+    let sending = [0, 1].map(|person| {
+        let origin = leases[person].origin();
+        f.store
+            .try_install_native_selected_rtp(origin, None, &footprint, |_| Ok(()))
+            .unwrap()
+    });
+    let running = || sending.each_ref().map(|route| route.admit().is_ok());
+    assert_eq!(running(), [true; 2]);
+    for (person, change) in ["add video", "withdraw an unused codec"].iter().enumerate() {
+        let origin = leases[person].origin();
+        let changed = origin.flow_recording_changes().unwrap();
+        let read = f.store.try_native_media_read(origin, None).unwrap();
+        let audio = [json!(["opus", "g.711-mu"]), json!(["opus"])][person].clone();
+        publish(person as u64 + 2, &["audio", "video"], audio);
+        assert_eq!(running(), [true; 2], "{change}");
+        assert_eq!(read.current(), person == 0, "{change}");
+        assert_eq!(ready(&f).len(), person, "{change}");
+        let record = |read: &crate::NativeMediaRead| {
+            f.store
+                .record_native_connection_flow(origin, read, &observed(origin))
+        };
+        if person == 1 {
+            assert!(record(&read).is_err());
+        }
+        drop(read);
+        runtime
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(1), changed).await
+            })
+            .unwrap_or_else(|_| panic!("{change} woke nobody"));
+        record(&f.store.try_native_media_read(origin, None).unwrap()).unwrap();
+        assert_eq!(ready(&f).len(), person + 1, "{change}");
+        assert_eq!(running(), [true; 2], "{change}");
+    }
+}
+
 #[test]
 fn a_change_that_takes_nothing_away_keeps_every_route() {
     for change in [
