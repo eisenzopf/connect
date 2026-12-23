@@ -1,7 +1,6 @@
 //! Public Session observations. Only a live, confirmed physical owner
 //! may publish readiness. Read the roster after every cached base capture.
 use super::*;
-use crate::connection_control::private_consultation;
 mod history;
 
 /// One connection and the block of its streams that directly follows it.

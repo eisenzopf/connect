@@ -579,9 +579,13 @@ fn historical_registration(c: &Connection, record: &str) -> Result<HistoricalReg
 
 /// Historical private metadata never becomes visible through a later epoch.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    if !super::handoff_preparation::visible(c, actor, connection)? {
-        return Ok(false);
-    }
+    Ok(super::handoff_preparation::visible(c, actor, connection)?
+        && audience_visible(c, actor, connection)?)
+}
+
+/// Only the private audience. A device move keeps it, so a reader of the new
+/// connection must also pass this for every connection it replaced.
+pub(crate) fn audience_visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
     let audience: Option<Vec<(String, String, u64)>> = if let Some(value) =
         crate::transitions::private_execution::links::audience(c, connection)?
     {

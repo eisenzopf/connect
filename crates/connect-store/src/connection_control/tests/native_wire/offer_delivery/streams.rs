@@ -10,7 +10,10 @@ use connect_protocol::{
     native_streams::CodecBinding,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 const REVISION: u64 = 5;
 
@@ -508,7 +511,64 @@ fn streams_of_a_private_consultation_are_shown_only_to_its_two_members() {
     let shown = |parent: &str, stream: &str| (Some(parent.to_string()), Some(stream.to_string()));
     let live = shown("ready", "negotiated");
     assert_eq!(seen(&reader(&f)), [live.clone(), (None, None), live]);
+    a_moved_leg_stays_private(&f, &id);
     runtime.block_on(release(&f, &private));
     let ended = shown("retired", "ended");
     assert_eq!(seen(&reader(&f)), [ended.clone(), (None, None), ended]);
+}
+
+/// Twice moved to a new device, live and then ended. The new connections have
+/// new names, and the member who was not asked sees none of them.
+fn a_moved_leg_stays_private(f: &Fixture, id: &str) {
+    let source = connections(&all(&reader(f), 2))
+        .into_iter()
+        .find(|c| c.connection_id == id)
+        .unwrap();
+    let owner = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
+    let phase = Arc::new(AtomicUsize::new(1));
+    let read = phase.clone();
+    let original = id.to_owned();
+    f.store
+        .install_runtime_publications(
+            move |_, _, _| {
+                let phase = read.load(Ordering::Acquire);
+                let cut = |n: u64, name: &str, old: &str, live: bool| crate::RuntimePublication {
+                    topology_revision: 100 + n,
+                    target: ConnectionState {
+                        connection_id: name.into(),
+                        generation: source.generation + n,
+                        revision: 2,
+                        replaces: Some(old.into()),
+                        ..source.clone()
+                    },
+                    current_identity: live.then(|| owner.clone()),
+                    claimed_candidate: false,
+                };
+                Ok(Some(match phase {
+                    0 => vec![],
+                    1 => vec![cut(1, "moved", &original, true)],
+                    n => vec![
+                        cut(1, "moved", &original, false),
+                        cut(2, "moved-again", "moved", n == 2),
+                    ],
+                }))
+            },
+            |_, _, _| panic!("a live snapshot never reads receipts"),
+        )
+        .unwrap();
+    for (step, name) in [(1, "moved"), (2, "moved-again"), (3, "moved-again")] {
+        phase.store(step, Ordering::Release);
+        for (member, asked) in [(0, true), (1, false), (2, true)] {
+            let items = all(&reader(f), member);
+            let shown = connections(&items).iter().any(|c| c.connection_id == name);
+            assert_eq!(shown, asked, "step {step}, member {member}");
+            if !asked {
+                let hidden = [id, "moved", "moved-again"];
+                assert!(!connections(&items)
+                    .iter()
+                    .any(|c| hidden.contains(&c.connection_id.as_str())));
+            }
+        }
+    }
+    phase.store(0, Ordering::Release);
 }

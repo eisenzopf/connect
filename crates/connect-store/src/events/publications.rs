@@ -2,6 +2,7 @@
 //! frozen result still undergoes current visibility checks on later pages.
 //! This module neither grants media access nor interprets operation bytes.
 use super::*;
+use crate::connection_control::private_consultation;
 mod endpoint;
 mod offers;
 pub(super) use endpoint::endpoint_visible;
@@ -130,8 +131,13 @@ pub(super) fn connection_visible(
     cid: &str,
     state: &ConnectionState,
 ) -> Result<bool> {
+    // The first capture followed the whole line of replaced connections.
     Ok(
-        crate::connection_control::private_consultation::visible(c, actor, &state.connection_id)?
+        private_consultation::visible(c, actor, &state.connection_id)?
+            && match &state.replaces {
+                Some(old) => private_consultation::audience_visible(c, actor, old)?,
+                None => true,
+            }
             && visible(c, actor, cid, state)?,
     )
 }
@@ -249,6 +255,8 @@ impl Reader {
             .collect();
         let mut retired = HashSet::new();
         let mut successors = HashMap::new();
+        // Moved legs of a private consultation that this reader is not in.
+        let mut concealed = HashSet::new();
         for cut in chain {
             let existing = index.get(&cut.target.connection_id).copied();
             if existing.is_some_and(|n| !transferred(&items[n], &cut)) {
@@ -258,6 +266,12 @@ impl Reader {
             let old = target.replaces.as_ref().ok_or_else(Error::storage)?;
             if old == &target.connection_id || !retired.insert(old.clone()) {
                 return Err(Error::storage());
+            }
+            // The new device of a private leg stays as private as the one it
+            // replaced, however often that person has moved.
+            if concealed.contains(old) || !private_consultation::audience_visible(c, actor, old)? {
+                concealed.insert(target.connection_id.clone());
+                continue;
             }
             // A missing old endpoint can mean a revoked device or a restricted
             // recipient. Never infer authority for the successor from it.
@@ -280,13 +294,8 @@ impl Reader {
             if let Some(identity) = cut.current_identity {
                 // The signed live origin already checked the exact participant
                 // epoch, credentials and endpoint without a Connection lookup.
-                // A moved private leg stays as private as the one it replaced.
                 if !actor.permits_recipient(&identity)
-                    || !crate::connection_control::private_consultation::visible(
-                        c,
-                        actor,
-                        &target.connection_id,
-                    )?
+                    || !private_consultation::visible(c, actor, &target.connection_id)?
                 {
                     continue;
                 }

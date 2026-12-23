@@ -253,7 +253,9 @@ impl Running {
                     "Missing original Session retirement",
                 )
             })?;
-            let ended = self.lease.ended_streams()?;
+            // The release itself must be recorded even when its streams have
+            // no readable description. They are then unavailable, not ended.
+            let ended = self.lease.ended_streams().unwrap_or_default();
             return settlement::retire(runtime, &self.open, fact, &ended).await;
         }
         let outcome = if self.stop.is_cancelled() {
