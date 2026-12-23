@@ -1110,6 +1110,64 @@ async fn route_credential_revoked_while_ringing_never_completes_and_the_call_con
     host.finish().await;
 }
 
+/// The phone endpoint itself is revoked during the transfer, while the phone
+/// rings and after it was answered. The transfer never completes, our side of
+/// the phone call ends and the original call continues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phone_endpoint_revoked_during_the_transfer_ends_the_phone_call_and_the_call_continues() {
+    use connect_protocol::provisioning::ProvisioningCommand;
+    for answers in [false, true] {
+        let case = if answers { "answered" } else { "ringing" };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::new(answers).await).await;
+        let mut call = establish_call(&host).await;
+        let id = format!("revoke-endpoint-{case}");
+        let mut transfer = start_transfer(&host, &call, &route, &id).await;
+        route.phone.wait_for_call(Duration::from_secs(10)).await;
+        if answers {
+            assert!(
+                route
+                    .phone
+                    .wait_for(Method::Ack, Duration::from_secs(5))
+                    .await,
+                "answer acknowledged"
+            );
+        }
+        let (store, admin) = (host.server().store.clone(), host.admin.clone());
+        let command = ProvisioningCommand::RevokeEndpoint {
+            operation_id: "behaviour-telephone-revoked".into(),
+            endpoint_id: route.endpoint.clone(),
+            // Verification was its first revision.
+            expected_revision: 1,
+        };
+        tokio::task::spawn_blocking(move || {
+            let admin = store.authenticate(&admin).unwrap();
+            store
+                .execute_provisioning(&admin.credential_id, command)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let done = if answers {
+            // The right digits cannot confirm a withdrawn phone.
+            answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command).await
+        } else {
+            settle(&mut transfer.controller, &transfer.command).await
+        };
+        observe(&id, state_of(&done));
+        assert_ne!(state_of(&done), "completed", "{case}");
+        assert!(done.result.is_none(), "{case}");
+        let ended = if answers { Method::Bye } else { Method::Cancel };
+        assert!(
+            route.phone.wait_for(ended, Duration::from_secs(5)).await,
+            "the {case} phone must be released"
+        );
+        natives_still_talk(&mut call, "after the phone endpoint was revoked").await;
+        close(call).await;
+        host.finish().await;
+    }
+}
+
 /// The controller's credential is revoked after the transfer completed: the
 /// established phone call is not disturbed and the result stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

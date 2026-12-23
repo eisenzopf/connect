@@ -270,13 +270,23 @@ impl Host {
     /// Issue a credential for `identity`. Credential administration is not
     /// Session state; it stays behind the identity interface in every design.
     pub fn issue(&self, identity: &str, operations: &[&str]) -> connect_store::IssuedCredential {
+        self.issue_for(identity, operations, 600)
+    }
+
+    /// The same credential, valid for `seconds`.
+    pub fn issue_for(
+        &self,
+        identity: &str,
+        operations: &[&str],
+        seconds: i64,
+    ) -> connect_store::IssuedCredential {
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope
             .operations
             .extend(operations.iter().map(|op| (*op).to_owned()));
         self.server()
             .store
-            .issue(identity, scope, chrono::Utc::now().timestamp() + 600)
+            .issue(identity, scope, chrono::Utc::now().timestamp() + seconds)
             .unwrap()
     }
 
@@ -314,8 +324,19 @@ impl Host {
         name: &str,
         operations: &[&str],
     ) -> (CanonicalClientConfig, String) {
+        self.device_for(identity, name, operations, 600)
+    }
+
+    /// The same device with a credential that is valid for `seconds`.
+    pub fn device_for(
+        &self,
+        identity: &str,
+        name: &str,
+        operations: &[&str],
+        seconds: i64,
+    ) -> (CanonicalClientConfig, String) {
         let actor = self.server().store.authenticate(&self.admin).unwrap();
-        let credential = self.issue(identity, operations);
+        let credential = self.issue_for(identity, operations, seconds);
         let mut config = self.owner.clone();
         config.identity_id = identity.into();
         config.credential = credential.token;
@@ -1454,6 +1475,21 @@ impl Target {
                 serde_json::from_value(target_offer()).unwrap(),
             )
             .await
+    }
+    /// Only ask for the media phase, which may be refused.
+    pub async fn try_begin_media(
+        &mut self,
+        command: &TransitionCommand,
+        root: &OperationUpdated,
+    ) -> connect_client::Result<()> {
+        self.client
+            .begin_native_replacement_media(
+                command,
+                root,
+                serde_json::from_value(target_offer()).unwrap(),
+            )
+            .await
+            .map(drop)
     }
     /// Begin the media phase and confirm the server's parameter offer.
     pub async fn begin_media(&mut self, command: &TransitionCommand, root: &OperationUpdated) {
