@@ -1004,15 +1004,10 @@ fn require_installed_pair(
     source_view: &PeerConnectionProjection,
 ) -> Result<()> {
     if let (Some(to), Some(from)) = (target.session_active(), source.session_active()) {
-        let sealed = |origin: &NativeMediaOrigin| {
-            origin.credential_matches()
-                && (origin.rtp_credential_projection.is_none()
-                    || matches!(&origin.attempt, NativeMediaAdmission::Session(_)))
-        };
         if !to.current()
             || !from.current()
-            || !sealed(target)
-            || !sealed(source)
+            || !target.credential_matches()
+            || !source.credential_matches()
             || view.handoff_preparation
             || source_view.handoff_preparation
         {
