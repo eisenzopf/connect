@@ -77,6 +77,9 @@ struct Session {
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,
+    /// Provisioning retired this generation and its conversation owner still
+    /// has to publish the next one. Only that owner can answer until then.
+    awaits_owner: bool,
     // Only for operation.get. A status reader cannot authorize a new move.
     status_reads: OnceLock<Generation>,
     controls: OnceLock<Generation>,
@@ -168,6 +171,8 @@ struct Installed {
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     refresh: Refresh,
+    /// A provisioning key changed, so the conversation owner publishes next.
+    awaits_owner: bool,
     movement: OnceLock<Box<writer::CommittedRoles>>,
     settled: OnceLock<Generation>,
 }
@@ -286,7 +291,12 @@ impl Index {
             return Ok(None);
         };
         if !observing && !session.generation.current() {
-            return Err(Error::forbidden());
+            // What the retired roster already refuses, a removed member
+            // included, is final. Anything else waits for the next roster.
+            return match read(session) {
+                Err(refused) if refused.code == "forbidden" => Err(refused),
+                _ => Err(session.retired()),
+            };
         }
         read(session).map(Some)
     }

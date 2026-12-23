@@ -175,6 +175,24 @@ impl Store {
         mode: AuthorityMode,
     ) -> Result<(RuntimeSessionDirectory, Arc<AuthorityGuardSet>)> {
         connect_protocol::transitions::id(cid)?;
+        // Only another commit can retire a directory while it is read. Follow
+        // that commit within the caller's one deadline.
+        loop {
+            if let Some(held) = self.try_hold_session(cid, wait, extra, mode)? {
+                return Ok(held);
+            }
+            wait.check()?;
+        }
+    }
+
+    /// None when a commit replaced the directory during this read.
+    fn try_hold_session(
+        &self,
+        cid: &str,
+        wait: &AuthorityWait,
+        extra: &[AuthorityScope],
+        mode: AuthorityMode,
+    ) -> Result<Option<(RuntimeSessionDirectory, Arc<AuthorityGuardSet>)>> {
         let owner = self.require_runtime_owner()?;
         let registry = &owner.session_directories;
         if let Some(live) = registry.live(cid)? {
@@ -192,10 +210,7 @@ impl Store {
                 scopes.extend_from_slice(extra);
                 self.acquire_authority(&AuthorityScope::merged(&scopes)?, wait)?
             };
-            if !live.current() {
-                return Err(changed());
-            }
-            return Ok((live, guard));
+            return Ok(live.current().then_some((live, guard)));
         }
         // Scope discovery performs no authorization. Release the SQL handle
         // before waiting, then bind to one complete committed generation.
@@ -214,13 +229,16 @@ impl Store {
                 self.load_runtime_directory(c, cid, &owner, &guard)
             })?;
             drop(db);
+            let Some(loaded) = loaded else {
+                return Ok(None);
+            };
             registry.publish(loaded, self.limits.sessions)?
         };
         if !self.authority_covers(&guard, &directory.scopes) || !directory.current() {
-            return Err(changed());
+            return Ok(None);
         }
         wait.check()?;
-        Ok((directory, guard))
+        Ok(Some((directory, guard)))
     }
 
     fn load_runtime_directory(
@@ -229,7 +247,7 @@ impl Store {
         cid: &str,
         owner: &Arc<InstallationOwnership>,
         guard: &AuthorityGuardSet,
-    ) -> Result<RuntimeSessionDirectory> {
+    ) -> Result<Option<RuntimeSessionDirectory>> {
         let (
             tenant,
             tenant_k,
@@ -371,7 +389,7 @@ impl Store {
             });
         }
         if !self.authority_covers(guard, &scopes) {
-            return Err(changed());
+            return Ok(None);
         }
         // Both share and revocation advance conversations.revision in
         // membership::control::apply. The conversation-view pin below is
@@ -387,7 +405,7 @@ impl Store {
         let generation = NEXT
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::storage())?;
-        Ok(RuntimeSessionDirectory(Arc::new(
+        Ok(Some(RuntimeSessionDirectory(Arc::new(
             RuntimeSessionProvisioning {
                 tenant,
                 tenant_k,
@@ -407,7 +425,7 @@ impl Store {
                 scopes,
                 validity,
             },
-        )))
+        ))))
     }
 
     fn session_history_readers(
@@ -464,11 +482,4 @@ impl Store {
         }
         Ok(history)
     }
-}
-
-fn changed() -> Error {
-    Error::new(
-        "authority-busy",
-        "Conversation changed during Session admission",
-    )
 }
