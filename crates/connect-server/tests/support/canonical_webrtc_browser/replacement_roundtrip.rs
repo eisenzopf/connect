@@ -208,24 +208,22 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
         for phase in 0..2 {for sid in 0..2 {
             let operation_id=format!("{ORIGINAL}-{phase}-{sid}");
             let proof=moves.iter().find(|row|row["operation_id"]==operation_id).unwrap();
-            let root=f.server.store.execute_operation_action(&source_credentials[phase],OperationAction::Get{operation_id:operation_id.clone()}).unwrap();
+            // The Session runtime holds a move and answers its status; the
+            // older operations table never has it.
+            let root = f
+                .server
+                .service
+                .replace_operation_for_test(
+                    &source_credentials[phase],
+                    OperationAction::Get { operation_id: operation_id.clone() },
+                )
+                .await
+                .unwrap()
+                .expect("a move is held by the Session runtime");
             assert_eq!(root.state,OperationState::Completed);assert_eq!(root.record_id,proof["record_id"]);
-            let commits: Vec<_> = root
-                .effects
-                .iter()
-                .filter(|effect| effect.provider == "native-replacement-commit")
-                .collect();
-            assert_eq!(
-                commits.len(),
-                1,
-                "{operation_id}: expected one final commit attempt on record {}",
-                root.record_id
-            );
-            assert_eq!(
-                commits[0].state,
-                connect_protocol::transitions::EffectState::Confirmed,
-                "{operation_id}: final commit was not confirmed"
-            );
+            let receipt = root.result.as_ref().unwrap();
+            assert_eq!(receipt["activation_state"], "ready", "{operation_id}");
+            assert_eq!(receipt["connection_id"], proof["target"], "{operation_id}");
             let source=&connections[proof["source"].as_str().unwrap()];
             let candidate=&connections[proof["target"].as_str().unwrap()];
             assert_eq!(candidate.replaces.as_deref(),Some(source.connection_id.as_str()));
