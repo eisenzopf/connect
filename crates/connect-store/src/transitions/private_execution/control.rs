@@ -238,12 +238,15 @@ pub(crate) fn prepare_parent<'a>(
 pub(crate) struct Physical {
     pub(crate) steps: u64,
     pub(crate) spent: bool,
+    /// Only a captured provider is left, and its owner still reports its end.
+    pub(crate) closing: bool,
 }
 impl Attempt {
     fn physical(&self) -> Physical {
         Physical {
             steps: self.events.len() as u64,
             spent: self.started || self.uncertain,
+            closing: false,
         }
     }
 }
@@ -323,18 +326,21 @@ fn combine(
     let attempt = if sip_spent {
         Some(Physical {
             spent: true,
+            closing: false,
             steps: attempt.map_or(0, |a| a.steps),
         })
     } else {
         attempt
     };
     let Some(v) = provider else { return attempt };
+    let closing = attempt.is_none() && v.closing();
     let mut p = attempt.unwrap_or(Physical {
         steps: 0,
         spent: false,
+        closing,
     });
     p.steps += v.events.len() as u64;
-    p.spent |= v.spent();
+    p.spent |= v.outstanding();
     Some(p)
 }
 
@@ -354,8 +360,16 @@ pub(crate) fn hydrate(
             .checked_add(events.len() as u64)
             .ok_or_else(Error::storage)?;
         record.updated_at = record.updated_at.max(provider.updated);
-        if record.state == OperationState::Accepted {
-            record.state = provider.state()
+        // A requested cancellation leaves the original preparing until the
+        // provider's owner reports its end.
+        if matches!(
+            record.state,
+            OperationState::Accepted | OperationState::Preparing
+        ) {
+            record.state = match provider.state() {
+                OperationState::Accepted => record.state,
+                state => state,
+            }
         }
     }
     let Some(a) = find(c, &record.record_id)? else {

@@ -74,7 +74,9 @@ pub(super) struct Provider {
 }
 impl Provider {
     pub(super) fn state(&self) -> OperationState {
-        if self.closed.is_some() || self.uncertain || self.export_uncertain {
+        // An uncertain export is a fact of the context delivery. Only an
+        // unconfirmed creation leaves the provider itself unknown.
+        if self.uncertain {
             OperationState::Unknown
         } else if self.start.is_some() {
             OperationState::Preparing
@@ -97,6 +99,14 @@ impl Provider {
 
     pub(super) fn spent(&self) -> bool {
         self.start.is_some() && self.closed.is_none()
+    }
+    /// An unconfirmed creation has no captured instance whose end could be
+    /// observed, so a later close is evidence only.
+    pub(super) fn outstanding(&self) -> bool {
+        self.start.is_some() && (self.closed.is_none() || self.uncertain)
+    }
+    pub(super) fn closing(&self) -> bool {
+        self.spent() && !self.uncertain
     }
     pub(super) fn receipt(&self) -> Result<connect_protocol::ContextDelivery> {
         super::receipts::Observed {
@@ -552,7 +562,14 @@ pub(crate) fn delivered(c: &Connection, root: &str, runtime: &str) -> Result<Opt
 }
 
 pub(crate) fn spent(c: &Connection, id: &str) -> Result<bool> {
-    Ok(find(c, id)?.is_some_and(|p| p.spent()))
+    Ok(find(c, id)?.is_some_and(|p| p.outstanding()))
+}
+/// The provider's owner still has time to report a creation, or holds the
+/// created instance until it reports that instance's end.
+pub(crate) fn owned(c: &Connection, id: &str) -> Result<bool> {
+    Ok(find(c, id)?.is_some_and(|p| {
+        p.closing() && (p.created.is_some() || p.start.is_some_and(|until| until > crate::now()))
+    }))
 }
 pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> Result<()> {
     let owner = owner.clone();

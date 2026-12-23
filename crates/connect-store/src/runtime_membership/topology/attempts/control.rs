@@ -512,6 +512,8 @@ impl State {
                         result.problem = problem.clone();
                         if started {
                             OperationState::Unknown
+                        } else if base.cancelled {
+                            OperationState::Cancelled
                         } else {
                             OperationState::Failed
                         }
@@ -581,6 +583,7 @@ impl State {
                         } = cancel_outcome(
                             base.progress.state,
                             started,
+                            private.is_some_and(|v| v.closing),
                             d.result["target_operation_id"] == p.operation,
                         )?;
                         let state = chosen.as_str();
@@ -589,7 +592,8 @@ impl State {
                         {
                             return Err(Error::storage());
                         }
-                        abort_original = abort;
+                        // One request holds the only abort privilege.
+                        abort_original = abort && !base.cancelled;
                         result.cancelled = true;
                         chosen
                     }
@@ -935,9 +939,12 @@ pub(crate) fn open(c: &Connection) -> Result<Vec<String>> {
             s.open
                 .iter()
                 .filter(|id| {
-                    s.originals
-                        .get(*id)
-                        .is_some_and(|o| o.progress.state == OperationState::Accepted)
+                    s.originals.get(*id).is_some_and(|o| {
+                        matches!(
+                            o.progress.state,
+                            OperationState::Accepted | OperationState::Preparing
+                        )
+                    })
                 })
                 .cloned()
                 .collect(),
@@ -1059,9 +1066,12 @@ pub(crate) struct Cancellation {
 
 /// Evaluate both the request and the strongest proof available to the
 /// installed custodian. A local fence cannot certify remote non-application.
+/// `closing` says that a captured provider is the only effect left and that its
+/// owner will still report whether it ended.
 pub(crate) fn cancel_outcome(
     original: OperationState,
     submitted: bool,
+    closing: bool,
     correlated: bool,
 ) -> Result<Cancellation> {
     use connect_orchestration::{
@@ -1099,6 +1109,13 @@ pub(crate) fn cancel_outcome(
         if pending.operation_effect != Phase::Cancelling {
             return Err(Error::storage());
         }
+        if closing && submitted && request.effects == [Effect::AdapterAbortOriginal] {
+            return Ok(Cancellation {
+                state: OperationState::Preparing,
+                disposition: "cancel_requested",
+                abort: true,
+            });
+        }
         let (answer, abort) = match request.effects {
             [] if !submitted => (Event::EffectCompletionNotApplied, false),
             [Effect::AdapterAbortOriginal] if submitted => (Event::EffectCompletionUnknown, true),
@@ -1127,18 +1144,21 @@ pub(crate) fn cancel_outcome(
 #[test]
 fn cancellation_needs_the_original_and_never_certifies_an_uncertain_effect() {
     use OperationState::*;
-    for (prior, submitted, expected, abort) in [
-        (Accepted, false, Cancelled, false),
-        (Preparing, true, Unknown, true),
-        (Unknown, true, Unknown, false),
-        (Unknown, false, Unknown, false),
+    for (prior, submitted, closing, expected, abort) in [
+        (Accepted, false, false, Cancelled, false),
+        (Preparing, false, false, Cancelled, false),
+        (Preparing, true, false, Unknown, true),
+        (Preparing, true, true, Preparing, true),
+        (Unknown, true, false, Unknown, false),
+        (Unknown, true, true, Unknown, false),
+        (Unknown, false, false, Unknown, false),
     ] {
-        assert!(cancel_outcome(prior, submitted, false).is_err());
-        let result = cancel_outcome(prior, submitted, true).unwrap();
+        assert!(cancel_outcome(prior, submitted, closing, false).is_err());
+        let result = cancel_outcome(prior, submitted, closing, true).unwrap();
         assert_eq!((result.state, result.abort), (expected, abort));
     }
     for settled in [Cancelled, Completed, Failed] {
-        assert!(cancel_outcome(settled, true, true).is_err());
+        assert!(cancel_outcome(settled, true, false, true).is_err());
     }
 }
 
@@ -1152,8 +1172,8 @@ pub(crate) fn settle(
     let id = &row.record.record_id;
     let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
     let mut p = base.progress.clone();
-    let started = get(c, id)?.is_some_and(|a| a.started)
-        || private::physical(c, id)?.is_some_and(|a| a.spent);
+    let physical = private::physical(c, id)?;
+    let started = get(c, id)?.is_some_and(|a| a.started) || physical.is_some_and(|a| a.spent);
     p.previous = row.record.revision;
     p.state = if row.record.state.terminal() {
         if receipt.is_none() {
@@ -1161,9 +1181,14 @@ pub(crate) fn settle(
         }
         p.previous = 0;
         OperationState::Completed
+    } else if receipt.is_some()
+        && row.record.state != OperationState::Unknown
+        && physical.is_some_and(|a| a.closing)
+    {
+        OperationState::Preparing
     } else if started || row.record.state == OperationState::Unknown {
         OperationState::Unknown
-    } else if receipt.is_some() {
+    } else if receipt.is_some() || base.cancelled {
         OperationState::Cancelled
     } else {
         OperationState::Failed
@@ -1280,7 +1305,8 @@ impl Pending {
         row.lease_until = None;
         for effect in &mut row.record.effects {
             if effect.state != EffectState::Confirmed {
-                effect.state = if p.state == OperationState::Unknown {
+                // A never-started effect is over, whatever the parent waits for.
+                effect.state = if p.state == OperationState::Unknown && effect.attempt > 0 {
                     EffectState::Unknown
                 } else {
                     EffectState::Cancelled
@@ -1428,6 +1454,7 @@ mod tests {
         let observed = Some(private::Physical {
             steps: 2,
             spent: true,
+            closing: false,
         });
         assert!(state.prepare_step(&d, None, observed).is_err());
         d.progress.previous = 3;

@@ -668,6 +668,8 @@ impl Store {
                 let choice = native_control::cancel_outcome(
                     row.record.state,
                     possible,
+                    private_execution::physical(&tx, &row.record.record_id)?
+                        .is_some_and(|physical| physical.closing),
                     row.record.operation_id == target.as_str() && actor.identity_id == row.owner,
                 )?;
                 (choice.state, choice.disposition)

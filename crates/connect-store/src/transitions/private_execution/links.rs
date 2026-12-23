@@ -506,6 +506,7 @@ pub(crate) fn listeners(c: &Connection, cid: &str, record: &str) -> Result<Strin
         || candidate.offer.is_none()
         || candidate.sip_policy.is_some()
         || attempt.is_some_and(|a| a.origin != *origin || a.runtime != runtime)
+        || root.record.cancel_requested
         || !allows_context(root.record.state, settled.is_some(), restored)
     {
         return Err(Error::forbidden());
