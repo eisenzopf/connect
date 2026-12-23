@@ -678,10 +678,7 @@ impl Writer {
             let Some(server) = weak.upgrade() else { return };
             if let Err(error) = server.renew_membership(&input.conversation).await {
                 tracing::warn!(target:"connect_service::membership",code=%error.code,"Session authority invalidated. Access remains fenced");
-                // Readers of the retired rosters were told to wait for the
-                // publication that this failure has just cancelled.
-                let store = server.media.store.clone();
-                if let Err(error) = store.refuse_awaited_rosters(&input.conversation, None) {
+                if let Err(error) = server.abandon_membership(&input).await {
                     tracing::warn!(target:"connect_service::membership",code=%error.code,"Retired Session rosters keep their readers waiting");
                 }
             }
@@ -832,6 +829,23 @@ impl Server {
                 outcome => return outcome.map(|_| ()),
             }
         }
+    }
+
+    /// Readers of the retired rosters were told to wait for a publication that
+    /// has just failed. Only the owner that nobody replaced may refuse them: a
+    /// newer activation watches the conversation and answers for itself.
+    async fn abandon_membership(&self, last: &Provisioning) -> ApiResult<()> {
+        let room = self.membership_writer()?.host.room(&last.conversation)?;
+        let active = room.lock().await;
+        if active
+            .as_ref()
+            .is_some_and(|a| a.provision.generation != last.generation)
+        {
+            return Ok(());
+        }
+        self.media
+            .store
+            .refuse_awaited_rosters(&last.conversation, None)
     }
 
     pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {
