@@ -146,6 +146,13 @@ impl SignedRole {
 }
 
 impl Successor {
+    /// The same published move under the next signer of this device.
+    pub(in crate::peer_authority::connection_media) fn renewed(&self, active: Arc<Active>) -> Self {
+        Self {
+            active,
+            original: self.original.clone(),
+        }
+    }
     pub(super) fn predecessor(&self) -> &str {
         &self.original.old
     }
