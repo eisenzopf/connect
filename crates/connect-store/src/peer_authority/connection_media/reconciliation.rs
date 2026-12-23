@@ -99,7 +99,12 @@ impl Store {
         &self,
         origin: &NativeMediaOrigin,
     ) -> Result<NativeReconciliationRead> {
-        if matches!(origin.attempt, NativeMediaAdmission::Session(_)) {
+        // A device that joined by a move is held by the Session like the
+        // original one, and its explicit subscription is recorded there too.
+        if matches!(
+            origin.attempt,
+            NativeMediaAdmission::Session(_) | NativeMediaAdmission::Runtime(_)
+        ) {
             return self.session_selector_read(origin);
         }
         let mut media = self.try_native_media_read(origin, None)?;
