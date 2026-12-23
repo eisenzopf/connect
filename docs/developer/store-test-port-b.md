@@ -72,6 +72,37 @@ scratch copy; the same binary passes with the break switched off.
 | `session_control::tests::identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilings` | Session host installed | Recipient limit removed from invite admission: the invitation succeeds. |
 | `session_control::tests::identity_invitation_uses_only_current_membership_epoch_after_readmission` | Session host installed | Removed members still resolve: the invitation succeeds. |
 | `session_control::tests::current_recipient_ceiling_cannot_end_other_participants_and_unknown_codecs_do_not_admit` | Session host installed | Recipient limit removed from ending: the end succeeds. The codec half checks the test host's copy of the service rule, not the service. |
-| `session_control::tests::invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller` | Session host installed | **Still fails:** the duplicate is refused and nothing is written, but with `forbidden`, not `invalid-request`. With that one expected code changed in the scratch copy, removing the check from both admission and the Session roster lets the duplicate, or the caller, in and fails the test. Removing either one alone does not. |
+| `session_control::tests::invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller` | Session host installed | The Store now refuses the duplicate with `invalid-request`. Over the signed transport the service still answers `forbidden`: `store_error` in `connect-service/src/peer_authority.rs` keeps only a few admission codes. Removing the check from both admission and the Session roster lets the duplicate, or the caller, in and fails the test. Removing either one alone does not. |
 | `transitions::tests::process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_partial_local_commit` | A child process runs a real consultation and dies at each step | No recovery at reopen; a dropped commit; or a begun effect settled as never begun (in recovery and in the journal's own check). |
 | `transitions::tests::process_crashes_keep_cancellation_evidence_reconciliation_and_cleanup_atomic` | A child process dies around each decision | No recovery at reopen. |
+
+## Red until the signed invite path is fixed
+
+`connect-server`, target `gate6_canonical_runtime`:
+`auxiliary_clauses::production_auxiliary_session_identity_targets_keep_current_authority_and_original_intent`
+fails at the signed duplicate invitation, so its later checks do not run. The
+test and the contract both require `invalid-request`. On the signed path the
+Store refuses the duplicate during peer admission, and `store_error` in
+`connect-service/src/peer_authority.rs` turns every code it does not list into
+a plain authority refusal, so the reason is lost. This cause was found by
+reading the code. The fix belongs to the work that owns the invite path.
+
+## Principals created before a Session owner is mounted
+
+Decision: no stricter check. In a Store with no Session owner mounted, the
+older code that creates or changes identities, credentials, endpoints and keys
+still writes to SQL. Requiring an owner there would not break setup, because no
+production caller reaches that code. It would only cost tests:
+`Store::initialize(` appears 203 times in 131 files. This finding comes from
+reading the callers, not from a run.
+
+| Caller | Kind | Owner |
+| --- | --- | --- |
+| `cli/init.rs` `initialize_fresh`, whose Store `first_run/mod.rs`, `presence.rs` and `connected_app_init.rs` use | first-run setup | mounted first |
+| `cli/canonical_init.rs` `populate` | first-run setup | mounted first |
+| `canonical.rs` `prepare_ephemeral_operator` | first-run setup | mounted earlier, when the runtime is restored |
+| `cli/agent_access/identity.rs` | offline tool | mounted first |
+| `main.rs` connector commands, `cli/vapi_task.rs` | offline tool | mounted first; they create routes and jobs, not principals |
+| `connect-service/src/provisioning.rs`; server transports `provisioning.rs`, `credential_issuance.rs`, `user_delegation.rs`, `enrollment.rs` | live server | mounted |
+| `credential_installation.rs`, `examples/provision-app` | HTTP client | opens no Store |
+| `Store::revoke`, `record_identity_durable_keys` | tests only | no production caller |
