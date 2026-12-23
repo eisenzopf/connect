@@ -1,6 +1,6 @@
 //! Bounded PCMU buffering. Each frame keeps the right it arrived under, and is
 //! discarded when that right ends.
-use connect_store::PrivateProviderMediaRoute;
+use super::rights::AudioRoute;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::time::Instant;
 const BYTES: usize = 160;
@@ -12,25 +12,12 @@ trait FrameEpoch: Clone {
     fn ended(&self) -> bool;
     fn same(&self, other: &Self) -> bool;
 }
-// The existing assistant queue keeps its separate caller-owned authorization.
-// This unit marker is not exported as provider snapshot authority.
-impl FrameEpoch for () {
+impl<R: AudioRoute> FrameEpoch for Arc<R> {
     fn current(&self) -> bool {
-        true
+        R::current(self)
     }
     fn ended(&self) -> bool {
-        false
-    }
-    fn same(&self, _: &Self) -> bool {
-        true
-    }
-}
-impl FrameEpoch for Arc<PrivateProviderMediaRoute> {
-    fn current(&self) -> bool {
-        PrivateProviderMediaRoute::current(self)
-    }
-    fn ended(&self) -> bool {
-        PrivateProviderMediaRoute::ended(self)
+        R::ended(self)
     }
     fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(self, other)
@@ -117,50 +104,50 @@ impl<E: FrameEpoch> Buffer<E> {
             .map(|(_, frame, epoch)| (frame, epoch))
     }
 }
-/// Existing untagged queue API for the distinct assistant lane.
-#[derive(Default)]
-pub(crate) struct AudioQueue {
-    inner: Buffer<()>,
-}
-impl AudioQueue {
-    pub(crate) fn push(&mut self, bytes: &[u8], now: Instant) {
-        self.inner.push(bytes, now, ());
-    }
-    pub(crate) fn frame(&mut self, now: Instant) -> [u8; BYTES] {
-        self.inner
-            .frame(now)
-            .map(|(frame, _)| frame)
-            .unwrap_or([0xff; BYTES])
+/// Provider output leaves only under the route it arrived on.
+pub(crate) struct AudioQueue<R: AudioRoute>(Buffer<Arc<R>>);
+impl<R: AudioRoute> Default for AudioQueue<R> {
+    fn default() -> Self {
+        Self(Buffer::default())
     }
 }
-/// Private provider output leaves only under the route it arrived on.
-#[derive(Default)]
-pub(crate) struct AuthorizedAudioQueue {
-    inner: Buffer<Arc<PrivateProviderMediaRoute>>,
-}
-impl AuthorizedAudioQueue {
-    pub(crate) fn push(
-        &mut self,
-        bytes: &[u8],
-        now: Instant,
-        epoch: Arc<PrivateProviderMediaRoute>,
-    ) {
-        self.inner.push(bytes, now, epoch);
+impl<R: AudioRoute> AudioQueue<R> {
+    pub(crate) fn push(&mut self, bytes: &[u8], now: Instant, route: Arc<R>) {
+        self.0.push(bytes, now, route);
     }
-    pub(crate) fn frame(
-        &mut self,
-        now: Instant,
-    ) -> Option<([u8; BYTES], Arc<PrivateProviderMediaRoute>)> {
-        self.inner.frame(now)
+    pub(crate) fn frame(&mut self, now: Instant) -> Option<([u8; BYTES], Arc<R>)> {
+        self.0.frame(now)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// One route that always holds: only the queue's own bounds are at work.
+    impl FrameEpoch for () {
+        fn current(&self) -> bool {
+            true
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+        fn same(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    #[derive(Default)]
+    struct Held(Buffer<()>);
+    impl Held {
+        fn push(&mut self, bytes: &[u8], now: Instant) {
+            self.0.push(bytes, now, ());
+        }
+        fn frame(&mut self, now: Instant) -> [u8; BYTES] {
+            self.0.frame(now).map_or([0xff; BYTES], |(frame, _)| frame)
+        }
+    }
     #[test]
     fn provider_message_boundaries_do_not_split_pcmu_frames() {
         let now = Instant::now();
-        let mut q = AudioQueue::default();
+        let mut q = Held::default();
         q.push(&[0x90; 80], now);
         assert_eq!(q.frame(now), [0xff; BYTES]);
         q.push(&[0x10; 80], now + Duration::from_millis(20));
@@ -171,12 +158,12 @@ mod tests {
     #[test]
     fn queued_audio_keeps_only_the_newest_bounded_frames_and_partial() {
         let now = Instant::now();
-        let mut q = AudioQueue::default();
+        let mut q = Held::default();
         for n in 0..20 {
             q.push(&[n; BYTES], now);
         }
         q.push(&[99; 1], now);
-        assert!(q.inner.frames.len() * BYTES + q.inner.length <= FRAMES * BYTES);
+        assert!(q.0.frames.len() * BYTES + q.0.length <= FRAMES * BYTES);
         for n in 13..20 {
             assert_eq!(q.frame(now), [n; BYTES]);
         }
@@ -185,7 +172,7 @@ mod tests {
     #[test]
     fn forwarding_stall_expires_complete_speech_and_replaces_it_with_silence() {
         let now = Instant::now();
-        let mut q = AudioQueue::default();
+        let mut q = Held::default();
         q.push(&[0x90; BYTES * FRAMES], now);
         assert_eq!(q.frame(now + Duration::from_millis(199)), [0x90; BYTES]);
         assert_eq!(q.frame(now + Duration::from_millis(201)), [0xff; BYTES]);
@@ -195,7 +182,7 @@ mod tests {
     #[test]
     fn expired_partial_speech_cannot_be_combined_with_a_fresh_provider_message() {
         let now = Instant::now();
-        let mut q = AudioQueue::default();
+        let mut q = Held::default();
         q.push(&[0x90; 80], now);
         q.push(&[0x10; 80], now + Duration::from_secs(1));
         assert_eq!(q.frame(now + Duration::from_secs(1)), [0xff; BYTES]);

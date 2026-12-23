@@ -500,8 +500,13 @@ pub(super) async fn forward(
     stop: &CancellationToken,
     capture: &mut Option<crate::agent_observations::Capture>,
 ) -> Result<MediaEnd> {
-    let mut audio = super::audio::AuthorizedAudioQueue::default();
-    let mut rights = super::rights::Rights::new(store, context, receipt);
+    let mut audio = super::audio::AudioQueue::default();
+    let mut rights = {
+        let (store, context, receipt) = (store.clone(), context.clone(), receipt.clone());
+        Rights::new(move |wait| {
+            store.install_private_provider_media_route(&context, &receipt, wait)
+        })
+    };
     let mut ticker = tokio::time::interval(Duration::from_millis(20));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut event_sequence = 0u64;

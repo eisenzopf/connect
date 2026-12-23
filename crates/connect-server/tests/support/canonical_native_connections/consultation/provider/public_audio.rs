@@ -288,6 +288,7 @@ async fn verify_one(
         .unwrap()
         .unwrap();
     let received = duplex(public, handle, clock, sequence, &provider, 16, &job).await;
+    storage_held::verify(f, cid, public, handle, clock, sequence, &provider.received).await;
     provider.audio_enabled.store(false, Ordering::SeqCst);
     quiet(public).await;
     let marker = format!("UPDATED-PUBLIC-VOICE-HISTORY-{index}");

@@ -1,4 +1,4 @@
-//! Audio with the private assistant while storage is busy with something else.
+//! Audio with an AI assistant while storage is busy with something else.
 use super::*;
 use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait, Store};
 
