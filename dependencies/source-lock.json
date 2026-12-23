@@ -4244,6 +4244,12 @@
       "path": "patches/rvoip/connect-invite-expires.patch",
       "sha256": "08a288e0d8ad11e97501f07148329681a5ad043c8346284c78b4b9021517199f",
       "source": "Let the submission policy state how long an initial INVITE may ring. Write the time still left as one Expires header before signing, on the first request and on each authenticated or session-timer retry."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-dtmf-source-lock-release.patch",
+      "sha256": "229f86d0cb60d95fc3e1e64f707c181cd80841bf76feaad81f0ade2d261feaaf",
+      "source": "Give the confirmed revision that signal writes check its own release-recording lock beside NativeFlow.state, whose packet path stays unchanged. A refused signal write waits for the refusing lock's own release or its deadline and never counts as a pass."
     }
   ]
 }
