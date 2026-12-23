@@ -104,6 +104,7 @@ fn swap_roles(f: &Fixture) {
             },
         );
         f.republish_session();
+        f.republish_session_named("other-session");
     }
 }
 #[test]
@@ -160,6 +161,7 @@ fn handoff_captured_projection_commits_scope_and_disposition_once_without_changi
             let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
             assert_eq!(record.state, OperationState::Completed);
             assert_eq!(record.effects[0].state, EffectState::Confirmed);
+            f.republish_session_named("other-session");
             assert_eq!(role(&f, "session", &f.pids[2]).as_deref(), Some("agent"));
             assert_eq!(
                 role(&f, "session", &f.pids[0]).as_deref(),
@@ -357,15 +359,41 @@ fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_m
                 )
                 .unwrap();
             }
-            "conversation" => f.change_member(
-                &f.admin,
-                "newer-default-role".into(),
-                connect_protocol::membership::MembershipAction::UpdateRole {
-                    participant_id: f.pids[1].clone(),
-                    role: "supervisor".into(),
-                },
-            ),
-            "member" => drop(f.remove_member(2)),
+            "conversation" => {
+                f.change_member(
+                    &f.admin,
+                    "newer-default-role".into(),
+                    connect_protocol::membership::MembershipAction::UpdateRole {
+                        participant_id: f.pids[1].clone(),
+                        role: "supervisor".into(),
+                    },
+                );
+                f.republish_session();
+            }
+            "member" => {
+                // The Session owner answers the removal with its next roster.
+                let mut roster = f
+                    ._session_host
+                    .as_ref()
+                    .unwrap()
+                    .roster_before_removal(&f.keys[0], &f.cid, "session");
+                f.remove_member(2);
+                roster.conversation_revision = f
+                    .store
+                    .membership_snapshot(&f.admin, &f.cid)
+                    .unwrap()
+                    .revision;
+                roster.session.revision += 1;
+                roster.session.topology_revision += 1;
+                let removed = roster
+                    .members
+                    .iter_mut()
+                    .find(|m| m.member.participant_id == f.pids[2])
+                    .unwrap();
+                removed.state = "removed".into();
+                removed.member.active = false;
+                f.store.publish_runtime_roster(roster).unwrap();
+            }
             "generation" => f.retire_offer(&sources[2]),
             _ => unreachable!(),
         }

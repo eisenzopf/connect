@@ -168,10 +168,13 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         .native_consultation_origin(&f.keys[2], next.clone())
         .unwrap();
     let d = candidate_for_actor(&f, &origin, "successor-consultant", 3);
-    let read = f
-        .store
-        .try_native_consultation_read(&origin, r, &[b.clone(), d.clone()])
-        .unwrap();
+    // A read is valid for five seconds, so each use takes its own.
+    let fresh_read = || {
+        f.store
+            .try_native_consultation_read(&origin, r, &[b.clone(), d.clone()])
+            .unwrap()
+    };
+    let read = fresh_read();
     assert_eq!(
         read.predecessor_handoff_record(),
         Some(prior_record.as_str())
@@ -188,6 +191,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     assert!(read
         .media(a.connection_id(), Some(d.connection_id()))
         .is_none());
+    drop(read);
     let revision = |leg: &NativeMediaOrigin| -> u64 {
         f.store
             .connection()
@@ -241,7 +245,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     assert_eq!(watch.observe_original(&d).unwrap_err().code, "forbidden");
     let lease = f
         .store
-        .prepare_native_consultation(read, plan.clone())
+        .prepare_native_consultation(fresh_read(), plan.clone())
         .unwrap()
         .unwrap();
     let db = f.store.connection().unwrap();
