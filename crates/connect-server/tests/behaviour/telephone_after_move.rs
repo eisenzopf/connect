@@ -585,3 +585,76 @@ async fn a_private_consultation_and_taking_the_call_back_work_after_it_moved_to_
     }
     assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:#?}");
 }
+
+/// Core has already moved the audio, but the move is not recorded yet. Until
+/// it is, the phone is not a place in the call and gets no tone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tone_keyed_while_the_move_is_being_recorded_does_not_go_to_the_phone() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, person) = call_with_consultant(&mut host).await;
+    let id = "recording";
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_sip_cut_for_test(id)
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, id).await;
+    let confirmed = async {
+        route.phone.answered.notified().await;
+        let mut media = tokio::time::interval(AUDIO_FRAME_PERIOD);
+        let mut frame = 0;
+        loop {
+            media.tick().await;
+            route.phone.speak().await;
+            frame += 1;
+            let slot = frame % 50;
+            if frame >= 50 && matches!(slot, 0 | 5 | 10) {
+                route.phone.digit(CONFIRMATION[slot / 5]).await;
+            }
+        }
+    };
+    tokio::select! {
+        _ = pause.entered() => {}
+        _ = confirmed => unreachable!(),
+        _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("the audio never moved"),
+    }
+    let result = tone(&host, &mut call, "tone-moved").await;
+    observe("tone before the Session knows", format!("{result:?}"));
+    assert!(result.is_err(), "{result:?}");
+
+    // Another writer holds the database, so the finished move waits for its
+    // record. The tone is keyed then, and recorded right after the move.
+    let writer = rusqlite::Connection::open(&host.config.database).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    pause.release();
+    let recorded = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let state = state_of(&transfer.controller.status(&transfer.command).await.unwrap());
+        writer.execute_batch("ROLLBACK").unwrap();
+        state
+    };
+    let keyed = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        tone(&host, &mut call, "tone-unrecorded").await
+    };
+    let (state, result) = tokio::join!(recorded, keyed);
+    observe("tone before the record", format!("{state}: {result:?}"));
+    assert_eq!(state, "committing");
+    assert!(result.is_err(), "{result:?}");
+    no_tone(&route.phone, "the move was not recorded").await;
+
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
+    assert_eq!(state_of(&done), "completed");
+    assert_eq!(tone(&host, &mut call, "tone-recorded").await, Ok(()));
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Info, Duration::from_secs(2))
+            .await
+    );
+    assert_eq!(route.phone.count(Method::Info), 1);
+    let _ = person.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}

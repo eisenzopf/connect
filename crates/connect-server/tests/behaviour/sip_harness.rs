@@ -226,6 +226,11 @@ impl Phone {
     pub fn received(&self, method: Method) -> bool {
         self.methods.lock().unwrap().contains(&method)
     }
+    /// How many requests of this kind reached the phone, repeats included.
+    pub fn count(&self, method: Method) -> usize {
+        let seen = self.methods.lock().unwrap();
+        seen.iter().filter(|m| **m == method).count()
+    }
     /// Distinct calls placed to this phone.
     pub fn calls(&self) -> usize {
         self.invites
