@@ -4,7 +4,7 @@ import { BrowserDeadline } from "./browser_deadline.js";
 import { type BrowserReplacementReceipt, type BrowserReplacementRoot } from "./browser_replacement.js";
 import { type JsonObject } from "./uctp_json.js";
 import { type Scope } from "./uctp_wire.js";
-import { type OperationWatch } from "./operation_watch.js";
+import type { OperationWatch } from "./operation_watch.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
 import type { WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
