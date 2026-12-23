@@ -485,12 +485,13 @@ impl SessionOffers {
             .as_ref()
             .and_then(|origin| origin.session_active())
         {
-            let _ = active.stream_revision.compare_exchange(
-                from,
-                to,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            if active
+                .stream_revision
+                .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                active.revision_changed.notify(usize::MAX);
+            }
         }
     }
 }

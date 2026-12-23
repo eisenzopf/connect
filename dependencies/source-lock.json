@@ -4238,6 +4238,12 @@
       "path": "patches/rvoip/connect-installed-publication-release.patch",
       "sha256": "8f4273b7695ab0578fc4f028c391bb8fbdc6461fa82b14576a6a9124833693bc",
       "source": "Record exact installed publication refusals for Core control and retirement, UCTP and WebRTC activation. Wait only on real contention, preserving terminal cancellation, generation and authority checks."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-first-media-flow.patch",
+      "sha256": "19e1ba47eaf6c498282418e868bce6e4e912c56bc8f57dd7f46dae56ff0906c2",
+      "source": "Observe the first real packets a WebRTC connection's activated ports carried in each negotiated direction, so its owner can record public flow. SDP, transport state and peer reports never count."
     }
   ]
 }

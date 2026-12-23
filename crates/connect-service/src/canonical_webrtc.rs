@@ -23,6 +23,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 mod admission;
+mod flow;
 mod gates;
 mod ice;
 mod offer;
@@ -312,6 +313,9 @@ impl Runtime {
                                     _=self.follow_live_offer(
                                         id, &physical, Some(&operation_stop), &entry.physical_retirement, None, &observe
                                     )=>{},
+                                    never=self.follow_rtc_flow(
+                                        id, &entry.physical_retirement, &physical.lifetime
+                                    )=>match never {},
                                 }
                             }
                         }

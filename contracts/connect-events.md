@@ -31,7 +31,9 @@ Participant. The native source is an independently observed direction-appropriat
 flow under its original installed lifetime; provisional readiness JSON and
 negotiation alone cannot satisfy it. Private candidates, retired generations,
 foreign runtime rows and sources without current authority do not supply public
-readiness. SIP additionally requires the actual owned connected observation and
+readiness. A browser (WebRTC) source is the first authenticated RTP that really
+crossed its activated ports in every negotiated direction; a completed offer, a
+connected ICE or DTLS state and a client's own report cannot satisfy it. SIP additionally requires the actual owned connected observation and
 current independent Endpoint/route authority. Pending invitees do not count as
 accepted Participants. The bounded lifecycle worker rechecks accepted Sessions
 after membership/public-scope changes without another media submission.
@@ -63,8 +65,9 @@ its cursor-bearing event, with the subscription's reply correlation.
 
 Hints are bounded best effort. Later invitations, replay and hint loss do not
 rewrite the original fact. Current source access and membership epochs govern
-recovery. The native first-start implementation does not yet qualify Participant
-joined/left, last-Connection loss/grace, browser, SIP or remote hosting profiles.
+recovery. The native and browser first-start implementation does not yet qualify
+Participant joined/left, last-Connection loss/grace, SIP or remote hosting
+profiles.
 
 ## Bounded delivery
 

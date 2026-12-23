@@ -67,6 +67,15 @@ impl NativeMediaOrigin {
         let (until, changed) = self.session_active()?.lifetime_signal();
         Some((until.min(self.expires_at), changed))
     }
+
+    /// Scheduling hint for one refused flow observation. Arm it before the
+    /// attempt and repeat the whole attempt after it resolves. `None` when
+    /// no Session owner holds this connection.
+    pub fn flow_recording_changes(
+        &self,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        Some(self.session_active()?.flow_signal())
+    }
 }
 
 impl NativeConnectionLifetimeSnapshot {
