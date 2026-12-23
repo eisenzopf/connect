@@ -223,3 +223,103 @@ async fn a_sender_revoked_after_preparation_sends_no_tone() {
     no_tone(&m.route.phone, "revoked after preparation").await;
     m.finish().await;
 }
+
+/// Both writes wait for the sender's lock, and `end` runs meanwhile. The lock
+/// is released right after it, before anything checks on a timer. Returns the
+/// tones at the device and at the phone, and whether `end` had to wait for
+/// the writes. A removal waits for them, because they still read the roster.
+async fn ends_while_the_writes_wait(
+    m: &mut Moved,
+    id: &str,
+    end: impl std::future::Future<Output = ()>,
+) -> (usize, usize, bool) {
+    let gate = stop_tones(m, ToneStop::Writing(None));
+    let scope = CommandScope {
+        conversation_id: Some(m.call.cid.clone()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(REMOTE.into()),
+        operation_id: Some(id.into()),
+        expected_revision: None,
+    };
+    let send = m
+        .call
+        .remote
+        .client
+        .send_native_dtmf(scope, "5", 100, "info");
+    let ended = async {
+        tokio::time::timeout(Duration::from_secs(5), gate.met(2))
+            .await
+            .expect("both deliveries prepared");
+        tokio::pin!(end);
+        let waited = tokio::time::timeout(Duration::from_millis(500), &mut end)
+            .await
+            .is_err();
+        gate.release();
+        if waited {
+            end.await;
+        }
+        waited
+    };
+    let (answer, waited) = tokio::join!(send, ended);
+    observe(id, answer.map(|update| shown(&update)).unwrap_or_default());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let device = tones_received(&mut m.person.client).await;
+    let phone = m.route.phone.count(Method::Info);
+    observe(id, format!("device={device} phone={phone} waited={waited}"));
+    (device, phone, waited)
+}
+
+/// The answer to the cancel has arrived before the lock is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tone_cancelled_while_its_writes_wait_goes_to_nobody() {
+    let mut m = device_and_phone().await;
+    // Only the sender's own credential may withdraw its tone.
+    let sender = m.host.http_config(&m.call.remote_config.credential);
+    let mut http = CanonicalHttpClient::open(sender).await.unwrap();
+    let scope = CommandScope {
+        connection_id: Some(REMOTE.into()),
+        operation_id: Some("cancel-the-tone".into()),
+        ..source_scope(&m.call.cid)
+    };
+    let cancel = async {
+        let reply = http
+            .request_value(
+                "operation.cancel",
+                json!({"operation_id":"tone-cancelled"}),
+                scope,
+            )
+            .await
+            .unwrap();
+        reply.ack().unwrap();
+    };
+    let result = ends_while_the_writes_wait(&mut m, "tone-cancelled", cancel).await;
+    assert_eq!(result, (0, 0, false));
+    m.finish().await;
+}
+
+/// The phone hangs up, and the server has recorded it, before the release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_hangs_up_while_its_write_waits_gets_no_tone() {
+    let mut m = device_and_phone().await;
+    let (bye, reader) = (m.route.phone.hanging_up(), m.transfer.reader.clone());
+    let (cid, connection) = (m.call.cid.clone(), m.phone.clone());
+    let hang_up = async {
+        bye.await;
+        let limit = Duration::from_secs(5);
+        let left = wait_connection(&reader, &cid, &connection, "retired", limit).await;
+        assert_eq!(left.map(|(state, _)| state).as_deref(), Some("retired"));
+    };
+    let (_, at_phone, _) = ends_while_the_writes_wait(&mut m, "tone-hung-up", hang_up).await;
+    assert_eq!(at_phone, 0);
+    m.finish().await;
+}
+
+/// The phone's owner is removed from the conversation before the release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recipient_removed_while_the_write_waits_gets_no_tone() {
+    let mut m = device_and_phone().await;
+    let gone = removal_of_the_owner(&m.host, &m.call);
+    let (_, at_phone, _) = ends_while_the_writes_wait(&mut m, "tone-removed", gone).await;
+    assert_eq!(at_phone, 0);
+    m.finish().await;
+}

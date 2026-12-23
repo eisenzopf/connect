@@ -40,7 +40,8 @@ async fn call_with_consultant(host: &mut Host) -> (Call, Consulted) {
         .create_identity("behaviour-consulted")
         .unwrap()
         .id;
-    let mut call = negotiate_call_for(host, &[], TONES).await;
+    let sender_may = [TONES, &["operation.cancel"]].concat();
+    let mut call = negotiate_call_for(host, &[], &sender_may).await;
     activate_call(&mut call).await;
     let participant = join_without_media(host, &mut call, &identity).await;
     let (config, endpoint) = host.device(&identity, "consulted", &["stream.subscribe"]);
@@ -538,6 +539,9 @@ async fn no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call() {
 
 /// The owner leaves the conversation altogether.
 async fn remove_owner(host: &Host, call: &Call) {
+    removal_of_the_owner(host, call).await
+}
+fn removal_of_the_owner(host: &Host, call: &Call) -> impl std::future::Future<Output = ()> {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
     let server = host.server();
     let admin = server
@@ -557,22 +561,19 @@ async fn remove_owner(host: &Host, call: &Call) {
         .unwrap()
         .participant_id
         .clone();
-    server
-        .service
-        .execute_membership(
-            admin,
-            MembershipRequest {
-                operation_id: "remove-owner".into(),
-                conversation_id: call.cid.clone(),
-                expected_revision: before.revision,
-                change: MembershipAction::Remove {
-                    participant_id,
-                    reason: None,
-                },
-            },
-        )
-        .await
-        .unwrap();
+    let service = server.service.clone();
+    let request = MembershipRequest {
+        operation_id: "remove-owner".into(),
+        conversation_id: call.cid.clone(),
+        expected_revision: before.revision,
+        change: MembershipAction::Remove {
+            participant_id,
+            reason: None,
+        },
+    };
+    async move {
+        service.execute_membership(admin, request).await.unwrap();
+    }
 }
 
 /// A tone keyed on the phone arrives at the other person as `dtmf.received`.

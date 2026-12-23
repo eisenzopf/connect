@@ -301,11 +301,15 @@ impl Phone {
     }
     /// The person on the phone hangs up.
     pub async fn hang_up(&self) {
+        self.hanging_up().await
+    }
+    /// The same, to run while a test holds the rest of the call.
+    pub fn hanging_up(&self) -> impl std::future::Future<Output = ()> {
         let (remote, message) = self.in_dialog("BYE", "", None);
-        self.socket
-            .send_to(message.as_bytes(), remote)
-            .await
-            .unwrap();
+        let socket = self.socket.clone();
+        async move {
+            socket.send_to(message.as_bytes(), remote).await.unwrap();
+        }
     }
     pub fn final_response(&self, method: &str) -> Option<u16> {
         self.responses
