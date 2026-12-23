@@ -41,6 +41,8 @@ pub(super) fn merge(
         return Ok(changed);
     };
     let member = audience::member(c, &actor.identity_id, cid, true)?;
+    // The cursor may already include the completion of such an offer.
+    owner.session_offers.require_listed(cid, &member)?;
     let mut additions = history::retired(c, actor, &member, bound, items, &mut bytes)?;
     for item in items.iter() {
         let SnapshotItem::Session(session) = item else {

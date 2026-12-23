@@ -244,6 +244,7 @@ impl SessionOfferLease {
         }
         // Never run a dependent waker under the Session roster lock.
         if changed {
+            self.announced();
             self.active.phase_changed.notify(usize::MAX);
         }
     }
@@ -364,8 +365,16 @@ impl SessionOfferLease {
                 .map(|_| ())
                 .map_err(|_| Error::forbidden())
         })?;
+        self.announced();
         self.active.phase_changed.notify(usize::MAX);
         Ok(())
+    }
+
+    fn announced(&self) {
+        if let Some(owner) = self.origin.owner.upgrade() {
+            let cid = self.origin.conversation_id();
+            owner.session_offers.announced(cid, &self.active);
+        }
     }
 }
 
@@ -496,14 +505,20 @@ impl Store {
         if !signal.open() || !active.current() {
             return Err(Error::forbidden());
         }
-        Ok(SessionOfferLease {
+        let lease = SessionOfferLease {
             active,
             origin,
             op: signal.op(),
             principal: signal.owner(),
             confirmation: signal.publication(),
             digest: *signal.digest(),
-        })
+        };
+        proof._owner.session_offers.expect(
+            lease.origin.conversation_id(),
+            &lease.active,
+            signal.publication(),
+        )?;
+        Ok(lease)
     }
 }
 

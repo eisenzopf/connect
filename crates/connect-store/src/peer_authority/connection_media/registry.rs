@@ -58,6 +58,8 @@ pub(crate) struct HiddenPreparation {
     pub runtime: String,
 }
 
+mod announced;
+
 pub(crate) struct Registry {
     hash: RandomState,
     lanes: [Lane; 64],
@@ -74,6 +76,7 @@ pub(crate) struct Registry {
     // Kept from the admitted offer until this installation closes. Neither
     // a missing readiness nor the end of a connection makes it public.
     hidden: [Mutex<HashMap<String, Vec<HiddenPreparation>>>; 64],
+    announced: announced::Announcements,
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -84,6 +87,7 @@ impl Default for Registry {
             successors: std::array::from_fn(|_| Successors::default()),
             observations: std::array::from_fn(|_| Mutex::default()),
             hidden: std::array::from_fn(|_| Mutex::default()),
+            announced: Default::default(),
         }
     }
 }

@@ -16,6 +16,7 @@ use std::{
 };
 
 mod handover;
+mod just_completed;
 mod later_pages;
 
 const REVISION: u64 = 5;
@@ -91,6 +92,19 @@ async fn offer(
     request: &PeerAuthorityRequest,
     details: Value,
     bindings: Option<&[CodecBinding]>,
+) -> Offered {
+    offer_then(f, member, request, details, bindings, |_| {}).await
+}
+
+/// `recorded` runs once the completion is durable and before the connection
+/// is listed.
+async fn offer_then(
+    f: &Fixture,
+    member: usize,
+    request: &PeerAuthorityRequest,
+    details: Value,
+    bindings: Option<&[CodecBinding]>,
+    recorded: impl FnOnce(&SessionOfferLease),
 ) -> Offered {
     let writer = issuer::writer(f);
     let wait = AuthorityWait::new(Duration::from_secs(1));
@@ -233,7 +247,10 @@ async fn offer(
         .unwrap()
         .value;
     drop(unit);
-    lease.publish_ready_with(&row, bindings).unwrap();
+    recorded(&lease);
+    if lease.current() {
+        lease.publish_ready_with(&row, bindings).unwrap();
+    }
     drop(activation);
     Offered {
         lease,

@@ -175,6 +175,18 @@ impl NativeMediaOrigin {
 }
 
 impl Active {
+    /// Still negotiating, for a member who will see the connection.
+    pub(in crate::peer_authority::connection_media) fn unlisted(
+        &self,
+        member: &connect_protocol::membership::MemberView,
+    ) -> bool {
+        self.phase.load(Ordering::Acquire) == PENDING
+            && self
+                .audience
+                .offer()
+                .is_some_and(|audience| audience.addressed_to(member))
+    }
+
     pub(in crate::peer_authority::connection_media) fn require_peer(
         &self,
         store: &Store,
