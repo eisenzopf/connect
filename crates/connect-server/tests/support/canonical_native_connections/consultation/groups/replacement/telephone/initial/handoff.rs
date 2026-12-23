@@ -2,6 +2,8 @@
 //! Every claim is about audio at the phone or at a person's device.
 use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
+#[path = "handoff/stopped.rs"]
+mod stopped;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum From {
@@ -19,6 +21,16 @@ pub(super) enum Way {
     /// Direct, while two others are in the call: one who hears the phone, and
     /// one who came after it was called and may not.
     BesideOthers,
+    /// The caller hangs up, or a permission is taken away.
+    Stopped(stopped::Stop),
+}
+impl Way {
+    fn after_private_talk(self) -> bool {
+        match self {
+            Self::Stopped(stop) => stop.after_private_talk,
+            way => way == Self::AfterPrivateTalk,
+        }
+    }
 }
 
 /// The cases of the shared phone fixture, by the name of their signal.
@@ -31,7 +43,7 @@ pub(super) fn case(signal: Option<&str>) -> Option<(From, Way)> {
         "handoff-agent-beside-others" => (From::Agent, Way::BesideOthers),
         "handoff-ai-direct" => (From::Ai, Way::Direct),
         "handoff-ai-consulted" => (From::Ai, Way::AfterPrivateTalk),
-        _ => return None,
+        other => (From::Agent, Way::Stopped(stopped::case(other)?)),
     })
 }
 async fn run(signal: &str) {
@@ -312,7 +324,7 @@ pub(super) async fn exercise(
     peers.extend(beside);
 
     // Before the switch. The phone never hears the person who is prepared.
-    let consultation = if way != Way::AfterPrivateTalk {
+    let consultation = if !way.after_private_talk() {
         prepare(&f, &mut peers[TAKES], cid).await;
         let heard = phone_speaks(&peer, &mut peers).await;
         assert!(
@@ -397,6 +409,9 @@ pub(super) async fn exercise(
             .chain(consultation.map(|id| ("consultation_record_id".to_owned(), json!(id))))
             .collect(),
     };
+    if let Way::Stopped(stop) = way {
+        return stopped::exercise(f, peer, peers, controller, &key.id, command, &phone, stop).await;
+    }
     controller.transition(command.clone()).await.unwrap();
     let done = with_live_media(
         &mut peers,

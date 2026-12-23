@@ -183,7 +183,9 @@ impl PeerSip {
                     Message::Response(response) => {
                         if let Some(value) = response.raw_header_value(&HeaderName::CSeq) {
                             let mut fields = value.split_whitespace();
-                            if let (Some(sequence), Some("INFO")) = (fields.next(), fields.next()) {
+                            if let (Some(sequence), Some("INFO" | "BYE")) =
+                                (fields.next(), fields.next())
+                            {
                                 responses_seen.send_modify(|responses| {
                                     assert!(responses.len() < 256);
                                     responses.push((
