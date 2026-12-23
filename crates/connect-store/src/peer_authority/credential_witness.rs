@@ -117,8 +117,13 @@ impl RuntimeCredentialWitness {
         self.pins.invalidated().await;
     }
 
+    /// Something this admission depends on was withdrawn. Expiry is separate.
+    pub(super) fn revoked(&self) -> bool {
+        !self.pins.current()
+    }
+
     pub fn current(&self) -> bool {
-        crate::now() < self.until && self.pins.current()
+        crate::now() < self.until && !self.revoked()
     }
 
     pub fn current_in(&self, store: &Store) -> bool {

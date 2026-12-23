@@ -26,6 +26,23 @@ impl Active {
 }
 
 impl NativeMediaOrigin {
+    /// The signer this Connection rests on, whether or not it is published.
+    pub(in crate::peer_authority::connection_media) fn lease_signer(
+        &self,
+    ) -> Option<lease_rule::Credential> {
+        let active = match &self.attempt {
+            NativeMediaAdmission::Session(active) => active,
+            NativeMediaAdmission::Runtime(runtime) => runtime.activated.active(),
+            _ => return None,
+        };
+        let witness = active.custody_credential(active.phase.load(Ordering::Acquire));
+        Some(lease_rule::Credential {
+            epoch: active.credential_epoch,
+            until: witness.deadline(),
+            revoked: witness.revoked(),
+        })
+    }
+
     pub(in crate::peer_authority::connection_media) fn retire_unpublished_credential(&self) {
         if let Some(active) = self.session_active() {
             if active
