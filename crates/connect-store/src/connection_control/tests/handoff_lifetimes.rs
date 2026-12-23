@@ -87,7 +87,7 @@ fn handoff_lifetime_current_permissions_do_not_retire_a_healthy_retained_peer() 
             "handoff" => f.drop_operation(&f.keys[2], "session.handoff"),
             "subscribe" => f.drop_operation(&f.keys[2], "stream.subscribe"),
             // Recipients are fixed at issue. The person's membership can end.
-            _ => drop(f.remove_member(2)),
+            _ => f.removed_from_the_call(2),
         }
         assert!(f.store.try_native_media_read(&sources[1], None).is_ok());
         let receive = f
@@ -183,7 +183,7 @@ fn handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenan
     let origin = f.store.native_handoff_origin(&f.keys[0], command).unwrap();
     let receipt = handoff_roles::capture(&f, &sources, &origin, OutgoingDisposition::Leave);
     f.store.complete_native_handoff(&receipt).unwrap().unwrap();
-    drop(f.remove_member(0));
+    f.removed_from_the_call(0);
     for (to, from) in [(1, 2), (2, 1)] {
         assert!(f
             .store

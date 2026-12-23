@@ -260,12 +260,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
     let expiry = crate::now() + 40;
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![f.keys[0], expiry],
-        )
-        .changed();
+    f.set_expiry(&f.keys[0], expiry);
     let signed = crate::PeerAuthorityRequest {
         credentials: vec![f.keys[2].clone()],
         device: crate::PeerDeviceClaim {
@@ -299,12 +294,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
     // Credential expiry can narrow independently of the already issued native
     // origin; fresh reads must clip again rather than rely on its old deadline.
     let narrowed = crate::now() + 5;
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![f.keys[0], narrowed],
-        )
-        .changed();
+    f.set_expiry(&f.keys[0], narrowed);
     let read = f.store.try_native_media_read(&candidate, None).unwrap();
     assert_eq!(read.expires_at(), narrowed);
     assert!(read.current());

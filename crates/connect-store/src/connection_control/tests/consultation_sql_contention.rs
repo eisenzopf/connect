@@ -1,7 +1,7 @@
 //! Metadata completion must not exclude current packet readers while waiting on SQL.
 use super::*;
 use crate::{AuthorityMode, AuthorityScope, NativeConsultationApplied, NativeMediaOrigin};
-use connect_protocol::transitions::OperationState;
+use connect_protocol::transitions::{EffectState, OperationState};
 use std::{sync::Arc, time::Duration};
 
 struct Pending {
@@ -55,29 +55,16 @@ impl Pending {
             .unwrap()
             .unwrap();
         assert_eq!(replay, done);
-        let c = self.f.store.connection().unwrap();
-        assert_eq!(
-            c.query_row(
-                "SELECT COUNT(*) FROM native_private_lifetimes WHERE operation_record_id=?1",
-                [&self.record],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(
-            c.query_row(
-                "SELECT COUNT(*) FROM native_consultation_attempts WHERE operation_record_id=?1",
-                [&self.record],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(
-            c.query_row("SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1 AND state='confirmed'", [&self.record], |r|r.get::<_, u64>(0)).unwrap(),
-            1
-        );
+        // One lifetime, from one attempt with one confirmed effect.
+        let lifetime = self.f.private_lifetime(&self.record).unwrap();
+        assert_eq!(lifetime.primary, self.primary.connection_id());
+        assert_eq!(lifetime.candidate, self.candidate.connection_id());
+        assert_eq!(self.f.count("issued_native_consultations"), 1);
+        let [effect] = &done.effects[..] else {
+            panic!("one effect")
+        };
+        assert_eq!(effect.state, EffectState::Confirmed);
+        assert_eq!(effect.attempt, 1);
     }
 }
 
@@ -115,13 +102,7 @@ fn completion_sql_mutex_contention_releases_the_writer_for_current_private_packe
         let early = receiver.recv_timeout(Duration::from_millis(200));
         let returned_while_sql_held = early.is_ok();
         let packets = pending.packet_authority();
-        let state: String = sql
-            .query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [&pending.record],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let state = operation_state_on(&sql, &pending.record);
         drop(sql);
         let outcome =
             early.unwrap_or_else(|_| receiver.recv_timeout(Duration::from_secs(3)).unwrap());
@@ -133,7 +114,7 @@ fn completion_sql_mutex_contention_releases_the_writer_for_current_private_packe
         );
         assert_eq!(outcome.unwrap_err().code, "authority-busy");
         assert_eq!(packets, (true, true));
-        assert_eq!(state, "preparing");
+        assert_eq!(state, OperationState::Preparing);
     });
     pending.finish_once();
 }
@@ -166,15 +147,9 @@ fn completion_sqlite_writer_contention_preserves_private_authority_and_original_
         );
         assert_eq!(outcome.unwrap_err().code, "storage-unavailable");
         assert_eq!(packets, (true, true));
-        let c = pending.f.store.connection().unwrap();
         assert_eq!(
-            c.query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [&pending.record],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "preparing"
+            pending.f.operation_state(&pending.record),
+            OperationState::Preparing
         );
     });
     pending.finish_once();
