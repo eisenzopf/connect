@@ -304,105 +304,237 @@ fn an_unrelated_private_talk_still_holds_its_caller() {
     ));
 }
 
+/// The first agent holds a caller and talks to a colleague in private. A last
+/// agent is in the call as well. Everyone may take and give calls.
+struct PrivateTalk {
+    f: Fixture,
+    first: Arc<NativeMediaOrigin>,
+    caller: Arc<NativeMediaOrigin>,
+    /// The connection through which the colleague was asked in private.
+    colleague: Arc<NativeMediaOrigin>,
+    /// The colleague's ordinary one, in the same call.
+    second_device: Arc<NativeMediaOrigin>,
+    last: Arc<NativeMediaOrigin>,
+    record: String,
+}
+
+impl PrivateTalk {
+    fn new() -> Self {
+        let (mut f, public, colleague, private, _, receipt) =
+            consultation_audiences::established_fixture();
+        f.store
+            .record_native_consultation_decoded(&receipt)
+            .unwrap();
+        f.store
+            .complete_native_consultation(&receipt)
+            .unwrap()
+            .unwrap();
+        for index in [0, 2] {
+            handoff_reads::add_policy(&f, index);
+            let mut operations = f.store.revalidate(&f.keys[index]).unwrap().scope.operations;
+            operations.push("operation.cancel".into());
+            f.set_operations(&f.keys[index], &operations);
+        }
+        let last = one_more_agent(&mut f);
+        f.engage_session();
+        let [first, caller, second_device] = [0, 1, 2].map(|index| public[index].clone());
+        Self {
+            f,
+            first,
+            caller,
+            colleague,
+            second_device,
+            last,
+            record: private.record_id().into(),
+        }
+    }
+
+    /// Everyone, in the order in which the colleague hands the call on.
+    fn onward(&self) -> [Arc<NativeMediaOrigin>; 5] {
+        [
+            &self.colleague,
+            &self.caller,
+            &self.last,
+            &self.first,
+            &self.second_device,
+        ]
+        .map(Arc::clone)
+    }
+
+    /// Everyone, in the order in which the first agent hands the call to `to`.
+    fn away(&self, to: &Arc<NativeMediaOrigin>) -> Vec<Arc<NativeMediaOrigin>> {
+        let named = [&self.first, &self.caller, to].map(Arc::clone);
+        let others = self
+            .onward()
+            .into_iter()
+            .filter(|port| !named.iter().any(|one| Arc::ptr_eq(one, port)));
+        named.iter().cloned().chain(others).collect()
+    }
+
+    /// Ask to hand the first source's call to the third.
+    fn ask(
+        &self,
+        issuer: usize,
+        name: &str,
+        sources: &[Arc<NativeMediaOrigin>],
+        ends_the_talk: bool,
+    ) -> crate::NativeHandoffOrigin {
+        let revision = self.f.runtime_session().session.topology_revision;
+        let mut command =
+            handoff_reads::command(&self.f, sources, OutgoingDisposition::Observe, revision);
+        command.operation_id = name.into();
+        if ends_the_talk {
+            command
+                .payload_extensions
+                .insert("consultation_record_id".into(), json!(self.record));
+        }
+        let key = &self.f.keys[issuer];
+        self.f
+            .store
+            .admit_transition_command(key, command.clone())
+            .unwrap();
+        self.f.store.native_handoff_origin(key, command).unwrap()
+    }
+
+    fn cancel(&self, issuer: usize, name: &str) {
+        self.f
+            .store
+            .execute_operation_action(
+                &self.f.keys[issuer],
+                connect_protocol::transitions::OperationAction::Cancel {
+                    operation_id: format!("cancel-{name}"),
+                    target_operation_id: name.into(),
+                    reason: None,
+                },
+            )
+            .unwrap();
+    }
+
+    /// The first agent gives the call to `to`, which ends the private talk.
+    /// Returns the handoff and the plan that it carried out.
+    fn taken_by(
+        &self,
+        to: &Arc<NativeMediaOrigin>,
+    ) -> (crate::NativeHandoffOrigin, serde_json::Value) {
+        let scene = self.away(to);
+        let taken = self.ask(0, "takes-over", &scene, true);
+        let plan = handoff_custody::plan(&self.f, &scene, &taken, OutgoingDisposition::Observe);
+        let receipt = handoff_roles::capture(&self.f, &scene, &taken, OutgoingDisposition::Observe);
+        self.f
+            .store
+            .complete_native_handoff(&receipt)
+            .unwrap()
+            .unwrap();
+        (taken, plan)
+    }
+
+    /// How the colleague hands the call on after `before` gave it to them.
+    fn onward_plan(
+        &self,
+        passed: &crate::NativeHandoffOrigin,
+        before: &serde_json::Value,
+    ) -> serde_json::Value {
+        let onward = self.onward();
+        let mut plan =
+            handoff_custody::plan(&self.f, &onward, passed, OutgoingDisposition::Observe);
+        // The first agent observed the audience that this handoff consumes.
+        plan["receivers"][self.first.runtime_connection_id()] = json!([]);
+        // An outgoing observer keeps observing on every device they have.
+        let ports = [&self.last, &self.caller].map(|port| port.runtime_connection_id());
+        let mut group = plan["private_connections"].as_array().unwrap().clone();
+        group.push(json!(self.second_device.runtime_connection_id()));
+        group.sort_by_key(|id| id.as_str().unwrap().to_owned());
+        plan["private_connections"] = json!(group);
+        plan["receivers"][self.second_device.runtime_connection_id()] = json!(ports);
+        moved_on(&mut plan, before, &onward, 1);
+        plan
+    }
+
+    fn start(
+        &self,
+        origin: &crate::NativeHandoffOrigin,
+        scene: &[Arc<NativeMediaOrigin>],
+        plan: &serde_json::Value,
+    ) -> crate::NativeHandoffAttempt {
+        let read = self.f.store.try_native_handoff_read(origin, scene).unwrap();
+        let lease = self
+            .f
+            .store
+            .prepare_native_handoff(read, plan.clone())
+            .unwrap()
+            .unwrap();
+        handoff_custody::begin(&self.f, lease)
+    }
+
+    /// Record what Core did. The Session has not decided the handoff yet.
+    fn applied(
+        &self,
+        attempt: crate::NativeHandoffAttempt,
+        origin: &crate::NativeHandoffOrigin,
+        scene: &[Arc<NativeMediaOrigin>],
+        plan: &serde_json::Value,
+    ) -> crate::NativeHandoffApplied {
+        let observed = handoff_custody::observation(scene, origin, plan);
+        let metadata =
+            crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+        let receipt = attempt.applied(observed, metadata).unwrap();
+        self.f
+            .store
+            .record_native_handoff_applied(&receipt)
+            .unwrap();
+        receipt
+    }
+
+    /// The colleague, who got the call, hands it to the last agent.
+    fn pass_on(&self, before: &serde_json::Value) {
+        let onward = self.onward();
+        let passed = self.ask(2, "passes-on", &onward, false);
+        let plan = self.onward_plan(&passed, before);
+        let attempt = self.start(&passed, &onward, &plan);
+        let receipt = self.applied(attempt, &passed, &onward, &plan);
+        self.f
+            .store
+            .complete_native_handoff(&receipt)
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// Each completed handoff moves every port that was there by one revision.
+fn moved_on(
+    plan: &mut serde_json::Value,
+    before: &serde_json::Value,
+    ports: &[Arc<NativeMediaOrigin>],
+    handoffs: u64,
+) {
+    for port in ports {
+        let id = port.runtime_connection_id();
+        let revision = before["expected_receiver_revisions"][id].as_u64().unwrap();
+        plan["expected_receiver_revisions"][id] = json!(revision + handoffs);
+    }
+}
+
 /// The colleague who was asked in private got the call. Their old invitation
 /// is spent, so they may hand the call to somebody else like anyone. Before
 /// that handoff the very same invitation still keeps them private.
 #[test]
 fn an_agent_who_got_the_call_in_private_can_pass_it_on() {
-    let (mut f, public, candidate, private, _, receipt) =
-        consultation_audiences::established_fixture();
-    f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
-    for index in [0, 2] {
-        handoff_reads::add_policy(&f, index);
-        let mut operations = f.store.revalidate(&f.keys[index]).unwrap().scope.operations;
-        operations.push("operation.cancel".into());
-        f.set_operations(&f.keys[index], &operations);
-    }
-    let last = one_more_agent(&mut f);
-    let (first, caller) = (&public[0], &public[1]);
-    f.engage_session();
-    let ask = |issuer: usize, name: &str, sources: &[Arc<NativeMediaOrigin>], ends: bool| {
-        let revision = f.runtime_session().session.topology_revision;
-        let mut command =
-            handoff_reads::command(&f, sources, OutgoingDisposition::Observe, revision);
-        command.operation_id = name.into();
-        if ends {
-            command
-                .payload_extensions
-                .insert("consultation_record_id".into(), json!(private.record_id()));
-        }
-        f.store
-            .admit_transition_command(&f.keys[issuer], command.clone())
-            .unwrap();
-        f.store
-            .native_handoff_origin(&f.keys[issuer], command)
-            .unwrap()
-    };
-    let second_device = &public[2];
-    let onward = [&candidate, caller, &last, first, second_device].map(Arc::clone);
-
-    let early = ask(2, "too-early", &onward, false);
+    let talk = PrivateTalk::new();
+    let onward = talk.onward();
+    let store = &talk.f.store;
+    let early = talk.ask(2, "too-early", &onward, false);
     assert!(
-        f.store.try_native_handoff_read(&early, &onward).is_err(),
+        store.try_native_handoff_read(&early, &onward).is_err(),
         "the private colleague does not have the call yet"
     );
-    f.store
-        .execute_operation_action(
-            &f.keys[2],
-            connect_protocol::transitions::OperationAction::Cancel {
-                operation_id: "cancel-too-early".into(),
-                target_operation_id: "too-early".into(),
-                reason: None,
-            },
-        )
-        .unwrap();
+    talk.cancel(2, "too-early");
 
-    let scene = [first, caller, &candidate, second_device, &last].map(Arc::clone);
-    let taken = ask(0, "takes-over", &scene, true);
-    let before = handoff_custody::plan(&f, &scene, &taken, OutgoingDisposition::Observe);
-    let receipt = handoff_roles::capture(&f, &scene, &taken, OutgoingDisposition::Observe);
-    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
-
-    let passed = ask(2, "passes-on", &onward, false);
-    let read = f.store.try_native_handoff_read(&passed, &onward).unwrap();
-    let mut plan = handoff_custody::plan(&f, &onward, &passed, OutgoingDisposition::Observe);
-    // The first agent observed the audience that this handoff consumes.
-    plan["receivers"][first.runtime_connection_id()] = json!([]);
-    // An outgoing observer keeps observing on every device they have.
-    let ports = [&last, caller].map(|port| port.runtime_connection_id());
-    let mut group = plan["private_connections"].as_array().unwrap().clone();
-    group.push(json!(second_device.runtime_connection_id()));
-    group.sort_by_key(|id| id.as_str().unwrap().to_owned());
-    plan["private_connections"] = json!(group);
-    plan["receivers"][second_device.runtime_connection_id()] = json!(ports);
-    // The first handoff moved every port on by one revision.
-    for port in &onward {
-        let revision = &before["expected_receiver_revisions"][port.runtime_connection_id()];
-        plan["expected_receiver_revisions"][port.runtime_connection_id()] =
-            json!(revision.as_u64().unwrap() + 1);
-    }
-    let lease = f
-        .store
-        .prepare_native_handoff(read, plan.clone())
-        .unwrap()
-        .unwrap();
-    let attempt = handoff_custody::begin(&f, lease);
-    let observed = handoff_custody::observation(&onward, &passed, &plan);
-    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
-    let receipt = attempt.applied(observed, metadata).unwrap();
-    f.store.record_native_handoff_applied(&receipt).unwrap();
-    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
-
+    let (_, before) = talk.taken_by(&talk.colleague);
+    talk.pass_on(&before);
     let mut heard = Vec::new();
     for (to, target) in onward.iter().enumerate() {
         for (from, source) in onward.iter().enumerate() {
-            if to != from && f.store.try_native_media_read(target, Some(source)).is_ok() {
+            if to != from && store.try_native_media_read(target, Some(source)).is_ok() {
                 heard.push((to, from));
             }
         }
@@ -410,6 +542,47 @@ fn an_agent_who_got_the_call_in_private_can_pass_it_on() {
     // The caller and the last agent talk. The colleague listens to both on
     // each device, and the first agent hears nobody.
     assert_eq!(heard, [(0, 1), (0, 2), (1, 2), (2, 1), (4, 1), (4, 2)]);
+}
+
+/// The first agent takes the call back on a new connection. Their old one and
+/// both of the colleague's were in earlier audiences and have no part in it.
+#[test]
+fn whoever_an_earlier_handoff_left_behind_hears_nobody_after_the_next() {
+    let talk = PrivateTalk::new();
+    let (_, before) = talk.taken_by(&talk.colleague);
+    talk.pass_on(&before);
+    let (f, last, caller) = (&talk.f, &talk.last, &talk.caller);
+    let request = f.enrolled_request(0, "first-agents-new-connection");
+    let fresh = consultation_reads::ready_request(f, 0, request);
+    let left = [&talk.colleague, &talk.second_device];
+    let back = [last, caller, &fresh, left[0], left[1], &talk.first].map(Arc::clone);
+    let returned = talk.ask(3, "gives-back", &back, false);
+    let mut plan = handoff_custody::plan(f, &back, &returned, OutgoingDisposition::Observe);
+    moved_on(&mut plan, &before, &talk.onward(), 2);
+    let left = left.map(|port| port.runtime_connection_id());
+    let prepare = |plan: &serde_json::Value| {
+        let read = f.store.try_native_handoff_read(&returned, &back).unwrap();
+        f.store.prepare_native_handoff(read, plan.clone())
+    };
+    for (hears, port) in [(left[0], left[1]), (left[1], left[0])] {
+        for speaker in [
+            port,
+            last.runtime_connection_id(),
+            caller.runtime_connection_id(),
+        ] {
+            let mut leak = plan.clone();
+            leak["receivers"][hears] = json!([speaker]);
+            leak["receivers"][port] = json!([]);
+            assert!(
+                prepare(&leak).is_err(),
+                "{hears} would still hear {speaker}"
+            );
+        }
+    }
+    for port in left {
+        plan["receivers"][port] = json!([]);
+    }
+    assert!(prepare(&plan).unwrap().is_some());
 }
 
 /// A private leg keeps its original offer when a handoff makes it public. No
