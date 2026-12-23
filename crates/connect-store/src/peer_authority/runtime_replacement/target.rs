@@ -21,6 +21,29 @@ pub struct RuntimeTarget {
     pub expires_at: i64,
 }
 
+impl Store {
+    /// The moved connection carries its earlier devices, so a second move
+    /// still finds the handoff that seated this person.
+    fn observes_after_handoff(&self, original: &RuntimeReplacement) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        let (session, person) = (&original.session, &original.participant);
+        if !owner
+            .memberships
+            .observes(session, person, original.epoch)?
+        {
+            return Ok(false);
+        }
+        let origin = owner.session_offers.lookup(session, &original.source)?;
+        let line = origin.as_ref().map_or_else(
+            || std::slice::from_ref(&original.source).into(),
+            |origin| origin.device_line(),
+        );
+        crate::runtime_membership::topology::attempts::occupancy::left_observing(
+            &owner, session, &line, person,
+        )
+    }
+}
+
 impl RuntimeTarget {
     pub(super) fn scopes(&self, original: &RuntimeReplacement) -> Result<Vec<AuthorityScope>> {
         let mut scopes = original.scopes(false)?;
@@ -82,6 +105,12 @@ impl RuntimeTarget {
         let membership = original
             .original(store, meta)?
             .ok_or_else(Error::forbidden)?;
+        // A completed handoff left its outgoing person listening under this
+        // permission. Their next device must hold it too. A person who is an
+        // observer for any other reason needs nothing more to listen.
+        if store.observes_after_handoff(original)? {
+            meta.actor.require("session.observation")?;
+        }
         let controller = match standalone {
             Some(c) => crate::peer_credentials::credential_metadata(c, &self.controller)?,
             None => {

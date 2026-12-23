@@ -43,6 +43,7 @@ fn release_of_a_published_incumbent_cannot_retire_its_live_successor() {
         })
         .unwrap();
     }
+    let mut witnesses = None;
     for (name, revision) in [("core-2", 1), ("core-3", 2)] {
         let to = cid(name);
         let attached = attach(&mut s, name);
@@ -111,8 +112,17 @@ fn release_of_a_published_incumbent_cannot_retire_its_live_successor() {
             }
         );
         assert_eq!(s.topology_revision(), revision + 1);
+        // Only the successor's own retirement ends what it was granted.
+        let retired = witnesses.replace((out, incoming));
+        if let Some((out, incoming)) = retired {
+            assert!(!out.current() && !incoming.current());
+        }
         from = to;
     }
+    let (out, incoming) = witnesses.unwrap();
+    assert!(out.current() && incoming.current());
+    s.detach(&from);
+    assert!(!out.current() && !incoming.current());
 }
 
 #[test]

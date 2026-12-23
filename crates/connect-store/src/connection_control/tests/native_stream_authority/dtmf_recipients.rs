@@ -4,30 +4,16 @@ use connect_durable::session_journal::SUBJECT_SIGNAL;
 use connect_protocol::native_dtmf::{SourceObservation, SubmissionDisposition as D};
 use connect_protocol::transitions::{OperationAction, OperationState};
 use std::{collections::BTreeSet, sync::Arc};
-struct Signals {
-    f: Fixture,
+pub(super) struct Signals {
+    pub(super) f: Fixture,
     request: PeerAuthorityRequest,
     source: Arc<crate::NativeMediaOrigin>,
     targets: Vec<Arc<crate::NativeMediaOrigin>>,
-    lease: crate::NativeStreamLease,
+    pub(super) lease: crate::NativeStreamLease,
     registrations: Vec<crate::SessionOfferLease>,
     roster: Option<crate::RuntimeRoster>,
 }
-pub(super) fn target(
-    f: &mut Fixture,
-    actor: usize,
-    receive: bool,
-) -> Arc<crate::NativeMediaOrigin> {
-    if receive {
-        let owner = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.push("dtmf.receive".into());
-        f.keys[actor] = f.store.issue(&owner, scope, crate::now() + 600).unwrap().id;
-    }
-    let request = f.native_request_for(actor, 600, &format!("dtmf-target-{actor}"));
-    f.observed_offer(actor, &request).1
-}
-fn fixture(receive: bool, count: usize) -> Signals {
+pub(super) fn fixture(receive: bool, count: usize) -> Signals {
     registered_fixture(receive, count, false)
 }
 fn registered_fixture(receive: bool, count: usize, late_listener: bool) -> Signals {
@@ -90,7 +76,10 @@ fn registered_fixture(receive: bool, count: usize, late_listener: bool) -> Signa
 // Signal evidence is one sealed fact per transition with no public delivery.
 // Decode the original payload to count actual frozen recipient bindings.
 fn facts(s: &Signals) -> Vec<serde_json::Value> {
-    let c = s.f.store.connection().unwrap();
+    signal_facts(&s.f.store)
+}
+pub(super) fn signal_facts(store: &Store) -> Vec<serde_json::Value> {
+    let c = store.connection().unwrap();
     let mut q = c
         .prepare("SELECT body FROM durable_journal_facts WHERE subject_kind=?1 ORDER BY seq")
         .unwrap();
@@ -135,7 +124,7 @@ fn recipients(s: &Signals) -> Vec<crate::NativeDtmfRecipient> {
         })
         .collect()
 }
-fn freeze(s: &Signals) -> crate::NativeDtmfBatch {
+pub(super) fn freeze(s: &Signals) -> crate::NativeDtmfBatch {
     let proof = admit(&s.f, &s.request).unwrap();
     s.f.store
         .prepare_native_dtmf_with_peer(

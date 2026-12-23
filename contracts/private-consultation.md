@@ -101,6 +101,38 @@ foreign controllers and stale commits fail. It creates no new wire confirmation,
 media flow observation or permission. Hosts must present the proof to each
 involved native adapter before subsequent native reconciliation.
 
+## Read an earlier private transcript
+
+When the same two people consult privately again in one Conversation, the new
+consultation's provider context may include the transcript of their earlier
+one. Both conditions apply to each transcript line:
+
+- The new private audience is exactly the people the line was recorded for. A
+  consultation with anyone else never receives it. An explicit history share
+  with another person does not change that.
+- Every one of those original people may still read the line now. Their current
+  membership epoch must be the one it was recorded for, or an explicit history
+  share that is still in force must give it to their current epoch. A person
+  who left and came back has no access from the earlier epoch alone.
+
+Both credential limits also apply: the context owner's credential and the
+assistant's credential must each permit `context_view` and the line's speaker
+as a recipient.
+
+Check this when the context is selected, before the item limit, watermark and
+omitted count. Check it again on every use of the stored provider memory. If
+access is lost after selection, that provider memory stops. The delivery that
+was already recorded stays as history.
+
+The caller on hold, a public provider view, a task and every other member see
+nothing of such a transcript: no item, no count and no watermark.
+
+An explicit history share shows the line to the person it was shared with, in
+their own context view. It does not change any other view. A task, an
+assistant's own view and every provider view that isn't the private one above
+still show no item, no count and no watermark, also when they act for someone
+the line was shared with. A `system` identity counts as an assistant here.
+
 ## Evidence boundary
 
 The qualification driver is `scripts/check-gate6-private-consult.py`. Its report

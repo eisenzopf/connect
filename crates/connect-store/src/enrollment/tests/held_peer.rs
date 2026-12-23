@@ -104,31 +104,57 @@ fn another_current_device_and_key_cannot_replay_the_enrolled_binding() {
         capabilities: vec!["data".into()],
         secret_ref: None,
     });
-    provision(ProvisioningCommand::SigningKey {
-        operation_id: "other-signing-key".into(),
-        identity_id: f.request.identity_id.clone(),
-        credential_id: id.clone(),
-        device_id: request.device.id.clone(),
-        key_id: request.key_id.clone(),
-        algorithm: SigningAlgorithm::EdDSA,
-        public_key: Key::Ed(ed25519_dalek::SigningKey::from_bytes(&[42; 32])).public(),
-        not_before: crate::now() - 1,
-        expires_at: crate::now() + 300,
-        expected_revision: None,
-    });
+    // The Session owner never lets a second key stand in for the enrolled
+    // one, so the other key's own credential proves that it is a live key of
+    // the same person. A third key claims the enrolled credential directly.
+    let ordinary = f
+        .store
+        .issue(
+            &f.request.identity_id,
+            Scope::collaboration(vec!["*".into()]),
+            crate::now() + 600,
+        )
+        .unwrap()
+        .id;
+    for (key_id, credential_id, seed) in [("other-key", &ordinary, 42), ("claiming-key", &id, 43)] {
+        provision(ProvisioningCommand::SigningKey {
+            operation_id: format!("provision-{key_id}"),
+            identity_id: f.request.identity_id.clone(),
+            credential_id: credential_id.clone(),
+            device_id: request.device.id.clone(),
+            key_id: key_id.into(),
+            algorithm: SigningAlgorithm::EdDSA,
+            public_key: Key::Ed(ed25519_dalek::SigningKey::from_bytes(&[seed; 32])).public(),
+            not_before: crate::now() - 1,
+            expires_at: crate::now() + 300,
+            expected_revision: None,
+        });
+    }
     // Cryptographic ownership exists but credential-to-key admission is stricter.
     let mut original_proof = admit(&f.store, &original).unwrap();
-    let other_key = f
-        .store
-        .resolve_identity_signing_key(
+    let resolve = |key_id: &str| {
+        f.store.resolve_identity_signing_key(
             &f.request.identity_id,
             &original_proof.metadata.installation_id,
-            &request.key_id,
+            key_id,
             &request.algorithm,
         )
-        .unwrap();
+    };
+    let other_key = resolve("other-key").unwrap();
     assert_eq!(other_key.device_id, request.device.id);
-    assert_eq!(admit(&f.store, &request).unwrap_err().code, "forbidden");
+    assert_eq!(resolve("claiming-key").unwrap_err().code, "forbidden");
+    let mut own = request.clone();
+    own.credentials = vec![ordinary];
+    drop(admit(&f.store, &own).unwrap());
+    for key_id in ["other-key", "claiming-key"] {
+        let mut replay = request.clone();
+        replay.key_id = key_id.into();
+        assert_eq!(
+            admit(&f.store, &replay).unwrap_err().code,
+            "forbidden",
+            "{key_id}"
+        );
+    }
     assert!(f
         .store
         .held_peer_enrollment(&original_proof, &id)

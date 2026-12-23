@@ -3,7 +3,8 @@ import { bridgeCanonical, parseWebRtcReceiverPostCut, parseWebRtcPreCutKeyframes
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserReplacementReceipt } from "./browser_replacement.js";
 import { ConnectError } from "./errors.js";
-import { until, type OperationWatch } from "./operation_watch.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
+import type { OperationWatch } from "./operation_watch.js";
 import { jsonObject, type JsonObject } from "./uctp_json.js";
 import { BrowserWebRtcReplacement, recoverableReadinessFailure, type WebRtcDecodedReadiness } from "./browser_webrtc_replacement.js";
 import { WebRtcPublicVideoPhaseOwner, type WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
@@ -138,10 +139,14 @@ export class BrowserWebRtcPublicVideoLifecycle {
     private run<T>(work:()=>Promise<T>):Promise<T> {
         this.check();return this.budget.run(()=>this.trackTask(work()),this.signal);
     }
-    private async delay(most=Infinity):Promise<void> {
-        await this.run(()=>this.moved.next(Math.max(1,Math.min(most,this.budget.remaining()))));
+    private async news(...replays:ReadinessReplay[]):Promise<void> {
+        const wake=await this.run(()=>this.moved.next(Math.max(1,this.budget.remaining())));
+        if(wake==="notice")for(const replay of replays)replay.noticed();
     }
-    private async read():Promise<JsonObject> {
+    private read():Promise<JsonObject> {
+        return readReadinessStatus(()=>this.readOnce(),recoverableReadinessFailure);
+    }
+    private async readOnce():Promise<JsonObject> {
         const value=await this.run(()=>this.original.reservedStatus(this.options()));this.check();
         if (["failed","cancelled"].includes(String(value.state))) throw new ConnectError("refused","Original reserved replacement did not complete");
         if (!["accepted","preparing","ready","committing","unknown","interrupted","completed"].includes(String(value.state))) throw invalid();
@@ -231,30 +236,30 @@ export class BrowserWebRtcPublicVideoLifecycle {
         try{
             let current:JsonObject,phase:Readonly<WebRtcPublicVideoPhase>|undefined;
             for(;;){
-                try{current=await this.read();}catch(error){if(!recoverableReadinessFailure(error))throw error;await this.delay();continue;}
+                try{current=await this.read();}catch(error){if(!recoverableReadinessFailure(error))throw error;await this.news();continue;}
                 phase=this.phase(current,false);
                 if(phase){if(phase.phase!=="negotiated-never-fed")throw invalid();break;}
-                await this.delay();
+                await this.news();
             }
             if(this.phaseOwner.bridgeEnabled())this.prearmed=await prearmWebRtcPublicVideoBridge(this.phaseOwner,this.peer!,this.roles!,this.budget,this.signal,this.trackTask);
             this.prearmed?.assertPreCutCurrent();
             const evidence=await this.run(observePrivate);this.check();this.prearmed?.assertPreCutCurrent();
             if(!privateCurrent())throw invalid();
-            let attempts=0,replay=false,next=0;
+            const privateReplay=new ReadinessReplay();
             const sendPrivate=async(original?:JsonObject)=>{
-                this.check();if(!privateCurrent())throw invalid();attempts++;
-                try{await this.run(()=>this.original.reservedPrivateReady(evidence,this.options(),original));replay=false;}
-                catch(error){if(!recoverableReadinessFailure(error))throw error;replay=true;next=performance.now()+Math.min(1000,50*2**(attempts-1));}
+                this.check();if(!privateCurrent())throw invalid();privateReplay.sending();
+                try{await this.run(()=>this.original.reservedPrivateReady(evidence,this.options(),original));privateReplay.settled();}
+                catch(error){if(!recoverableReadinessFailure(error))throw error;privateReplay.uncertain();}
             };
             await sendPrivate();
-            let bridgeMarker:Readonly<WebRtcBridgeReadyMarker>|undefined,bridgeAttempts=0,bridgeReplay=false,bridgeNext=0;
+            const bridgeReplay=new ReadinessReplay();let bridgeMarker:Readonly<WebRtcBridgeReadyMarker>|undefined;
             const sendBridge=async(original?:JsonObject)=>{
-                this.check();bridgeAttempts++;
-                try{await this.run(()=>this.original.reservedBridgeReady(bridgeMarker!,this.options(),original));bridgeReplay=false;}
-                catch(error){if(!recoverableReadinessFailure(error))throw error;bridgeReplay=true;bridgeNext=performance.now()+Math.min(1000,50*2**(bridgeAttempts-1));}
+                this.check();bridgeReplay.sending();
+                try{await this.run(()=>this.original.reservedBridgeReady(bridgeMarker!,this.options(),original));bridgeReplay.settled();}
+                catch(error){if(!recoverableReadinessFailure(error))throw error;bridgeReplay.uncertain();}
             };
             for(;;){
-                try{current=await this.read();}catch(error){if(!recoverableReadinessFailure(error))throw error;await this.delay();continue;}
+                try{current=await this.read();}catch(error){if(!recoverableReadinessFailure(error))throw error;await this.news(privateReplay,bridgeReplay);continue;}
                 phase=this.phase(current,true)!;
                 if(this.prearmed) {
                     const bridge=this.phaseOwner.observeBridge(current.webrtc_public_video_bridge);
@@ -273,18 +278,18 @@ export class BrowserWebRtcPublicVideoLifecycle {
                         // phase. Re-read the original before waiting on later news.
                         continue;
                     }
-                    if(bridgeReplay&&bridgeAttempts<8&&performance.now()>=bridgeNext&&current.state==="preparing"&&phase.phase==="negotiated-never-fed")await sendBridge(current);
+                    if(bridgeReplay.due&&current.state==="preparing"&&phase.phase==="negotiated-never-fed"){await sendBridge(current);continue;}
                     if(phase.phase==="cut-bound-post-f") {
                         if(!bridgeMarker||!bridge.decoded_ready||bridgeCanonical(bridgeMarker)!==bridgeCanonical(bridge.decoded_ready))throw invalid();
                         const raw=this.original.reservedReceiverWitness(current,false);
                         if(raw!==undefined){this.provisional=parseWebRtcReceiverPostCut(raw,this.original.reservedContext().root,phase);break;}
-                        await this.delay();continue;
+                        await this.news(privateReplay,bridgeReplay);continue;
                     }
                 } else if(phase.phase==="cut-bound-post-f")break;
                 if(phase.phase!=="negotiated-never-fed")throw invalid();
-                if(replay&&attempts<8&&performance.now()>=next&&current.state==="preparing"&&current.native_replacement_prepared===true)
+                if(privateReplay.due&&current.state==="preparing"&&current.native_replacement_prepared===true)
                     await sendPrivate(current);
-                else await this.delay(Math.min(replay?until(next):Infinity,bridgeReplay?until(bridgeNext):Infinity));
+                else await this.news(privateReplay,bridgeReplay);
             }
             this.observation=this.prearmed?await this.prearmed.postCut(this.provisional!):await observeWebRtcPublicVideoReadiness(this.phaseOwner,this.peer!,this.roles!,this.budget,this.signal,this.trackTask);
             this.prearmed=undefined;
@@ -323,15 +328,15 @@ export class BrowserWebRtcPublicVideoLifecycle {
                 this.observation.assertCurrent();
                 this.audioHandoff = undefined;
             }
-            attempts=0;replay=false;next=0;let decodedReady=false;
+            const publicReplay=new ReadinessReplay();let decodedReady=false;
             const sendPublic=async(original?:JsonObject)=>{
-                this.check();if(this.completed) return;this.observation!.assertCurrent();attempts++;
-                try{await this.run(()=>this.original.reservedPublicReady(marker,this.options(),original));replay=false;}
-                catch(error){if(!recoverableReadinessFailure(error))throw error;replay=true;next=performance.now()+Math.min(1000,50*2**(attempts-1));}
+                this.check();if(this.completed) return;this.observation!.assertCurrent();publicReplay.sending();
+                try{await this.run(()=>this.original.reservedPublicReady(marker,this.options(),original));publicReplay.settled();}
+                catch(error){if(!recoverableReadinessFailure(error))throw error;publicReplay.uncertain();}
             };
             await sendPublic();
             for(;;){
-                try{current=await this.read();}catch(error){if(!recoverableReadinessFailure(error))throw error;await this.delay();continue;}
+                try{current=await this.read();}catch(error){if(!recoverableReadinessFailure(error))throw error;await this.news(publicReplay);continue;}
                 phase=this.phase(current,true)!;
                 if(this.provisional&&phase.phase!=="activated") {
                     const raw=this.original.reservedReceiverWitness(current,false);
@@ -349,11 +354,11 @@ export class BrowserWebRtcPublicVideoLifecycle {
                     return receipt;
                 }
                 if(current.state==="completed")throw invalid();
-                if(phase.phase==="decoded-ready"){decodedReady=true;replay=false;}
+                if(phase.phase==="decoded-ready"){decodedReady=true;publicReplay.settled();}
                 else if(phase.phase!=="cut-bound-post-f")throw invalid();
-                if(!decodedReady&&replay&&attempts<8&&performance.now()>=next&&current.state==="preparing"&&current.native_replacement_prepared===true)
+                if(!decodedReady&&publicReplay.due&&current.state==="preparing"&&current.native_replacement_prepared===true)
                     await sendPublic(current);
-                else await this.delay(replay?until(next):Infinity);
+                else await this.news(publicReplay);
             }
         }catch(error){
             terminal=error;this.rejectPublication(error);this.audioHandoff?.fail(error);this.audioHandoff=undefined;

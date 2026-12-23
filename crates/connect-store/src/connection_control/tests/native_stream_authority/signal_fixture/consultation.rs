@@ -113,6 +113,28 @@ impl Owner {
                 fact(delegate, accept, &accepted)?,
             ],
         )?;
+        // Each original keeps the view its own command published.
+        let mut committed = Vec::new();
+        for (command, answer) in [(invite, &issued), (accept, &accepted)] {
+            let original = facts
+                .iter()
+                .find(|f| {
+                    f.subject_kind == 7
+                        && matches!(&f.phase, Phase::Immediate { mutation_id, .. } if *mutation_id == command.operation_id)
+                })
+                .ok_or_else(Error::storage)?;
+            let revision = answer
+                .decision()
+                .and_then(|v| v.intent.as_ref())
+                .ok_or_else(Error::forbidden)?
+                .revision;
+            committed.push((
+                original.body.clone(),
+                command.operation_id.clone(),
+                revision,
+            ));
+        }
+        let issuers = [&caller.member.identity_id, &delegate.member.identity_id];
         let pin = join.clone();
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -130,7 +152,19 @@ impl Owner {
             .insert(delegate.member.participant_id.clone(), capabilities.clone());
         self._directory = Some(caller.directory());
         join.publish()?;
-        store.publish_runtime_roster(self.published(&caller.directory(), now)?)?;
+        let roster = self.published(&caller.directory(), now)?;
+        for ((body, operation, revision), issuer) in committed.into_iter().zip(issuers) {
+            let mut view = roster.session.clone();
+            view.revision = revision;
+            view.topology_revision = revision;
+            self.committed.push(CommittedControl {
+                body,
+                issuer: issuer.clone(),
+                operation: Some(operation),
+                data: connect_protocol::events::JournalData::SessionControl(view),
+            });
+        }
+        store.publish_runtime_roster(roster)?;
         Ok(())
     }
 }

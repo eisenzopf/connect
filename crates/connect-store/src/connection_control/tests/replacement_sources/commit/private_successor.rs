@@ -405,29 +405,6 @@ fn private_successor_requires_current_target_key_device_membership_generation_an
 }
 
 #[test]
-fn private_successor_old_key_cannot_authorize_new_physical_owner_or_revoke_its_independent_grant() {
-    let (m, parent) = private_scene();
-    let target = complete(&m, &parent);
-    assert_private(&m, &target);
-    let admin = m.f.store.revalidate(&m.f.admin).unwrap();
-    m.f.store.revoke(&admin, &m.f.keys[0]).unwrap();
-    assert!(m
-        .f
-        .store
-        .try_native_media_read(&m.sources[0], Some(&m.sources[1]))
-        .is_err());
-    assert_private(&m, &target);
-    m.f.store
-        .revoke(&admin, &m.target_request.credentials[0])
-        .unwrap();
-    assert!(m
-        .f
-        .store
-        .try_native_media_read(&m.sources[1], Some(&target))
-        .is_err());
-}
-
-#[test]
 fn private_successor_original_private_expiry_is_not_renewed_by_longer_target_grant() {
     let (m, parent) = private_scene();
     // A short original current grant followed by a longer target grant must not

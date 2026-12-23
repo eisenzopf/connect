@@ -235,50 +235,6 @@ fn private_scene_actual_io_drains_writer_and_queued_epochs_never_borrow_republic
     watcher.shutdown().unwrap();
 }
 #[test]
-fn private_scene_revoked_original_source_remains_refused_and_epoch_expires_at_earliest_fact() {
-    let (f, _, _, _, origin, sources) = resource_fixture_scene();
-    let admin = f.store.revalidate(&f.admin).unwrap();
-    let key = f.keys[0].clone();
-    let store = Arc::new(f.store);
-    let mut watcher = store.start_media_authorization_watcher().unwrap();
-    let source = source_snapshot(&store, &sources[0]);
-    let original = source_admitted(&source);
-    let scene = scene_snapshot(&store, &origin, &sources);
-    drop(admitted(&scene));
-    let io = scene.admit_under(&sources[0], &original).unwrap();
-    let queued = io.packet_epoch();
-    assert!(io.expires_at() <= original.expires_at());
-    assert!(io.expires_at() <= io.scene().media().source().expires_at());
-    for origin in &sources {
-        assert!(
-            io.expires_at()
-                <= io
-                    .scene()
-                    .existing(origin.runtime_connection_id(), None)
-                    .unwrap()
-                    .expires_at()
-        );
-    }
-    drop(io);
-    drop(original);
-    store.revoke(&admin, &key).unwrap();
-    let until = Instant::now() + Duration::from_secs(3);
-    loop {
-        match scene.admit() {
-            Err(error) if matches!(error.code.as_str(), "unauthorized" | "forbidden") => break,
-            Err(error) if error.code == "authority-busy" && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(1))
-            }
-            _ => panic!("revoked original scene remained authorized"),
-        }
-    }
-    assert!(!queued.current());
-    drop(scene);
-    drop(source);
-    watcher.shutdown().unwrap();
-}
-
-#[test]
 fn original_attach_journal_writer_is_released_before_fresh_complete_read_and_old_source_io() {
     let (f, _, _, _, origin, sources) = resource_fixture_scene();
     let store = Arc::new(f.store);

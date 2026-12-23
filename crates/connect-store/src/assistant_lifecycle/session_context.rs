@@ -69,8 +69,7 @@ impl Staged {
             Self::Session(mut receipt) => {
                 receipt.digest = digest;
                 if receipt.version == 1 {
-                    rows.anchors.push(receipt.anchor);
-                    let rank = receipt.anchor + rows.anchors.len() as i64;
+                    let rank = rows.anchors.push(receipt.anchor, d.seq);
                     rows.contexts
                         .entry(receipt.scope.clone())
                         .or_default()
@@ -133,8 +132,7 @@ impl Rows {
                     || selection.len() > 128 * 1024
                     || !serde_json::from_str::<serde_json::Value>(selection)
                         .is_ok_and(|v| v.is_object())
-                    || *anchor < self.anchors.last().copied().unwrap_or(0)
-                    || anchor.checked_add(self.anchors.len() as i64 + 1).is_none()
+                    || self.anchors.next(*anchor).is_none()
                 {
                     return Err(Error::storage());
                 }
@@ -503,7 +501,7 @@ mod tests {
         assert_eq!(changes() - before, 1);
         let read = |store: &Store, key: &str, before: Option<&str>| {
             let actor = store.revalidate(key).unwrap();
-            crate::context::deliveries(&store.connection().unwrap(), &actor, &cid, before, 1)
+            crate::context::deliveries(&store.connection().unwrap(), &actor, &cid, before, 1, true)
                 .unwrap()
         };
         assert!(store
