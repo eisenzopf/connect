@@ -43,7 +43,7 @@ impl Child {
 
     /// None while the outcome is still open. A sent call that failed or was
     /// cancelled is always retired in the same step.
-    fn facts(&self) -> Option<Facts<'_>> {
+    pub(super) fn facts(&self) -> Option<Facts<'_>> {
         Some(Facts {
             runtime: &self.runtime,
             revision: u64::try_from(self.revision).ok()?,

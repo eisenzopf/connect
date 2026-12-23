@@ -10,6 +10,8 @@ use connect_protocol::{
 };
 use session_control::Action;
 
+mod unanswered;
+
 /// What a client still has after the server process is gone.
 struct Caller {
     keys: Vec<String>,

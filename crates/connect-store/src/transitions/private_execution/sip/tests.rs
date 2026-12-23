@@ -56,6 +56,7 @@ fn invitation() -> Start {
         route_reference: "route".into(),
         sip_authority: "example.org".into(),
         timeout_seconds: 30,
+        release_unanswered: false,
     };
     let (digest, intent) = crate::transitions::digest(
         &json!({"parent":source.parent,"target":"phone","policy":policy}),
@@ -92,6 +93,7 @@ fn invitation() -> Start {
             origin,
         }),
         ring_limit: None,
+        copy: None,
     }
 }
 fn apply(state: &mut State, action: Action) -> Result<Fact> {

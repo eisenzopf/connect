@@ -16,6 +16,7 @@ pub(crate) mod custody;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod reservation;
+mod unanswered;
 pub(crate) use capture::{
     captured, ready_replay, receiver_revision, retain_ready_origins, submitted, Captured,
 };
@@ -37,6 +38,10 @@ pub(crate) struct Start {
     /// Seconds the phone may ring, as its INVITE says. None if it says nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring_limit: Option<u32>,
+    /// The copy of the installation that dials. A dial that names it is made
+    /// under the rule that no answer is acknowledged before it is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copy: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +91,17 @@ impl Start {
             audience,
             public: None,
             ring_limit: None,
+            copy: None,
         })
+    }
+    pub(crate) fn dialled_by(self, store: &Store) -> Self {
+        Self {
+            copy: Some(store.authority.state_identity().to_owned()),
+            // Goes when the dial itself brings the limit of its INVITE.
+            #[cfg(test)]
+            ring_limit: self.ring_limit.or(fixture::RING_LIMIT.get()),
+            ..self
+        }
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -114,6 +129,7 @@ pub(crate) enum Action {
     Abandon,
     Retire(String),
     Release(Box<custody::Release>),
+    Free(unanswered::Freed),
     Fence,
     Cancel(native_control::Decision),
 }
@@ -241,6 +257,9 @@ pub(super) struct Directory {
     names: HashMap<(String, String, String), String>,
     records: HashMap<String, String>,
     outstanding: std::collections::BTreeSet<(i64, String)>,
+    // Sent, unknown and still held. Only a request that would be refused
+    // because of them looks through these.
+    unsettled: std::collections::BTreeSet<String>,
     snapshots: HashMap<(String, String), Vec<(i64, String)>>,
     invitations: HashMap<(String, String), String>,
     decisions: HashMap<String, (String, native_control::Decision, i64, String)>,
@@ -352,6 +371,11 @@ impl Directory {
                 self.outstanding.remove(&(r.expires, id.clone()));
             } else {
                 self.outstanding.insert((r.expires, id.clone()));
+            }
+            if child.state == OperationState::Unknown && child.effect.is_some() && !child.gone() {
+                self.unsettled.insert(id.clone());
+            } else {
+                self.unsettled.remove(&id);
             }
             self.names.insert(
                 (
@@ -892,6 +916,7 @@ impl State {
                         self.sip.fresh(&release.decision, &v, &p.issuer)?;
                         v.release(release, at)?;
                     }
+                    Action::Free(freed) => v.free(freed, at)?,
                     Action::Fence if !v.state.terminal() && v.state != OperationState::Unknown => {
                         if v.effect.is_some() {
                             v.state = OperationState::Unknown;
@@ -1217,26 +1242,26 @@ pub(crate) fn commit(
 ) -> Result<()> {
     commit_if(store, tx, id, action, || Ok(()))
 }
-pub(crate) fn commit_if(
+/// One signed step of a call, not yet written.
+struct Step {
+    env: Signed,
+    child: Option<Child>,
+    fact: Fact,
+}
+/// Decide the next step and stage what its commit tells the live routes.
+fn step(
     store: &Store,
-    tx: rusqlite::Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
+    index: &Index,
     id: &str,
     action: Action,
-    approve: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    let owner = store.require_runtime_owner()?;
-    let index = owner.private_executions.get().ok_or_else(Error::storage)?;
-    let parent = native_control::parent(&tx, id)?;
-    let writer = owner
-        .session_writer
-        .get()
-        .and_then(|b| b.durable.upgrade())
-        .ok_or_else(Error::storage)?;
-    let at = crate::now();
+    at: i64,
+) -> Result<Step> {
+    let parent = native_control::parent(tx, id)?;
     // Only these may touch a call that another runtime dialled.
     let fence = matches!(
         action,
-        Action::Fence | Action::Cancel(_) | Action::Release(_)
+        Action::Fence | Action::Cancel(_) | Action::Release(_) | Action::Free(_)
     );
     let (d, child) = {
         let s = index.0.read().map_err(err)?;
@@ -1264,18 +1289,8 @@ pub(crate) fn commit_if(
             next,
         )
     };
-    let until = match &d.action {
-        Action::Prepare(_)
-        | Action::Allocate(_)
-        | Action::Allocated(..)
-        | Action::Signal(_)
-        | Action::Answer { accepted: true, .. }
-        | Action::Ready(_)
-        | Action::Accept(_) => child.as_ref().ok_or_else(Error::storage)?.start.expires,
-        _ => i64::MAX,
-    };
     if let Action::Prepare(start) = &d.action {
-        validate_target(&tx, start, d.origin.tenant, None)?;
+        validate_target(tx, start, d.origin.tenant, None)?;
     }
     if let Some(p) = &d.progress {
         store
@@ -1304,8 +1319,7 @@ pub(crate) fn commit_if(
     {
         store.authority_writer_boundary.stage_handoff_control(id)?;
     }
-    let receive = matches!(d.action, Action::Receive(_));
-    if receive {
+    if matches!(d.action, Action::Receive(_)) {
         store
             .authority_writer_boundary
             .stage_observed_stream(&child.as_ref().ok_or_else(Error::storage)?.name)?;
@@ -1315,6 +1329,34 @@ pub(crate) fn commit_if(
         sip: d,
     };
     let fact = env.sip.fact(serde_json::to_vec(&env).map_err(err)?)?;
+    Ok(Step { env, child, fact })
+}
+pub(crate) fn commit_if(
+    store: &Store,
+    tx: rusqlite::Transaction<'_>,
+    id: &str,
+    action: Action,
+    approve: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let owner = store.require_runtime_owner()?;
+    let index = owner.private_executions.get().ok_or_else(Error::storage)?;
+    let writer = owner
+        .session_writer
+        .get()
+        .and_then(|b| b.durable.upgrade())
+        .ok_or_else(Error::storage)?;
+    let Step { env, child, fact } = step(store, &tx, index, id, action, crate::now())?;
+    let until = match &env.sip.action {
+        Action::Prepare(_)
+        | Action::Allocate(_)
+        | Action::Allocated(..)
+        | Action::Signal(_)
+        | Action::Answer { accepted: true, .. }
+        | Action::Ready(_)
+        | Action::Accept(_) => child.as_ref().ok_or_else(Error::storage)?.start.expires,
+        _ => i64::MAX,
+    };
+    let receive = matches!(env.sip.action, Action::Receive(_));
     let tx = MovementTransaction::new(tx);
     let debit = store.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
     writer.append_application(&tx, &fact).map_err(err)?;
@@ -1342,9 +1384,12 @@ pub(crate) fn commit_if(
         store.hold_telephone_provider(&p.conversation, &p.session, &p.record, false)?;
     }
     // The hold is named after the call. A release's progress names the decision.
-    let ended = matches!(env.sip.action, Action::Retire(_) | Action::Release(_))
-        .then(|| child.as_ref().map(|v| v.start.clone()))
-        .flatten();
+    let ended = matches!(
+        env.sip.action,
+        Action::Retire(_) | Action::Release(_) | Action::Free(_)
+    )
+    .then(|| child.as_ref().map(|v| v.start.clone()))
+    .flatten();
     tx.commit().map_err(err)?;
     debit.committed();
     if let (Some(index), Some(entry)) = (streams.as_mut(), update) {

@@ -181,6 +181,9 @@ impl Store {
         } else {
             None
         };
+        if let Operation::ConnectionPrepare { request } = operation {
+            self.make_room_for_call(&request.intent.session_id)?;
+        }
         let _authority = if let Some((_, guard)) = &creation {
             Some(guard.clone())
         } else if crate::authority_admission::operation_writes_authority(operation) {

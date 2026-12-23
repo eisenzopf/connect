@@ -453,6 +453,7 @@ impl Store {
                 "handoffs",
                 crate::transitions::handoff_control::recover_batch(self, u32::MAX),
             )?;
+            recovering("unanswered-calls", self.free_unanswered_calls(None))?;
             recovering(
                 "artifact-cleanup",
                 self.purge_orphan_artifact_blobs(crate::STARTUP_BLOB_CLEANUP_LIMIT),

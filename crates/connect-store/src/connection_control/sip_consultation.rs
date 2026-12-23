@@ -389,6 +389,7 @@ impl Store {
         origin: &NativeConsultationOrigin,
         policy: InitialTelephonePolicy,
     ) -> Result<SipConsultationReservation> {
+        self.make_room_for_call(&origin.request.session_id)?;
         let _held = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {

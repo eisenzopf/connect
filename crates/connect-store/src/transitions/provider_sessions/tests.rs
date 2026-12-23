@@ -788,6 +788,7 @@ fn a_session_target_cannot_be_dialed_by_both_initial_sip_and_provider_control_ho
         route_reference: f.policy.route_reference.clone(),
         sip_authority: "127.0.0.1:5099".into(),
         timeout_seconds: 30,
+        release_unanswered: false,
     };
     assert!(f
         .store
@@ -2378,6 +2379,7 @@ fn typed_telephone_parent_and_provider_hosts_exclude_the_same_invitation_target_
             route_reference: f.policy.route_reference.clone(),
             sip_authority: "127.0.0.1:5060".into(),
             timeout_seconds: 30,
+            release_unanswered: false,
         }
     }
     let provider_first = Fixture::new();

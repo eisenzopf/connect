@@ -30,6 +30,12 @@ pub struct InitialTelephonePolicy {
     pub route_reference: String,
     pub sip_authority: String,
     pub timeout_seconds: u32,
+    /// After a crash the server itself frees the space of a dial that nobody
+    /// answered. Only for a trunk on which the operator ran the check in
+    /// docs/developer/telephone-unanswered-release.md. Each dial keeps the
+    /// value it was made with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release_unanswered: bool,
 }
 impl InitialTelephonePolicy {
     pub fn validate(&self) -> Result<()> {
@@ -479,6 +485,7 @@ impl Store {
                 true,
             )?
         };
+        self.make_room_for_call(&request.session_id)?;
         let guard = self.acquire_authority(
             &required,
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
@@ -577,6 +584,7 @@ impl Store {
                     expires,
                     self.transition_runtime.as_str().to_owned(),
                 )?
+                .dialled_by(self)
                 .on_invitation(
                     &tx,
                     connection.clone(),

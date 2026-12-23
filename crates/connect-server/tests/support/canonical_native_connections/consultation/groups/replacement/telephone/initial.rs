@@ -318,6 +318,7 @@ async fn configured_initial_at(
         route_reference: "config_initial_callback".into(),
         sip_authority: peer_address.to_string(),
         timeout_seconds,
+        release_unanswered: false,
     };
     let Fixture {
         temp,

@@ -158,6 +158,7 @@ impl Fixture {
             route_reference: "initial-trunk".into(),
             sip_authority: "127.0.0.1:5099".into(),
             timeout_seconds: 30,
+            release_unanswered: false,
         };
         let packet_scope = Some(store.retain_packet_observers().unwrap());
         Self {

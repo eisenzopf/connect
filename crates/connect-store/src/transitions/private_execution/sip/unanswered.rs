@@ -1,0 +1,206 @@
+//! The server's own release of the dials that nobody answered before a crash.
+//! No request asks for it and no person stands behind it. The rule is in
+//! connect-call-settlement; this file binds it to the signed chain of the call
+//! and looks only when something would be refused because of such a dial.
+use super::*;
+use connect_call_settlement::{release_unanswered, Dial, Held, Unanswered};
+use connect_durable::session_journal::MAX_FACTS;
+
+const EVIDENCE: &str = "local_absence";
+
+/// The server's decision, as it is signed.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Freed {
+    evidence: String,
+    /// The runtime that decided. It is never the call's own.
+    runtime: String,
+    /// The copy that decided. It is always the one that dialled.
+    copy: String,
+    ring_limit: u64,
+}
+
+impl Child {
+    fn unanswered(
+        &self,
+        copy: &str,
+        runtime: &str,
+        at: i64,
+    ) -> std::result::Result<Unanswered, Held> {
+        let dial = Dial {
+            call: self.facts().ok_or(Held::NotLost)?,
+            answered: self.answer.is_some() || self.answered.is_some() || self.ready.is_some(),
+            answer_stored_first: self.start.copy.is_some(),
+            dialled_by: self.start.copy.as_deref(),
+            switched_on: self.start.policy.release_unanswered,
+        };
+        let now = u64::try_from(at).map_err(|_| Held::NotLost)?;
+        release_unanswered(&dial, copy, runtime, now)
+    }
+
+    /// Apply the signed decision. It stands in later copies too, so the names
+    /// come from the decision and not from the reader.
+    pub(super) fn free(&mut self, freed: &Freed, at: i64) -> Result<()> {
+        let decided = self
+            .unanswered(&freed.copy, &freed.runtime, at)
+            .map_err(|_| Error::storage())?;
+        if freed.evidence != EVIDENCE || freed.ring_limit != decided.ring_limit() {
+            return Err(Error::storage());
+        }
+        self.released = Some(at);
+        Ok(())
+    }
+}
+
+impl Directory {
+    /// The next dials that one append may free. They share a tenant.
+    fn due_unanswered(
+        &self,
+        session: Option<&str>,
+        copy: &str,
+        runtime: &str,
+        at: i64,
+    ) -> Vec<(String, String, Freed)> {
+        let mut tenant = None;
+        self.unsettled
+            .iter()
+            .filter_map(|id| {
+                let child = self.children.get(id)?;
+                let mine = session.is_none_or(|s| child.start.source.session_id == s);
+                if !mine || tenant.is_some_and(|t| t != &child.tenant) {
+                    return None;
+                }
+                let decided = child.unanswered(copy, runtime, at).ok()?;
+                tenant = Some(&child.tenant);
+                let freed = Freed {
+                    evidence: EVIDENCE.into(),
+                    runtime: runtime.into(),
+                    copy: copy.into(),
+                    ring_limit: decided.ring_limit(),
+                };
+                Some((id.clone(), child.start.record.clone(), freed))
+            })
+            .take(MAX_FACTS)
+            .collect()
+    }
+}
+
+impl Store {
+    /// A connection or a call is about to be admitted or a Session to end. If
+    /// lost dials would refuse that, free those that nobody answered. It costs
+    /// one look at an empty set while no dial is lost.
+    pub(crate) fn make_room_for_call(&self, session: &str) -> Result<()> {
+        let full = {
+            let c = self.connection()?;
+            if !read(&c, |d| Some(!d.unsettled.is_empty()))?.unwrap_or(false) {
+                return Ok(());
+            }
+            crate::connection_control::occupied_connections(&c)? >= self.limits().connections
+        };
+        self.free_unanswered_calls((!full).then_some(session))
+            .map(|_| ())
+    }
+
+    /// Free the dials that nobody answered, of one Session or all. A start
+    /// calls this once after it settled what the earlier runtime left open.
+    pub(crate) fn free_unanswered_calls(&self, session: Option<&str>) -> Result<usize> {
+        let mut freed = 0;
+        loop {
+            let batch = {
+                let owner = self.require_runtime_owner()?;
+                let Some(index) = owner.private_executions.get() else {
+                    return Ok(freed);
+                };
+                let state = index.0.read().map_err(err)?;
+                state.sip.due_unanswered(
+                    session,
+                    self.authority.state_identity(),
+                    self.runtime_epoch(),
+                    crate::now(),
+                )
+            };
+            if batch.is_empty() {
+                return Ok(freed);
+            }
+            match self.free_batch(batch)? {
+                // Others settled them all in between. The next look decides.
+                0 => return Ok(freed),
+                more => freed += more,
+            }
+        }
+    }
+
+    /// One append for the whole batch, or nothing.
+    fn free_batch(&self, batch: Vec<(String, String, Freed)>) -> Result<usize> {
+        let mut scopes = Vec::new();
+        {
+            let c = self.connection()?;
+            for (_, record, _) in &batch {
+                scopes.extend(crate::transitions::admission::mutation_row_scopes(
+                    &crate::transitions::rows::unlisted(&c, record)?,
+                )?);
+            }
+        }
+        let guard = self.acquire_authority(
+            &crate::AuthorityScope::merged(&scopes)?,
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+        )?;
+        let mut c = self.connection_with_authority(&guard)?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let owner = self.require_runtime_owner()?;
+        let index = owner.private_executions.get().ok_or_else(Error::storage)?;
+        let writer = owner
+            .session_writer
+            .get()
+            .and_then(|b| b.durable.upgrade())
+            .ok_or_else(Error::storage)?;
+        let at = crate::now();
+        let steps = batch
+            .into_iter()
+            // A person may have released one since the look above.
+            .filter_map(|(id, _, freed)| {
+                step(self, &tx, index, &id, Action::Free(freed), at)
+                    .ok()
+                    .map(|step| (id, step))
+            })
+            .collect::<Vec<_>>();
+        if steps.is_empty() {
+            return Ok(0);
+        }
+        let (facts, decided): (Vec<_>, Vec<_>) = steps
+            .into_iter()
+            .map(|(id, Step { env, child, fact })| (fact, (id, env, child)))
+            .unzip();
+        let tx = MovementTransaction::new(tx);
+        let deliveries = facts.iter().map(|fact| fact.deliveries.len()).sum();
+        let debit = self.reserve_journal_deliveries(&tx, deliveries)?;
+        writer.append_application_group(&tx, &facts).map_err(err)?;
+        let mut state = index.0.write().map_err(err)?;
+        if !owner.current()
+            || decided.iter().any(|(id, env, _)| {
+                state.sip.children.get(id).map(|v| v.seal) != Some(env.sip.previous)
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        tx.commit().map_err(err)?;
+        debit.committed();
+        let mut ended = Vec::with_capacity(decided.len());
+        for (_, env, child) in decided {
+            ended.extend(child.as_ref().map(|v| v.start.clone()));
+            state.sip.publish(env.sip, child, env.seal);
+        }
+        drop(state);
+        for start in &ended {
+            let (cid, sid) = (&start.source.conversation_id, &start.source.session_id);
+            self.retire_provider_release(cid, sid, format!("sip:{}", start.record))?;
+        }
+        tracing::warn!(
+            calls = ended.len(),
+            "Freed the space of telephone calls that nobody answered before the server stopped"
+        );
+        Ok(ended.len())
+    }
+}

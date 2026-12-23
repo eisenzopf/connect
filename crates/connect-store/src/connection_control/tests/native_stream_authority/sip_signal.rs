@@ -64,6 +64,7 @@ pub(super) fn answered(
                 route_reference: "signal-trunk".into(),
                 sip_authority: "127.0.0.1:5099".into(),
                 timeout_seconds: 30,
+                release_unanswered: false,
             },
         )
         .unwrap();

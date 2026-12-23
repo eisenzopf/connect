@@ -1,9 +1,11 @@
 # The server frees the space of an unanswered lost call
 
 **Status: approved as text by both validators at `b92c22f2`, with the additions that are in
-this version. The change to the SIP library and the rule may now be written. The rule stays
-switched off until the check with a real trunk below.** Statements about today's code
-were read, not tested. It adds to
+this version. The change to the SIP library, the rule and its journal part are written and in
+review; [what differs from the approved text](#what-the-code-does-differently) is listed
+below. No dial records a ring limit yet and no trunk is switched on, so nothing is freed.
+The rule stays switched off until the check with a real trunk below.** Statements about the
+code before this work were read, not tested. It adds to
 [Settling a call that a restart left unknown](telephone-unknown-settlement.md).
 
 Jonathan decided on 2026-12-23, on a card with the question "Let the server free space held
@@ -74,9 +76,9 @@ There is no timer and no polling. The server looks at one of three moments:
 | A request is about to be refused because the connections are full | Every lost call, since any of them frees a slot |
 | A dial, a consultation or an end is about to be refused because of a lost call in that Session | The lost calls of that Session |
 
-The request that found the room then goes on, in the same transaction. All calls released
-at one moment are one journal append, so a start with a thousand lost calls makes one
-write. If nobody asks, nothing is written and nothing is in anybody's way.
+The release commits first, and the request that needs the room then goes on. Up to 256
+calls released at one moment are one journal append, so a start with a thousand lost calls
+makes four writes. If nobody asks, nothing is written and nothing is in anybody's way.
 
 The list of lost calls is already in memory. Only a request that would be refused looks at
 it, so an ordinary dial costs nothing more.
@@ -87,9 +89,9 @@ The decision names the server and not a person: evidence `local_absence`, the ru
 decided, the time, and for each call its ring limit. Nobody can send such a decision. There
 is no request for it, and `operation.reconcile` still needs a person's attestation.
 
-A reader of the operation sees `custody: released`, as after a person's release. An operator
-sees the number of calls that the server released since its start in the diagnostics. A
-rising number means that the server keeps crashing during dials. That matters, because
+A reader of the operation sees `custody: released`, as after a person's release. The server
+writes a warning to its log with the number of calls, once for each append. Frequent
+warnings mean that the server keeps crashing during dials. That matters, because
 someone who can crash the server and can dial gets fresh slots each time.
 
 ## It must not go live before one change to the ACK
@@ -204,6 +206,24 @@ If step 2 leaves a live call, the rule stays off for that trunk, and a person re
 lost calls as today. The guide says this, and names the reason: after a crash nothing but
 the carrier ends such a call.
 
+The setting is `release_unanswered = true` in the trunk's entry of `telephone.initial`. The
+check mode of step 1 is not written yet.
+
+## What the code does differently
+
+- **One append holds at most 256 calls of one tenant**, the limit that the durable writer
+  has for every group. The approved text promised one append for all.
+- **The release is its own transaction, just before the one of the request.** A write
+  transaction may hold only one movement, and the request brings its own. If the server
+  dies or the request is refused in between, the calls are released and the request is not
+  made. That is safe: the release stands on its own evidence.
+- **The room is made a moment earlier than "about to be refused".** The look happens before
+  the request takes its locks. It releases only what would refuse the request: all lost
+  calls when the connections are full, else those of its Session.
+- **The number of released calls is in the server log and not in the diagnostics.** The
+  diagnostics are a closed structure in all SDKs, and a new field there would break every
+  older client.
+
 ## Chart
 
 | | |
@@ -257,7 +277,7 @@ of these". Then follows, as a point of its own:
    phone move: never released by the server. In a restored copy, before and after a
    takeover: never for a dial of the original, also when the original recorded an answer
    after the backup, and yes for a dial that the copy made itself. A dial that names no copy: never.
-6. A thousand lost calls at a start: one append. Two more starts: nothing is held again,
+6. Many lost calls at a start: one append for each 256 of them. Two more starts: nothing is held again,
    and nothing is written.
 7. A person's release and the server's at the same moment, in both orders: one release.
 8. Nothing asks: nothing is written, whatever the time.

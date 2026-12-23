@@ -308,3 +308,77 @@ fn a_ring_limit_is_kept_and_an_older_dial_reads_the_same() {
     let due = action(&s, &known);
     apply_at(&mut s, due, 10 + 20 + 64).unwrap();
 }
+
+/// A dial with a limit of 60 s from a trunk that the operator switched on. It
+/// names the copy that made it.
+fn unanswered_dial() -> State {
+    let mut s = State::default();
+    let mut start = invitation();
+    start.ring_limit = Some(60);
+    start.copy = Some("this-copy".into());
+    start.policy.release_unanswered = true;
+    (start.digest, start.intent) = crate::transitions::digest(
+        &json!({"parent":start.source.parent,"target":"phone","policy":start.policy}),
+    )
+    .unwrap();
+    start.public.as_mut().unwrap().origin.hash = start.digest.clone();
+    apply(&mut s, Action::Prepare(Box::new(start))).unwrap();
+    apply(&mut s, Action::Allocate("attempt".into())).unwrap();
+    apply(&mut s, Action::Allocated("core".into(), "call".into())).unwrap();
+    apply(&mut s, Action::Signal("eff".into())).unwrap();
+    s
+}
+
+fn freed(change: impl FnOnce(&mut Value)) -> Action {
+    let mut decision = json!({"evidence":"local_absence","runtime":LATER,"copy":"this-copy",
+        "ring_limit":60});
+    change(&mut decision);
+    Action::Free(serde_json::from_value(decision).unwrap())
+}
+
+#[test]
+fn the_servers_own_release_is_decided_again_whenever_it_is_read() {
+    const OVER: i64 = 10 + 60 + 32 + 32;
+    let mut s = unanswered_dial();
+    apply(&mut s, Action::Fence).unwrap();
+    assert!(s.sip.unsettled.contains("record"));
+    for (field, wrong) in [
+        ("evidence", json!("obs_1")),
+        ("runtime", json!("boot")),
+        ("copy", json!("other-copy")),
+        ("copy", json!("")),
+        ("ring_limit", json!(30)),
+    ] {
+        let forged = freed(|decision| decision[field] = wrong);
+        assert!(apply_at(&mut s, forged, OVER).is_err(), "{field}");
+    }
+    assert!(apply_at(&mut s, freed(|_| {}), OVER - 1).is_err());
+    assert_eq!(holds(&s), (1, 1));
+    apply_at(&mut s, freed(|_| {}), OVER).unwrap();
+    assert_eq!(holds(&s), (0, 0));
+    assert!(s.sip.unsettled.is_empty());
+    let child = &s.sip.children["record"];
+    assert_eq!(child.state, OperationState::Unknown);
+    assert!(s.sip.spent("record"));
+    // No person asked, so no answer to a request is kept.
+    assert!(s.sip.decisions.is_empty());
+    assert!(apply_at(&mut s, freed(|_| {}), OVER + 1).is_err());
+}
+
+#[test]
+fn a_recorded_answer_or_a_running_dial_is_never_released_by_the_server() {
+    // Not lost yet: the outcome is still open.
+    let mut s = unanswered_dial();
+    assert!(apply_at(&mut s, freed(|_| {}), i64::MAX).is_err());
+    let answer = json!({"kind":"answered","runtime_connection_id":"core","call_id":"call",
+        "codec":"g.711-mu"});
+    let observe = Action::Observe {
+        codec: "g.711-mu".into(),
+        observation: answer.to_string(),
+        topology: Some(2),
+    };
+    apply(&mut s, observe).unwrap();
+    apply(&mut s, Action::Fence).unwrap();
+    assert!(apply_at(&mut s, freed(|_| {}), i64::MAX).is_err());
+    assert_eq!(holds(&s), (1, 1));
+}
