@@ -13,9 +13,9 @@ const evidence=()=>({audio:{stream_id:'audio',decoded_samples:1920},video:{strea
 const ready={stream_revision:6,streams:['audio','send','receive'],participant_revision:2};
 const result=()=>({activation_state:'ready',connection_id:'target',replaces:'source',generation:2,endpoint_id:'endpoint',device_id:'device',retained_connection_ids:['retained'],admitted_connection_ids:['target'],retired_connection_ids:['source'],readiness:structuredClone(ready),physical_readiness:structuredClone(ready)});
 function fixture({loseReady=false,terminal='completed',changeResult,beforeReady,pendingState='preparing',pendingPrepared=true,statusFailure}={}) {
- let revision=0,committed=false,attempts=0,commits=0;const requests=[];
+ let revision=0,committed=false,attempts=0,commits=0;const requests=[],watches=new Set();
  const record=(connection,state,{receipt=true,prepared=true}={})=>envelope('operation.updated',{operation_id:'move',record_id:'record',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:prepared,...(state==='completed'&&receipt?{result:changeResult?.(result())??result()}: {})},{cid:'room',sid:'session',connid:connection});
- const client={controlTransport:'websocket',deviceId:'device',closed:false,watchOperation(){return new OperationWatch(()=>{});},requestReplacementContinuation(...args){return this.request(...args);},async request(type,body,sentScope){
+ const client={controlTransport:'websocket',deviceId:'device',closed:false,watchOperation(){const watch=new OperationWatch(()=>watches.delete(watch));watches.add(watch);return watch;},requestReplacementContinuation(...args){return this.request(...args);},async request(type,body,sentScope){
   const request={type,body:structuredClone(body),scope:structuredClone(sentScope)};requests.push(request);
   if(type==='operation.get'){
    if(attempts){const failure=statusFailure?.();if(failure)throw failure;}
@@ -30,8 +30,9 @@ function fixture({loseReady=false,terminal='completed',changeResult,beforeReady,
   // The real service deliberately strips results from every ready acknowledgement.
   return [record('target',terminal,{receipt:false})];
  }};
- return {client,requests,owner:new BrowserWebRtcReplacement(client,root),get attempts(){return attempts;},get commits(){return commits;},setTerminal(value){terminal=value;}};
+ return {client,requests,notice(){for(const watch of watches)watch.notify();},owner:new BrowserWebRtcReplacement(client,root),get attempts(){return attempts;},get commits(){return commits;},setTerminal(value){terminal=value;}};
 }
+const quiet=async()=>{for(let turn=0;turn<5;turn++)await new Promise(setImmediate);};
 const readyRequests=f=>f.requests.filter(v=>v.type==='connection.offer'&&v.body.replacement_preparation.profile==='connect-replacement-ready-v1');
 const transient=(category,reason)=>new ConnectError('refused','temporary pre-capture failure',{code:503,category,reason});
 async function prepared(f){await f.owner.allocate(payload(),scope,{timeoutMs:200});f.owner.mediaOffer(payload());f.owner.answer(answer());}
@@ -96,8 +97,31 @@ test('RTC readiness retry shares the original deadline and stops immediately on 
  const abort=new AbortController();const f=fixture({beforeReady(attempt){if(attempt===2)abort.abort();return transient('storage','storage_unavailable');}});await prepared(f);
  await assert.rejects(f.owner.complete(evidence(),{timeoutMs:1000,signal:abort.signal}));const count=f.requests.length;await new Promise(resolve=>setTimeout(resolve,80));assert.equal(f.requests.length,count);assert.equal(f.attempts,2);assert.equal(f.commits,0);
 });
-test('RTC repeated temporary refusal has a finite eight-attempt recovery window',async()=>{
- const f=fixture({beforeReady:()=>transient('storage','storage_unavailable')});await prepared(f);const started=performance.now();await assert.rejects(f.owner.complete(evidence(),{timeoutMs:4200}),{code:'timeout'});assert.equal(f.attempts,8);assert.equal(f.commits,0);assert.ok(performance.now()-started<4700);assert.equal(f.owner.mayHaveCommitted,true);
+test('RTC repeated temporary refusal replays once and then stays quiet without a notice',async()=>{
+ const f=fixture({beforeReady:()=>transient('storage','storage_unavailable')});await prepared(f);
+ const work=assert.rejects(f.owner.complete(evidence(),{timeoutMs:900}),{code:'timeout'});
+ await quiet();assert.equal(f.attempts,2);const count=f.requests.length;
+ await new Promise(resolve=>setTimeout(resolve,500));assert.equal(f.requests.length,count,'no timer may send or read again');
+ await work;assert.equal(f.attempts,2);assert.equal(f.commits,0);assert.equal(f.owner.mayHaveCommitted,true);
+});
+test('RTC each later replay needs a notice and a current pending read, up to eight sends',async()=>{
+ const f=fixture({beforeReady:()=>transient('storage','storage_unavailable')});await prepared(f);
+ const work=assert.rejects(f.owner.complete(evidence(),{timeoutMs:900}),{code:'timeout'});
+ await quiet();
+ for(let sends=3;sends<=8;sends++){f.notice();await quiet();assert.equal(f.attempts,sends);}
+ for(let extra=0;extra<3;extra++){f.notice();await quiet();}
+ assert.equal(f.attempts,8);
+ for(const offer of readyRequests(f).slice(1))assert.equal(f.requests[f.requests.indexOf(offer)-1].type,'operation.get');
+ await work;assert.equal(f.commits,0);
+});
+test('RTC notice during a refused replay is kept and recovers the same proof',async()=>{
+ const f=fixture({beforeReady(attempt){if(attempt===2)f.notice();return attempt<3?transient('storage','storage_unavailable'):undefined;}});await prepared(f);
+ const receipt=await f.owner.complete(evidence(),{timeoutMs:900});assert.equal(receipt.generation,2);assert.equal(f.attempts,3);assert.equal(f.commits,1);
+ const offers=readyRequests(f);assert.deepEqual(offers[0].body,offers[2].body);
+});
+for(const code of ['timeout','transport'])test(`RTC readiness that never reached the server is sent again after its ${code}`,async()=>{
+ const f=fixture({beforeReady:attempt=>attempt===1?new ConnectError(code,'ready lost before capture'):undefined});await prepared(f);
+ assert.equal((await f.owner.complete(evidence(),{timeoutMs:900})).generation,2);assert.equal(f.attempts,2);assert.equal(f.commits,1);
 });
 
 

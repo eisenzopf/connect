@@ -15,7 +15,8 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier, type Envelope, type Scope } from "./uctp_wire.js";
-import { OperationWatch, until as remaining } from "./operation_watch.js";
+import { ReadinessReplay } from "./browser_readiness_replay.js";
+import { OperationWatch } from "./operation_watch.js";
 import {
     replacementFrame,
     replacementReceipt,
@@ -530,16 +531,11 @@ export class BrowserNativeReadiness {
         // The decoder's own readiness is local; only the status waits for news.
         const news = async () => {
             check();
-            await moved.waitForChange(
-                Math.max(
-                    1,
-                    Math.min(
-                        replay ? remaining(next) : Infinity,
-                        until - performance.now(),
-                    ),
-                ),
+            const wake = await moved.waitForChange(
+                Math.max(1, until - performance.now()),
                 signal,
             );
+            if (wake === "notice") replay.noticed();
             check();
         };
         const options = () => ({
@@ -549,10 +545,8 @@ export class BrowserNativeReadiness {
                 Math.min(1000, Math.floor((until - performance.now()) / 2)),
             ),
         });
-        let attempts = 0,
-            replay = false,
-            replayDisabled = false,
-            next = 0,
+        const replay = new ReadinessReplay();
+        let replayDisabled = false,
             definitive: unknown;
         const observe = (value: JsonObject) => {
             if (Number(value.revision) < this.revision)
@@ -565,7 +559,6 @@ export class BrowserNativeReadiness {
             if (this.attempted && !this.sameReplayRoute(physical)) {
                 // A changed installed route or video epoch is never commitment
                 // evidence and cannot refresh the original frozen observation.
-                replay = false;
                 replayDisabled = true;
                 return;
             }
@@ -573,7 +566,7 @@ export class BrowserNativeReadiness {
             // Later attempts send identical saved bytes, never a refreshed proof.
             if (!this.attempted) this.freeze(physical);
             this.attempted = true;
-            attempts++;
+            replay.sending();
             try {
                 observe(
                     replacementFrame(
@@ -587,7 +580,7 @@ export class BrowserNativeReadiness {
                         this.root.targetConnectionId,
                     ),
                 );
-                replay = false;
+                replay.settled();
             } catch (error) {
                 if (signal?.aborted || client.closed) throw error;
                 if (!transient(error)) {
@@ -596,15 +589,12 @@ export class BrowserNativeReadiness {
                         error.code === "refused"
                     ) {
                         definitive = error;
-                        replay = false;
+                        replay.settled();
                         return;
                     }
                     throw error;
                 }
-                replay = true;
-                next =
-                    performance.now() +
-                    Math.min(1000, 50 * 2 ** (attempts - 1));
+                replay.uncertain();
             }
         };
         if (this.movement)
@@ -728,10 +718,8 @@ export class BrowserNativeReadiness {
                 // Pending alone proves no absence. The server's exact captured
                 // observation replay contract permits only these identical bytes.
                 if (
-                    replay &&
+                    replay.due &&
                     !replayDisabled &&
-                    attempts < 8 &&
-                    performance.now() >= next &&
                     status.state === "preparing" &&
                     status.native_replacement_prepared === true
                 )

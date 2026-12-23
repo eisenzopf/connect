@@ -64,7 +64,7 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private check;
     private options;
     private run;
-    private delay;
+    private news;
     private read;
     reserveAudioHandoff(): Pick<AudioHandoff, "ready" | "acknowledge" | "fail">;
     private phase;

@@ -57,6 +57,15 @@ test('same frozen native proof retries after signed temporary refusal and origin
  assert.equal(f.attempts,2);assert.deepEqual(readyCalls(f)[0],readyCalls(f)[1]);
  const index=f.calls.indexOf(readyCalls(f)[1]);assert.equal(f.calls[index-1].type,'operation.get');
 });
+test('native repeated temporary refusal replays once, then only after a notice',async()=>{
+ const f=fixture({beforeReady:attempt=>attempt<4?temporary():undefined});f.observe();const work=f.finish(2000);
+ const quiet=async()=>{for(let turn=0;turn<5;turn++)await new Promise(setImmediate);};
+ await quiet();assert.equal(f.attempts,2);const count=f.calls.length;
+ await new Promise(resolve=>setTimeout(resolve,500));assert.equal(f.calls.length,count,'no timer may send or read again');
+ f.client.watch.notify();await quiet();assert.equal(f.attempts,3);
+ f.client.watch.notify();assert.equal((await work).state,'completed');assert.equal(f.attempts,4);
+ for(const ready of readyCalls(f)){assert.deepEqual(ready,readyCalls(f)[0]);if(ready!==readyCalls(f)[0])assert.equal(f.calls[f.calls.indexOf(ready)-1].type,'operation.get');}
+});
 test('lost post-capture ready reply recovers completed original root without duplicate activation',async()=>{
  const f=fixture({beforeReady(_attempt,state){state.setCommitted();return new ConnectError('timeout','lost original reply');}});f.observe();await f.finish();assert.equal(f.attempts,1);assert.equal(f.owner.mayHaveCommitted,true);assert.equal(f.owner.readinessSubmissionAttempted,true);
 });

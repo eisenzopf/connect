@@ -6,7 +6,7 @@ import { replacementFrame, replacementReceipt, replacementRoot, } from "./browse
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
-import { until } from "./operation_watch.js";
+import { ReadinessReplay } from "./browser_readiness_replay.js";
 import { receiverScope } from "./browser_webrtc_public_video_bridge.js";
 import { parseReceiverVideoRelease } from "./browser_receiver_video_release.js";
 const protocol = (message) => new ConnectError("protocol", message);
@@ -520,34 +520,35 @@ export class BrowserWebRtcReplacement {
         // these frozen bytes only after a fresh original-root read still says
         // preparing; no new readiness observation or logical effect is created.
         this.readyAttempted = true;
-        let attempts = 0, replayNeeded = false, nextReplayAt = 0;
+        const replay = new ReadinessReplay();
         const ioOptions = () => ({
             ...options,
             // Leave time in the original budget for authoritative recovery.
             timeoutMs: Math.min(1000, Math.max(1, Math.floor(budget.remaining() / 2))),
         });
         const moved = this.watch();
-        const delay = () => budget.run(() => moved.next(Math.max(1, Math.min(replayNeeded ? until(nextReplayAt) : Infinity, budget.remaining()))), options.signal);
+        const news = async () => {
+            const wake = await budget.run(() => moved.next(Math.max(1, budget.remaining())), options.signal);
+            if (wake === "notice")
+                replay.noticed();
+        };
         const sendReady = async () => {
             if (options.signal?.aborted)
                 throw new ConnectError("cancelled", "Original replacement wait cancelled");
-            attempts++;
+            replay.sending();
             try {
                 const frames = await this.client.requestReplacementContinuation("connection.offer", copy(this.readyOffer), { ...this.originalScope }, ioOptions());
                 // Ready acknowledgements deliberately omit the final result.
                 // Even a completed acknowledgement requires operation.get.
                 this.observe(replacementFrame(root, frames, root.targetConnectionId));
-                replayNeeded = false;
+                replay.settled();
             }
             catch (error) {
                 if (options.signal?.aborted ||
                     this.client.closed ||
                     !recoverableReadinessFailure(error))
                     throw error;
-                replayNeeded = true;
-                nextReplayAt =
-                    performance.now() +
-                        Math.min(1000, 50 * 2 ** (attempts - 1));
+                replay.uncertain();
             }
         };
         try {
@@ -562,7 +563,7 @@ export class BrowserWebRtcReplacement {
                         this.client.closed ||
                         !recoverableReadinessFailure(error))
                         throw error;
-                    await delay();
+                    await news();
                     continue;
                 }
                 if (value.state === "completed") {
@@ -581,15 +582,13 @@ export class BrowserWebRtcReplacement {
                     "interrupted",
                 ].includes(String(value.state)))
                     throw protocol("Invalid original WebRTC replacement state");
-                if (replayNeeded &&
-                    attempts < 8 &&
-                    performance.now() >= nextReplayAt &&
+                if (replay.due &&
                     value.state === "preparing" &&
                     value.native_replacement_prepared === true) {
                     await sendReady();
                 }
                 else {
-                    await delay();
+                    await news();
                 }
             }
         }
