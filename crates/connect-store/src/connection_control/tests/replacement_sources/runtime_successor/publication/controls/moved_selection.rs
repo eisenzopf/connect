@@ -13,10 +13,11 @@ async fn selected_audio_requires_the_current_moved_receiver_and_exact_session_se
         .confirm_runtime_successor(draft.commit().await)
         .unwrap();
 
+    let (tenant, retained) = (s.original.tenant.clone(), s.original.retained_owner.clone());
     let principal = writer
-        .read(|tx| {
-            let tenant = tx.tenant_by_id("tenant")?.unwrap();
-            Ok(tx.principal_by_id(tenant, "retained")?.unwrap())
+        .read(move |tx| {
+            let tenant = tx.tenant_by_id(&tenant)?.unwrap();
+            Ok(tx.principal_by_id(tenant, &retained)?.unwrap())
         })
         .await
         .unwrap()

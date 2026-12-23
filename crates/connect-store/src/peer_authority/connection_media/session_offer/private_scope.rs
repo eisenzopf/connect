@@ -79,6 +79,13 @@ fn slot(origin: &NativeMediaOrigin) -> std::borrow::Cow<'_, [String]> {
     }
 }
 
+impl NativeMediaOrigin {
+    /// This connection first, then each one the same person replaced with it.
+    pub(in crate::peer_authority) fn device_line(&self) -> std::borrow::Cow<'_, [String]> {
+        slot(self)
+    }
+}
+
 /// Every reader of an ordered pair asks this, whichever way it was admitted.
 pub(in crate::peer_authority::connection_media) fn require_private_scope(
     owner: &InstallationOwnership,

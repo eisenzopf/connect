@@ -165,6 +165,44 @@ impl Scene {
             .unwrap()
     }
 
+    /// The Session owner's published roster, for a change it must publish.
+    fn roster(&self) -> crate::RuntimeRoster {
+        self.f
+            ._session_host
+            .as_ref()
+            .unwrap()
+            .roster_before_removal(&self.f.keys[0], &self.f.cid, &self.original.session)
+    }
+
+    /// Change one person's Session role with the normal Session command.
+    fn role(&self, operation: &str, participant: &str, role: &str) {
+        use connect_protocol::session_control::{Action, Request};
+        let store = &self.f.store;
+        let session = &self.original.session;
+        let revision = store
+            .session_view(&self.f.keys[1], &self.f.cid, session)
+            .unwrap()
+            .topology_revision;
+        let next = store
+            .run_routed_session_command(
+                &self.f.keys[0],
+                Request {
+                    operation_id: operation.into(),
+                    conversation_id: self.f.cid.clone(),
+                    session_id: session.clone(),
+                    by_participant: None,
+                    expected_revision: Some(revision),
+                    action: Action::Role {
+                        participant_id: participant.into(),
+                        role: role.into(),
+                    },
+                },
+            )
+            .unwrap()
+            .topology_revision;
+        assert!(next > revision);
+    }
+
     fn revoke(&self, id: &str) {
         let admin = self.f.store.revalidate(&self.f.admin).unwrap();
         self.f.store.revoke(&admin, id).unwrap();
@@ -427,9 +465,7 @@ fn an_installed_origin_tracks_session_endpoint_key_and_installation_retirement()
                     .unwrap();
             }
             "session" => {
-                let c = scene.f.change_fixture();
-                assert_eq!(c.execute("UPDATE session_participants SET role='listener' WHERE session_id=?1 AND participant_id=?2",
-                    params![scene.original.session,scene.original.participant]).unwrap(),1);
+                scene.role("listen-only", &scene.original.participant, "observer");
             }
             "owner" => store.require_runtime_owner().unwrap().retire(),
             _ => {

@@ -79,6 +79,16 @@ struct Transcript {
     delivery: String,
     audience: Vec<Address>,
 }
+impl Transcript {
+    /// Exactly the original people, whatever their current appearances are.
+    fn same_people(&self, people: &[MemberView]) -> bool {
+        people.len() == self.audience.len()
+            && self
+                .audience
+                .iter()
+                .all(|a| people.iter().any(|m| m.identity_id == a.identity))
+    }
+}
 /// A provider leg's report about one Session. The recipients are that
 /// Session's original audience and can never widen on replay. It is not a
 /// command, so it has no receipt and starts no provider job.
@@ -174,7 +184,9 @@ struct State {
     replies: task::Replies,
     routes: providers::Routes,
     positions: recall::Positions,
-    private_positions: HashMap<String, recall::Positions>,
+    // Private transcripts by each original recipient's appearance. Only a
+    // person's own view and a consultation of the same people read these.
+    private_positions: recall::Positions,
     deliveries: u64,
     originals: HashMap<(String, String), Arc<Change>>,
     public: BTreeMap<i64, Arc<Change>>,
@@ -804,11 +816,8 @@ impl State {
                     .ok_or_else(Error::storage)?;
                 self.routes.install(seq, &v)?;
                 self.replies.address(&v)?;
-                if let Some(t) = &v.transcript {
-                    self.private_positions
-                        .entry(t.root.clone())
-                        .or_default()
-                        .install(&cid, &v, seq);
+                if v.transcript.is_some() {
+                    self.private_positions.install(&cid, &v, seq);
                 } else {
                     self.positions.install(&cid, &v, seq);
                 }
@@ -923,13 +932,15 @@ pub(crate) fn message_source(
         )
     }))
 }
-/// A private transcript stays in the consultation that admitted it. Even
-/// an explicit history grant cannot give a provider a broader export scope.
+/// A private transcript stays with the people it was recorded for. `people`
+/// is the pair of the consultation that would read it. An explicit history
+/// grant to anyone else cannot give a provider a broader export scope. The
+/// caller proves that each of these people may still read the message.
 pub(crate) fn exportable(
     c: &Connection,
     cid: &str,
     id: &str,
-    consultation: Option<&str>,
+    people: Option<&[MemberView]>,
 ) -> Result<bool> {
     let index = index(c).ok_or_else(Error::storage)?;
     let state = index.0.read().map_err(storage)?;
@@ -939,7 +950,7 @@ pub(crate) fn exportable(
     Ok(v.cid()? == cid
         && v.transcript
             .as_ref()
-            .is_none_or(|t| Some(t.root.as_str()) == consultation))
+            .is_none_or(|t| people.is_some_and(|people| t.same_people(people))))
 }
 
 pub(crate) fn lookup(c: &Connection, cid: &str, id: &str) -> Result<Option<(i64, Message)>> {

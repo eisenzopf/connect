@@ -3,7 +3,7 @@
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationRecord};
 
-fn pending() -> (
+pub(super) fn pending() -> (
     Fixture,
     Arc<crate::NativeMediaOrigin>,
     crate::NativeStreamLease,
@@ -31,7 +31,7 @@ fn pending() -> (
     (f, origin, lease, proof)
 }
 
-fn gate(data: bool) -> Vec<GateStream> {
+pub(super) fn gate(data: bool) -> Vec<GateStream> {
     vec![GateStream {
         binding: binding(data),
         state: "active".into(),

@@ -295,6 +295,12 @@ changed, expired and combined consultation/handoff profiles. The existing target
 command interval must cover the entire original footprint; there is no nested
 reader or fallback to a smaller authority set.
 
+A completed handoff adds no permission to this list. The role that the person
+received in it belongs to the person, and the new device carries it. That device
+does not need `session.handoff`, because it hands nothing over. It still needs
+its own `connection.offer` and `stream.subscribe` permissions and the person's
+current membership.
+
 `begin_native_replacement_allocation_with_peer` atomically records one possibly
 invoked **allocate** effect, freezing the complete target intent/credential/key
 binding before Core allocation. The runtime consumes the exact actual
@@ -563,22 +569,42 @@ means the movement outcome is known; it does not promise continuing connectivity
 Never replay the physical effect to repair activation or a lost response.
 
 The immutable commit capture also retains the original target projection,
-recipient scope and source expiry as historical facts. Before successor intake,
-exclusive installation ownership plus exact native target absence can settle a
-captured but unactivated move through that same atomic stopped projection. This
-path constructs no media origin or activation context and cannot run Core. A
-missing durable physical result stays unknown even when the target is absent.
-Whole-runtime recovery can separately retire the other native connections lost
-with the predecessor; the replacement projection itself never retires the
-retained peer. A second recovery finds no pending activation and emits no event.
+recipient scope and source expiry as historical facts. Nothing
+reads these facts back to finish a move after a restart.
 
-Already-activated native replacements have a separate successor cleanup path.
-The original confirmed effect, completed result and physical mapping remain
-immutable. Exclusive successor ownership and exact original-route absence
-retire the fenced old lifetime and emit retirement without recreating a media
-origin, requiring the revoked old credential or rewriting historical completion.
-Only that predecessor's interrupted/retiring incarnation can be settled; current
-packet admission still rejects every foreign runtime and retired lifetime.
+After a restart, the Session owner settles moves from its own operation journal,
+before the service admits new work. It restores no live media, sends nothing and
+repeats no attempt. It closes every move that an earlier process left unfinished:
+
+- If nothing was sent, the move fails as `interrupted`, or as `expired` when its
+  deadline has passed. It holds no capacity. An interrupted move may be submitted
+  again under its original operation ID only while its original source connection
+  is current at the original membership epoch. Any other retry returns the
+  failed record.
+- If a device signal, a takeover or a call may have been sent, the move and that
+  attempt become `unknown`. The move keeps its reserved capacity, also after
+  further restarts, and no retry sends it again. A begun call is never
+  redialled. Start-up finds it by its recorded Call-ID and only counts it in the
+  log. Nothing hangs it up yet.
+
+All close-outs and their journal events are written in one transaction. If one
+of them cannot be written, none is, and the service does not start. A second
+restart closes nothing more and emits no second event for the same close-out.
+
+A completed move keeps its original record, result and topology revision. A
+replay returns that result and moves nothing. Media admitted by the earlier
+process stays closed for every device in the call, old and new, even when its
+lease has not expired. The members reconnect with new offers. A device
+registration that `connection.offer` left open in the earlier process is recorded
+as retired once, for its original recipients only.
+
+A moved private consultation also stays closed. Its completed record reads back
+unchanged, but it is not current and cannot be returned. Its two original
+connections stay restricted, so the caller who was on hold cannot hear them.
+
+Start-up does not settle device moves of the former Store worker. No importer
+converts them, and a Store with a mounted Session writer refuses new ones. An
+unfinished one written in any other way stays as it is.
 
 A failed append rolls back the entire projection. Retrying a known rollback
 creates no second connection, operation or lifecycle event. Old native cleanup

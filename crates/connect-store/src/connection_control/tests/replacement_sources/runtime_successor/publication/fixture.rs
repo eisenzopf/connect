@@ -11,12 +11,30 @@ pub(super) struct Move {
 }
 impl Move {
     pub(super) async fn accepted(s: &mut Scene) -> Self {
-        Self::accepted_for(s, None).await
+        Self::accepted_from(s, None, Some(17)).await
     }
 
+    /// A move after a completed handoff starts at that handoff's own revision.
+    pub(super) async fn accepted_after_handoff(s: &mut Scene) -> Self {
+        Self::accepted_from(s, None, None).await
+    }
+
+    /// A second private move carries the confirmed predecessor's topology
+    /// floor even before a Session-level projection runs.
     pub(super) async fn accepted_for(
         s: &mut Scene,
         private: Option<(&str, Arc<crate::NativePrivateReplacement>)>,
+    ) -> Self {
+        let revision = private.is_none().then_some(17);
+        Self::accepted_from(s, private, revision).await
+    }
+
+    /// `revision` is the topology revision the move starts from. None takes
+    /// the one this Session has.
+    async fn accepted_from(
+        s: &mut Scene,
+        private: Option<(&str, Arc<crate::NativePrivateReplacement>)>,
+        revision: Option<u64>,
     ) -> Self {
         let store = &s.f.store;
         let parent = private.as_ref().map(|(id, _)| id.to_string());
@@ -32,13 +50,7 @@ impl Move {
                 .try_native_media_read(&s.source, private.as_ref().map(|_| s.retained.as_ref()))
                 .unwrap();
             let session = &read.target().session;
-            // A second private move carries the confirmed predecessor's
-            // topology floor even before a Session-level projection runs.
-            let revision = if private.is_some() {
-                session.session.topology_revision
-            } else {
-                17
-            };
+            let revision = revision.unwrap_or(session.session.topology_revision);
             (session.conversation_k, revision)
         };
         let db = store.test_writer().unwrap();

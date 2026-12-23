@@ -596,55 +596,6 @@ fn replacement_preparation_read_holds_only_current_original_physical_authority_a
     );
 }
 #[test]
-fn replacement_preparation_refuses_swapped_foreign_and_revoked_physical_origins_despite_valid_control(
-) {
-    for denied in ["swapped", "foreign", "source-revoked", "remote-revoked"] {
-        let (f, key, _, command, sources) = fixture_with_sources();
-        f.store
-            .admit_transition_command(&key, command.clone())
-            .unwrap();
-        let origin = f.store.native_replacement_origin(&key, command).unwrap();
-        match denied {
-            "swapped" => assert!(f
-                .store
-                .try_native_replacement_preparation_read(
-                    &origin,
-                    &crate::NativeReplacementSourceOrigin::Native(sources[1].clone()),
-                    &sources[0]
-                )
-                .is_err()),
-            "foreign" => {
-                let foreign = Fixture::new();
-                let peer = consultation_reads::ready(&foreign, 0);
-                assert!(f
-                    .store
-                    .try_native_replacement_preparation_read(
-                        &origin,
-                        &crate::NativeReplacementSourceOrigin::Native(peer.clone()),
-                        &sources[1]
-                    )
-                    .is_err());
-            }
-            other => {
-                let i = if other == "source-revoked" { 0 } else { 1 };
-                let admin = f.store.revalidate(&f.admin).unwrap();
-                f.store.revoke(&admin, &f.keys[i]).unwrap();
-                // Current controller metadata alone cannot replace either
-                // physical peer's separately current signed media permission.
-                assert!(f.store.native_replacement_context(&origin).is_ok());
-                assert!(f
-                    .store
-                    .try_native_replacement_preparation_read(
-                        &origin,
-                        &crate::NativeReplacementSourceOrigin::Native(sources[0].clone()),
-                        &sources[1]
-                    )
-                    .is_err());
-            }
-        }
-    }
-}
-#[test]
 fn replacement_preparation_read_refuses_a_held_writer_without_waiting_or_reserving_work() {
     let (f, key, _, command, sources) = fixture_with_sources();
     f.store

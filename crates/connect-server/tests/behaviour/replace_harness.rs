@@ -1053,6 +1053,17 @@ impl OperationWake {
 /// Confirm a setup offer through the public HTTP interface. Retain any
 /// settlement during the first read and stop on loss or uncertainty.
 pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation: &str) {
+    wait_command_completed(host, credential, cid, operation, "connection.offer").await;
+}
+
+/// `wait_completed` for an operation of another command type.
+pub async fn wait_command_completed(
+    host: &Host,
+    credential: &str,
+    cid: &str,
+    operation: &str,
+    command_type: &str,
+) {
     use rvoip_uctp::v2::payloads::OperationState;
 
     let until = Instant::now() + Duration::from_secs(8);
@@ -1072,7 +1083,7 @@ pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation:
             .await
             .unwrap();
         assert_eq!(first.operation_id.as_str(), operation);
-        assert_eq!(first.command_type.as_deref(), Some("connection.offer"));
+        assert_eq!(first.command_type.as_deref(), Some(command_type));
         let original = first.record_id.as_ref().expect("missing offer record");
         match first.state {
             OperationState::Completed => return,
@@ -1080,7 +1091,7 @@ pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation:
             | OperationState::Preparing
             | OperationState::Ready
             | OperationState::Committing => {}
-            other => panic!("offer {operation} did not complete: {other:?}"),
+            other => panic!("{command_type} {operation} did not complete: {other:?}"),
         }
         wake.published(original.as_str()).await;
         let final_read = http
@@ -1094,7 +1105,7 @@ pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation:
         assert_eq!(final_read.state, OperationState::Completed);
     })
     .await
-    .unwrap_or_else(|_| panic!("offer {operation} did not complete before its deadline"));
+    .unwrap_or_else(|_| panic!("{command_type} {operation} did not complete before its deadline"));
 }
 
 pub fn conversation_scope(cid: &str) -> CommandScope {

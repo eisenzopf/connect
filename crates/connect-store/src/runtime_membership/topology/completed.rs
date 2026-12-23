@@ -223,6 +223,14 @@ pub(crate) fn settled(c: &Connection, record: &str) -> Result<Option<Arc<Decisio
     Ok(rows.get(record).cloned())
 }
 
+/// Whether the Session owner recorded this operation as completed.
+pub(super) fn completed(owner: &InstallationOwnership, record: &str) -> Result<bool> {
+    let rows = index(owner)?.records.read().map_err(|_| Error::storage())?;
+    Ok(rows
+        .get(record)
+        .is_some_and(|d| d.progress.state == OperationState::Completed))
+}
+
 /// Before worker recovery, establish exactly which historical leases have
 /// a terminal receipt. The service also replays the complete Session group
 /// under its YAML model before allowing any Session control or delivery.

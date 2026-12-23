@@ -16,7 +16,7 @@ use std::{
 };
 mod projection;
 pub(crate) mod session_context;
-pub(crate) use projection::{contexts, event, merge};
+pub(crate) use projection::{contexts, event, merge, ranked_before, ranked_entry};
 use session_context::Staged;
 mod apply;
 
@@ -251,7 +251,7 @@ struct Rows {
     deadlines: BTreeSet<(i64, String)>,
     pending: BTreeSet<String>,
     notices: BTreeMap<i64, (String, u64, i64)>,
-    anchors: Vec<i64>,
+    anchors: crate::context::Ranks,
     contexts: BTreeMap<Scope, BTreeMap<String, BTreeMap<i64, String>>>,
 }
 #[derive(Default)]

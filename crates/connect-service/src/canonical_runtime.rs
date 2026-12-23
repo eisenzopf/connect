@@ -454,27 +454,6 @@ impl Runtime {
         // A begun offer is settled above by its absent transport. What is left
         // expired before its effect, and no later pass would settle it.
         while recovering("native-offers", store.recover_native_offers(256))? == 256 {}
-        recovering(
-            "native-candidate-claims",
-            store.recover_native_candidate_claims(&crate::canonical_native::Recovery([
-                native.clone(),
-                webtransport_native.clone(),
-            ])),
-        )?;
-        recovering(
-            "native-replacement-activations",
-            store.recover_native_replacement_activations(&crate::canonical_native::Recovery([
-                native.clone(),
-                webtransport_native.clone(),
-            ])),
-        )?;
-        recovering(
-            "native-replacement-cleanup",
-            store.recover_native_replacement_cleanup(&crate::canonical_native::Recovery([
-                native.clone(),
-                webtransport_native.clone(),
-            ])),
-        )?;
         for _ in 0..limits.connections.div_ceil(256) {
             if recovering("native-streams", store.recover_native_streams(256))? < 256 {
                 break;

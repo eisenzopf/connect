@@ -640,3 +640,69 @@ async fn private_successor_return_requires_recorded_departure_of_the_latest_phys
         assert_eq!(history(&m, &parent), saved);
     }
 }
+
+/// The consultation and the move are both on record, so a restarted Store
+/// reads them back. That record must not put anyone on the line again: not the
+/// private pair, and not the moved device with the caller who was on hold.
+#[tokio::test]
+async fn a_restart_reopens_a_moved_consultation_neither_privately_nor_publicly() {
+    use crate::connection_control::private_consultation::active;
+    use connect_protocol::transitions::OperationAction;
+    let (m, parent) = mounted::signed_scene().await;
+    let (m, target) = complete(m, &parent).await;
+    assert_private(&m, &target);
+    let (key, command) = return_command(&m, &parent, &target);
+    let reader = m.f.keys[0].clone();
+    let consultation = |store: &Store| {
+        let operation_id = "native-consultation".into();
+        store
+            .execute_operation_action(&reader, OperationAction::Get { operation_id })
+            .unwrap()
+    };
+    let before = consultation(&m.f.store);
+    assert_eq!(before.record_id, parent);
+    assert_eq!(before.state, OperationState::Completed);
+    let sources = m.sources.clone();
+    let floors = |store: &Store| {
+        let c = store.connection().unwrap();
+        [&sources[0], &sources[1]].map(|leg| {
+            let floor = replacement_lineage::floor(&c, leg.connection_id())
+                .unwrap()
+                .unwrap();
+            assert_eq!(floor.record, parent);
+            (floor.candidate, floor.audience)
+        })
+    };
+    let restricted = floors(&m.f.store);
+    {
+        let c = m.f.store.connection().unwrap();
+        let current = active::current_installed(&m.f.store, &c, &parent)
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.primary, target.connection_id());
+    }
+
+    // The old leases outlive the restart, so only the new process refuses.
+    let next = m.f.restart();
+    let store = &next.store;
+    assert_eq!(consultation(store), before);
+    assert_eq!(floors(store), restricted);
+    let legs = || sources.iter().chain([&target]);
+    let mut open = Vec::new();
+    for to in legs() {
+        for from in std::iter::once(None).chain(legs().map(Some)) {
+            let source = from.map(|f| f.as_ref());
+            if store.try_native_media_read(to, source).is_ok() {
+                open.push((to.connection_id(), source.map(|f| f.connection_id())));
+            }
+        }
+    }
+    assert!(open.is_empty(), "{open:?}");
+    let c = store.connection().unwrap();
+    assert!(active::current_installed(store, &c, &parent).is_err());
+    let runtime = store.runtime_epoch();
+    assert!(replacement_lineage::primary_for_return(&c, &parent, runtime).is_err());
+    drop(c);
+    // A return would put the moved device back with the caller.
+    assert!(store.admit_transition_command(&key, command).is_err());
+}
