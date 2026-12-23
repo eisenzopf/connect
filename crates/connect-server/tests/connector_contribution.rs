@@ -1,24 +1,100 @@
 //! Independently authored Prism fixture integrated after the host-schema guide repair.
 //! Uses public SDK/composition only; no conversation/routing/authorization edits.
 #![allow(clippy::unwrap_used)]
-use connect_client::{ClientConfig, ConnectClient};
+use connect_client::ClientConfig;
 use connect_connector_api::{
     conformance::{Fixture, Injection},
     Connector,
 };
-use connect_protocol::Operation;
+use connect_protocol::{Error, Operation, Outcome};
 use connect_server::{cli::init, config::ServerConfig, providers::Worker, runtime::RunningServer};
-use connect_store::Route;
+use connect_store::{Route, Store};
 use prism_fixture::Prism;
 use std::{sync::Arc, time::Duration};
 
-async fn fixture() -> (
-    tempfile::TempDir,
-    RunningServer,
-    ConnectClient,
-    String,
-    Arc<Prism>,
-) {
+/// One credential's application operations. The old JSON line client no longer
+/// reaches these, so the tests ask the running server's Store directly.
+struct Caller {
+    store: Arc<Store>,
+    key: String,
+}
+impl Caller {
+    fn open(server: &RunningServer, config: ClientConfig) -> Self {
+        Self {
+            store: server.store.clone(),
+            key: config.credential_id,
+        }
+    }
+    fn request(&self, operation: Operation) -> Result<Outcome, Error> {
+        self.store.execute(&self.key, &operation)
+    }
+    fn create(&self, participants: Vec<String>) -> String {
+        let created = self.request(Operation::Create {
+            request_id: "conversation".into(),
+            request: connect_protocol::conversations::CreateRequest::persistent(participants),
+        });
+        match created.unwrap() {
+            Outcome::Conversation(conversation) => conversation.id,
+            other => panic!("conversation: {other:?}"),
+        }
+    }
+    fn inbox(&self) -> Vec<connect_protocol::Event> {
+        let page = self.request(Operation::Inbox {
+            cursor: None,
+            limit: 100,
+            wait_ms: 0,
+        });
+        match page.unwrap() {
+            Outcome::Inbox { events, .. } => events,
+            other => panic!("inbox: {other:?}"),
+        }
+    }
+    fn send(&self, id: &str, cid: &str, body: &str) -> String {
+        let sent = self.request(Operation::Send {
+            request_id: id.into(),
+            conversation_id: cid.into(),
+            message: connect_protocol::messages::MessageDraft::text_all(body),
+        });
+        match sent.unwrap() {
+            Outcome::Accepted { message_id, .. } => message_id,
+            other => panic!("message was not accepted: {other:?}"),
+        }
+    }
+    fn history(&self, cid: &str) -> Vec<connect_protocol::Message> {
+        let page = self.request(Operation::History {
+            conversation_id: cid.into(),
+            after: None,
+            limit: 100,
+        });
+        match page.unwrap() {
+            Outcome::History { messages, .. } => messages,
+            other => panic!("history: {other:?}"),
+        }
+    }
+    fn deliveries(&self, cid: &str) -> Vec<connect_protocol::ContextDelivery> {
+        let page = self.request(Operation::ContextDeliveries {
+            conversation_id: cid.into(),
+            before: None,
+            limit: 100,
+        });
+        match page.unwrap() {
+            Outcome::ContextDeliveries(page) => page.deliveries,
+            other => panic!("deliveries: {other:?}"),
+        }
+    }
+    fn task(
+        &self,
+        command: connect_client::tasks::TaskCommand,
+    ) -> connect_client::tasks::TaskOutcome {
+        let request = Box::new(connect_client::tasks::TaskRequest::new(command));
+        match self.request(Operation::Task { request }).unwrap() {
+            Outcome::Task(outcome) => *outcome,
+            other => panic!("task: {other:?}"),
+        }
+    }
+}
+
+async fn fixture() -> (tempfile::TempDir, RunningServer, Caller, String, Arc<Prism>) {
     let tmp = tempfile::tempdir().unwrap();
     let state = tmp.path().join("state");
     init::initialize(&state, true, "127.0.0.1:0".parse().unwrap()).unwrap();
@@ -29,16 +105,11 @@ async fn fixture() -> (
     )
     .await
     .unwrap();
-    let mut config = ClientConfig::load(&state.join("reviews.toml")).unwrap();
-    config.endpoint = server.address;
+    let config = ClientConfig::load(&state.join("reviews.toml")).unwrap();
     let agent = ClientConfig::load(&state.join("agent.toml")).unwrap();
     let operator = ClientConfig::load(&state.join("operator.toml")).unwrap();
-    let mut client = ConnectClient::open(config).await.unwrap();
-    let conversation = client
-        .create("conversation", vec![agent.identity_id.clone()])
-        .await
-        .unwrap()
-        .id;
+    let client = Caller::open(&server, config);
+    let conversation = client.create(vec![agent.identity_id.clone()]);
     let provider = Arc::new(Prism::open_file(tmp.path().join("provider.json")).unwrap());
     server
         .store
@@ -63,15 +134,11 @@ async fn fixture() -> (
         .unwrap();
     (tmp, server, client, conversation, provider)
 }
-async fn delivery(client: &mut ConnectClient, conversation: &str, expected: &str) -> String {
+async fn delivery(client: &Caller, conversation: &str, expected: &str) -> String {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let page = client
-                .context_deliveries(conversation, None, 10)
-                .await
-                .unwrap();
+            let page = client.deliveries(conversation);
             if let Some(item) = page
-                .deliveries
                 .iter()
                 .find(|d| d.provider == "prism-fixture" && d.state == expected)
             {
@@ -85,7 +152,7 @@ async fn delivery(client: &mut ConnectClient, conversation: &str, expected: &str
 }
 #[tokio::test]
 async fn independent_prism_context_and_contact_survive_host_and_adapter_restart() {
-    let (tmp, server, mut client, cid, provider) = fixture().await;
+    let (tmp, server, client, cid, provider) = fixture().await;
     let worker = Worker::with_drivers(server.service.clone(), vec![provider.clone()])
         .await
         .unwrap();
@@ -96,17 +163,14 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
             "The approved color is violet.",
         ),
     };
-    let receipt = client.request(send.clone()).await.unwrap();
-    let id = delivery(&mut client, &cid, "delivered").await;
+    let receipt = client.request(send.clone()).unwrap();
+    let id = delivery(&client, &cid, "delivered").await;
     assert_eq!(provider.effects(&id), 1);
     assert!(client
-        .history(&cid, None, 10)
-        .await
-        .unwrap()
-        .messages
+        .history(&cid)
         .iter()
         .any(|m| m.body.contains("Historical context:") && m.body.contains("violet")));
-    assert_eq!(client.request(send.clone()).await.unwrap(), receipt);
+    assert_eq!(client.request(send.clone()).unwrap(), receipt);
     worker.shutdown().await.unwrap();
     drop(client);
     server.shutdown().await.unwrap();
@@ -122,10 +186,9 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
     let worker = Worker::with_drivers(server.service.clone(), vec![provider.clone()])
         .await
         .unwrap();
-    let mut config = ClientConfig::load(&state.join("reviews.toml")).unwrap();
-    config.endpoint = server.address;
-    let mut client = ConnectClient::open(config).await.unwrap();
-    assert_eq!(client.request(send).await.unwrap(), receipt);
+    let config = ClientConfig::load(&state.join("reviews.toml")).unwrap();
+    let client = Caller::open(&server, config);
+    assert_eq!(client.request(send).unwrap(), receipt);
     assert_eq!(provider.effects(&id), 1);
     // The remote peer independently initiates a new message on the same route.
     // Ingress authenticates the adapter response; the host maps the existing
@@ -151,29 +214,24 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
         incoming_id
     );
     assert_eq!(provider.effects("remote-contact"), 1);
-    let history = client.history(&cid, None, 100).await.unwrap();
+    let history = client.history(&cid);
     assert_eq!(
         history
-            .messages
             .iter()
             .filter(|m| m.id == incoming_id && m.body.contains("amber"))
             .count(),
         1
     );
     // A fresh local request exports that inbound source as bounded history.
-    client
-        .send(
-            "contact-follow-up",
-            &cid,
-            "What did the independent peer propose?",
-        )
-        .await
-        .unwrap();
+    client.send(
+        "contact-follow-up",
+        &cid,
+        "What did the independent peer propose?",
+    );
     let follow_up = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let history = client.history(&cid, None, 100).await.unwrap();
+            let history = client.history(&cid);
             if history
-                .messages
                 .iter()
                 .any(|m| m.body.contains("amber") && m.body.contains("Historical context:"))
             {
@@ -184,9 +242,8 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
     })
     .await;
     assert!(follow_up.is_ok());
-    let deliveries = client.context_deliveries(&cid, None, 100).await.unwrap();
+    let deliveries = client.deliveries(&cid);
     let next = deliveries
-        .deliveries
         .iter()
         .find_map(|delivery| {
             let job = delivery.id.strip_prefix("provider-job:")?;
@@ -201,11 +258,10 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
         .reply_sources
         .iter()
         .any(|source| source.ends_with(&format!(":{incoming_id}"))));
-    let mut config = ClientConfig::load(&state.join("agent.toml")).unwrap();
-    config.endpoint = server.address;
-    let mut app = ConnectClient::open(config).await.unwrap();
-    let incoming = app.inbox(None, 100, 0).await.unwrap();
-    assert!(incoming.events.iter().any(|event| event
+    let config = ClientConfig::load(&state.join("agent.toml")).unwrap();
+    let app = Caller::open(&server, config);
+    let incoming = app.inbox();
+    assert!(incoming.iter().any(|event| event
         .message
         .as_ref()
         .is_some_and(|m| m.body.contains("amber"))));
@@ -216,7 +272,7 @@ async fn independent_prism_context_and_contact_survive_host_and_adapter_restart(
 }
 #[tokio::test]
 async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
-    let (tmp, server, mut client, cid, provider) = fixture().await;
+    let (tmp, server, client, cid, provider) = fixture().await;
     provider.inject(Injection::UncertainMessage);
     let worker = Worker::with_drivers(server.service.clone(), vec![provider.clone()])
         .await
@@ -226,8 +282,8 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
         conversation_id: cid.clone(),
         message: connect_protocol::messages::MessageDraft::text_all("Uncertain provider response"),
     };
-    let receipt = client.request(send.clone()).await.unwrap();
-    let id = delivery(&mut client, &cid, "uncertain").await;
+    let receipt = client.request(send.clone()).unwrap();
+    let id = delivery(&client, &cid, "uncertain").await;
     assert_eq!(provider.effects(&id), 1);
     worker.shutdown().await.unwrap();
     drop(client);
@@ -244,12 +300,11 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
     let worker = Worker::with_drivers(server.service.clone(), vec![provider.clone()])
         .await
         .unwrap();
-    let mut config = ClientConfig::load(&state.join("reviews.toml")).unwrap();
-    config.endpoint = server.address;
-    let mut client = ConnectClient::open(config).await.unwrap();
-    assert_eq!(client.request(send).await.unwrap(), receipt);
+    let config = ClientConfig::load(&state.join("reviews.toml")).unwrap();
+    let client = Caller::open(&server, config);
+    assert_eq!(client.request(send).unwrap(), receipt);
     assert_eq!(provider.effects(&id), 1);
-    assert_eq!(delivery(&mut client, &cid, "uncertain").await, id);
+    assert_eq!(delivery(&client, &cid, "uncertain").await, id);
     // An authoritative read under the original durable job ID resolves acceptance
     // and commits the saved reply/provenance without another provider send.
     assert_eq!(
@@ -258,7 +313,7 @@ async fn unknown_effect_is_not_repeated_after_worker_and_adapter_restart() {
             .unwrap(),
         connect_connector_api::lifecycle::Apply::Applied
     );
-    assert_eq!(delivery(&mut client, &cid, "delivered").await, id);
+    assert_eq!(delivery(&client, &cid, "delivered").await, id);
     assert_eq!(provider.effects(&id), 1);
     let receipt = server
         .store
@@ -343,11 +398,8 @@ async fn invalid_or_unready_composition_cannot_persist_contracts_or_claim_work()
             panic!("must not dispatch");
         }
     }
-    let (tmp, server, mut client, cid, provider) = fixture().await;
-    client
-        .send("before-claim", &cid, "Pending work")
-        .await
-        .unwrap();
+    let (tmp, server, client, cid, provider) = fixture().await;
+    client.send("before-claim", &cid, "Pending work");
     assert!(Worker::with_drivers(
         server.service.clone(),
         vec![provider.clone(), Arc::new(MissingSecret)]
@@ -393,48 +445,33 @@ async fn independent_prism_accepts_actual_task_recall_projection_through_public_
         .unwrap();
     config.credential_id = credential.id;
     config.credential = credential.token;
-    config.endpoint = server.address;
     let peer = ClientConfig::load(&tmp.path().join("state/agent.toml")).unwrap();
-    let mut owner = ConnectClient::open(config).await.unwrap();
-    owner
-        .negotiate_tasks("connect:agent@local", Some(&cid))
-        .await
-        .unwrap();
-    let seed = owner
-        .send("task-history-seed", &cid, "Approved task color is violet.")
-        .await
-        .unwrap();
+    let owner = Caller::open(&server, config);
+    let seed = owner.send("task-history-seed", &cid, "Approved task color is violet.");
     let accepted_at = owner
-        .history(&cid, None, 100)
-        .await
-        .unwrap()
-        .messages
+        .history(&cid)
         .into_iter()
-        .find(|m| m.id == seed.message_id)
+        .find(|m| m.id == seed)
         .unwrap()
         .accepted_at
         .expect("recorded message timestamp");
-    let TaskOutcome::Record(task) = owner
-        .task(TaskCommand::Create {
-            request_id: "prism-task".into(),
-            definition: TaskDefinition {
-                conversation_id: cid.clone(),
-                scope: TaskScope {
-                    operations: vec![
-                        TaskPermission::Send,
-                        TaskPermission::History,
-                        TaskPermission::Inbox,
-                    ],
-                    recipients: vec![peer.identity_id],
-                    sms_enrollments: vec![],
-                },
-                expires_at: chrono::Utc::now().timestamp() + 600,
-                initiating_event_id: None,
+    let TaskOutcome::Record(task) = owner.task(TaskCommand::Create {
+        request_id: "prism-task".into(),
+        definition: TaskDefinition {
+            conversation_id: cid.clone(),
+            scope: TaskScope {
+                operations: vec![
+                    TaskPermission::Send,
+                    TaskPermission::History,
+                    TaskPermission::Inbox,
+                ],
+                recipients: vec![peer.identity_id],
+                sms_enrollments: vec![],
             },
-        })
-        .await
-        .unwrap()
-    else {
+            expires_at: chrono::Utc::now().timestamp() + 600,
+            initiating_event_id: None,
+        },
+    }) else {
         panic!("task created");
     };
     let question = TaskCommand::Invoke {
@@ -449,22 +486,18 @@ async fn independent_prism_accepts_actual_task_recall_projection_through_public_
         reply_to: None,
         wait_for_reply: true,
     };
-    owner.task(question.clone()).await.unwrap();
+    owner.task(question.clone());
     let worker = Worker::with_drivers(server.service.clone(), vec![provider.clone()])
         .await
         .unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let TaskOutcome::Inbox { events, .. } = owner
-                .task(TaskCommand::Inbox {
-                    task_id: task.id.clone(),
-                    after: None,
-                    limit: 100,
-                    wait_ms: 0,
-                })
-                .await
-                .unwrap()
-            else {
+            let TaskOutcome::Inbox { events, .. } = owner.task(TaskCommand::Inbox {
+                task_id: task.id.clone(),
+                after: None,
+                limit: 100,
+                wait_ms: 0,
+            }) else {
                 panic!("task inbox");
             };
             if let Some(reply) = events.into_iter().find_map(|e| match e.data {
@@ -479,10 +512,7 @@ async fn independent_prism_accepts_actual_task_recall_projection_through_public_
     .await
     .unwrap();
     let event = owner
-        .inbox(None, 100, 0)
-        .await
-        .unwrap()
-        .events
+        .inbox()
         .into_iter()
         .find(|event| event.id == reply.event_id)
         .expect("task reply references ordinary journal event");
@@ -494,10 +524,7 @@ async fn independent_prism_accepts_actual_task_recall_projection_through_public_
         .contains(&format!("\"created_at\":{accepted_at}")));
     assert!(!message.body.contains("timestamp-not-recorded"));
     assert!(message.body.contains("Historical context:"));
-    assert_eq!(
-        owner.task(question.clone()).await.unwrap(),
-        owner.task(question).await.unwrap()
-    );
+    assert_eq!(owner.task(question.clone()), owner.task(question));
     worker.shutdown().await.unwrap();
     drop(owner);
     server.shutdown().await.unwrap();
@@ -522,67 +549,52 @@ async fn normalized_cancelled_task_reconciliation_retains_unassigned_reply_and_s
         .unwrap();
     config.credential_id = key.id;
     config.credential = key.token;
-    config.endpoint = server.address;
     let peer = ClientConfig::load(&state.join("agent.toml")).unwrap();
-    let mut owner = ConnectClient::open(config).await.unwrap();
-    owner
-        .negotiate_tasks("connect:agent@local", Some(&cid))
-        .await
-        .unwrap();
-    let TaskOutcome::Record(task) = owner
-        .task(TaskCommand::Create {
-            request_id: "late-task".into(),
-            definition: TaskDefinition {
-                conversation_id: cid.clone(),
-                scope: TaskScope {
-                    operations: vec![
-                        TaskPermission::Send,
-                        TaskPermission::History,
-                        TaskPermission::Inbox,
-                    ],
-                    recipients: vec![peer.identity_id],
-                    sms_enrollments: vec![],
-                },
-                expires_at: chrono::Utc::now().timestamp() + 600,
-                initiating_event_id: None,
+    let owner = Caller::open(&server, config);
+    let TaskOutcome::Record(task) = owner.task(TaskCommand::Create {
+        request_id: "late-task".into(),
+        definition: TaskDefinition {
+            conversation_id: cid.clone(),
+            scope: TaskScope {
+                operations: vec![
+                    TaskPermission::Send,
+                    TaskPermission::History,
+                    TaskPermission::Inbox,
+                ],
+                recipients: vec![peer.identity_id],
+                sms_enrollments: vec![],
             },
-        })
-        .await
-        .unwrap()
-    else {
+            expires_at: chrono::Utc::now().timestamp() + 600,
+            initiating_event_id: None,
+        },
+    }) else {
         panic!("created task");
     };
     provider.inject(Injection::UncertainMessage);
-    owner
-        .task(TaskCommand::Invoke {
+    owner.task(TaskCommand::Invoke {
+        request_id: "late-question".into(),
+        task_id: task.id.clone(),
+        step_id: "ask".into(),
+        operation: Box::new(Operation::Send {
             request_id: "late-question".into(),
-            task_id: task.id.clone(),
-            step_id: "ask".into(),
-            operation: Box::new(Operation::Send {
-                request_id: "late-question".into(),
-                conversation_id: cid.clone(),
-                message: connect_protocol::messages::MessageDraft::text_all(
-                    "The approved task color is amber.",
-                ),
-            }),
-            reply_to: None,
-            wait_for_reply: true,
-        })
-        .await
-        .unwrap();
+            conversation_id: cid.clone(),
+            message: connect_protocol::messages::MessageDraft::text_all(
+                "The approved task color is amber.",
+            ),
+        }),
+        reply_to: None,
+        wait_for_reply: true,
+    });
     let worker = Worker::with_drivers(server.service.clone(), vec![provider.clone()])
         .await
         .unwrap();
-    let job = delivery(&mut owner, &cid, "uncertain").await;
+    let job = delivery(&owner, &cid, "uncertain").await;
     assert_eq!(provider.effects(&job), 1);
-    owner
-        .task(TaskCommand::Cancel {
-            request_id: "cancel-uncertain-task".into(),
-            task_id: task.id.clone(),
-            reason: None,
-        })
-        .await
-        .unwrap();
+    owner.task(TaskCommand::Cancel {
+        request_id: "cancel-uncertain-task".into(),
+        task_id: task.id.clone(),
+        reason: None,
+    });
     assert_eq!(
         Worker::reconcile(server.service.as_ref(), provider.as_ref(), &job)
             .await
@@ -601,53 +613,46 @@ async fn normalized_cancelled_task_reconciliation_retains_unassigned_reply_and_s
         .connector_receipt(&job, provider.name())
         .unwrap();
     assert!(!receipt.reply_sources.is_empty());
-    let TaskOutcome::Replies { items, .. } = owner
-        .task(TaskCommand::Replies {
-            conversation_id: cid.clone(),
-            after: None,
-            limit: 100,
-        })
-        .await
-        .unwrap()
-    else {
+    let TaskOutcome::Replies { items, .. } = owner.task(TaskCommand::Replies {
+        conversation_id: cid.clone(),
+        after: None,
+        limit: 100,
+    }) else {
         panic!("ordinary replies");
     };
     assert_eq!(items.len(), 1);
     assert!(items[0].task_id.is_none() && items[0].reply_to.is_some());
-    let TaskOutcome::Record(current) = owner
-        .task(TaskCommand::Get {
-            task_id: task.id.clone(),
-        })
-        .await
-        .unwrap()
-    else {
+    let TaskOutcome::Record(current) = owner.task(TaskCommand::Get {
+        task_id: task.id.clone(),
+    }) else {
         panic!("retained task");
     };
     assert_eq!(current.state, TaskState::Cancelled);
-    let TaskOutcome::Inbox { events, .. } = owner
-        .task(TaskCommand::Inbox {
-            task_id: task.id,
-            after: None,
-            limit: 100,
-            wait_ms: 0,
-        })
-        .await
-        .unwrap()
-    else {
+    let TaskOutcome::Inbox { events, .. } = owner.task(TaskCommand::Inbox {
+        task_id: task.id,
+        after: None,
+        limit: 100,
+        wait_ms: 0,
+    }) else {
         panic!("task inbox");
     };
     assert!(events
         .iter()
         .all(|event| !matches!(event.data, TaskEventData::Reply(_))));
+    // The journal holds the one submission of this task, however often its
+    // outcome was asked for.
     let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
     let effects: u32 = db
-        .query_row("SELECT COUNT(*) FROM task_effects", [], |row| row.get(0))
+        .query_row(
+            "SELECT COUNT(DISTINCT original_seq) FROM durable_journal_facts WHERE subject_kind=?1",
+            [32], // SUBJECT_TASK_EFFECT in connect-durable
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(effects, 1);
-    let history = owner.history(&cid, None, 100).await.unwrap();
+    let history = owner.history(&cid);
     assert_eq!(
         history
-            .messages
             .iter()
             .filter(|m| m.body.contains("Historical context:") && m.body.contains("amber"))
             .count(),
@@ -742,7 +747,7 @@ impl connect_connector_api::lifecycle::MessageExtension for HeldStatus {
 }
 #[tokio::test]
 async fn requested_status_passes_run_one_at_a_time_and_never_send_again() {
-    let (_tmp, server, mut client, cid, prism) = fixture().await;
+    let (_tmp, server, client, cid, prism) = fixture().await;
     prism.inject(Injection::UncertainMessage);
     let provider = Arc::new(HeldStatus {
         prism: prism.clone(),
@@ -760,9 +765,8 @@ async fn requested_status_passes_run_one_at_a_time_and_never_send_again() {
             conversation_id: cid.clone(),
             message: connect_protocol::messages::MessageDraft::text_all("Unclear provider answer"),
         })
-        .await
         .unwrap();
-    let id = delivery(&mut client, &cid, "uncertain").await;
+    let id = delivery(&client, &cid, "uncertain").await;
     assert_eq!(reads(), 0, "no status is read before the host asks");
 
     worker.request_reconciliation().unwrap();
@@ -783,9 +787,9 @@ async fn requested_status_passes_run_one_at_a_time_and_never_send_again() {
     // The first answer is unclear, so the original stays uncertain.
     provider.release.add_permits(1);
     entered().await;
-    assert_eq!(delivery(&mut client, &cid, "uncertain").await, id);
+    assert_eq!(delivery(&client, &cid, "uncertain").await, id);
     provider.release.add_permits(1);
-    assert_eq!(delivery(&mut client, &cid, "delivered").await, id);
+    assert_eq!(delivery(&client, &cid, "delivered").await, id);
     // A settled send is not read again.
     worker.request_reconciliation().unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
