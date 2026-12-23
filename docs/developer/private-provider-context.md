@@ -121,7 +121,14 @@ Creation and export have separate ordered custody:
 Each reader is at most five seconds and clips to current source/context grants.
 Creation/export deadlines are persisted before possible IO. Expired workers,
 source loss, cancellation or uncertain IO cannot repeat the attempted phase.
-Current writers wait for an outstanding export reader. Uncertainty can be
+Current writers wait for an outstanding export reader. An `operation.cancel` of
+an initialization without a media preparation is not such a writer. It locks
+only as a reader of the owner and the Conversation, so it is recorded while the
+request continues. The write transaction orders it against other decisions and
+against the media preparation, and checks there that none has started. If a revocation or an erasure is already waiting
+for that reader, the cancellation waits behind it for at most two seconds and
+can answer `authority-busy`. Nothing has changed then, and the same command may
+be sent again. Uncertainty can be
 recorded while retaining the actual opaque attempt for a later captured result;
 late observations remain recording-only. An uncertain root is not automatically
 restarted after a late creation acknowledgment.

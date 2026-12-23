@@ -14,6 +14,7 @@ use connect_protocol::transitions::{
     EffectState, OperationAction, OperationRecord, OperationState,
 };
 use std::sync::Arc;
+mod cancel_during_request;
 mod contention;
 mod session_held;
 type ProviderFixture = (
@@ -142,18 +143,24 @@ fn read(
     candidate: &Arc<NativeMediaOrigin>,
     origin: &NativeConsultationOrigin,
 ) -> crate::NativeConsultationRead {
-    unbusy(|| {
-        f.store.try_native_consultation_scene_read(
-            origin,
-            &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
-            &[sources[0].clone(), candidate.clone()]
-                .into_iter()
-                .map(crate::ConsultationMediaOrigin::Native)
-                .collect::<Vec<_>>(),
-            &[sources[2].clone()],
-            &[],
-        )
-    })
+    unbusy(|| try_read(f, sources, candidate, origin))
+}
+fn try_read(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &NativeConsultationOrigin,
+) -> crate::Result<crate::NativeConsultationRead> {
+    f.store.try_native_consultation_scene_read(
+        origin,
+        &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
+        &[sources[0].clone(), candidate.clone()]
+            .into_iter()
+            .map(crate::ConsultationMediaOrigin::Native)
+            .collect::<Vec<_>>(),
+        &[sources[2].clone()],
+        &[],
+    )
 }
 fn prepared(
     f: &Fixture,

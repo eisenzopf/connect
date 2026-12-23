@@ -408,6 +408,15 @@ impl Store {
                 "Current authority is busy; retry the same logical operation",
             ));
         }
+        // The private AI may have prepared its media switch since admission. A
+        // cancellation then needs the same writers as for any other operation.
+        if matches!(action, OperationAction::Cancel { .. })
+            && row.native_provider
+            && !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?)
+            && !self.authority_covers(&authority, &admission::decision_scopes(&tx, &row, true)?)
+        {
+            return Err(admission::native_recovery_busy());
+        }
         if own.is_none() {
             // Expiry can cross after admission. Never perform newly required
             // recovery under an already retained Read; retry the same Get with
@@ -532,7 +541,13 @@ impl Store {
             if saved.digest != hash || saved.record.command_type != scope {
                 return Err(conflict());
             }
-            admission::require_row(self, &authority, &saved)?;
+            // The first answer is final. Repeating it only reads it.
+            if !self.authority_covers(
+                &authority,
+                &admission::owner_and_conversation_readers(&saved)?,
+            ) {
+                return Err(admission::authority_changed());
+            }
             let result = rows::view(&tx, &actor, saved)?;
             actor_from_connection(&tx, credential)?;
             if let Some(peer) = peer {

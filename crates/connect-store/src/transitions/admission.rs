@@ -133,6 +133,23 @@ pub(super) fn mutation_row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScop
         row.telephone_commit_attempt,
     )
 }
+/// The locks for a cancel or reconcile decision. While a private AI is being
+/// set up, its owner keeps readers of the Conversation and of the operation's
+/// own record through each request to the provider, so that no revocation is
+/// confirmed while private text is still leaving. A cancellation there changes
+/// nobody's delivery and does not wait for the request: it only reads the owner
+/// and the Conversation. The write transaction puts it in order with any other
+/// decision and with the media preparation, and checks this rule again.
+pub(super) fn decision_scopes(
+    c: &Connection,
+    row: &rows::Saved,
+    cancel: bool,
+) -> Result<Vec<AuthorityScope>> {
+    if cancel && private_execution::initializing(c, &row.record.record_id)? {
+        return owner_and_conversation_readers(row);
+    }
+    mutation_row_scopes(row)
+}
 fn row_mutation_scopes(
     owner: &str,
     conversation: Option<&str>,
@@ -208,12 +225,12 @@ pub(super) fn require_row(
     row: &rows::Saved,
 ) -> Result<()> {
     if !store.authority_covers(guard, &row_scopes(row)?) {
-        return Err(Error::new(
-            "authority-unavailable",
-            "Operation authority changed",
-        ));
+        return Err(authority_changed());
     }
     Ok(())
+}
+pub(super) fn authority_changed() -> Error {
+    Error::new("authority-unavailable", "Operation authority changed")
 }
 pub(super) fn new_request_scopes(
     store: &Store,
@@ -403,7 +420,7 @@ impl Store {
                     .iter()
                     .any(|scope| matches!(*scope, "operation.cancel" | "operation.reconcile"))
             {
-                mutation_row_scopes(&row)
+                decision_scopes(&c, &row, !mutation && required == ["operation.cancel"])
             } else {
                 row_scopes(&row)
             }

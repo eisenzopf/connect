@@ -34,8 +34,8 @@ pub(crate) mod sip;
 #[cfg(test)]
 pub(crate) use control::LOSE_ANSWER;
 pub(crate) use control::{
-    awaits_provider, bind_return, hand_out, hydrate, issued_return, physical, prepare_parent,
-    provider_ending, IssuedReturn, Physical, Return,
+    awaits_provider, bind_return, hand_out, hydrate, initializing, issued_return, physical,
+    prepare_parent, provider_ending, IssuedReturn, Physical, Return,
 };
 mod readers;
 pub(crate) mod receipts;

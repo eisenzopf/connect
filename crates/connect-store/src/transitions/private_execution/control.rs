@@ -365,6 +365,11 @@ pub(crate) fn physical(c: &Connection, id: &str) -> Result<Option<Physical>> {
         sip::outstanding(c, id)?,
     ))
 }
+/// This original has reserved its provider and prepared no media switch.
+/// Nobody's audience depends on it yet.
+pub(crate) fn initializing(c: &Connection, id: &str) -> Result<bool> {
+    Ok(find(c, id)?.is_none() && provider::find(c, id)?.is_some() && !sip::outstanding(c, id)?)
+}
 /// Only the captured provider is left of this original, and its owner is here
 /// to report how it ended.
 pub(crate) fn awaits_provider(c: &Connection, store: &Store, id: &str) -> Result<bool> {
