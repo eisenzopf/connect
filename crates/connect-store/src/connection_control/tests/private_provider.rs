@@ -8,6 +8,7 @@ mod readers;
 use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
 };
+use connect_protocol::transitions::{OperationAction, OperationRecord, OperationState};
 use std::sync::Arc;
 type ProviderFixture = (
     Fixture,
@@ -249,7 +250,6 @@ fn protected_initializer_target_is_current_original_member_metadata_without_an_i
 
 #[test]
 fn captured_initialization_failure_records_only_an_exact_zero_io_intention() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
     for started in [false, true] {
         let (f, sources, candidate, origin, endpoint) = fresh_fixture();
         let _pending = if started {
@@ -296,7 +296,6 @@ fn captured_initialization_failure_records_only_an_exact_zero_io_intention() {
 
 #[test]
 fn initialization_failure_receipt_survives_source_revocation_and_rolls_back_recording_failure() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
     let (f, _, _, origin, _) = fresh_fixture();
     let state = |key: &str| {
         f.store
@@ -331,35 +330,116 @@ fn initialization_failure_receipt_survives_source_revocation_and_rolls_back_reco
     assert_eq!(state(&reader), OperationState::Failed);
 }
 
+/// The consultation's owner reads its original operation.
+fn original(f: &Fixture, origin: &NativeConsultationOrigin) -> OperationRecord {
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Get {
+                operation_id: origin.request().operation_id.clone(),
+            },
+        )
+        .unwrap()
+}
+fn lease_end(f: &Fixture, origin: &NativeConsultationOrigin) -> i64 {
+    f.store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT lease_expires_at FROM private_execution_operations WHERE record_id=?1",
+            [origin.record_id()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+fn cancel(f: &Fixture, origin: &NativeConsultationOrigin, id: &str) -> Value {
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: id.into(),
+                target_operation_id: origin.request().operation_id.clone(),
+                reason: None,
+            },
+        )
+        .unwrap()
+        .result
+        .unwrap()
+}
+/// The Session that admitted the consultation is over, but its record stays.
+fn after_restart(f: Fixture, origin: &NativeConsultationOrigin) -> OperationRecord {
+    let (key, action) = (
+        f.keys[0].clone(),
+        OperationAction::Get {
+            operation_id: origin.request().operation_id.clone(),
+        },
+    );
+    let next = f.restart();
+    let written = || -> i64 {
+        let c = next.store.connection().unwrap();
+        c.query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = written();
+    let result = next.store.execute_operation_action(&key, action).unwrap();
+    // Start-up already settled it. This read decided nothing.
+    assert_eq!(written(), before);
+    result
+}
+
+/// The history that this consultation's private pair may read.
+fn private_view(
+    f: &Fixture,
+    origin: &NativeConsultationOrigin,
+) -> crate::Result<connect_protocol::ContextView> {
+    let c = f.store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &f.keys[0])?;
+    let delegate = crate::identity::actor_from_connection(&c, &f.keys[2])?;
+    crate::context::view_for_private_scope_at(
+        &f.store,
+        &c,
+        &actor,
+        &f.cid,
+        100,
+        Some(&delegate.identity_id),
+        Some(&delegate),
+        None,
+        Some(origin.record_id()),
+    )
+}
+
 #[test]
 fn initialization_cancellation_settles_only_after_captured_provider_close_without_native_io() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let capture = created(&f, &context, "cancelled-initialization-instance");
-    let cancel = OperationAction::Cancel {
-        operation_id: "cancel-before-native-initialization".into(),
-        target_operation_id: origin.request().operation_id.clone(),
-        reason: None,
-    };
-    f.store
-        .execute_operation_action(&f.keys[0], cancel.clone())
-        .unwrap();
+    assert!(private_view(&f, &origin).is_ok());
+    settled(|| f.store.native_consultation_target(&origin)).unwrap();
+    let id = "cancel-before-native-initialization";
+    assert_eq!(cancel(&f, &origin, id)["disposition"], "cancel_requested");
     assert!(!f
         .store
         .fail_native_consultation_initialization(&origin, "forbidden")
         .unwrap());
-    let get = || {
-        f.store
-            .execute_operation_action(
-                &f.keys[0],
-                OperationAction::Get {
-                    operation_id: origin.request().operation_id.clone(),
-                },
-            )
+    let waiting = original(&f, &origin);
+    assert_eq!(waiting.state, OperationState::Preparing);
+    assert!(waiting.cancel_requested);
+    // The request already ended every use of the private context.
+    assert_eq!(
+        settled(|| f.store.try_private_provider_read(&context))
+            .err()
             .unwrap()
-    };
-    assert_eq!(get().state, OperationState::Unknown);
+            .code,
+        "forbidden"
+    );
+    assert_eq!(
+        settled(|| f.store.native_consultation_target(&origin))
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(private_view(&f, &origin).unwrap_err().code, "forbidden");
     f.store
         .record_private_provider_created_closed(&capture)
         .unwrap();
@@ -367,48 +447,159 @@ fn initialization_cancellation_settles_only_after_captured_provider_close_withou
         .store
         .fail_native_consultation_initialization(&origin, "forbidden")
         .unwrap());
-    let result = get();
+    let result = original(&f, &origin);
     assert_eq!(result.state, OperationState::Cancelled);
     assert!(result.cancel_requested);
-    let problem: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT problem_json FROM operations WHERE record_id=?1",
-            [origin.record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&problem).unwrap()["code"],
-        "cancelled"
-    );
+    assert_eq!(result.problem.as_ref().unwrap()["code"], "cancelled");
     assert!(!f
         .store
         .fail_native_consultation_initialization(&origin, "forbidden")
         .unwrap());
+    // A repeated request returns its first answer and changes nothing.
+    assert_eq!(cancel(&f, &origin, id)["disposition"], "cancel_requested");
+    assert_eq!(original(&f, &origin), result);
+    assert_eq!(f.count("issued_native_consultations"), 0);
+    assert_eq!(after_restart(f, &origin), result);
+}
+
+#[test]
+fn a_provider_closed_before_the_cancellation_leaves_nothing_uncertain() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let capture = created(&f, &context, "closed-before-cancellation");
     f.store
-        .execute_operation_action(&f.keys[0], cancel)
+        .record_private_provider_created_closed(&capture)
         .unwrap();
-    assert_eq!(get().state, OperationState::Cancelled);
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
     assert_eq!(
-        f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM native_consultation_attempts WHERE operation_record_id=?1",
-                [origin.record_id()],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
+        cancel(&f, &origin, "cancel-after-close")["disposition"],
+        "cancelled_before_commit"
     );
+    let result = original(&f, &origin);
+    assert_eq!(result.state, OperationState::Cancelled);
+    assert_eq!(after_restart(f, &origin), result);
+}
+
+#[test]
+fn an_unconfirmed_provider_end_stays_unknown_even_after_a_later_close() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    assert!(!f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let capture = created(&f, &context, "never-confirmed-instance");
+    cancel(&f, &origin, "cancel-unconfirmed");
+    // A second request finds the first one and gains no second abort.
+    assert_eq!(
+        cancel(&f, &origin, "cancel-again")["disposition"],
+        "cancel_requested"
+    );
+    assert!(f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    let result = original(&f, &origin);
+    assert_eq!(result.state, OperationState::Unknown);
+    assert!(!f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    f.store
+        .record_private_provider_created_closed(&capture)
+        .unwrap();
+    let _ = f
+        .store
+        .fail_native_consultation_initialization(&origin, "forbidden");
+    assert_eq!(
+        cancel(&f, &origin, "cancel-after-unknown")["disposition"],
+        "reconciliation_required"
+    );
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+    assert_eq!(after_restart(f, &origin).state, OperationState::Unknown);
+}
+
+#[test]
+fn an_unconfirmed_creation_stays_unknown_after_its_instance_is_found_and_closed() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    let attempt = f
+        .store
+        .begin_private_provider_context(context, read)
+        .unwrap();
+    f.store.private_provider_uncertain(&attempt).unwrap();
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+    let capture = attempt.created("found-after-uncertainty".into()).unwrap();
+    f.store.record_private_provider_created(&capture).unwrap();
+    f.store
+        .record_private_provider_created_closed(&capture)
+        .unwrap();
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+    assert_eq!(
+        cancel(&f, &origin, "cancel-found-instance")["disposition"],
+        "reconciliation_required"
+    );
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+}
+
+#[test]
+fn a_cancelled_creation_nobody_reported_is_settled_unknown_at_its_limit() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    let attempt = f
+        .store
+        .begin_private_provider_context(context, read)
+        .unwrap();
+    cancel(&f, &origin, "cancel-unreported");
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    assert_eq!(f.store.recover_transition_work(10).unwrap(), 0);
+    let journal = f.count("journal");
+    {
+        let _clock = crate::test_clock::Clock::at(attempt.expires_at() + 1);
+        assert!(f.store.recover_transition_work(10).unwrap() > 0);
+    }
+    assert!(f.count("journal") > journal);
+    assert_eq!(original(&f, &origin).state, OperationState::Unknown);
+}
+
+#[test]
+fn a_restart_during_cancellation_uses_only_a_close_recorded_before_it() {
+    for closed in [false, true] {
+        let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+        let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+        let capture = created(&f, &context, "instance-at-restart");
+        cancel(&f, &origin, "cancel-before-restart");
+        if closed {
+            f.store
+                .record_private_provider_created_closed(&capture)
+                .unwrap();
+        }
+        // The journaled close settles the original in the same commit.
+        assert_eq!(
+            original(&f, &origin).state,
+            if closed {
+                OperationState::Cancelled
+            } else {
+                OperationState::Preparing
+            }
+        );
+        let result = after_restart(f, &origin);
+        assert!(result.cancel_requested);
+        assert_eq!(
+            result.state,
+            if closed {
+                OperationState::Cancelled
+            } else {
+                OperationState::Unknown
+            }
+        );
+    }
 }
 
 #[test]
 fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_termination() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
     for started in [false, true] {
         let (f, sources, candidate, origin, endpoint) = fresh_fixture();
         let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
@@ -444,6 +635,8 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
                 )
                 .unwrap()
         };
+        // Stopping this preparation settled the original as unknown, and no
+        // later close changes a settled original.
         assert_eq!(get().state, OperationState::Unknown);
         if !started {
             assert!(f
@@ -452,14 +645,7 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
                 .is_ok());
         }
         f.store.record_private_provider_closed(&receipt).unwrap();
-        assert_eq!(
-            get().state,
-            if started {
-                OperationState::Unknown
-            } else {
-                OperationState::Failed
-            }
-        );
+        assert_eq!(get().state, OperationState::Unknown);
         if started {
             assert!(f
                 .store
@@ -475,7 +661,6 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
 
 #[test]
 fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unknown() {
-    use connect_protocol::transitions::{OperationAction, OperationState};
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
@@ -487,12 +672,9 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
         )
         .unwrap()
         .unwrap();
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![origin.record_id(), crate::now() - 1],
-        )
-        .changed();
+    // The worker's lease ends. Nobody renewed it.
+    let expired = lease_end(&f, &origin);
+    let _clock = crate::test_clock::Clock::at(expired);
     let get = || {
         f.store
             .execute_operation_action(
@@ -514,7 +696,7 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
         .try_native_media_read(&sources[0], Some(&sources[1]))
         .is_ok());
     f.store.record_private_provider_closed(&receipt).unwrap();
-    assert_eq!(get().state, OperationState::Failed);
+    assert_eq!(get().state, OperationState::Unknown);
 }
 
 #[test]
@@ -1054,11 +1236,12 @@ fn private_provider_context_precedes_native_ai_audience_attempt_and_cancellation
         assert_eq!(
             state.state,
             if started {
-                connect_protocol::transitions::OperationState::Unknown
+                connect_protocol::transitions::OperationState::Preparing
             } else {
                 connect_protocol::transitions::OperationState::Cancelled
             }
         );
+        assert!(state.cancel_requested);
         assert!(f.store.try_private_provider_read(&context).is_err());
         if let Some(attempt) = attempt {
             let capture = attempt
@@ -2494,7 +2677,7 @@ fn private_provider_fresh_export_refusal_keeps_original_capture_for_uncertainty_
 
 #[test]
 fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_effect_mutation() {
-    use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
+    use connect_protocol::transitions::EffectState;
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
@@ -2538,12 +2721,9 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
     assert_eq!(healthy.effects[0].state, EffectState::Prepared);
     drop(held);
     drop(packet);
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![origin.record_id(), crate::now() - 1],
-        )
-        .changed();
+    // The worker's lease ends. Nobody renewed it.
+    let expired = lease_end(&f, &origin);
+    let _clock = crate::test_clock::Clock::at(expired);
     assert_eq!(
         f.store
             .try_native_media_read(&sources[0], Some(&sources[1]))
@@ -2571,6 +2751,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
         let store = &f.store;
         let credential = f.keys[0].clone();
         let worker = scope.spawn(move || {
+            let _clock = crate::test_clock::Clock::at(expired);
             tx.send(store.execute_operation_action(&credential, action))
                 .unwrap();
         });
@@ -2579,7 +2760,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
         let unchanged: String = f.store.connection().unwrap().query_row(
-            "SELECT state FROM operation_effects WHERE operation_record_id=?1 AND provider='native-consultation'",
+            "SELECT state FROM issued_consultation_effects WHERE operation_record_id=?1 AND provider='native-consultation'",
             [origin.record_id()], |row| row.get(0),
         ).unwrap();
         assert_eq!(unchanged, "prepared");
@@ -2614,7 +2795,8 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
             },
         )
         .unwrap();
-    assert_eq!(closed.state, OperationState::Failed);
+    // A settled unknown is final. The close is evidence about it.
+    assert_eq!(closed.state, OperationState::Unknown);
     assert_eq!(closed.effects[0].id, recovered.effects[0].id);
 }
 

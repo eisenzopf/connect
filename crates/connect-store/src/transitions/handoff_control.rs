@@ -143,6 +143,15 @@ pub(super) fn due(
         return Ok(None);
     };
     if row.record.command_type != "session.handoff" {
+        // No deadline settles a requested cancellation while the provider's
+        // owner is still here to report its end.
+        if row.record.cancel_requested
+            && !row.native_consultation
+            && original.runtime == store.runtime_epoch()
+            && private_execution::provider::owned(c, &row.record.record_id)?
+        {
+            return Ok(None);
+        }
         let interrupted =
             store.recover_foreign_runtime && original.runtime != store.runtime_epoch();
         let expired =

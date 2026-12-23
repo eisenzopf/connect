@@ -162,6 +162,23 @@ impl Store {
         origin: &NativeConsultationOrigin,
         code: &str,
     ) -> Result<bool> {
+        self.end_native_consultation_initialization(origin, code, false)
+    }
+    /// The provider's owner reached its cleanup limit without observing the
+    /// provider's end. The original finishes unknown; a later close cannot
+    /// change it. Returns false when nothing is left to settle.
+    pub fn abandon_native_consultation_initialization(
+        &self,
+        origin: &NativeConsultationOrigin,
+    ) -> Result<bool> {
+        self.end_native_consultation_initialization(origin, "provider-end-unconfirmed", true)
+    }
+    fn end_native_consultation_initialization(
+        &self,
+        origin: &NativeConsultationOrigin,
+        code: &str,
+        unconfirmed: bool,
+    ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         if !owner.current()
             || origin.runtime != self.runtime_epoch()
@@ -214,9 +231,18 @@ impl Store {
         if row.record.state.terminal()
             || row.native_consultation
             || !row.record.effects.is_empty()
-            || initialization_outstanding(&tx, &origin.record, mounted)?
+            || initialization_outstanding(&tx, &origin.record, mounted)? != unconfirmed
         {
             return Ok(false);
+        }
+        if unconfirmed {
+            let recorded = super::native_control::state(&owner, &origin.record)?;
+            if !mounted || recorded == Some(OperationState::Unknown) {
+                return Ok(false);
+            }
+            super::native_control::settle(self, &tx, &row, None, None)?
+                .commit(self, tx, || Ok(()))?;
+            return Ok(true);
         }
         let (state, code) = if row.record.cancel_requested {
             (OperationState::Cancelled, "cancelled")
@@ -449,10 +475,11 @@ impl Store {
         )?
         .ok_or_else(Error::forbidden)?;
         let expiry = row.record.expires_at.ok_or_else(Error::forbidden)?;
-        if !(row.record.state == OperationState::Accepted
-            || (row.record.state == OperationState::Preparing
-                && row.native_provider
-                && !row.native_consultation))
+        if row.record.cancel_requested
+            || !(row.record.state == OperationState::Accepted
+                || (row.record.state == OperationState::Preparing
+                    && row.native_provider
+                    && !row.native_consultation))
             || rows::request(&row)? != command.with_expiry(expiry)
         {
             return Err(Error::forbidden());

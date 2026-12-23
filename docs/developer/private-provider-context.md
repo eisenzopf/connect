@@ -128,8 +128,12 @@ restarted after a late creation acknowledgment.
 
 Generic context completion, transition workers, cleanup leases and operator
 attestations cannot complete this private initialization. Once provider creation
-may have reached the network, cancellation remains unknown until actual scoped
-termination or other required settlement is known. `record_private_provider_closed`
+may have reached the network, a cancellation is only requested: the original stays
+`preparing` with `cancel_requested` set, and the private context can no longer be
+read or exported. An observed end of the captured instance then settles it
+`cancelled`. If the owner cannot confirm the end within its cleanup limit, or the
+server restarts first, it finishes `unknown`, and a later close is evidence only.
+`record_private_provider_closed`
 and `record_private_provider_created_closed` are trusted **observations after
 actual termination**, not remote hangup commands. The Store never performs those
 network effects. A current separately authorized cancellation may settle a known
