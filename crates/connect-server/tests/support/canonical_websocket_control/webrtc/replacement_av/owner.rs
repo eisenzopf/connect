@@ -40,6 +40,8 @@ mod offer;
 mod pre_cut;
 #[path = "owner/receipt.rs"]
 mod receipt;
+#[path = "owner/restart.rs"]
+mod restart;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
@@ -296,6 +298,19 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
                 &cid,
                 &candidate,
                 &recipient,
+                control.revision,
+                &mut b,
+                &mut c,
+            )
+            .await;
+            restart::run(
+                &f,
+                &host,
+                &target_config,
+                &mut target_peer,
+                &replacement,
+                &cid,
+                &candidate,
                 control.revision,
                 &mut b,
                 &mut c,

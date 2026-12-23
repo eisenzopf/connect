@@ -15,7 +15,8 @@ impl Active {
             return Err(Error::forbidden());
         }
         let slot = self.control.lock().map_err(|_| Error::storage())?;
-        if slot.held.is_some() {
+        // A private ICE attempt holds the same slot, an uncertain one too.
+        if slot.held.is_some() || slot.ice.is_some() {
             return Err(Error::new(
                 "authority-busy",
                 "An earlier control still owns this connection",
