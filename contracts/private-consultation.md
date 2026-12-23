@@ -41,6 +41,11 @@ the same quarantine checks as native private preparation. No native
 The preparation's `is_private_audio` value is metadata, not authority. Failure,
 cancel or drop leaves cleanup with the original outbound supervisor.
 
+Within one Session a person is in at most one open private consultation, as the
+one who asks, the one who is asked or the retained remote on hold, and whatever
+devices they use. A second request that names one of these people is refused
+before anything is recorded or prepared, until the first consultation is over.
+
 ## Switch the intended bridge
 
 `plan_private_consultation` names the primary, retained remote, consulting

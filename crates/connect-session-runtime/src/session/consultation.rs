@@ -225,12 +225,9 @@ impl Consultation {
         self.holding() && self.parties().iter().any(|p| p.on(connection))
     }
 
-    /// Whether `person` is one of the two who talk privately here, or will be.
-    fn talks(&self, person: &ParticipantId) -> bool {
-        self.holding()
-            && [&self.agent, &self.consultant]
-                .iter()
-                .any(|p| p.participant == *person)
+    /// Whether `person` is in this consultation: talking, or on hold.
+    fn involves(&self, person: &ParticipantId) -> bool {
+        self.holding() && self.parties().iter().any(|p| p.participant == *person)
     }
 
     fn holding(&self) -> bool {
@@ -639,7 +636,6 @@ impl Consultations {
         if self.live.contains_key(&consult.original) {
             return Err(Refusal::OutOfState);
         }
-        self.follow(session);
         let legs = [&consult.remote, &consult.agent];
         let connections = legs.map(Leg::connection);
         let [Some(remote), Some(agent)] = legs.map(|leg| session.party(leg)) else {
@@ -654,20 +650,18 @@ impl Consultations {
         let distinct = remote.participant != agent.participant
             && remote.participant != consultant.participant
             && agent.participant != consultant.participant;
-        let free = connections.iter().all(|c| {
-            !session.busy.contains_key(*c) && !self.live.values().any(|other| other.holds(c))
+        let idle = connections.iter().all(|c| !session.busy.contains_key(*c));
+        // On whatever device: somebody would hear one private talk while in
+        // another, or leave the hold while they still talk privately.
+        let free = [&remote, &agent, &consultant].iter().all(|person| {
+            let open = |other: &Consultation| other.involves(&person.participant);
+            !self.live.values().any(open)
         });
-        // On whatever devices: a person would hear one private talk while in
-        // another.
-        let alone = !self
-            .live
-            .values()
-            .any(|other| other.talks(&agent.participant) || other.talks(&consultant.participant));
         let guards = GuardValues {
             fact_current_authority: consult.authorized,
             event_revision: Some(consult.revision),
             fact_revision: Some(session.topology_revision()),
-            fact_private_scope: distinct && free && alone && session.now < consult.deadline,
+            fact_private_scope: distinct && idle && free && session.now < consult.deadline,
             fact_reserved_capacity: consult.capacity,
             ..GuardValues::default()
         };
@@ -703,19 +697,8 @@ impl Consultations {
         original: &OriginalId,
         report: Report,
     ) -> Result<Vec<Decision>, Refusal> {
-        self.follow(session);
-        // The caller on hold in one consultation may be asked into another,
-        // but not on the same device or call.
-        if let Report::Prepared { leg, .. } = &report {
-            let taken = self
-                .live
-                .values()
-                .any(|other| other.original != *original && other.holds(leg.connection()));
-            if taken && self.live.contains_key(original) {
-                return Err(Refusal::GuardRejected("privateScope"));
-            }
-        }
         let own = self.live.get_mut(original).ok_or(Refusal::OutOfState)?;
+        own.follow(session);
         let reserved = matches!(report, Report::Reserved);
         let mut done = vec![own.step(session, report)?];
         if reserved && own.at == SessionConsultation::Preparing && session.now >= own.deadline {
@@ -731,19 +714,13 @@ impl Consultations {
     /// Somebody's connection, right or device move changed.
     pub(crate) fn changed(&mut self, session: &Session) -> Vec<(OriginalId, Decision)> {
         let mut done = Vec::new();
-        self.follow(session);
         for own in self.live.values_mut() {
+            own.follow(session);
             let rows = own.losses(session);
             done.extend(rows.into_iter().map(|row| (own.original.clone(), row)));
         }
         self.live.retain(|_, own| !own.over());
         done
-    }
-
-    fn follow(&mut self, session: &Session) {
-        for own in self.live.values_mut() {
-            own.follow(session);
-        }
     }
 
     fn forget(&mut self, original: &OriginalId) {
