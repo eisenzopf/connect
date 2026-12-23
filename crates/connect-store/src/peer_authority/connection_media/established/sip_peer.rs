@@ -142,7 +142,7 @@ impl Store {
         ) || view.handoff_preparation
             || view.publication_suspended
             || format.medium != "audio"
-            || !NegotiatedRtp::of(&view).contains(format)
+            || !NegotiatedRtp::of(&view).uses(format, &view.session_lifetime)
         {
             return Err(Error::forbidden());
         }

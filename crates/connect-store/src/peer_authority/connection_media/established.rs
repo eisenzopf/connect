@@ -161,12 +161,16 @@ struct Rights {
     offer: serde_json::Value,
 }
 impl Rights {
+    /// Hold only the formats one route uses in its one direction.
+    fn select(&mut self, receives: bool, formats: &BTreeSet<EstablishedRtpFormat>) -> Result<()> {
+        self.media.select(receives, formats, &self.session)
+    }
     fn covered_by(&self, current: &Self) -> bool {
         self.session == current.session
             && self.role == current.role
             && self.endpoint_transport == current.endpoint_transport
             && self.endpoint_address == current.endpoint_address
-            && self.media.covered_by(&current.media)
+            && self.media.covered_by(&current.media, &current.session)
             && self.offer == current.offer
     }
     fn capture(view: &PeerConnectionProjection) -> Result<Self> {
@@ -537,10 +541,9 @@ impl Seal {
         selected
             .captured
             .target
-            .media
             .select(receives, &footprint.target)?;
         match (&mut selected.captured.source, &footprint.source) {
-            (Some(rights), Some(formats)) => rights.media.select(false, formats)?,
+            (Some(rights), Some(formats)) => rights.select(false, formats)?,
             (None, None) => {}
             _ => return Err(Error::forbidden()),
         }

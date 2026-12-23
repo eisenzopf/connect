@@ -92,16 +92,13 @@ impl ControlSlot {
 }
 
 impl SessionLifetime {
-    pub(in crate::peer_authority::connection_media) fn answered_media(&self) -> BTreeSet<String> {
+    /// Whether the person signed an answer that lets them receive this medium.
+    pub(in crate::peer_authority::connection_media) fn answered(&self, medium: &str) -> bool {
         let Some(active) = self.0.as_ref().and_then(Weak::upgrade) else {
-            return BTreeSet::new();
+            return false;
         };
         let control = active.control.lock().unwrap_or_else(|e| e.into_inner());
         let answered = &control.answered;
-        answered
-            .recorded
-            .union(&answered.pending)
-            .cloned()
-            .collect()
+        answered.recorded.contains(medium) || answered.pending.contains(medium)
     }
 }

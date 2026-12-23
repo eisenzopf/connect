@@ -63,15 +63,21 @@ async fn call(offers: [Vec<Value>; 2]) -> Call {
 impl Call {
     /// One person sends to the server, or receives from the other person.
     fn route(&self, person: usize, receives: bool, kind: &str) -> crate::Result<Route> {
-        let codec = if kind == "audio" { "opus" } else { "vp8" };
-        let formats = BTreeSet::from([EstablishedRtpFormat::new(kind, codec).unwrap()]);
+        let source = receives.then(|| &**self.people[1 - person].0.origin());
         self.f.store.try_install_native_selected_rtp(
             self.people[person].0.origin(),
-            receives.then(|| &**self.people[1 - person].0.origin()),
-            &EstablishedRtpFootprint {
-                source: receives.then(|| formats.clone()),
-                target: formats,
-            },
+            source,
+            &footprint(receives, kind),
+            |_| Ok(()),
+        )
+    }
+    /// The first person receives the other's camera, with a read taken earlier.
+    fn camera_from(&self, read: &crate::NativeMediaRead) -> crate::Result<Route> {
+        self.f.store.try_install_native_selected_rtp_with_read(
+            self.people[0].0.origin(),
+            Some(self.people[1].0.origin()),
+            read,
+            &footprint(true, "video"),
             |_| Ok(()),
         )
     }
@@ -116,6 +122,7 @@ impl Call {
             .unwrap()
             .unwrap();
         let plan = self.f.store.prepare_session_control(&grant).unwrap();
+        let sources = plan.selection_reads(&self.f.store, &grant, None).unwrap().1;
         let mut slot = plan.reserve(&self.f.store, &grant).unwrap();
         let attempt = Attempt::begin(&self.writer, &plan).await;
         assert!(
@@ -127,16 +134,28 @@ impl Call {
             plan,
             slot,
             attempt,
+            planned: sources.into_iter().next().unwrap().1,
         }
     }
 }
 
 type Route = NativeEstablishedMedia<()>;
 
+fn footprint(receives: bool, kind: &str) -> EstablishedRtpFootprint {
+    let codec = if kind == "audio" { "opus" } else { "vp8" };
+    let formats = BTreeSet::from([EstablishedRtpFormat::new(kind, codec).unwrap()]);
+    EstablishedRtpFootprint {
+        source: receives.then(|| formats.clone()),
+        target: formats,
+    }
+}
+
 struct Selecting {
     plan: crate::PreparedControl,
     slot: crate::ControlSlot,
     attempt: Attempt,
+    /// The other person, as read when the change was planned.
+    planned: crate::NativeMediaRead,
 }
 
 impl Selecting {
@@ -223,12 +242,18 @@ async fn a_later_offer_lets_its_person_receive_from_their_signed_answer() {
         .offer(&change.plan, &server_streams("sendonly"))
         .unwrap();
     assert_eq!(call.may(0, "video"), [false; 2], "offered, not answered");
+    // The server reads its permissions once for the whole change. The answer
+    // arrives after that read and before the route is installed.
+    assert!(call.camera_from(&change.planned).is_err());
     offer.confirm().unwrap();
+    let planned = call.camera_from(&change.planned).unwrap();
+    assert!(planned.admit().is_ok());
     assert_eq!(call.may(0, "video"), [false, true], "answered");
     let seen = call.route(0, true, "video").unwrap();
     change.complete(bound(true)).await;
     assert_eq!(call.may(0, "video"), [false, true], "recorded");
-    assert!(seen.packet_epoch().current() && heard.packet_epoch().current());
+    assert!(planned.packet_epoch().current() && seen.packet_epoch().current());
+    assert!(heard.packet_epoch().current());
     assert_eq!(
         offer.confirm().unwrap_err().code,
         "forbidden",
