@@ -1,6 +1,8 @@
 # Addendum: three more holds that a person may release
 
-**Status: design for review. No code until both validators have read it.** It extends
+**Status: kinds 1 and 2 are accepted by both validators, with the conditions below, and
+may be built. Kind 3 is revised and needs both reviews again; no code before that.** It
+extends
 [telephone-unknown-settlement.md](telephone-unknown-settlement.md). What it says about
 code comes from reading only: this branch, and PR 24 at `4cb52bf5` for restored
 copies.
@@ -37,10 +39,15 @@ restored copy may still be running. It can be on the call, or dial it later. So:
 - Where an operator already ran `connect provider-takeover` on this copy, the release
   names that record instead of asking again. The server finds the record itself. A
   request that carries the field as well is accepted, and the receipt names the record.
+- **A takeover record counts only if it is newer than the held call.** An older one was
+  made for another restore, and would vouch for a call that a later backup brought in.
 - The ring limit is not used, and `without_ring_limit` is refused for these calls.
 
 **"Another copy" has one definition**: the shared function of PR 24, which compares
-copy ID, file number and owner. The release calls it in one place. This is a second,
+copy ID, file number and owner. The release calls it in one place. Copying a file or
+restoring it in place can make an installation disown its own calls, so when that
+function cannot tell, the release is refused and says why. The file number alone is
+never enough. This is a second,
 explicit case beside "an earlier runtime dialled", not a wider version of it. A leg
 that this copy itself left `uncertain` after a crash is not covered here.
 
@@ -68,27 +75,46 @@ journal: Core compares participant and audience revisions and never sees it. So 
 server checks these itself, and a person cannot attest them:
 
 1. **The switch of this attempt has ended.** See the next section.
-2. **The live topology is one clear state.** The Session owner reports one topology
-   revision, one controller, and who hears whom. A missing or second controller, or a
-   half-applied switch, is refused. Ending the Session then stays the only way out.
+2. **The Session owner and Core show the same clear state.** The owner alone is not
+   enough: Core can commit a switch, report `EffectPossible` and still clean up well.
+   The owner then names agent 1 while the customer hears agent 2. So the server also
+   reads Core's own participant revision, roles, audience operation and connections. If
+   anything differs, if a controller is missing or if there are two, the release is
+   refused. Ending the Session then stays the only way out.
 3. **The person saw that state.** The request names the topology revision and the
    controlling participant. If either has changed, the release is refused as stale.
 
-The checks and the decision happen in one turn of the Session owner, and are made
-again at the commit. The release also uses up the lock's generation, so a late commit
-to the journal by the old attempt fails too.
+Both states are read in one turn, under the same role lock that the next handoff takes,
+and once more at the commit.
+
+### Which lock is released
+
+The lock is one exact claim: a record **and** a generation. The release marks that claim
+as used. The operation stays `unknown`, so the mark and not the state is what lets the
+next handoff take the following generation. Without it, a second release, or the work
+that frees the lock on a confirmed closure, could free the lock of a newer handoff.
+Whichever of the two comes first uses the claim, and the other finds nothing to free.
+`InitialFences` keeps older holds of its own. It honours the same mark.
+
+### Who may see the picture
+
+The state shows who controls the call and who hears whom. A caller on hold must not
+learn that during a private consultation. So seeing it, and getting the answers "stale"
+and "still private", needs current rights to **both** sides of the call. Everyone else
+gets the same `forbidden` as for an operation that does not exist, before anything is
+read. The receipt with the revision and controller follows the same rule.
 
 ### How the server knows that the switch has ended
 
-It cannot show this today, but most of it exists.
+It cannot show this today. For handoffs most of it exists.
 
 | What the server has for the record, attempt and effect | Meaning | Answer |
 | --- | --- | --- |
 | An entry in the registry of started handoffs ([effects.rs](../../crates/connect-service/src/orchestration_owner/effects.rs), `run_original`) | The call into Core has not returned, or its result is not settled | Refused |
 | No entry, and nothing else | It ended, or this process never ran it. The two look the same | Refused |
 | A new fact: settled as uncertain, cleanup not confirmed | Something of the switch may remain | Refused |
-| A new fact: settled as uncertain, cleanup confirmed | The switch has ended | May go on |
-| The attempt belongs to an earlier runtime | See below | May go on |
+| A new fact: settled as uncertain, cleanup confirmed | Nothing of the switch still runs. **It may have happened**, which is why check 2 reads Core | May go on |
+| The attempt belongs to an earlier runtime | See below | Only when its Core is gone |
 
 The new fact is written in memory when an uncertain attempt settles. It is bound to
 all three IDs and carries `cleanup_confirmed`, which
@@ -98,17 +124,36 @@ bounded by the unknown handoffs that this process still holds. It is live state 
 never written to disk. An attempt whose begin could not be confirmed returns no
 attempt to settle, so it gets no fact and stays refused in this process.
 
-**After a restart** no process has the fact, and none is needed. The attempt names its
-runtime. If that is an earlier one and this process owns the installation, the switch
-cannot reach the present call: Core's media graph lived in the old process, a restart
-restores no media, and everyone reconnects with new offers and new connections. The
-topology is then the last one the journal committed. If a server is reopened inside
-one process, an old Core may still be draining. It has none of the new connections,
-and a test must show that it cannot change who hears whom among them.
+**Consultations and returns have neither the registry nor the fact.** They record
+`uncertain` without them (`canonical_consultation.rs`,
+`canonical_consultation_return.rs`). They stay refused for as long as the process that
+ran them lives. After a restart they follow the rule for an earlier runtime. Adding the
+fact there is separate work, and only worth it if such holds turn out to be common.
 
-This covers handoffs, consultations and returns only. Whether device moves need the
-same fact has not been checked. The release for a phone move already on this branch
-applies only to moves of an earlier runtime.
+**After a restart** no process has the fact. The attempt names its runtime. Two cases:
+
+- *A new process.* Core's media graph, its connections and its private routes went with
+  the old one, and the installation lock keeps a second process out. Everyone
+  reconnects with new offers. The topology is the last one that the journal committed.
+- *A server reopened inside one process.* The installation is given up even when a drain
+  has failed, and before any drain when a running server is dropped. The old Core can
+  still carry sound on the old connections, so an agent could still hear a customer whom
+  the new server has given to someone else. Therefore the process keeps one **weak
+  reference** to each earlier Core of the same installation. An attempt of an earlier
+  runtime may be released only when no such reference is alive. This needs no timer and
+  nothing on disk.
+
+The release for a phone move, already on this branch, does not need this. It applies
+only to moves of an earlier runtime, and gives back room in the journal. It frees no
+lock, so it lets nobody take over a call.
+
+### What the server does today when the owner and Core disagree
+
+Nothing puts them right. From reading `canonical_handoff.rs`: after `EffectPossible` the
+attempt is recorded as uncertain and a debug line is written. The lock stays, so no other
+handoff can start. The Session owner keeps the old roles, and Core keeps whatever it
+committed, until the Session ends. A release must not hide this, so it refuses. Bringing
+the two together is a fault of its own and not part of this work.
 
 ### What the person states and what changes
 
@@ -121,8 +166,7 @@ control, the next handoff puts that right.
 exactly what they heard before.
 
 A handoff has an `operations` record, so `operation.reconcile` with `unresolved` fits.
-It needs one more object in `release`, for the topology. Because a restart ends all
-media, after one the topology is the last committed one, and check 1 holds by itself.
+It needs one more object in `release`, for the topology.
 
 A consultation needs one rule more. Its lock also protects the private talk. The
 release must not make anything public that was private: if the shown topology is still
@@ -139,15 +183,13 @@ The Store enforces this today; see the chart change below.
   by the usual convention.
 - `connect-operations.md`: this release is attributed, but it is **not a
   reconciliation**, because the outcome stays unresolved. Two places need an exception.
-  Proposed wording, to be agreed with the work that changes the same passages for a
-  confirmed closure:
-  - After "Retain conflicting reservations across interruption and uncertainty until
-    safe reconciliation": "A named person's custody release may free a reservation
-    earlier, when the server has itself checked the facts that make this safe. The
-    operation stays `unknown`."
-  - Under the wake rule for `unknown`, after "Do not release reservations or repeat
-    the attempted effect": "Only a custody release frees a reservation here. It
-    changes no outcome, so waiters keep waiting."
+  "Port outdated provider dispatch tests" edits both for this rule and its own:
+  - "Two things may free a reservation earlier, while the operation stays `unknown`:
+    the captured closure of the exact original leg, once the server has read a clear
+    live topology; or a named person's custody release, when the server has itself
+    checked the facts that make it safe."
+  - "Only that confirmed closure or a custody release frees a reservation here. Neither
+    changes the outcome, so waiters keep waiting."
 - `connect-call-settlement` gets one evidence type for each statement, so that the
   code for one hold cannot accept the statement for another.
 
@@ -156,7 +198,8 @@ The Store enforces this today; see the chart change below.
 1. Each hold, then a release: the held place or lock comes back once, the outcome is
    unchanged, also after two more restarts.
 2. Kinds 1 and 2 without `original_stopped` and without a takeover record: refused.
-   With a takeover record: accepted, and the receipt names it.
+   With a takeover record newer than the call: accepted, and the receipt names it. With
+   an older one: refused. With an identity in doubt: refused, with a reason.
 3. A call that this copy accepted: refused as kind 1 or 2.
 4. The original is still running and hangs up or answers after the release: this copy
    dials nothing and ends nothing.
@@ -165,15 +208,27 @@ The Store enforces this today; see the chart change below.
    another attempt or effect, and when this process never ran the attempt. Once the
    switch has ended with its cleanup confirmed, the release goes through and one
    controller remains.
-6. A topology that changed after the person read it: refused as stale.
-7. A half-applied switch and a second controller: refused.
+6. Core commits the switch and then reports `EffectPossible`, and its cleanup succeeds:
+   refused, because the owner and Core name different people.
+7. A topology that changed after the person read it: refused as stale. A half-applied
+   switch and a second controller: refused.
 8. A consultation that is still private: a release discloses nothing to the customer,
    and a new handoff is refused.
 9. Established audio runs without a gap during a release.
-10. Each guard is removed once in a scratch copy to show that a test fails.
+10. A switch is held open in the old Core, and the server is reopened in the same
+    process: refused until the old Core is gone.
+11. A release and a confirmed closure at the same moment, in both orders: one generation
+    is used, and a handoff that began in between keeps its lock. The same for a hold
+    kept by `InitialFences`.
+12. A caller on hold, another tenant and an unknown record get the same `forbidden`, also
+    when the picture is stale or still private.
+13. An uncertain consultation and an uncertain return: refused while the process lives.
+14. Each guard is removed once in a scratch copy to show that a test fails.
 
 ## Review so far
 
-The independent validator approves the approach, by reading, with the changes that are
-now in this text: the positive fact that a switch has ended, the missing condition on
-a new handoff, and the wording for the contract. The adversarial review is still open.
+Both validators read `334e9d61` or the version before it, without running anything. The
+independent one approves the approach. The adversarial one accepts kinds 1 and 2 and
+asked for five changes to kind 3, which are now in this text: reading Core as well, the
+missing fact for consultations and returns, a server reopened in one process, the exact
+claim, and who may see the picture.
