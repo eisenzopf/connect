@@ -104,7 +104,7 @@ async fn replacement_after_settled_handoff_carries_only_exact_predecessor_direct
             Ok("retained-to-observer")
         })
         .unwrap();
-    let draft = Move::accepted(&mut scene).await;
+    let draft = Move::accepted_after_handoff(&mut scene).await;
     let _writer = draft.db.clone();
     let candidate = draft.origin.clone();
     let store = &scene.f.store;
@@ -187,7 +187,7 @@ async fn a_new_device_keeps_the_promoted_role_after_a_handoff_without_the_handof
             assert!(!kept || offers[0].current(), "{missing}");
             continue;
         }
-        let draft = Move::accepted(&mut scene).await;
+        let draft = Move::accepted_after_handoff(&mut scene).await;
         let _writer = draft.db.clone();
         let candidate = draft.origin.clone();
         let answer = draft.commit().await;
@@ -245,7 +245,7 @@ async fn an_outgoing_observer_moves_only_to_a_device_that_may_observe() {
             }
             continue;
         }
-        let draft = Move::accepted(&mut scene).await;
+        let draft = Move::accepted_after_handoff(&mut scene).await;
         let _writer = draft.db.clone();
         let candidate = draft.origin.clone();
         let store = &scene.f.store;
@@ -268,7 +268,7 @@ async fn an_ordinary_observer_moves_without_the_handoff_permission() {
     scope.operations.retain(|s| s != "session.observation");
     let mut scene = Scene::with_scope(scope);
     scene.role("listen-only", &scene.original.participant, "observer");
-    let draft = Move::accepted(&mut scene).await;
+    let draft = Move::accepted_after_handoff(&mut scene).await;
     let _writer = draft.db.clone();
     let origin = draft.origin.clone();
     origin
