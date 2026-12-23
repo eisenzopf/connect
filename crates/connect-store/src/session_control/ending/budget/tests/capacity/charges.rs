@@ -219,46 +219,30 @@ fn no_trigger_counts_rows_and_no_writer_changes_an_operation_uncharged() {
         .unwrap();
     assert_eq!(watching, 0);
 
-    let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let (mut found, mut uncharged) = (0, Vec::new());
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if path.is_dir() {
-                if name != "tests" {
-                    folders.push(path);
-                }
+    for (path, production) in crate::source_scan::production(&folder) {
+        for (at, statement) in production.match_indices("UPDATE operations SET ") {
+            let columns = production[at + statement.len()..]
+                .split(" WHERE ")
+                .next()
+                .unwrap();
+            if !columns.split(',').any(|c| {
+                matches!(
+                    c.split('=').next().unwrap().trim(),
+                    "state" | "cancel_requested"
+                )
+            }) {
                 continue;
             }
-            if !name.ends_with(".rs") || name.contains("test") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).unwrap();
-            let production = source.split("mod tests {").next().unwrap();
-            let production = production.split("\n#[test]\n").next().unwrap();
-            for (at, statement) in production.match_indices("UPDATE operations SET ") {
-                let columns = production[at + statement.len()..]
-                    .split(" WHERE ")
-                    .next()
-                    .unwrap();
-                if !columns.split(',').any(|c| {
-                    matches!(
-                        c.split('=').next().unwrap().trim(),
-                        "state" | "cancel_requested"
-                    )
-                }) {
-                    continue;
-                }
-                found += 1;
-                // The call can name a statement chosen just before it.
-                let start = production[..at].rfind("fn ").unwrap();
-                let call = production[start..at].rfind("update_operation(");
-                let near = call.is_some_and(|call| !production[start + call..at].contains("?;"));
-                let next = production[at..].split("?;").next().unwrap();
-                if !near && !next.contains("update_operation(") {
-                    uncharged.push(format!("{}: {columns:.60}", path.display()));
-                }
+            found += 1;
+            // The call can name a statement chosen just before it.
+            let start = production[..at].rfind("fn ").unwrap();
+            let call = production[start..at].rfind("update_operation(");
+            let near = call.is_some_and(|call| !production[start + call..at].contains("?;"));
+            let next = production[at..].split("?;").next().unwrap();
+            if !near && !next.contains("update_operation(") {
+                uncharged.push(format!("{}: {columns:.60}", path.display()));
             }
         }
     }

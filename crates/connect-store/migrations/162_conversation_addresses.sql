@@ -14,10 +14,4 @@ SELECT v.value,d.key,json_extract(d.value,'$.member.participant_id'),connect_roo
  json_extract(d.value,'$.member.membership_epoch'),json_extract(d.value,'$.member.active'),
  json_extract(d.value,'$.joined'),json_extract(d.value,'$.removed'),json_extract(d.value,'$.member.removal_reason')
  FROM json_each(connect_openings_v1()) v CROSS JOIN json_each(connect_grant_changes(v.value,1)) d;
--- A closed Conversation is one fact in the owner's journal. The append refuses
--- that kind, so this trigger could only cost every other row its check.
-DROP TRIGGER freeze_conversation_closure;
--- Retention moves the cursor floor once for each batch it removes. This
--- trigger wrote that single row again for every removed event.
-DROP TRIGGER journal_retention_gap;
 PRAGMA user_version=162;
