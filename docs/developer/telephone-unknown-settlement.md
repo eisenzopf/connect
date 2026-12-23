@@ -43,8 +43,13 @@ restarts do not help. The review found no such check on offers admitted by the
 Session owner, so this does not say that every browser call is refused.
 
 The Session effects come next: one crash can leave a Session that can neither
-dial again nor end. **All of this was found by reading. The first test must prove
-it.** Tests must also show whether a consultation's parent
+dial again nor end.
+
+The test `a_lost_dial_keeps_its_connection_slot_and_its_session_after_every_restart`
+shows this for a **first call** in the Store, over two restarts. It reopens the
+installation, it does not kill a server process. It checks the condition that
+stops a Session's end, not the whole end. Moves and consultation legs are still
+known from reading only. Tests must also show whether a consultation's parent
 command stays open and keeps its own reservation, which I could not settle by
 reading.
 
@@ -88,8 +93,9 @@ I propose one new outcome, `unresolved`: the outcome stays `unknown` and only
 custody ends. With it, and only with it, the request carries a bounded
 attestation text instead of an `evidence_id`. The server creates the evidence ID
 and commits attestation and decision in the same append, naming the credential
-for both. This keeps the rule that a body cannot create provider or local
-evidence. One person may do both steps, because no contract asks for two.
+for both. Such a request needs `operation.reconcile` **and** `operation.observe`,
+because recording evidence needs the latter today. A body can carry an
+attestation for `unresolved` only, never provider or local evidence. One person may do both steps, because no contract asks for two.
 
 The receipt gets a disposition of its own, `custody_released`. An SDK that does
 not know the value must report it as unrecognised, never as completed or failed.
@@ -233,12 +239,14 @@ call of the current process.
 | A late SIP result counts only on the exact retained route | `device-replacement.md` |
 | The decision has its own ID and never rewrites the original | `connect-operations.md` |
 
-**So a release by an authorised person needs no new decision.** Two texts need
+**So a release by an authorised person needs no new decision.** Three texts need
 an addition, not a reversal: `device-replacement.md` ("keeps its reserved
 capacity, also after further restarts") gains "until an attributed release", and
 `initial-telephone-admission.md`, which says operator assertions cannot assert
 cleanup, must say that such a release ends local custody and proves nothing
-about the far end.
+about the far end. `operations.md` says reconcile needs "an existing attributed
+`evidence_id`" and "A body cannot create evidence". It gains the one exception
+above, for an attestation with `unresolved`.
 
 ## Needs Jonathan's decision [waits for Jonathan]
 
@@ -275,7 +283,7 @@ addition above is needed in the first version or can wait. The texts that say
 3. Restart twice more. The server starts, nothing is held again and no second
    event appears.
 4. Refused, with nothing changed: another tenant, a withdrawn credential, no
-   right, a stale revision, a call of the current process, too early, a typed
+   right, only `operation.reconcile` without `operation.observe`, a stale revision, a call of the current process, too early, a typed
    `provider_status`, a request for `completed`.
 5. The forged replies above, before and after a release.
 6. The same decision twice, and two different decisions at once.
