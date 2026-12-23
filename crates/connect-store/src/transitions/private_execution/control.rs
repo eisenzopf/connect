@@ -323,6 +323,28 @@ fn find(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {
         .or_else(|| s.records.get(id))
         .cloned())
 }
+/// The begin of this original is about to give its caller the attempt.
+pub(crate) struct HandOut(Arc<AtomicBool>);
+impl HandOut {
+    /// Call after the commit and before the attempt leaves the Store.
+    pub(crate) fn done(self) -> Result<()> {
+        #[cfg(test)]
+        if LOSE_ANSWER.take() {
+            return Err(Error::storage());
+        }
+        self.0.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+pub(crate) fn hand_out(c: &Connection, id: &str) -> Result<HandOut> {
+    let attempt = find(c, id)?.ok_or_else(Error::storage)?;
+    Ok(HandOut(attempt.handed_out.clone()))
+}
+#[cfg(test)]
+thread_local! {
+    /// The next begin on this thread is saved, and its caller gets an error.
+    pub(crate) static LOSE_ANSWER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// The issued attempt that this proof names, and no other.
 pub(super) fn exact(c: &Connection, proof: &unchanged::Proof<'_>) -> Result<Arc<Attempt>> {
     find(c, proof.record)?

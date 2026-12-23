@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock, Weak,
+    },
     thread::ThreadId,
 };
 pub(crate) mod candidate;
@@ -28,8 +31,10 @@ pub(crate) mod floor;
 pub(crate) mod links;
 pub(crate) mod provider;
 pub(crate) mod sip;
+#[cfg(test)]
+pub(crate) use control::LOSE_ANSWER;
 pub(crate) use control::{
-    awaits_provider, bind_return, hydrate, issued_return, physical, prepare_parent,
+    awaits_provider, bind_return, hand_out, hydrate, issued_return, physical, prepare_parent,
     provider_ending, IssuedReturn, Physical, Return,
 };
 mod readers;
@@ -316,6 +321,9 @@ struct Attempt {
     remote: Option<Arc<str>>,
     started: bool,
     unchanged: bool,
+    /// Set once a begin gave its caller the attempt, and never cleared. It
+    /// outlives the attempt and every token made from it.
+    handed_out: Arc<AtomicBool>,
     applied: Option<Arc<String>>,
     decoded: bool,
     failure: Option<String>,
@@ -364,6 +372,7 @@ impl State {
             remote: None,
             started: false,
             unchanged: false,
+            handed_out: Default::default(),
             applied: None,
             decoded: false,
             failure: None,

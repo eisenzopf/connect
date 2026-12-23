@@ -777,11 +777,13 @@ impl Store {
             &self.require_runtime_owner()?,
             lease.record_id(),
         )?;
+        let handed_out = execution::hand_out(&tx, lease.record_id())?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
+        handed_out.done()?;
         Ok((NativeConsultationAttempt { lease, reporter }, read))
     }
     /// An engine error after attempt admission is uncertainty, never permission

@@ -472,6 +472,40 @@ fn a_refused_return_leaves_the_consultation_private_and_another_may_follow() {
     }
 }
 
+fn begin_return(
+    f: &Fixture,
+    lease: &std::sync::Arc<crate::NativeConsultationReturnLease>,
+) -> Result<crate::NativeConsultationReturnAttempt> {
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(lease)
+        .unwrap();
+    let begun = f.store.try_begin_native_consultation_return_with_wait(
+        lease.clone(),
+        read,
+        lease.expires_at(),
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(5)),
+    )?;
+    Ok(begun.unwrap().0)
+}
+
+#[test]
+fn a_return_whose_attempt_was_handed_out_is_never_called_unentered() {
+    let (f, command, key, _, sources) = consultation_returns::fixture_full();
+    let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
+    let lease = std::sync::Arc::new(lease);
+    let attempt = begin_return(&f, &lease).unwrap();
+    let refused = || {
+        let settled = f.store.settle_unentered_native_consultation_return(&lease);
+        assert_eq!(settled.unwrap_err().code, "forbidden");
+        let open = get(&f, &key, &command.operation_id);
+        assert_eq!(open.state, OperationState::Preparing);
+    };
+    refused();
+    drop(attempt);
+    refused();
+}
+
 #[test]
 fn a_return_that_was_never_entered_fails_at_once() {
     for saved in [false, true] {
@@ -479,20 +513,9 @@ fn a_return_that_was_never_entered_fails_at_once() {
         let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
         let lease = std::sync::Arc::new(lease);
         if saved {
-            let read = f
-                .store
-                .native_consultation_return_attempt_read(&lease)
-                .unwrap();
-            let begun = f
-                .store
-                .try_begin_native_consultation_return_with_wait(
-                    lease.clone(),
-                    read,
-                    lease.expires_at(),
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(5)),
-                )
-                .unwrap();
-            assert!(begun.is_some());
+            // The begin was saved and its caller got an error instead.
+            crate::transitions::private_execution::LOSE_ANSWER.set(true);
+            assert!(begin_return(&f, &lease).is_err());
         }
         assert!(f
             .store

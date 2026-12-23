@@ -139,23 +139,60 @@ fn a_consultation_that_ended_unknown_is_not_changed_by_a_late_proof() {
     }
 }
 
+/// The begin was saved and its caller got an error instead of the attempt.
 #[test]
-fn a_begin_whose_answer_was_lost_ends_as_unchanged_once_nobody_can_use_it() {
+fn a_begin_whose_answer_was_lost_ends_as_unchanged() {
     let (f, sources, _, origin) = fixture();
     let lease = prepare(&f, &sources, &origin);
     let proof = lease.preparation();
-    let attempt = begin(&f, lease);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    crate::transitions::private_execution::LOSE_ANSWER.set(true);
+    assert!(f.store.begin_native_consultation(lease, read).is_err());
+    assert!(!f
+        .store
+        .settle_native_consultation_preparation(&proof)
+        .unwrap());
     let settle = || f.store.settle_unentered_native_consultation(&proof);
-    // While an attempt exists, somebody may still enter the media engine.
-    assert_eq!(settle().unwrap_err().code, "forbidden");
-    assert_eq!(status(&f).state, OperationState::Preparing);
-    drop(attempt);
     assert!(settle().unwrap());
     let done = status(&f);
     assert_eq!(done.state, OperationState::Failed);
     assert_eq!(done.effects[0].state, EffectState::Failed);
     assert!(heard(&f, &sources));
     assert!(!settle().unwrap());
+}
+
+/// Whoever got the attempt may have entered the media engine. That stays true
+/// when the attempt, or the receipt made from it, is lost.
+#[test]
+fn a_consultation_whose_attempt_was_handed_out_is_never_called_unentered() {
+    for switched in [false, true] {
+        let (f, sources, _, origin) = fixture();
+        let lease = prepare(&f, &sources, &origin);
+        let proof = lease.preparation();
+        let attempt = begin(&f, lease);
+        let refused = || {
+            let settled = f.store.settle_unentered_native_consultation(&proof);
+            assert_eq!(settled.unwrap_err().code, "forbidden");
+            assert_eq!(status(&f).state, OperationState::Preparing);
+            assert!(!heard(&f, &sources));
+        };
+        refused();
+        if switched {
+            let seen = observed(&plan(&sources, &origin));
+            let media =
+                crate::native_stream_projection::unchanged_audience_metadata_for_test(&seen);
+            drop(attempt.applied(seen, media).unwrap());
+        } else {
+            drop(attempt);
+        }
+        refused();
+        let expires = status(&f).expires_at.unwrap();
+        let clock = crate::test_clock::Clock::at(expires + 1);
+        f.store.recover_transition_work(10).unwrap();
+        drop(clock);
+        assert_eq!(status(&f).state, OperationState::Unknown);
+        assert!(!heard(&f, &sources));
+    }
 }
 
 #[test]
