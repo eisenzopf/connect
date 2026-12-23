@@ -4238,6 +4238,12 @@
       "path": "patches/rvoip/connect-installed-publication-release.patch",
       "sha256": "8f4273b7695ab0578fc4f028c391bb8fbdc6461fa82b14576a6a9124833693bc",
       "source": "Record exact installed publication refusals for Core control and retirement, UCTP and WebRTC activation. Wait only on real contention, preserving terminal cancellation, generation and authority checks."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-invite-expires.patch",
+      "sha256": "08a288e0d8ad11e97501f07148329681a5ad043c8346284c78b4b9021517199f",
+      "source": "Let the submission policy state how long an initial INVITE may ring. Write the time still left as one Expires header before signing, on the first request and on each authenticated or session-timer retry."
     }
   ]
 }

@@ -286,3 +286,23 @@ original and its outcome before removing access to any answer. Preserve the
 original ID and digest after restart. Identical retries return gone, while
 changed intent conflicts. Account for payloads in the proof. Retirement
 removes access to the answer and does not claim physical erasure.
+
+## Ringing time of outgoing calls
+
+Every initial SIP INVITE carries exactly one `Expires` header. This holds for a
+device move to a phone, a first call from an invitation, a consultation call and
+a Session's own SIP leg. The value is the smaller of the time left to the
+operation's deadline and 180 seconds. The 180 seconds are a working default,
+defined once as `LONGEST_RING` in `crates/connect-store/src/ringing.rs`.
+
+The number is fixed before the first INVITE is sent, and that INVITE states it
+unchanged. For a first call and a consultation call it is fixed when the call is
+recorded. If the preparation takes time, the phone's limit can therefore end a
+little after the server's own deadline. A retry after a 401, 407 or 422 states the
+seconds still left and does not start again. A UDP repeat is byte for byte the
+same request, so its value does not count down.
+
+The value is for the case where the server dies while the phone rings: a phone
+that follows RFC 3261 then ends the ringing by itself. While the server runs, its
+own deadline and CANCEL still apply. **Known gap:** `Expires` does not end a call
+that was answered. If the server dies after the answer, nothing hangs that call up.

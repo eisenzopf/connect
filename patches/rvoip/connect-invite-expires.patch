@@ -1,0 +1,179 @@
+diff --git a/crates/sip/rvoip-sip/tests/guarded_invite_submission.rs b/crates/sip/rvoip-sip/tests/guarded_invite_submission.rs
+index cbfc409..f0699fc 100644
+--- a/crates/sip/rvoip-sip/tests/guarded_invite_submission.rs
++++ b/crates/sip/rvoip-sip/tests/guarded_invite_submission.rs
+@@ -354,3 +354,120 @@ async fn invite_lost_write_receipt_retains_uncertainty_and_cancels_the_actual_ca
+         .await
+         .unwrap();
+ }
++
++/// Permits every write until a fixed deadline and states the time left.
++struct Expiring(tokio::time::Instant);
++#[async_trait]
++impl ClientRequestWriteAuthority for Expiring {
++    async fn write(
++        &self,
++        _scope: &ClientRequestWriteScope<'_>,
++        io: ClientRequestWriteFuture<'_>,
++    ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++        io.await
++    }
++    fn initial_invite_expires(&self) -> Option<u32> {
++        let left = self
++            .0
++            .saturating_duration_since(tokio::time::Instant::now());
++        Some(left.as_secs() as u32)
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn an_authenticated_invite_retry_states_the_time_still_left() {
++    for (status, challenge) in [
++        (StatusCode::Unauthorized, HeaderName::WwwAuthenticate),
++        (
++            StatusCode::ProxyAuthenticationRequired,
++            HeaderName::ProxyAuthenticate,
++        ),
++    ] {
++        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let address = socket.local_addr().unwrap();
++        let coordinator = UnifiedCoordinator::new(Config::local("invite-expires", 0))
++            .await
++            .unwrap();
++        coordinator
++            .invite(None, format!("sip:target@{address}"))
++            .with_auth(SipClientAuth::Digest(Credentials {
++                username: "fixture".into(),
++                password: "fixture-only".into(),
++                realm: Some("fixture".into()),
++            }))
++            .with_request_write_authority(Arc::new(Expiring(
++                tokio::time::Instant::now() + Duration::from_secs(60),
++            )))
++            .send()
++            .await
++            .unwrap();
++        // (CSeq, Expires values) of every INVITE datagram, repeats included.
++        let mut seen: Vec<(u32, Vec<String>)> = Vec::new();
++        let started = tokio::time::Instant::now();
++        let mut challenged = false;
++        let mut bytes = vec![0u8; 16384];
++        while seen.last().is_none_or(|last| last.0 == seen[0].0) {
++            let (n, from) =
++                tokio::time::timeout(Duration::from_secs(10), socket.recv_from(&mut bytes))
++                    .await
++                    .expect("the next INVITE")
++                    .unwrap();
++            let Ok(Message::Request(request)) = parse_message(&bytes[..n]) else {
++                continue;
++            };
++            if request.method() != Method::Invite {
++                continue;
++            }
++            let expires = String::from_utf8_lossy(&bytes[..n])
++                .lines()
++                .filter_map(|line| line.strip_prefix("Expires: "))
++                .map(str::to_owned)
++                .collect();
++            seen.push((request.cseq().unwrap().seq, expires));
++            // Leave the first request unanswered, so UDP repeats it.
++            if challenged || started.elapsed() < Duration::from_secs(3) {
++                continue;
++            }
++            challenged = true;
++            let mut response = create_response(&request, status);
++            if let Some(TypedHeader::To(to)) = response
++                .headers
++                .iter_mut()
++                .find(|h| matches!(h, TypedHeader::To(_)))
++            {
++                to.set_tag("invite-expires-fixture");
++            }
++            response.headers.push(TypedHeader::Other(
++                challenge.clone(),
++                HeaderValue::Raw(
++                    br#"Digest realm="fixture", nonce="expires-test", algorithm=MD5, qop="auth""#
++                        .to_vec(),
++                ),
++            ));
++            socket
++                .send_to(&Message::Response(response).to_bytes(), from)
++                .await
++                .unwrap();
++        }
++        let (retry, first) = seen.split_last().unwrap();
++        assert!(first.len() >= 2, "UDP repeated the first request: {seen:?}");
++        let value = |invite: &(u32, Vec<String>)| {
++            assert_eq!(invite.1.len(), 1, "exactly one Expires: {seen:?}");
++            invite.1[0].parse::<u64>().unwrap()
++        };
++        let original = value(&first[0]);
++        assert!((58..=60).contains(&original), "{seen:?}");
++        for repeat in first {
++            assert_eq!(repeat, &first[0], "a repeat is the same request");
++        }
++        let left = value(retry);
++        assert!(
++            left <= original - 3 && left + 6 >= original,
++            "the retry states the time still left: {seen:?}"
++        );
++        coordinator
++            .shutdown_gracefully(Some(Duration::from_secs(3)))
++            .await
++            .unwrap();
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+index 22cd583..1a89900 100644
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -5779,6 +5779,19 @@ impl DialogManager {
+                 return Err(InviteCandidateSendError::Fatal(error));
+             }
+         };
++        // Every new INVITE states the time that is left now, before signing.
++        if let Some(seconds) = lease
++            .request_write_authority
++            .as_ref()
++            .and_then(|authority| authority.initial_invite_expires())
++        {
++            request
++                .headers
++                .retain(|header| !header.name().wire_eq(&HeaderName::Expires));
++            request.headers.push(TypedHeader::Expires(
++                rvoip_sip_core::types::expires::Expires::new(seconds),
++            ));
++        }
+         match tokio::time::timeout_at(
+             tokio::time::Instant::from_std(lease.setup_deadline),
+             self.pre_send_request(&mut request, lease.target.addr),
+diff --git a/crates/sip/sip-dialog/src/transaction/egress.rs b/crates/sip/sip-dialog/src/transaction/egress.rs
+index 1e3e093..af15007 100644
+--- a/crates/sip/sip-dialog/src/transaction/egress.rs
++++ b/crates/sip/sip-dialog/src/transaction/egress.rs
+@@ -35,6 +35,15 @@ pub trait ClientRequestWriteAuthority: Send + Sync {
+             "client request write authority denied".into(),
+         ))
+     }
++
++    /// Seconds for the `Expires` header of an initial INVITE (RFC 3261
++    /// §13.2.1). Read once each time a new INVITE is built: the first request,
++    /// an authentication or session-timer retry, or the next failover
++    /// candidate. Retransmissions repeat the bytes of their own request.
++    /// `None` leaves the request as the caller built it.
++    fn initial_invite_expires(&self) -> Option<u32> {
++        None
++    }
+ }
+ 
+ /// Custody of all writes of one client operation. Drop aborts any pending
+@@ -124,6 +133,9 @@ impl ClientRequestWriteAuthority for OwnedRequestWriteAuthority {
+             result=self.authority.write(scope,io)=>result,
+         }
+     }
++    fn initial_invite_expires(&self) -> Option<u32> {
++        self.authority.initial_invite_expires()
++    }
+ }
+ /// Exact INFO transaction and write custody returned together. The completion
+ /// is factual SIP transaction evidence, never proof that a peer played a tone.
