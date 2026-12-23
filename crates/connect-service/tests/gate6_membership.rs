@@ -9,8 +9,10 @@ use std::sync::Arc;
 #[tokio::test]
 async fn ordinary_agent_membership_checks_principal_origin_and_current_credentials() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let alice = store.create_identity("alice").unwrap().id;
     let expires = chrono::Utc::now().timestamp() + 600;
     let administrator = store.issue(&alice, Scope::operator(), expires).unwrap();

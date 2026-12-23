@@ -60,7 +60,7 @@ impl HandedOver {
     }
 }
 
-fn install(
+pub(super) fn install(
     store: &Store,
     target: &NativeMediaOrigin,
     source: &NativeMediaOrigin,

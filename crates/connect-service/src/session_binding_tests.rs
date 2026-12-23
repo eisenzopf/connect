@@ -17,6 +17,7 @@ async fn native_resource_projection_checks_origin_binding_and_current_authority(
     let peer_key = store
         .issue(&peer, Scope::communications(vec![owner]), now + 3600)
         .unwrap();
+    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(conversation) = store
         .execute(
             &key.id,
@@ -31,7 +32,6 @@ async fn native_resource_projection_checks_origin_binding_and_current_authority(
     else {
         panic!("conversation")
     };
-    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let permissions = vec![TaskPermission::SessionGet, TaskPermission::SessionInvite];
     let TaskOutcome::Record(task) = store
         .execute_task(
@@ -265,6 +265,7 @@ async fn native_video_grant_admits_exact_profile_and_rejects_duplicate_unsupport
     let peer_key = store
         .issue(&peer, Scope::communications(vec![owner]), now + 3600)
         .unwrap();
+    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(conversation) = store
         .execute(
             &key.id,
@@ -279,7 +280,6 @@ async fn native_video_grant_admits_exact_profile_and_rejects_duplicate_unsupport
     else {
         panic!("conversation")
     };
-    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let permissions = vec![TaskPermission::SessionGet, TaskPermission::SessionInvite];
     let TaskOutcome::Record(task) = store
         .execute_task(

@@ -1,7 +1,7 @@
-//! Force the first metadata read to fail after the original DeviceSignal
-//! commits but before a Rust Session slot can be fenced.
+//! An end that cannot read Core before its issue records nothing. An end
+//! whose physical release is lost after its issue stays unknown: fenced,
+//! never dispatched again, and without effect on a sibling Session.
 use super::*;
-use connect_durable::{EffectState, Provider};
 use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
 use rvoip_core::ids::SessionId as CoreId;
 
@@ -11,15 +11,10 @@ async fn end_dispatch_retains_an_unknown_before_the_first_slot_and_allows_siblin
     let world = TestStore::create(&directory.path().join("busy.sqlite"));
     let (service, peer, request) = setup(&world).await;
     let runtime = service.canonical_runtime.get().unwrap();
-    let slots = runtime.session_owner.get().unwrap();
-    let key = SessionKey {
-        tenant: runtime.session_namespace.clone(),
-        session: SessionId::new("session").unwrap(),
-    };
-    assert_eq!(slots.resolve(&key), Err(RuntimeError::UnknownSession));
     let sid = CoreId::from_string("session");
     let original = runtime.core.session(&sid).unwrap();
     let state = original.try_read().unwrap().state;
+    let mut core = runtime.core.subscribe_events();
     let (_, issuer) = issue(&world, &world.owner, Scope::operator()).await;
     let cursor = world.cursor();
     let view = || {
@@ -30,7 +25,7 @@ async fn end_dispatch_retains_an_unknown_before_the_first_slot_and_allows_siblin
     };
     let initial = view();
 
-    let first = Envelope::from_value(request.clone()).unwrap();
+    // Core is busy before the issue: refuse at once and record nothing.
     let (acquired, locked) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel();
     let session = original.clone();
@@ -40,24 +35,34 @@ async fn end_dispatch_retains_an_unknown_before_the_first_slot_and_allows_siblin
         released.recv_timeout(Duration::from_secs(10)).unwrap();
     });
     locked.await.unwrap();
-    let answer = tokio::time::timeout(
-        Duration::from_secs(5),
-        service.execute_canonical_http(issuer.clone(), first),
-    )
-    .await;
+    let answer =
+        tokio::time::timeout(Duration::from_secs(5), refused(&service, &issuer, &request)).await;
     release.send(()).unwrap();
     holder.join().unwrap();
-    let (code, frames) = answer
-        .expect("the Core lock must not block a Session end")
-        .unwrap();
-    assert_eq!(code, 200, "{:?}", frames.envelopes);
-    assert_eq!(frames.envelopes[0]["type"], "operation.updated");
-    let answer = frames.envelopes[0]["payload"].clone();
-    assert_eq!(answer["state"], "unknown");
-    assert!(answer.get("result").is_none());
+    answer.expect("the Core lock must not block a Session end");
+    assert!(end_facts(&service, "end").await.is_empty());
+    assert!(!runtime.session_fenced("session").unwrap());
+    assert_eq!(original.try_read().unwrap().state, state);
+    assert_eq!(view(), initial);
 
-    // Acquire the same writer scopes after the lock has gone away.
-    // The retained denial must not rely on a pinned Store authority guard.
+    // The refused ID was never claimed. Issue it now, then lose the witness
+    // of its physical release: the outcome is unknown, not a clean end.
+    let (slot, held, pending) =
+        queued::wait_for_fence_with(&service, &issuer, &request, |status, _| {
+            assert!(status >= 400, "an unproven release was reported as an end");
+        })
+        .await;
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    let unknown = end_facts(&service, "end").await;
+    assert_issued(&unknown);
+    assert_eq!(core_ends(&mut core, "session"), 1);
+
+    // Acquire the same writer scopes afterwards. The retained denial must
+    // not rely on a pinned Store authority guard.
     let scopes = [
         AuthorityScope::conversation(&world.conversation, AuthorityMode::Write).unwrap(),
         AuthorityScope::identity(&world.owner, AuthorityMode::Write).unwrap(),
@@ -65,48 +70,23 @@ async fn end_dispatch_retains_an_unknown_before_the_first_slot_and_allows_siblin
     ];
     let wait = AuthorityWait::new(Duration::from_secs(2));
     drop(world.store.acquire_authority(&scopes, &wait).unwrap());
-    #[cfg(feature = "test-support")]
-    let issued = runtime.issued_control_polls_for_test();
-    assert_eq!(http(&service, &issuer, &request, 200).await, answer);
-    let observed = http(&service, &issuer, &status(&world), 200).await;
-    assert_eq!(observed["record_id"], answer["record_id"]);
-    assert_eq!(observed["state"], "unknown");
-    let writer = &runtime.durable;
-    let effects = writer.read(|r| r.unfinished_effects()).await.unwrap().value;
-    let [effect] = effects.as_slice() else {
-        panic!("expected one outstanding DeviceSignal")
-    };
-    assert_eq!(effect.provider, Provider::DeviceSignal);
-    assert_eq!(effect.state, EffectState::Unknown);
-    assert_eq!(writer.ids().encode(effect.op), answer["record_id"]);
-    let before = writer.counters().live_operations;
+    refused(&service, &issuer, &request).await;
     let mut competing = request.clone();
     competing["id"] = json!("other-id");
     competing["operation_id"] = json!("another-end");
-    let (code, batch) = service
-        .execute_canonical_http(
-            issuer.clone(),
-            Envelope::from_value(competing.clone()).unwrap(),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(code, 403 | 409), "{:?}", batch.envelopes);
-    assert_eq!(batch.envelopes[0]["type"], "error");
-    #[cfg(feature = "test-support")]
-    assert_eq!(runtime.issued_control_polls_for_test(), issued);
-    assert_eq!(writer.counters().live_operations, before);
-    assert_eq!(
-        writer.read(|r| r.unfinished_effects()).await.unwrap().value,
-        effects
-    );
-    assert_eq!(view(), initial);
-    assert_eq!(slots.resolve(&key), Err(RuntimeError::UnknownSession));
-    assert!(runtime.session_fenced("session").unwrap());
-    assert!(Arc::ptr_eq(&original, &runtime.core.session(&sid).unwrap()));
-    assert_eq!(original.try_read().unwrap().state, state);
-    let entries = world.operation_events(&cursor);
-    assert_eq!(entries.len(), 2);
-    assert!(entries.iter().all(|e| e["operation_id"] == "end"));
+    refused(&service, &issuer, &competing).await;
+    let retained = |facts: Vec<Entry>| {
+        assert_eq!(facts, unknown, "the original attempt changed");
+        assert!(runtime.session_operation(&world.owner, "end").is_none());
+        assert!(runtime.session_fenced("session").unwrap());
+        assert_eq!(view(), initial);
+        assert_eq!(ended_events(&world, &cursor), 0);
+        let owner = runtime.session_owner.get().unwrap();
+        assert!(!owner.read(slot, |s| s.can_release()).unwrap());
+    };
+    retained(end_facts(&service, "end").await);
+    assert!(end_facts(&service, "another-end").await.is_empty());
+    assert_eq!(core_ends(&mut core, "session"), 0, "dispatched twice");
 
     // The refused operation ID is reusable for a sibling under the same
     // issuer and Conversation. Its actual dispatch must run to completion.
@@ -136,11 +116,9 @@ async fn end_dispatch_retains_an_unknown_before_the_first_slot_and_allows_siblin
     competing["expected_revision"] = json!(sibling.topology_revision);
     let completed = http(&service, &issuer, &competing, 200).await;
     assert_eq!(completed["state"], "completed");
-    assert_ne!(completed["record_id"], answer["record_id"]);
-    #[cfg(feature = "test-support")]
-    assert!(runtime.issued_control_polls_for_test() > issued);
-    assert_eq!(http(&service, &issuer, &request, 200).await, answer);
-    assert_eq!(view(), initial);
-    assert!(runtime.session_fenced("session").unwrap());
-    service.drain_canonical_runtime().await.unwrap();
+    assert_eq!(end_facts(&service, "another-end").await.len(), 3);
+    assert_eq!(core_ends(&mut core, "sibling"), 1);
+    refused(&service, &issuer, &request).await;
+    retained(end_facts(&service, "end").await);
+    runtime.stop.cancel();
 }

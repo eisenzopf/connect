@@ -7,7 +7,10 @@ Gate 6 target; G6-008.
 Each Conversation event binds opaque event ID, installation cursor, Conversation
 ID, optional Session/Connection/Participant IDs, operation correlation, kind,
 authoritative revision, provenance, audience and observed time. One installation
-sequence orders all subjects. Commit related facts and exact recipients in one
+sequence orders all subjects. The source of a Conversation fact is correlated to
+its Conversation ID, that of a Session fact to its Session ID, and that of a
+participant joined or left fact to the event ID itself. Commit related facts and
+exact recipients in one
 [atomic append](connect-operations.md#runtime-ownership-and-journal-checkpoints).
 
 `conversation.get` returns an authorized snapshot at a committed high watermark.

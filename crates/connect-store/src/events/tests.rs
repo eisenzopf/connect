@@ -578,9 +578,13 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
     // Both old dependencies occupy their own scan window. The third page
     // reclaims the eligible event and atomically advances the cursor floor.
     for _ in 0..3 {
-        f.store
+        let started = crate::now();
+        let next = f
+            .store
             .sweep_runtime_history_at(&mut history, before, 1)
             .unwrap();
+        // A full page asks for the next one at once.
+        assert!(next.is_some_and(|at| (started..=crate::now()).contains(&at)));
     }
     assert_eq!(f.store.prune_journal_before(before, 1).unwrap(), 0);
     {
@@ -606,6 +610,15 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             )
             .unwrap());
     }
+    // With nothing left to scan, the next sweep waits for the exact second
+    // the oldest younger row reaches the minimum age.
+    let mut rest = crate::RuntimeHistoryCursor::default();
+    assert_eq!(
+        f.store
+            .sweep_runtime_history_at(&mut rest, before, 128)
+            .unwrap(),
+        Some(before + 1 + crate::RuntimeHistoryCursor::MINIMUM_AGE)
+    );
     drop(held);
     let page = f.events(0, &cursor, 1);
     assert!(page.resync_required);
@@ -1936,6 +1949,19 @@ fn committed_conversation_closure_is_original_immutable_and_scoped_for_each_reci
             panic!()
         };
         assert_eq!(fact.conversation_id, f.cid);
+        assert_eq!(events[0].source.correlation_id, f.cid);
+        assert_eq!(
+            f.events(n, cursor, 100)
+                .events
+                .iter()
+                .map(|e| (&e.event_id, &e.source.correlation_id))
+                .collect::<Vec<_>>(),
+            page.events
+                .iter()
+                .map(|e| (&e.event_id, &e.source.correlation_id))
+                .collect::<Vec<_>>(),
+            "a second read names the same facts"
+        );
         assert_eq!(fact.reason_code, 0);
         assert_eq!(fact.reason, "idle timeout");
         assert_eq!(Some(fact.closed_at), closed.closed_at);
@@ -2763,4 +2789,143 @@ fn standalone_snapshot_refuses_a_session_withdrawn_after_the_final_actor_read() 
         .items
         .iter()
         .any(|item| matches!(item, SnapshotItem::Session(s) if s.id == "withdrawn")));
+}
+
+#[test]
+fn a_session_reader_retries_while_its_roster_is_republished_but_a_refusal_stays_final() {
+    use crate::media_authorization::established::Key;
+    let f = Fixture::new();
+    let member = |change, operation: &str| {
+        let expected_revision = f
+            .store
+            .membership_snapshot(&f.keys[0], &f.cid)
+            .unwrap()
+            .revision;
+        f.store
+            .execute_membership(
+                &f.keys[0],
+                MembershipRequest {
+                    operation_id: operation.into(),
+                    conversation_id: f.cid.clone(),
+                    expected_revision,
+                    change,
+                },
+            )
+            .unwrap()
+    };
+    let read = |n: usize, cid: &str| {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &f.keys[n]).unwrap();
+        audience::require(&c, &actor, cid, ContentKind::Session, "moving").map_err(|e| e.code)
+    };
+    let record = |n: usize| {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &f.keys[n]).unwrap();
+        let intent = crate::records::RecordFetchIntent {
+            conversation_id: f.cid.clone(),
+            session_id: "moving".into(),
+            uuid: Some(uuid::Uuid::new_v4().to_string()),
+            url: None,
+        };
+        crate::records::read::participant_mutation_origin(&c, &actor, &intent)
+            .map(|_| ())
+            .map_err(|e| e.code)
+    };
+    let busy = Err("authority-busy".to_string());
+    let refused = Err("forbidden".to_string());
+    let owner = f.store.require_runtime_owner().unwrap();
+    // A confirmed membership change withdraws the roster and leaves no ticket.
+    let withdraw = || {
+        let mut pending = Default::default();
+        owner
+            .memberships
+            .suspend(
+                &[Key::new("conversation", &f.cid, None)].into(),
+                &mut pending,
+            )
+            .unwrap();
+        owner
+            .memberships
+            .settle(&f.store.connection().unwrap(), pending, true);
+    };
+
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    assert_eq!(read(1, &f.cid), Ok(()));
+    assert_eq!(read(2, &f.cid), refused);
+    withdraw();
+    // Alice and Bob belong to the Session. Carol belongs only to the
+    // Conversation, so waiting could not help Carol.
+    assert_eq!(read(0, &f.cid), busy);
+    assert_eq!(read(1, &f.cid), busy);
+    assert_eq!(read(2, &f.cid), refused);
+    assert_eq!(record(1), busy);
+    assert_eq!(record(2), refused);
+    {
+        let c = f.store.connection().unwrap();
+        let tenant = |cid: &str| audience::session_tenant(&c, cid, "moving").map_err(|e| e.code);
+        assert_eq!(tenant(&f.cid), Err("authority-busy".into()));
+        assert_eq!(tenant("another-conversation"), Err("forbidden".into()));
+    }
+    {
+        let c = f.store.connection().unwrap();
+        let owner = |cid: &str| {
+            audience::source_owner(&c, cid, ContentKind::Session, "moving").map_err(|e| e.code)
+        };
+        assert_eq!(owner(&f.cid), Err("authority-busy".into()));
+        assert_eq!(owner("another-conversation"), Err("forbidden".into()));
+    }
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    assert_eq!(read(1, &f.cid), Ok(()));
+    assert_eq!(record(1), Ok(()));
+
+    // A current history share is also worth waiting for. A revoked one is not.
+    let MembershipOutcome::Sharing { sharing_id, .. } = member(
+        MembershipAction::ShareHistory {
+            resources: vec![ContentRef {
+                kind: ContentKind::Session,
+                id: "moving".into(),
+            }],
+            participants: vec![f.participant(2)],
+            provenance: "Explicit test consent".into(),
+        },
+        "share",
+    ) else {
+        panic!("sharing")
+    };
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    assert_eq!(read(2, &f.cid), Ok(()));
+    withdraw();
+    assert_eq!(read(2, &f.cid), busy);
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+    member(
+        MembershipAction::RevokeHistoryShare { sharing_id },
+        "unshare",
+    );
+    withdraw();
+    assert_eq!(read(2, &f.cid), refused);
+    f.store
+        .publish_runtime_roster(event_roster(&f, "moving"))
+        .unwrap();
+
+    // The withdrawn roster still names Bob, but Bob is no longer a member.
+    member(
+        MembershipAction::Remove {
+            participant_id: f.participant(1),
+            reason: None,
+        },
+        "remove",
+    );
+    withdraw();
+    assert_eq!(read(0, &f.cid), busy);
+    assert_eq!(read(1, &f.cid), refused);
+    assert_eq!(record(0), busy);
+    assert_eq!(record(1), refused);
 }

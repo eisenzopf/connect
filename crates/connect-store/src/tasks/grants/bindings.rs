@@ -76,6 +76,7 @@ pub(super) fn register(
     if index.is_some() {
         return Ok(());
     }
+    crate::authority_facts::refuse_retired_write(c)?;
     c.execute(
         "INSERT INTO task_bindings(adapter,kind,external_id,task_id,registered_by,created_at)
          VALUES(?1,?2,?3,?4,?5,?6)",

@@ -1027,7 +1027,9 @@ fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_w
             None,
         )
     };
-    let saved = evidence("prior-probe").unwrap();
+    // The prior installation recorded this probe before any owner existed.
+    let saved =
+        crate::authority_facts::retired_history::import(|| evidence("prior-probe")).unwrap();
     let preparing = f.get(operation);
     assert_eq!(preparing.state, OperationState::Preparing);
     assert_eq!(preparing.effects[0].state, EffectState::Submitting);
