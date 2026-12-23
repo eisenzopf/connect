@@ -107,7 +107,8 @@ pub(super) fn inventory(
             crate::transitions::provider_sessions::journal::recover(c,v)?;
             crate::runtime_membership::releases::Index::recover(c,v)?;
             crate::assistant_lifecycle::recover(c,v)?;
-            crate::voice::journal::recover(c,v,&crate::operations::application::Originals::default())?;
+            // An offline copy accepts no telephone work, so it owns none here.
+            crate::voice::journal::recover(c,v,&crate::operations::application::Originals::default(),"",None)?;
             crate::participant_routes::bindings::verify_backup(c,v)?;
         }
     }

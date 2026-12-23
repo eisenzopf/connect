@@ -45,6 +45,10 @@ impl Call {
     pub(in crate::transitions::provider_sessions) fn started(&self) -> (bool, bool) {
         (self.create.is_some(), self.end.is_some())
     }
+    /// Another copy of this state accepted the call.
+    pub(in crate::transitions::provider_sessions) fn foreign(&self, store: &Store) -> bool {
+        self.admission.installation_copy.as_deref() != Some(store.authority.state_identity())
+    }
     pub(in crate::transitions::provider_sessions) fn closed(&self) -> bool {
         self.closed.is_some()
     }

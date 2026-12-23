@@ -221,6 +221,20 @@ pub(crate) async fn admit(
         reject(orchestrator, connection_id, RejectReason::Forbidden).await;
         return None;
     };
+    if transport == Transport::Sip && !store.takes_incoming_calls() {
+        // A trunk without registration can still send calls here. The carrier
+        // may try the original next.
+        tracing::warn!(
+            "Incoming SIP call refused. {}",
+            crate::restored_copy::NOTICE
+        );
+        let reason = RejectReason::Custom {
+            code: 503,
+            phrase: "Service Unavailable".into(),
+        };
+        reject(orchestrator, connection_id, reason).await;
+        return None;
+    }
     let selected = if transport == Transport::WebRtc {
         match selected_browser_session(orchestrator, &connection_id) {
             Ok(value) => value,

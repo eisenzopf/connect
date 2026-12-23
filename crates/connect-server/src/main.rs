@@ -99,6 +99,15 @@ enum Command {
         #[arg(long)]
         directory: PathBuf,
     },
+    /// Let a restored copy take the incoming calls of its provider account.
+    ProviderTakeover {
+        /// Directory of the stopped installation, or its database file.
+        #[arg(long)]
+        state: PathBuf,
+        /// The original is stopped and its service is disabled for good.
+        #[arg(long)]
+        original_is_stopped: bool,
+    },
     Init {
         #[arg(long)]
         directory: PathBuf,
@@ -392,6 +401,12 @@ async fn main() -> Result<()> {
         Command::Restore { backup, directory } => {
             connect_server::cli::canonical_recovery::restore(&backup, &directory)?
         }
+        Command::ProviderTakeover {
+            state,
+            original_is_stopped,
+        } => {
+            connect_server::cli::canonical_recovery::provider_takeover(&state, original_is_stopped)?
+        }
         Command::Init {
             directory,
             example,
@@ -633,6 +648,7 @@ async fn main() -> Result<()> {
             let mut client =
                 ApplicationClient::open(ApplicationClientConfig::load(&config)?).await?;
             let result = client.health().await?;
+            connect_server::cli::explain_restored_copy(&result);
             println!(
                 "{}",
                 serde_json::to_string_pretty(

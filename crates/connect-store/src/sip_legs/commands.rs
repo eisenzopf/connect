@@ -34,7 +34,11 @@ impl Command {
         let task = self.task.as_ref().map(|t| t.task_id.clone());
         let row = match (decision, &self.op, old) {
             (
-                Mutation::Dial { audience, peer },
+                Mutation::Dial {
+                    audience,
+                    peer,
+                    installation_copy,
+                },
                 Operation::SipDial {
                     session_id,
                     destination,
@@ -75,6 +79,8 @@ impl Command {
                     peer: peer.clone(),
                     audience: audience.clone(),
                     end: None,
+                    installation_copy: installation_copy.clone(),
+                    released: false,
                     claimed_here: false,
                     order: 0,
                     revision: 0,
@@ -213,6 +219,7 @@ fn decide(
                     })
                     .collect(),
                 peer: session.participant_id,
+                installation_copy: Some(index.read()?.copy.clone()),
             })
         }
         Operation::SipEnd {
@@ -230,7 +237,12 @@ fn decide(
                 return Err(Error::forbidden());
             }
             let dispatched = rows.dispatched.contains_key(sip_leg_id);
-            if row.leg.state == "uncertain" || (row.leg.state == "ending" && dispatched) {
+            // The original may still dial or be on this leg, so this copy can
+            // neither cancel it nor hang it up.
+            if row.leg.state == "uncertain"
+                || (row.leg.state == "ending" && dispatched)
+                || (!row.terminal() && row.foreign(&rows.copy))
+            {
                 return Err(Error::new(
                     "provider-uncertain",
                     "Reconcile the outstanding SIP request before ending",

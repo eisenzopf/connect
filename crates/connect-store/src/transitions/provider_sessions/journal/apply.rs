@@ -197,11 +197,18 @@ impl Calls {
                         | "unauthorized"
                         | "unsupported-connector-operation"
                         | "unsupported-feature"
+                        | crate::RESTORED_COPY
                 ) {
                     return Err(invalid());
                 }
+                // The original may still dial it, so this is no known failure.
+                let state = if code == crate::RESTORED_COPY {
+                    VoiceState::Uncertain
+                } else {
+                    VoiceState::Failed
+                };
                 next.projection =
-                    Projection::new(d.id.clone(), State::Voice(VoiceState::Failed)).map_err(err)?;
+                    Projection::new(d.id.clone(), State::Voice(state)).map_err(err)?;
                 next.refusal = Some(code.clone());
                 next.closed = Some(d.at);
                 next.observed = Some(d.at);

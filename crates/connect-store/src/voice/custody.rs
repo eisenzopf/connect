@@ -14,6 +14,7 @@ pub struct VoiceDispatch {
     manager: Arc<Manager>,
     runtime: String,
     expires_at: i64,
+    began: std::time::Instant,
 }
 pub struct CapturedVoiceResult {
     job: VoiceJob,
@@ -25,6 +26,7 @@ pub struct CapturedVoiceResult {
     control_url: Option<String>,
     reason: Option<String>,
     observation: Observation,
+    began: std::time::Instant,
 }
 macro_rules! redacted {($($t:ty),*)=>{$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 redacted!(VoiceDispatch, CapturedVoiceResult);
@@ -49,6 +51,7 @@ impl VoiceDispatch {
             manager: store.authority.clone(),
             runtime: store.runtime_epoch().into(),
             expires_at,
+            began: std::time::Instant::now(),
         }
     }
     pub fn current(&self) -> bool {
@@ -158,6 +161,7 @@ impl VoiceDispatch {
             control_url,
             reason,
             observation,
+            began: self.began,
         }
     }
 }
@@ -238,7 +242,17 @@ impl Store {
             result.reason.as_deref(),
             Some(&result.observation),
             true,
-        )
+        )?;
+        if result.job.action == VoiceAction::Poll
+            && matches!(
+                result.observation.state,
+                State::Voice(VoiceState::Starting | VoiceState::Active)
+            )
+        {
+            self.telephone()?
+                .seen_live(&result.job.call.id, result.began)?;
+        }
+        Ok(())
     }
 }
 

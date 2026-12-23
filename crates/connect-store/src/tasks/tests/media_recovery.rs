@@ -122,3 +122,36 @@ fn competing_store_handles_admit_only_one_physical_voice_start() {
         assert_ne!(first.join().unwrap(), second.join().unwrap());
     });
 }
+
+#[test]
+fn a_call_settled_in_a_restored_copy_starts_no_next_step_of_its_task() {
+    let (f, task) = call_setup();
+    f.run(&invoke(&task, "start", call_start(&f, "start")))
+        .unwrap();
+    let job = f.store.claim_voice_job().unwrap().unwrap();
+    f.store
+        .finish_voice_job(&job, "in-progress", Some("provider-call"), None, None)
+        .unwrap();
+    let path = f.store.path().with_file_name("restored-copy.sqlite3");
+    f.store.backup(&path).unwrap();
+    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let facts = || -> u64 {
+        copy.connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM durable_journal_facts", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    copy.recover_voice_calls().unwrap();
+    let read = copy.claim_voice_job().unwrap().unwrap();
+    assert_eq!(read.action, crate::VoiceAction::Poll);
+    let before = facts();
+    copy.finish_voice_job(&read, "ended", Some("provider-call"), None, None)
+        .unwrap();
+    // The only new fact is the call's own result: no message, dial or task step.
+    assert_eq!(facts(), before + 1);
+    assert_eq!(copy.voice_evidence(&job.call.id).unwrap().0.state, "ended");
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    assert!(copy.claim_sip_leg_job().unwrap().is_none());
+}

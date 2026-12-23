@@ -11,10 +11,17 @@ use std::{sync::Arc, time::Duration};
 pub(crate) async fn register(
     coordinator: &Arc<UnifiedCoordinator>,
     trunk: &SipOutboundConfig,
+    store: &connect_store::Store,
+    readiness: &connect_service::readiness::OperationalReadiness,
 ) -> Result<Option<rvoip_sip::RegistrationHandle>> {
     let Some(registrar) = &trunk.registrar_uri else {
         return Ok(None);
     };
+    if !store.takes_incoming_calls() {
+        // A second binding on the account would draw the original's calls here.
+        crate::restored_copy::refuse(readiness, "sip-registration");
+        return Ok(None);
+    }
     let password = crate::secrets::resolve(&trunk.auth_password_env)?
         .expose()
         .to_owned();

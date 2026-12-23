@@ -33,6 +33,11 @@ struct Admission {
     policy: ProviderSessionVoicePolicy,
     expires: i64,
     principals: Vec<i64>,
+    /// The installation copy that accepted this call. Another copy of the
+    /// same state never dials or ends it, because the original may be on it.
+    /// Absent means unknown, so not this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_copy: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,6 +152,10 @@ struct Calls {
     effects: BTreeMap<String, (usize, usize)>,
     notices: BTreeMap<i64, ProviderSessionVoiceView>,
     times: BTreeMap<i64, i64>,
+    /// When a provider read last found a call live. Never durable.
+    live: BTreeMap<String, std::time::Instant>,
+    /// When an end of such a call was first refused for want of that read.
+    asked: BTreeMap<String, std::time::Instant>,
 }
 #[derive(Default)]
 pub(crate) struct Index(RwLock<Calls>);
@@ -313,6 +322,13 @@ fn fact(d: &Decision, body: Vec<u8>, deliveries: Vec<Delivery>) -> Result<Fact> 
         body,
         deliveries,
     })
+}
+impl Index {
+    /// After a takeover the search for incoming calls starts at that moment.
+    pub(crate) fn search_from(&self, since: i64) -> Result<()> {
+        self.0.write().map_err(err)?.routes.start_at(since);
+        Ok(())
+    }
 }
 impl Store {
     pub fn check_provider_effect(entry: &Entry) -> Result<()> {
@@ -569,6 +585,7 @@ pub(super) fn prepare(
         policy: origin.policy.clone(),
         expires: origin.expires,
         principals,
+        installation_copy: Some(store.authority.state_identity().into()),
     });
     commit(
         store,
@@ -731,6 +748,34 @@ pub(super) fn issue(
         quarantine,
     )))
 }
+/// Remember a read that found a call of another copy live, for one end of it
+/// after a takeover.
+pub(super) fn seen_live(c: &Connection, captured: &ProviderSessionVoiceCapture) -> Result<()> {
+    if matches!(
+        captured.action,
+        ProviderSessionVoiceAction::Start | ProviderSessionVoiceAction::End
+    ) || !matches!(
+        captured.observation.state,
+        State::Voice(VoiceState::Starting | VoiceState::Active)
+    ) {
+        return Ok(());
+    }
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let mut rows = index.0.write().map_err(err)?;
+    rows.live.insert(captured.origin.id.clone(), captured.began);
+    Ok(())
+}
+/// Whether a read made for this end found the call live. Uses the read up.
+pub(super) fn take_live(c: &Connection, id: &str) -> Result<bool> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let mut rows = index.0.write().map_err(err)?;
+    let live = rows.live.remove(id);
+    let asked = *rows
+        .asked
+        .entry(id.into())
+        .or_insert_with(std::time::Instant::now);
+    Ok(live.is_some_and(|read| crate::proves_live(read, asked)))
+}
 pub(super) fn observe(
     store: &Store,
     tx: rusqlite::Transaction<'_>,
@@ -772,6 +817,10 @@ pub(super) fn refuse(
     id: &str,
     code: &str,
 ) -> Result<bool> {
+    let code = match get(&tx, id)? {
+        Some(call) if call.foreign(store) => crate::RESTORED_COPY,
+        _ => code,
+    };
     commit(
         store,
         tx,

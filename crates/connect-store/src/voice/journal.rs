@@ -118,6 +118,15 @@ pub(super) struct Row {
     audience: Vec<Address>,
     end: Option<Intent>,
     start_task: Option<String>,
+    /// The installation copy that accepted this call. Another copy of the
+    /// same state never dials or ends it, because the original may be on it.
+    /// Absent means unknown, so not this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_copy: Option<String>,
+    /// Still queued when this state was copied, so this copy never sent it
+    /// and holds nothing for it. What the original did with it is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    released: bool,
     #[serde(skip)]
     revision: i64,
     #[serde(skip)]
@@ -144,6 +153,8 @@ impl Row {
             credential: actor.credential_id.clone(),
             end: None,
             start_task: None,
+            installation_copy: Some(required(c)?.copy.clone()),
+            released: false,
             control: None,
             projection: None,
             revision: 0,
@@ -160,6 +171,12 @@ impl Row {
             self.call.state.as_str(),
             "ended" | "failed" | "cancelled" | "forbidden"
         )
+    }
+    fn foreign(&self, copy: &str) -> bool {
+        self.installation_copy.as_deref() != Some(copy)
+    }
+    fn holds_conversation(&self) -> bool {
+        !self.terminal() && !self.released
     }
     fn pending(&self) -> Option<(u8, i64, String)> {
         if self.terminal() || matches!(self.call.state.as_str(), "starting" | "ending") {
@@ -238,10 +255,20 @@ struct Rows {
     // A process-local admission cannot survive restart. Its earlier durable
     // claim already prevents replay of an interrupted physical mutation.
     dispatched: HashMap<String, String>,
+    /// When a provider read last found a call live. One end of a call that
+    /// another copy accepted uses it up. Never durable.
+    live: HashMap<String, std::time::Instant>,
+    /// The end intent for which such a read was already requested, and when.
+    asked: HashMap<String, (String, std::time::Instant)>,
     active: HashMap<String, usize>,
 }
 pub(crate) struct Index {
     pub(crate) installation: String,
+    /// This installation copy, from the Store's authority manager.
+    copy: String,
+    /// This copy took the provider account over, so it may also end the calls
+    /// that another copy accepted, right after a read that finds them live.
+    takes_over: bool,
     pub(crate) sip: Arc<crate::sip_legs::journal::Index>,
     rows: RwLock<Rows>,
     work: tokio::sync::Notify,
@@ -272,6 +299,14 @@ impl Index {
         let mut out: Vec<_> = self.read()?.ingress.values().cloned().collect();
         out.sort_unstable_by(|a, b| a.route.cmp(&b.route));
         Ok(out)
+    }
+    pub(crate) fn unfinished_elsewhere(&self) -> Result<usize> {
+        let rows = self.read()?;
+        Ok(rows
+            .calls
+            .values()
+            .filter(|row| !row.terminal() && row.foreign(&self.copy))
+            .count())
     }
     pub(crate) fn busy(&self, cid: &str) -> Result<bool> {
         Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0 || self.sip.busy(cid)?)
@@ -396,7 +431,8 @@ impl Rows {
                     || self.ingress.get(&i.route).is_some_and(|v| {
                         v.credential != i.credential
                             || v.phone != i.phone
-                            || v.since != i.since
+                            // Later only after a takeover.
+                            || v.since > i.since
                             || v.scope != i.scope
                             || v.scanned >= i.scanned
                     })
@@ -437,6 +473,7 @@ impl Rows {
                 if let Some(old) = self.calls.get(&call.id) {
                     if old.scope != r.scope
                         || old.start_task != r.start_task
+                        || old.installation_copy != r.installation_copy
                         || old.credential != r.credential
                         || old.audience != r.audience
                         || old.call.route_id != call.route_id
@@ -483,7 +520,7 @@ impl Rows {
                     if let Some(task) = old.pending() {
                         self.pending.remove(&task);
                     }
-                    if !old.terminal() {
+                    if old.holds_conversation() {
                         let count = self
                             .active
                             .get_mut(&old.scope.cid)
@@ -499,7 +536,7 @@ impl Rows {
                         }
                     }
                 }
-                if !row.terminal() {
+                if row.holds_conversation() {
                     *self.active.entry(row.scope.cid.clone()).or_default() += 1;
                 }
                 if let Some(i) = &row.end {
@@ -549,6 +586,8 @@ pub(crate) fn recover(
     c: &Connection,
     vault: &crate::protected_sdp::Vault,
     originals: &Originals,
+    copy: &str,
+    account_since: Option<i64>,
 ) -> Result<Arc<Index>> {
     let installation = c
         .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
@@ -556,7 +595,7 @@ pub(crate) fn recover(
         })
         .map_err(err)?;
     let mut rows = Rows::default();
-    let sip = Arc::new(crate::sip_legs::journal::Index::default());
+    let sip = Arc::new(crate::sip_legs::journal::Index::new(copy));
     let mut after = 0;
     // Provisioning may precede worker activation. Never infer the fate of an
     // ordinary in-flight call from an empty durable log.
@@ -595,8 +634,16 @@ pub(crate) fn recover(
             after = entry.seq;
         }
     }
+    // Calls that rang before this copy took the account are the original's.
+    let since = account_since.unwrap_or(0);
+    for ingress in rows.ingress.values_mut() {
+        ingress.since = ingress.since.max(since);
+        ingress.scanned = ingress.scanned.max(since.saturating_mul(1000));
+    }
     Ok(Arc::new(Index {
         installation,
+        copy: copy.into(),
+        takes_over: account_since.is_some(),
         sip,
         rows: RwLock::new(rows),
         work: Default::default(),
