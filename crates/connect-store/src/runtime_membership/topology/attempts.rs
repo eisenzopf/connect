@@ -556,6 +556,9 @@ pub(crate) fn project(
         EffectState::Prepared
     } else if record.state == OperationState::Unknown {
         EffectState::Unknown
+    } else if record.state.terminal() {
+        // Submitted, and proved to have changed nothing.
+        EffectState::Failed
     } else {
         EffectState::Submitting
     };
@@ -717,6 +720,7 @@ pub(super) fn install(db: &Connection) -> Result<()> {
                      WHEN connect_handoff_field_v1(record_id,'started')=0 THEN
                           CASE WHEN state IN ('failed','cancelled') THEN 'cancelled' ELSE 'prepared' END
                      WHEN state='unknown' THEN 'unknown'
+                     WHEN state IN ('failed','cancelled') THEN 'failed'
                      ELSE 'submitting' END,
                 connect_handoff_field_v1(record_id,'started'),
                 connect_handoff_field_v1(record_id,'started'),NULL,NULL

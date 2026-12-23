@@ -782,6 +782,25 @@ impl Runtime {
         };
         *stage = HandoffStage::Settlement;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
+            managed_final::Outcome::NotApplied { attempt, error } => {
+                if let Some(shadow) = &owner_shadow {
+                    shadow.settle(false);
+                }
+                let attempt = Arc::new(attempt);
+                tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Started Handoff attempt changed nothing");
+                let recorded = self
+                    .settle_not_applied_handoff(&result_capacity, attempt.clone())
+                    .await;
+                if let Err(refused) = recorded {
+                    // Without that record nobody else learns the proof.
+                    tracing::warn!(target:"connect_service::canonical_handoff",code=%refused.code,"Unchanged Handoff could not be recorded; it stays uncertain");
+                    result_capacity.remember_unknown(attempt.clone())?;
+                    return self
+                        .settle_uncertain_handoff(result_capacity, attempt)
+                        .await;
+                }
+                return Err(error);
+            }
             managed_final::Outcome::Uncertain { attempt, error } => {
                 if let Some(shadow) = &owner_shadow {
                     shadow.settle_uncertain();
@@ -967,6 +986,25 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    async fn settle_not_applied_handoff(
+        &self,
+        capacity: &crate::orchestration_owner::effects::HandoffReceipt,
+        attempt: Arc<connect_store::NativeHandoffAttempt>,
+    ) -> Result<()> {
+        capacity
+            .settle(
+                attempt.attempt_binding(),
+                retry_metadata(&self.media.store, &self.stop, || {
+                    let store = self.media.store.clone();
+                    let attempt = attempt.clone();
+                    handoff_store_call("settle_not_applied", move || {
+                        store.record_native_handoff_not_applied(&attempt)
+                    })
+                }),
+            )
+            .await
     }
 
     async fn settle_uncertain_handoff(
