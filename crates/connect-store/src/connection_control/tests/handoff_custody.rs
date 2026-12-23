@@ -64,7 +64,7 @@ pub(super) fn plan(
 }
 /// The same plan for ports whose receiver revisions the caller already knows,
 /// such as Session-held ports, which have no Store connection row.
-fn plan_with(
+pub(super) fn plan_with(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     origin: &NativeHandoffOrigin,

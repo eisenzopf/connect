@@ -720,7 +720,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     );
     assert!(durable.effects.is_empty());
     // A signed, completed result must agree with the exact original offer
-    // and its confirmed effect. An answer alone cannot establish readiness.
+    // and its one confirmed attempt. An answer alone cannot establish readiness.
     let private_actor = f
         .server
         .store
@@ -740,12 +740,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     assert_eq!(offer.connection_id.as_deref(), Some("private-consultant"));
     assert_eq!(offer.result.unwrap(), signed["result"]);
     assert_eq!(signed["result"]["stream_revision"], 2);
-    assert_eq!(offer.effects.len(), 1);
-    assert_eq!(
-        offer.effects[0].state,
-        connect_protocol::transitions::EffectState::Confirmed
-    );
-    assert_eq!(offer.effects[0].attempt, 1);
+    evidence::offered_once(&f, "private-consultant-offer");
     assert_eq!(evidence::reservations(&f, "private-consultant-offer"), 1);
     let remote_snapshot_key = f
         .server
@@ -888,11 +883,26 @@ async fn private_candidate_case_with_auxiliary_checks(
                 lost.effects[0].state,
                 connect_protocol::transitions::EffectState::Confirmed
             );
-            wait_slots(&f, 2).await;
+            // Only the caller's own connection ends. The consultation stays
+            // open until someone ends or returns it (ORCH-CONSULT/remote-fenced).
+            wait_slots(&f, 3).await;
             evidence::attempt(&f, origin.record_id(), evidence::Observation::RemoteEnded);
             if return_to_public {
                 let operator = f.server.store.authenticate(&f.admin).unwrap();
-                f.server.store.revoke(&operator, &credential.id).unwrap();
+                // The caller's own withdrawal may still hold the authority. A
+                // busy refusal changed nothing and asks for the same command.
+                let until = tokio::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    match f.server.store.revoke(&operator, &credential.id) {
+                        Err(busy)
+                            if busy.code == "authority-busy"
+                                && tokio::time::Instant::now() < until =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(5)).await
+                        }
+                        done => break done.unwrap(),
+                    }
+                }
                 if let Some(probe) = &sdk_probe {
                     probe.revoked(&f).await;
                 }

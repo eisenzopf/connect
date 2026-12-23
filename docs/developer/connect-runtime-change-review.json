@@ -1513,7 +1513,7 @@
           "dtmf_contention_closes_the_registration_gap_without_retrying_storage_failure"
         ],
         [
-          "crates/connect-session-runtime/src/connection/signal.rs",
+          "crates/connect-orchestration/src/typed/signal.rs",
           "signal_rows_require_the_exact_live_binding_and_named_scope"
         ],
         [
@@ -2548,6 +2548,10 @@
         [
           "crates/connect-server/tests/behaviour/connection_replace.rs",
           "replace_without_permission_is_refused_and_call_is_untouched"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "a_device_without_listen_permission_cannot_take_over_the_call"
         ]
       ],
       "remaining": "The combined run refused two moves before restart and late target loss. Both passed in the small repeat. Reproduce and resolve the nondeterminism, retain duplex media through cut and verify cross-transport behavior."
@@ -5382,7 +5386,7 @@
         ],
         [
           "sdk/tests/test_python_readers.py",
-          "test_generic_session_matches_the_current_event_snapshot"
+          "test_session_result_and_event_snapshot_are_checked_as_different_shapes"
         ],
         [
           "sdk/tests/node_sdk.test.mjs",
@@ -8789,7 +8793,7 @@
         "RS-1085",
         "RS-1203",
         "RS-1204",
-        "RS-1205",
+        "RS-1606",
         "RS-1201",
         "RS-1202",
         "RS-066",
@@ -10813,6 +10817,10 @@
         [
           "crates/connect-server/tests/behaviour/telephone.rs",
           "restart_after_transfer_keeps_the_result_ends_the_phone_call_and_the_natives_rejoin"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/credential_refresh.rs",
+          "production_private_credential_rotation_preserves_pair_return_and_exact_revocation"
         ]
       ],
       "remaining": "Run public route and SDK cases on each supported profile and retain independent evidence."
@@ -13756,7 +13764,7 @@
           "handoff_leave_accepts_only_its_own_single_generation_retirement"
         ],
         [
-          "crates/connect-session-runtime/src/handoff/tests.rs",
+          "crates/connect-session-runtime/tests/transfer_traces.rs",
           "linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once"
         ],
         [
@@ -14382,6 +14390,22 @@
         [
           "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs",
           "replacement_projection_consumes_only_a_waiting_revision_and_exact_predecessor"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups.rs",
+          "production_disjoint_private_consultations_preserve_each_others_audio_and_return_independently"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups.rs",
+          "production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs",
+          "production_handoff_retries_its_own_switch_after_a_busy_session_model"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "a_phone_account_without_listen_permission_is_never_dialled"
         ]
       ],
       "remaining": "Qualify decoded continuity, withheld acknowledgements and rollback across the approved device and transport profiles."
@@ -17558,8 +17582,7 @@
         "RTEST-342": "test_python_readers.TypedPythonReaders",
         "RTEST-343": "test_python_readers.TypedPythonReaders",
         "RTEST-344": "test_python_readers.TypedPythonReaders",
-        "RTEST-345": "test_python_readers.TypedPythonReaders",
-        "RTEST-346": "test_python_readers.TypedPythonReaders"
+        "RTEST-345": "test_python_readers.TypedPythonReaders"
       },
       "cases": {
         "RTEST-106": "Passed",
@@ -17567,8 +17590,7 @@
         "RTEST-342": "Passed",
         "RTEST-343": "Passed",
         "RTEST-344": "Passed",
-        "RTEST-345": "Passed",
-        "RTEST-346": "Passed"
+        "RTEST-345": "Passed"
       },
       "inputs_sha256": "7404f8a9943ccba92f8232f3bf85f868d1fab3c82dd31e9877becd6c04f54265",
       "log_sha256": "ec818039ed85c066ac96d1f0f43382a460e33f55400d975f9228fb1b8529c208",
@@ -20261,6 +20283,67 @@
         "RTEST-1397": "session_runtime::replace_recovery::tests"
       },
       "inputs_sha256": "125008377e25825c5761864058c2c1a1c55796d1ae2b22704dc2736f415838fa",
+      "log_sha256": null,
+      "logs": []
+    },
+    "private_consultation_server": {
+      "runner": "cargo",
+      "scope": "Needs --features test-support. A plain run leaves these tests out without a warning · awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-1398": "Unrun",
+        "RTEST-1399": "Unrun",
+        "RTEST-1400": "Unrun",
+        "RTEST-1401": "Unrun"
+      },
+      "integration_target": "gate6_canonical_runtime",
+      "modules": {
+        "RTEST-1398": "canonical_native_connections::consultation::groups",
+        "RTEST-1399": "canonical_native_connections::consultation::groups",
+        "RTEST-1400": "canonical_native_connections::consultation::groups::credential_refresh",
+        "RTEST-1401": "canonical_native_connections::consultation::groups::handoff"
+      },
+      "inputs_sha256": "036fcf3debdb513ac04f2448cc660180850c2f9d92f9e5429fc0de254ebee523",
+      "log_sha256": null,
+      "logs": []
+    },
+    "listen_permission_device": {
+      "runner": "cargo",
+      "scope": "Awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-1402": "Unrun"
+      },
+      "integration_target": "behaviour_connection_replace",
+      "modules": {
+        "RTEST-1402": "connection_replace"
+      },
+      "inputs_sha256": "dab3b90557adacbfe4e9c1aaece2d9dbedc85bce18a7a9648238b006899901ee",
+      "log_sha256": null,
+      "logs": []
+    },
+    "listen_permission_telephone": {
+      "runner": "cargo",
+      "scope": "Awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-1403": "Unrun"
+      },
+      "integration_target": "behaviour_telephone",
+      "modules": {
+        "RTEST-1403": "telephone"
+      },
+      "inputs_sha256": "414896aba388f74fd745dd2d402a78005afb540f2a02c2803d719ebef5cb7a14",
+      "log_sha256": null,
+      "logs": []
+    },
+    "python_result_shapes": {
+      "runner": "unittest",
+      "scope": "Test renamed on Dec 22 · awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-346": "Unrun"
+      },
+      "modules": {
+        "RTEST-346": "test_python_readers.TypedPythonReaders"
+      },
+      "inputs_sha256": "bb9efb6187a63b3b1632f5157565ef6f0a55472c35fac97a9f71e9a5db58752c",
       "log_sha256": null,
       "logs": []
     }

@@ -105,6 +105,17 @@ impl Active {
     pub(super) fn current(&self) -> bool {
         self.valid(self.media_credential())
     }
+    /// This connection was ended or withdrawn. It never comes back.
+    pub(super) fn retired(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == RETIRED
+    }
+    /// The person, device or credential behind this connection lost its
+    /// authority. An ordinary disconnect alone does not make this true.
+    fn fenced(&self) -> bool {
+        !self.custody_credential(READY).current()
+            || !self.generation.current()
+            || self.endpoint.withdrawn()
+    }
     pub(super) fn exact_credential_current(&self) -> bool {
         self.valid(&self.credentials)
     }
@@ -491,6 +502,11 @@ impl NativeMediaOrigin {
     pub fn session_offer_live(&self) -> Option<bool> {
         self.session_active()
             .map(|a| self.credential_matches() && a.current())
+    }
+    /// Whether revocation, not a disconnect, took this connection's authority.
+    /// It stays readable after the connection retired.
+    pub fn session_offer_fenced(&self) -> bool {
+        self.session_active().is_some_and(|active| active.fenced())
     }
     pub(super) fn session_lifetime(&self) -> SessionLifetime {
         SessionLifetime(self.session_active().map(Arc::downgrade), None)

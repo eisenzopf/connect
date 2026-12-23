@@ -206,3 +206,28 @@ pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
         })
         .unwrap_or_else(|| panic!("no ready connection {id}"))
 }
+
+/// A participant's Session role as the Session's owner reports it now.
+pub(crate) fn session_role(f: &Fixture, participant: &str) -> String {
+    let (credential, room) = reader(f);
+    let page = f
+        .server
+        .store
+        .conversation_snapshot(
+            &credential,
+            &room,
+            serde_json::from_value(json!({})).unwrap(),
+        )
+        .unwrap();
+    page.items
+        .into_iter()
+        .find_map(|item| match item {
+            connect_protocol::events::SnapshotItem::SessionParticipant(p)
+                if p.session_id == "native-session" && p.participant_id == participant =>
+            {
+                Some(p.role)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no Session participant {participant}"))
+}

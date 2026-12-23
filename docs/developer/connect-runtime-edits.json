@@ -208,7 +208,7 @@
       "area": "Browser operation status",
       "sources": [
         "sdk/typescript/src/operation_watch.ts:45",
-        "sdk/typescript/src/operation_watch.ts:127",
+        "sdk/typescript/src/operation_watch.ts:121",
         "sdk/typescript/src/browser_sdk.ts:1587",
         "sdk/typescript/src/browser_sdk.ts:2822"
       ],

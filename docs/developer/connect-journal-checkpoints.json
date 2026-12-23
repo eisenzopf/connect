@@ -523,9 +523,9 @@
         "contracts/device-replacement.md:460",
         "contracts/device-replacement.md:507",
         "contracts/device-replacement.md:535",
-        "contracts/device-replacement.md:817",
-        "contracts/device-replacement.md:878",
-        "contracts/device-replacement.md:911",
+        "contracts/device-replacement.md:820",
+        "contracts/device-replacement.md:881",
+        "contracts/device-replacement.md:914",
         "orchestration/connect.yaml:4250",
         "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
         "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:981",
@@ -1156,7 +1156,7 @@
       "refs": [
         "orchestration/connect.yaml:3415",
         "orchestration/connect.yaml:3471",
-        "contracts/connect-control-v1.md:85",
+        "contracts/connect-control-v1.md:93",
         "contracts/openapi-attachments.json:244"
       ],
       "variants": [
@@ -1427,7 +1427,7 @@
         "contracts/connectors/profile-v2.md:65",
         "contracts/connect-transitions.md:215",
         "contracts/connect-transitions.md:228",
-        "contracts/device-replacement.md:817"
+        "contracts/device-replacement.md:820"
       ],
       "variants": [
         {

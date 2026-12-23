@@ -21,7 +21,7 @@ facade have separate modules. Consumers import protocol types from
 | `history(conversation_id, after, limit)` | Ordered `HistoryPage`; follow next until empty |
 | `inbox(cursor, limit, wait_ms)` | Resumable `InboxPage`; at-least-once events |
 | `request_status(request_id)` | Accepted saved outcome, Rejected, or NotFound |
-| `close_conversation(request_id, conversation_id)` | Blocks new sends; history/receipts remain |
+| `close_conversation(request_id, conversation_id)` | Blocks new work and ends its live Sessions; history/receipts remain |
 | `health()` | Network installation/profile/schema facts |
 | `request(Operation)` | Full typed application operation |
 | `request_cancelled(operation, token)` | Explicit cancellation; closes physical peer |
