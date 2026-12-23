@@ -17,6 +17,9 @@ pub struct Request {
     pub expected_revision: u64,
     /// The caller knows that this dial carried no ring limit.
     pub without_ring_limit: bool,
+    /// This installation is a restored copy, and no operator recorded that the
+    /// original is stopped. The original may still be on the call.
+    pub original_may_run: bool,
     pub evidence: Attestation,
 }
 
@@ -27,6 +30,8 @@ pub enum Refused {
     Forbidden,
     /// The call is retired, was never sent, or belongs to this runtime.
     NotLost,
+    /// First an operator must record that this copy takes over.
+    OriginalMayRun,
     AlreadyReleased,
     StaleRevision,
     /// `without_ring_limit` does not match how the call was dialled.
@@ -80,6 +85,9 @@ pub fn release(
     if !lost {
         return Err(Refused::NotLost);
     }
+    if request.original_may_run {
+        return Err(Refused::OriginalMayRun);
+    }
     if request.expected_revision != call.revision {
         return Err(Refused::StaleRevision);
     }
@@ -120,7 +128,7 @@ pub fn release(
 }
 
 /// The first second at which an unanswered phone should have stopped ringing.
-fn ringing_over(call: &Call<'_>) -> u64 {
+pub(super) fn ringing_over(call: &Call<'_>) -> u64 {
     call.sent_at
         .unwrap_or(u64::MAX)
         .saturating_add(call.ring_limit.unwrap_or(DEFAULT_RING_LIMIT))

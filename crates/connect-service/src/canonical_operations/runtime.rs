@@ -262,7 +262,13 @@ impl Service {
         let record = replacer.observed_record(observation, &key, permitted_record, false)?;
         if matches!(claim.action, OperationAction::Reconcile { .. }) {
             let record = replacer
-                .release_lost(caller, claim, record, fence()?)
+                .release_lost(
+                    caller,
+                    claim,
+                    record,
+                    fence()?,
+                    !self.store.takes_incoming_calls(),
+                )
                 .await?;
             return Ok(response(record));
         }

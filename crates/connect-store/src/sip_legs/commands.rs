@@ -72,6 +72,7 @@ impl Command {
                         end_requested: false,
                         created_at: at,
                         updated_at: at,
+                        custody: None,
                     },
                     scope: scope.clone(),
                     credential: self.credential.clone(),

@@ -401,7 +401,7 @@ pub struct OperationRecord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallCustody {
-    /// A connection slot, and the Session cannot finish.
+    /// A connection slot, and the Session or Conversation cannot finish.
     Held,
     /// Someone released it. The slot is free again.
     Released,

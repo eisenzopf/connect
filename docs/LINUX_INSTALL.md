@@ -199,7 +199,9 @@ At start the server logs how many unfinished calls and SIP legs another copy acc
 ### Release a call that still blocks a Conversation
 
 A SIP leg, or a route call without a provider ID, can stay `uncertain` for ever in a
-copy. While it blocks the Conversation, the Conversation can't be closed. When you know
+copy. While it blocks the Conversation, the Conversation can't be closed. `call_status`
+and `sip_status` show `custody: held` while it does, and `custody: released` once it
+no longer does. When you know
 that the original server is stopped or no longer has the call, end the block with
 `sip_release` or `call_release` ([fields](../contracts/connect-control-v1.md)):
 
@@ -217,6 +219,10 @@ that the original server is stopped or no longer has the call, end the block wit
   repeat it with `accepted_by_unknown: true` and `original_stopped: true`.
 - A route call with a provider ID is refused, because the provider can still report how
   it ended.
+
+A first call or a phone move that a restart left `unknown` is released with
+`operation.reconcile`. A restored copy refuses this until the takeover below, because the
+original may still have the phone.
 
 ### Take over the incoming calls
 

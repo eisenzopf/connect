@@ -40,6 +40,11 @@ KINDS = {
 }
 
 
+def _custody(value):
+    """Absent unless a status read shows an uncertain call or leg."""
+    return "custody" not in value or value["custody"] in ("held", "released")
+
+
 def expected_kind(operation):
     try:
         return KINDS[operation["op"]]
@@ -97,12 +102,12 @@ def valid_data(kind, data, depth=0):
     if kind == "accepted":
         return _fields(data, ("request_id", "message_id", "conversation_id")) and ("receipt" not in data or valid_mutation_receipt(data["receipt"], data["request_id"], data["conversation_id"]))
     if kind == "call":
-        return _fields(data, ("id", "conversation_id", "route_id", "destination", "state", "direction"), ("provider_id", "ended_reason")) and type(data.get("end_requested")) is bool
+        return _fields(data, ("id", "conversation_id", "route_id", "destination", "state", "direction"), ("provider_id", "ended_reason")) and type(data.get("end_requested")) is bool and _custody(data)
     if kind == "session":
         # The server's Session result, not the Session snapshot that events carry.
         return _fields(data, ("id", "conversation_id", "initiator_id", "participant_id", "state"), ("ended_reason",)) and _array(data.get("media"), lambda x: isinstance(x, str)) and all(_integer(data.get(k)) for k in ("created_at", "updated_at"))
     if kind == "sip_leg":
-        return _fields(data, ("id", "conversation_id", "session_id", "destination", "state"), ("connection_id", "ended_reason")) and type(data.get("end_requested")) is bool and all(type(data.get(k)) is int and data[k] >= 0 for k in ("created_at", "updated_at"))
+        return _fields(data, ("id", "conversation_id", "session_id", "destination", "state"), ("connection_id", "ended_reason")) and type(data.get("end_requested")) is bool and _custody(data) and all(type(data.get(k)) is int and data[k] >= 0 for k in ("created_at", "updated_at"))
     if kind == "availability":
         return _fields(data, ("identity_id", "state"), ("preferred_route",)) and all(k in data and (data[k] is None or (type(data[k]) is int and data[k] >= 0)) for k in ("expires_at", "observed_at"))
     if kind == "browser_binding":

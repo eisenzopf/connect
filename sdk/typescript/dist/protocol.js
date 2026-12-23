@@ -123,8 +123,13 @@ function session(value) {
 function sipLeg(value) {
     return (fields(value, ["id", "conversation_id", "session_id", "destination", "state"], ["connection_id", "ended_reason"]) &&
         typeof value.end_requested === "boolean" &&
+        custody(value.custody) &&
         integer(value.created_at) &&
         integer(value.updated_at));
+}
+/** Absent unless a status read shows an uncertain call or leg. */
+function custody(value) {
+    return value === undefined || value === "held" || value === "released";
 }
 function artifact(value) {
     return (fields(value, [
@@ -206,7 +211,9 @@ function validData(kind, data, depth = 0) {
                 "destination",
                 "state",
                 "direction",
-            ], ["provider_id", "ended_reason"]) && typeof data.end_requested === "boolean");
+            ], ["provider_id", "ended_reason"]) &&
+                typeof data.end_requested === "boolean" &&
+                custody(data.custody));
         case "session":
             return session(data);
         case "sip_leg":

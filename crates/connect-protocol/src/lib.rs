@@ -758,6 +758,10 @@ pub struct SipLeg {
     pub end_requested: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Only a status read of an uncertain leg shows this: whether it still
+    /// blocks its Conversation, or no longer does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody: Option<transitions::CallCustody>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -919,6 +923,10 @@ pub struct Call {
     pub state: String,
     pub provider_id: Option<String>,
     pub ended_reason: Option<String>,
+    /// Only a status read of an uncertain call shows this: whether it still
+    /// blocks its Conversation, or no longer does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody: Option<transitions::CallCustody>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

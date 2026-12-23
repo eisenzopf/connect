@@ -80,6 +80,12 @@ impl Row {
     pub fn foreign(&self, copy: &str) -> bool {
         self.installation_copy.as_deref() != Some(copy)
     }
+    pub fn custody(&self) -> Option<connect_protocol::transitions::CallCustody> {
+        crate::copied_calls::shown(
+            self.leg.state == "uncertain",
+            self.holds_conversation(),
+        )
+    }
     fn holds_conversation(&self) -> bool {
         !self.terminal() && !self.released
     }

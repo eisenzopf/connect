@@ -248,6 +248,62 @@ above) and not a person's word.
 It also needs a contract sentence, and in the journal entry a second form that names the
 move's own effect in place of a dial. No code is written for this section.
 
+## A SIP leg of this server's own that a crash left uncertain
+
+**Nothing frees it today.** Checked by reading:
+
+- The settlement after a restart sets the leg to `uncertain` if it was being dialled or
+  ended, and to `failed` if it was connected (`Change::Interrupted` in
+  [sip_legs/journal.rs](../../crates/connect-store/src/sip_legs/journal.rs)). An
+  `uncertain` leg blocks its Conversation. A later report can only settle it through a
+  connection that the process itself made, and that is gone.
+- [Acting on a late reply](telephone-restart-replies.md) would send a CANCEL or a BYE. It
+  doesn't settle a record, and it covers a leg only in a server that runs such legs.
+- The proposal for vanished phones watches connected calls of the running server. It
+  makes no statement about a call whose process is gone.
+- `sip_release` refuses it, because this server accepted it itself.
+
+`connect serve` never dials such a leg, so it can only come from an older installation or
+from the assistant task command (`vapi_task`), which runs the older server.
+
+*Proposal: the rule for lost first calls, on the request that exists.* A person releases
+it with `sip_release` when all of this holds:
+
+1. **The runtime ended.** The start found the leg in the journal, before the first
+   request. The lock and the list are the same proof as for a browser move. A leg that
+   became uncertain in the running process is refused, because its connection can still
+   report the end.
+2. **The phone stopped ringing.** The leg has the time of its dial and no ring limit, so
+   180 seconds and twice SIP's 32 seconds must have passed since then.
+3. **The person says so.** `attestation` as now, and a new field `without_ring_limit: true`.
+   `original_stopped` is refused here, since there is no other server.
+4. **This is not a restored copy**, or it took over. That is the same check as for first
+   calls and moves.
+
+The leg stays `uncertain`, nothing is sent, and a phone that was answered before the
+crash stays the stated gap. The decision goes in the same journal entry, with the reason
+"ended runtime" in place of the copy. The chart needs no new row: it is
+`custody-release`, as for a first call.
+
+*A route call of this server's own* needs no rule when it has a provider ID, because a
+read settles it. `connect serve` has no reader for these older calls, though, so there it
+stays held. Without a provider ID the same proposal fits, but its ring limit belongs to
+the provider and is not known here. I would leave route calls out until one is seen.
+
+*Not covered on purpose:* a leg or call still `pending` in this server's own journal
+under `connect serve`. It was never sent, so the start can end it as `cancelled` without a
+person. That is a change to the restart settlement and not a release.
+
+## First calls and phone moves on a restored copy
+
+Both are released for a lost call of an earlier runtime. A backup that is opened
+elsewhere is a later runtime too, while the original may still have the phone. So a
+restored copy refuses the release until an operator runs `connect provider-takeover`,
+which says that the original is stopped. No new field is stored for this, because every
+backup and restore clears that record. A decision taken before the backup stays valid in
+the copy. The limit: a copy that runs beside its original on purpose can't release its
+own lost calls either, unless it takes over.
+
 ## What must change in the rules
 
 - The chart gets a release row for each: from an unknown hold to a released one, with

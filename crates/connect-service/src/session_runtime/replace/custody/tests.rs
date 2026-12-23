@@ -19,12 +19,16 @@ use connect_protocol::transitions::{CustodyRelease, ReconcileOutcome};
 const CALL: &str = "call-9@pbx";
 /// Longer than any phone may ring, counted from the dial.
 const LATER: i64 = 300;
+/// The epoch of the runtime that dialled.
+const FIRST: u64 = 1000;
 
 struct World {
     dir: tempfile::TempDir,
     runtime: tokio::runtime::Runtime,
     store: Option<TestStore>,
     epoch: u64,
+    /// This server is a restored copy that didn't take over.
+    copy: bool,
 }
 
 /// One start of the server on the same journal.
@@ -47,7 +51,7 @@ impl World {
             .unwrap();
         let path = dir.path().join("state.sqlite");
         let store = TestStore::create(&path);
-        let db = open_bound(&path, 1, &store);
+        let db = open_bound(&path, FIRST, &store);
         store.provision_owner(&db, &runtime);
         store.install_history(&db, &runtime);
         let sink = DurableBinding::new(db.clone(), store.store.clone(), runtime.handle().clone());
@@ -93,7 +97,8 @@ impl World {
             dir,
             runtime,
             store: Some(store),
-            epoch: 1,
+            epoch: FIRST,
+            copy: false,
         }
     }
 
@@ -245,6 +250,7 @@ impl World {
             claim,
             target,
             Arc::new(move || current),
+            self.copy,
             chrono::Utc::now().timestamp() + after,
         ))
     }
@@ -454,6 +460,56 @@ fn a_refused_release_of_a_move_changes_nothing() {
 }
 
 #[test]
+fn a_restored_copy_releases_a_move_only_after_the_takeover() {
+    let mut world = World::crashed(false);
+    let start = world.start();
+    let caller = world.caller();
+    let asked = claim("end", "move", |_| {});
+    let before = held(&start);
+    world.copy = true;
+    assert_eq!(
+        world
+            .release(&start, &caller, &asked, true, LATER)
+            .unwrap_err()
+            .code,
+        "reconciliation-required"
+    );
+    assert_eq!(held(&start), before);
+    assert_eq!(world.read(&start, "move").custody, Some(CallCustody::Held));
+    world.copy = false;
+    world.release(&start, &caller, &asked, true, LATER).unwrap();
+    world.stop(start);
+    // A later copy keeps what was decided.
+    world.copy = true;
+    let start = world.start();
+    assert_eq!(
+        world.read(&start, "move").custody,
+        Some(CallCustody::Released)
+    );
+    world.stop(start);
+}
+
+/// An epoch starts from the wall clock, so a clock that was set back gives a
+/// later runtime a smaller one.
+#[test]
+fn a_clock_set_back_between_starts_stops_neither_the_release_nor_the_start() {
+    let mut world = World::crashed(false);
+    world.epoch = FIRST / 2;
+    let start = world.start();
+    let caller = world.caller();
+    let asked = claim("end", "move", |_| {});
+    world.release(&start, &caller, &asked, true, LATER).unwrap();
+    world.stop(start);
+    world.epoch = FIRST / 4;
+    let start = world.start();
+    assert_eq!(
+        world.read(&start, "move").custody,
+        Some(CallCustody::Released)
+    );
+    world.stop(start);
+}
+
+#[test]
 fn a_start_refuses_a_release_that_does_not_fit_its_dial() {
     let mut world = World::crashed(false);
     let start = world.start();
@@ -472,11 +528,9 @@ fn a_start_refuses_a_release_that_does_not_fit_its_dial() {
         |r| r.dial.call_id = "another@pbx".into(),
         |r| r.dial.sent_at -= 1,
         |r| r.dial.runtime += 1,
-        // The runtime that dialled cannot have decided, nor an earlier one or
-        // one still to come.
-        |r| r.runtime = 1,
+        // The runtime that dialled cannot have decided, nor an unnamed one.
+        |r| r.runtime = FIRST,
         |r| r.runtime = 0,
-        |r| r.runtime = 99,
         |r| r.expected_revision = 3,
         |r| r.without_ring_limit = false,
         |r| r.attestation = String::new(),

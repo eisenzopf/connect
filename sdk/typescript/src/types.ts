@@ -326,6 +326,8 @@ export interface Call {
     end_requested: boolean;
     provider_id: string | null;
     ended_reason: string | null;
+    /** Only on a status read of an uncertain call: does it still block its Conversation? */
+    custody?: "held" | "released";
 }
 export type DeliveryState =
     "queued" | "accepted" | "delivered" | "read" | "failed" | "unknown";
@@ -391,6 +393,8 @@ export interface SipLeg {
     end_requested: boolean;
     created_at: number;
     updated_at: number;
+    /** Only on a status read of an uncertain leg: does it still block its Conversation? */
+    custody?: "held" | "released";
 }
 export interface Availability {
     identity_id: string;

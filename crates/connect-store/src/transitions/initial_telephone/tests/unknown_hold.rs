@@ -224,6 +224,36 @@ fn a_lost_dial_keeps_its_connection_slot_and_its_session_after_every_restart() {
             .require_session_provider_releases(&untouched.conversation_id, &untouched.session_id)
             .unwrap();
     }
+    // In a backup opened elsewhere the original may still have the phone. The
+    // copy releases nothing until an operator says that it takes over.
+    let copy = _dir.path().join("copy.sqlite3");
+    store.backup(&copy).unwrap();
+    let secret = |path: &std::path::Path| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".durable-installation");
+        name
+    };
+    std::fs::copy(secret(&store.path), secret(&copy)).unwrap();
+    for taken_over in [false, true] {
+        drop(store);
+        let saved = host.stop_for_restart();
+        if taken_over {
+            let owner = crate::InstallationOwnership::acquire(&copy).unwrap();
+            assert!(Store::take_over_provider_account(&owner, &copy).unwrap());
+        }
+        store = Store::open_owned_for_test(&copy, Limits::default()).unwrap();
+        host = store.restored_session_host_for_test(saved, key);
+        if !taken_over {
+            let _late = crate::test_clock::Clock::at(crate::now() + 1000);
+            let revision = read(&store, key, &dials[0]).revision;
+            let asked = release("in-copy", &dials[0], revision);
+            let refused = store.execute_operation_action(key, asked).unwrap_err();
+            assert_eq!(refused.code, "reconciliation-required");
+            assert!(refused.message.contains("restored copy"), "{refused:?}");
+        }
+        assert_eq!(occupied(&store), 2);
+    }
+    // The rest runs on the copy that took over.
     // One free slot each admits both kinds of request, so the refusals above
     // came from the lost dials and nothing else.
     store.limits.connections = 3;

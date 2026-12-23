@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used)]
+use connect_protocol::transitions::CallCustody;
 use super::{
     journal::{Change, Command, Mutation},
     *,
@@ -466,6 +467,17 @@ fn change(
     f(release);
     op
 }
+/// What a status read of the leg shows about its hold.
+fn shown(store: &Store, f: &Fixture, id: &str) -> Option<CallCustody> {
+    let asked = Operation::SipStatus {
+        conversation_id: f.cid.clone(),
+        sip_leg_id: id.into(),
+    };
+    let Outcome::SipLeg(leg) = store.execute(&f.caller, &asked).unwrap() else {
+        panic!("a leg")
+    };
+    leg.custody
+}
 fn refused(store: &Store, key: &str, op: &Operation) -> String {
     store.execute(key, op).unwrap_err().code
 }
@@ -485,8 +497,11 @@ fn a_person_releases_a_copied_leg_once_and_it_stays_uncertain_and_released() {
     let f = Fixture::new();
     let (copy, held) = copied(&f);
     let asked = release(&f, &held.id, "release");
+    assert_eq!(shown(&f.store, &f, &held.id), None);
+    assert_eq!(shown(&copy, &f, &held.id), Some(CallCustody::Held));
     let answer = copy.execute(&f.caller, &asked).unwrap();
     assert_eq!(answer, Outcome::SipLeg(held.clone()));
+    assert_eq!(shown(&copy, &f, &held.id), Some(CallCustody::Released));
     let index = copy.telephone().unwrap();
     assert!(!index.busy(&f.cid).unwrap());
     // The same request reads the same answer, another one finds nothing held.
@@ -520,6 +535,7 @@ fn a_person_releases_a_copied_leg_once_and_it_stays_uncertain_and_released() {
         let row = index.sip.row(&held.id).unwrap();
         assert!(row.released);
         assert_eq!(row.leg, held);
+        assert_eq!(shown(&copy, &f, &held.id), Some(CallCustody::Released));
         assert!(copy.claim_sip_leg_job().unwrap().is_none());
     }
 }

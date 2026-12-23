@@ -71,9 +71,11 @@ impl Dial {
         at: i64,
         request: Request,
     ) -> std::result::Result<settlement::Release, Refused> {
-        // The writer's epoch only grows. A later runtime is the only one
-        // that may decide about this dial.
-        if runtime <= self.runtime {
+        // The writer's epoch names one runtime. It starts from the wall clock,
+        // which an operator can set back, so its size says nothing about the
+        // order. A lost move was read from the journal at the start, under the
+        // installation's lock, so another epoch is always an ended runtime.
+        if runtime == 0 || runtime == self.runtime {
             return Err(Refused::NotLost);
         }
         settlement::release(
@@ -94,8 +96,11 @@ impl Dial {
 }
 
 impl Release {
-    fn request(&self) -> std::result::Result<Request, Refused> {
+    /// `original_may_run` is a fact of the server that decides. A decision
+    /// stands in later copies too, so replay passes false.
+    fn request(&self, original_may_run: bool) -> std::result::Result<Request, Refused> {
         Ok(Request {
+            original_may_run,
             // The commit was fenced on current rights. The sealed journal
             // entry shows on replay that it was.
             authorized: true,
@@ -140,15 +145,14 @@ impl Dials {
     pub(in crate::session_runtime) fn released(
         &self,
         decisions: &Snapshot,
-        current: u64,
     ) -> connect_durable::Result<HashSet<i64>> {
         let mut released = HashSet::new();
         for (target, at, release) in decisions.releases() {
-            let request = release.request().map_err(|_| INVALID)?;
+            let request = release.request(false).map_err(|_| INVALID)?;
             let dial = self
                 .0
                 .get(&target)
-                .filter(|dial| **dial == release.dial && release.runtime <= current)
+                .filter(|dial| **dial == release.dial)
                 .ok_or(INVALID)?;
             dial.decide(false, release.runtime, at, request)
                 .map_err(|_| INVALID)?;
@@ -213,15 +217,18 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
     /// End custody of one lost move. `current` proves rights to this exact
     /// move again when the decision is written. The outcome stays unknown.
+    /// In a restored copy that didn't take over, the original may still have
+    /// the phone, whatever the epoch says.
     pub(crate) async fn release_lost(
         &self,
         caller: &Caller,
         claim: &PeerOperationClaim,
         target: OperationRecord,
         current: Fence,
+        original_may_run: bool,
     ) -> Result<OperationRecord> {
         let now = chrono::Utc::now().timestamp();
-        self.release_lost_at(caller, claim, target, current, now)
+        self.release_lost_at(caller, claim, target, current, original_may_run, now)
             .await
     }
 
@@ -231,6 +238,7 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
         claim: &PeerOperationClaim,
         target: OperationRecord,
         current: Fence,
+        original_may_run: bool,
         now: i64,
     ) -> Result<OperationRecord> {
         let OperationAction::Reconcile {
@@ -264,7 +272,7 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
             dial: lost.dial.clone(),
         };
         let decided = release
-            .request()
+            .request(original_may_run)
             .and_then(|request| {
                 lost.dial
                     .decide(lost.released, release.runtime, now, request)

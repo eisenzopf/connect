@@ -144,7 +144,7 @@ async fn recover_with_cost(
                 (reads.unfinished_operations()?, reads.unfinished_effects()?)
             };
             let dials = Dials::new(tx.reads().telephone_dials()?, current_epoch)?;
-            let released = dials.released(&decisions, current_epoch)?;
+            let released = dials.released(&decisions)?;
             // The writer is shared. Recover only bound Session commands
             // and effects. Retain stable keys and input order, with one
             // index per collection instead of a scan for every decision.

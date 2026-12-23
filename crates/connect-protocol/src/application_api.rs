@@ -35,8 +35,8 @@ pub fn response_kind(operation: &Operation) -> Option<&'static str> {
         ReceiptPreferencesGet { .. } | ReceiptPreferencesSet { .. } => "receipt_preferences",
         Inbox { .. } => "inbox",
         ProviderStatus { .. } => "provider_status",
-        CallStatus { .. } => "call",
-        SipStatus { .. } => "sip_leg",
+        CallStatus { .. } | CallRelease { .. } => "call",
+        SipStatus { .. } | SipRelease { .. } => "sip_leg",
         AvailabilityGet { .. } | AvailabilitySet { .. } => "availability",
         ArtifactBegin { .. }
         | ArtifactAppend { .. }
@@ -51,8 +51,6 @@ pub fn response_kind(operation: &Operation) -> Option<&'static str> {
         | SessionControl { .. }
         | CallStart { .. }
         | CallEnd { .. }
-        | CallRelease { .. }
-        | SipRelease { .. }
         | SipDial { .. }
         | SipEnd { .. }
         | Create { .. }

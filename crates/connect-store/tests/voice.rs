@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used)]
+use connect_protocol::transitions::CallCustody;
 use connect_protocol::{Call, Limits, Operation, Outcome};
 use connect_store::{Scope, Store, VoiceAction, VoiceRoute};
 struct Fixture {
@@ -1081,6 +1082,26 @@ fn release(f: &Fixture, id: &str, request: &str, original_stopped: bool) -> Oper
     }
 }
 #[test]
+fn a_start_frees_a_call_still_queued_in_the_original_without_a_worker() {
+    let f = fixture();
+    let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
+    let (copy, _writer) = restored(&f, "copy.sqlite3");
+    copy.recover_voice_calls().unwrap();
+    assert_eq!(shown(&copy, &f, &id), Some(CallCustody::Released));
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    // The original still sends it.
+    f.store.recover_voice_calls().unwrap();
+    assert!(f.store.claim_voice_job().unwrap().is_some());
+}
+/// What a status read of the call shows about its hold.
+fn shown(store: &Store, f: &Fixture, id: &str) -> Option<CallCustody> {
+    let asked = Operation::CallStatus {
+        conversation_id: f.conversation.clone(),
+        call_id: id.into(),
+    };
+    call(store.execute(&f.key, &asked).unwrap()).custody
+}
+#[test]
 fn a_person_releases_a_copied_call_once_and_it_stays_uncertain_and_released() {
     let f = fixture();
     let id = call(f.store.execute(&f.key, &start(&f, "dial")).unwrap()).id;
@@ -1098,8 +1119,11 @@ fn a_person_releases_a_copied_call_once_and_it_stays_uncertain_and_released() {
     );
     assert!(copy.telephone_holds_for_test(&f.conversation).unwrap());
 
+    assert_eq!(shown(&f.store, &f, &id), None);
+    assert_eq!(shown(&copy, &f, &id), Some(CallCustody::Held));
     let answer = copy.execute(&f.operator, &asked).unwrap();
     assert_eq!(call(answer.clone()), held);
+    assert_eq!(shown(&copy, &f, &id), Some(CallCustody::Released));
     assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
     assert_eq!(copy.execute(&f.operator, &asked).unwrap(), answer);
     assert_eq!(
@@ -1124,6 +1148,7 @@ fn a_person_releases_a_copied_call_once_and_it_stays_uncertain_and_released() {
         copy.recover_voice_calls().unwrap();
         assert!(copy.claim_voice_job().unwrap().is_none());
         assert_eq!(copy.voice_evidence(&id).unwrap().0, held);
+        assert_eq!(shown(&copy, &f, &id), Some(CallCustody::Released));
         assert!(!copy.telephone_holds_for_test(&f.conversation).unwrap());
     }
 }

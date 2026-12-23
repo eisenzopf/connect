@@ -187,6 +187,9 @@ impl Row {
     fn foreign(&self, copy: &str) -> bool {
         self.installation_copy.as_deref() != Some(copy)
     }
+    pub fn custody(&self) -> Option<connect_protocol::transitions::CallCustody> {
+        crate::copied_calls::shown(self.call.state == "uncertain", self.holds_conversation())
+    }
     fn holds_conversation(&self) -> bool {
         !self.terminal() && !self.released
     }
@@ -416,10 +419,9 @@ impl Decision {
     fn keeps_or_ends_hold(&self, old: Option<&Row>, new: &Row) -> Result<bool> {
         let command = self.command.as_ref();
         if let Some(Command {
-            operation:
-                Operation::CallRelease {
-                    call_id, release, ..
-                },
+            operation: Operation::CallRelease {
+                call_id, release, ..
+            },
             released_by: Some(by),
             task: None,
             ..
@@ -667,7 +669,10 @@ pub(crate) fn recover(
         })
         .map_err(err)?;
     let mut rows = Rows::default();
-    let sip = Arc::new(crate::sip_legs::journal::Index::new(copy, account_since.is_some()));
+    let sip = Arc::new(crate::sip_legs::journal::Index::new(
+        copy,
+        account_since.is_some(),
+    ));
     let mut after = 0;
     // Provisioning may precede worker activation. Never infer the fate of an
     // ordinary in-flight call from an empty durable log.

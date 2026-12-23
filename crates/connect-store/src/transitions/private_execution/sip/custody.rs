@@ -59,7 +59,12 @@ impl Child {
         })
     }
 
-    fn decide(&self, release: &Release, at: i64) -> std::result::Result<(), Refused> {
+    fn decide(
+        &self,
+        release: &Release,
+        at: i64,
+        original_may_run: bool,
+    ) -> std::result::Result<(), Refused> {
         let facts = self.facts().ok_or(Refused::NotLost)?;
         let intent: Intent =
             serde_json::from_str(&release.decision.intent).map_err(|_| Refused::NotLost)?;
@@ -84,6 +89,7 @@ impl Child {
                 authorized: true,
                 expected_revision: intent.release.expected_revision,
                 without_ring_limit: intent.release.without_ring_limit,
+                original_may_run,
                 evidence,
             },
         )
@@ -97,7 +103,9 @@ impl Child {
 
     /// Apply a decision already known to have a fresh ID and a true digest.
     pub(super) fn release(&mut self, release: &Release, at: i64) -> Result<()> {
-        self.decide(release, at).map_err(err)?;
+        // A decision stands in later copies too. Whether this was a copy that
+        // could not decide was checked before it was signed.
+        self.decide(release, at, false).map_err(err)?;
         self.released = Some(at);
         Ok(())
     }
@@ -159,7 +167,9 @@ pub(in crate::transitions) fn prepare(
         evidence,
         runtime: store.runtime_epoch().into(),
     };
-    child.decide(&release, crate::now()).map_err(refusal)?;
+    child
+        .decide(&release, crate::now(), !store.takes_incoming_calls())
+        .map_err(refusal)?;
     Ok(release)
 }
 
@@ -170,6 +180,10 @@ pub fn refusal(refused: Refused) -> Error {
         Refused::NotLost => Error::new(
             "reconciliation-required",
             "Only a call lost in a server restart can be released this way",
+        ),
+        Refused::OriginalMayRun => Error::new(
+            "reconciliation-required",
+            "This is a restored copy, and the original may still have the call; stop the original and take over first",
         ),
         Refused::AlreadyReleased => Error::new("conflict", "This call was already released"),
         Refused::StaleRevision => Error::new(

@@ -23,6 +23,7 @@ fn request() -> Request {
         authorized: true,
         expected_revision: 5,
         without_ring_limit: false,
+        original_may_run: false,
         evidence: Attestation::new("cred_1", "The trunk console shows no call").unwrap(),
     }
 }
@@ -470,5 +471,31 @@ fn a_recorded_takeover_stands_in_for_the_statement_about_a_named_copy_only() {
     assert_eq!(
         release_copied(&unnamed, HERE, explicit).unwrap_err(),
         CopyRefused::OriginalNotStopped
+    );
+}
+
+#[test]
+fn a_restored_copy_releases_nothing_until_an_operator_says_it_takes_over() {
+    let asked = Request {
+        original_may_run: true,
+        ..request()
+    };
+    assert_eq!(
+        release(&call(Outcome::Unknown), NOW, 10_000, asked).unwrap_err(),
+        Refused::OriginalMayRun
+    );
+    assert!(release(&call(Outcome::Unknown), NOW, 10_000, request()).is_ok());
+}
+
+#[test]
+fn a_dial_without_a_time_never_counts_as_long_ago() {
+    let call = Call {
+        sent_at: None,
+        ..call(Outcome::Unknown)
+    };
+    assert_eq!(crate::release::ringing_over(&call), u64::MAX);
+    assert_eq!(
+        release(&call, NOW, u64::MAX, request()).unwrap_err(),
+        Refused::NotLost
     );
 }

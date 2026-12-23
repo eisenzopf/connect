@@ -6,7 +6,10 @@ use crate::identity::Actor;
 use connect_call_settlement::{
     release_copied, Attestation, CopiedCall, CopyRefused, CopyRelease, CopyRequest,
 };
-use connect_protocol::{transitions::CopiedCallRelease, Error, Result};
+use connect_protocol::{
+    transitions::{CallCustody, CopiedCallRelease},
+    Error, Result,
+};
 use serde::{Deserialize, Serialize};
 
 /// The installation copy that decides, never the one that accepted the call.
@@ -36,6 +39,15 @@ fn request(
                 "The attestation is 1 to 512 bytes of text without control characters",
             )
         })?,
+    })
+}
+
+/// What a status read shows of an uncertain call.
+pub(crate) fn shown(uncertain: bool, held: bool) -> Option<CallCustody> {
+    uncertain.then_some(if held {
+        CallCustody::Held
+    } else {
+        CallCustody::Released
     })
 }
 

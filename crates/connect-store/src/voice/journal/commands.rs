@@ -94,6 +94,7 @@ fn prepare(
                     end_requested: false,
                     provider_id: None,
                     ended_reason: None,
+                    custody: None,
                 },
             )?;
             if !row.audience.iter().any(|m| m.identity == route.identity_id) {

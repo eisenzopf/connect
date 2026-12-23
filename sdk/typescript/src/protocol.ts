@@ -153,9 +153,14 @@ function sipLeg(value: unknown): boolean {
             ["connection_id", "ended_reason"],
         ) &&
         typeof value.end_requested === "boolean" &&
+        custody(value.custody) &&
         integer(value.created_at) &&
         integer(value.updated_at)
     );
+}
+/** Absent unless a status read shows an uncertain call or leg. */
+function custody(value: unknown): boolean {
+    return value === undefined || value === "held" || value === "released";
 }
 function artifact(value: unknown): boolean {
     return (
@@ -252,7 +257,9 @@ function validData(kind: unknown, data: unknown, depth = 0): boolean {
                         "direction",
                     ],
                     ["provider_id", "ended_reason"],
-                ) && typeof data.end_requested === "boolean"
+                ) &&
+                typeof data.end_requested === "boolean" &&
+                custody(data.custody)
             );
         case "session":
             return session(data);
