@@ -32,6 +32,14 @@ fn change_scope(
     origin: &NativeHandoffOrigin,
     scope: RoleScope,
 ) -> NativeHandoffOrigin {
+    let c = scoped(f, origin, scope);
+    f.store
+        .admit_transition_command(&f.keys[0], c.clone())
+        .unwrap();
+    f.store.native_handoff_origin(&f.keys[0], c).unwrap()
+}
+/// Cancel the fixture's handoff and name the same one with another scope.
+fn scoped(f: &Fixture, origin: &NativeHandoffOrigin, scope: RoleScope) -> TransitionCommand {
     f.store
         .execute_operation_action(
             &f.admin,
@@ -58,7 +66,7 @@ fn change_scope(
         *role_scope = scope;
         *expected_conversation_revision = rev;
     }
-    let c = TransitionCommand {
+    TransitionCommand {
         operation_id: "conversation-default-handoff".into(),
         conversation_id: f.cid.clone(),
         session_id: "session".into(),
@@ -66,11 +74,7 @@ fn change_scope(
         expected_revision: f.runtime_session().session.topology_revision,
         intent,
         payload_extensions: origin.request().payload_extensions.clone(),
-    };
-    f.store
-        .admit_transition_command(&f.keys[0], c.clone())
-        .unwrap();
-    f.store.native_handoff_origin(&f.keys[0], c).unwrap()
+    }
 }
 /// The role of a present participant, or None once they have left.
 fn role(f: &Fixture, sid: &str, pid: &str) -> Option<String> {
@@ -104,6 +108,86 @@ fn swap_roles(f: &Fixture) {
             },
         );
         f.republish_session();
+    }
+}
+/// Member 0 hosts the call. `outgoing` is a default role and a call role.
+#[test]
+fn a_conversation_handoff_moves_the_manager_role_only_for_a_caller_who_manages() {
+    let host_leaves = [0, 1, 2];
+    let host_takes_over = [1, 2, 0];
+    for (order, outgoing, incoming, moves) in [
+        (
+            host_leaves,
+            ("participant", "participant"),
+            "participant",
+            false,
+        ),
+        // Granted: the host only made themselves a manager of the call.
+        (host_leaves, ("participant", "manager"), "participant", true),
+        // Taken away from the incoming and from the outgoing member.
+        (host_leaves, ("participant", "participant"), "manager", true),
+        (host_takes_over, ("manager", "manager"), "participant", true),
+        (
+            host_takes_over,
+            ("manager", "participant"),
+            "participant",
+            true,
+        ),
+        // The incoming member already manages and keeps the role.
+        (host_leaves, ("participant", "manager"), "manager", false),
+    ] {
+        let label = format!("{order:?} {outgoing:?} {incoming}");
+        let (f, _sources, origin) =
+            handoff_reads::fixture(OutgoingDisposition::Observe, order, true);
+        let [from, _, to] = order;
+        for (member, role) in [(from, outgoing.0), (to, incoming)] {
+            if role == "participant" {
+                continue;
+            }
+            f.change_member(
+                &f.admin,
+                format!("default-{member}"),
+                connect_protocol::membership::MembershipAction::UpdateRole {
+                    participant_id: f.pids[member].clone(),
+                    role: role.into(),
+                },
+            );
+            f.republish_session();
+        }
+        if outgoing.1 != "participant" {
+            f.session_control(
+                0,
+                "call-role",
+                f.runtime_session().session.topology_revision,
+                Action::Role {
+                    participant_id: f.pids[from].clone(),
+                    role: outgoing.1.into(),
+                },
+            )
+            .unwrap();
+        }
+        let command = scoped(&f, &origin, RoleScope::Conversation);
+        let created_by = |member: usize| {
+            let creator = f.store.revalidate(&f.keys[member]).unwrap().identity_id;
+            let c = f.store.connection().unwrap();
+            crate::membership::journal::index(&c)
+                .unwrap()
+                .set_creator_for_test(&f.cid, &creator);
+        };
+        // The host only hosts the call.
+        created_by(3);
+        if moves {
+            let refused = f
+                .store
+                .admit_transition_command(&f.keys[0], command.clone())
+                .unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{label}");
+            // The host created the conversation too, and so manages it.
+            created_by(0);
+        }
+        f.store
+            .admit_transition_command(&f.keys[0], command)
+            .expect(&label);
     }
 }
 #[test]

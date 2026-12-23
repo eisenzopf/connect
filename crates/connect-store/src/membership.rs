@@ -63,6 +63,25 @@ fn require_manager(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
         .then_some(())
         .ok_or_else(Error::forbidden)
 }
+/// A conversation-wide handoff gives the incoming member the role the outgoing
+/// one plays in the Session, and makes the outgoing one an observer. It grants
+/// or takes the manager role only when the caller manages. The roles read here
+/// are pinned until the handoff commits by the Session and conversation
+/// revisions the request names.
+pub(crate) fn require_handoff_roles(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    outgoing: &str,
+    incoming: (&str, &str),
+) -> Result<()> {
+    let manager = |id: &str| Ok(journal::participant(c, cid, id)?.role == Role::MANAGER);
+    let (incoming, role) = incoming;
+    if manager(outgoing)? || manager(incoming)? != (role == Role::MANAGER) {
+        require_manager(c, actor, cid)?;
+    }
+    Ok(())
+}
 /// Anyone may leave. Removing someone else also needs the manager role, and
 /// only an administrator removes the creator. Checked at admission and on a
 /// retry, not at restart: a removal already committed under an earlier rule
