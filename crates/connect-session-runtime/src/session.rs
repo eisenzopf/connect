@@ -9,6 +9,7 @@ mod offers;
 pub use offers::Negotiation;
 mod appearance;
 mod authority;
+mod consultation;
 mod cut;
 #[cfg(test)]
 mod gate_tests;
@@ -31,7 +32,8 @@ use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use connect_orchestration::{
     typed::{
         connection_selection::{
-            ConnectionSelection as Selection, Event, GuardValues, SessionConsultation, State,
+            step as chart_step, ConnectionSelection as Selection, Event, GuardValues,
+            SessionConsultation, State,
         },
         Refusal, Step,
     },
