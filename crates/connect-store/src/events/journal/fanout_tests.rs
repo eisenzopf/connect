@@ -17,6 +17,7 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
          );
          -- The tables the append reads to derive what the writer omitted.
          CREATE TABLE participants(conversation_id TEXT, identity_id TEXT, participant_id TEXT, membership_epoch INTEGER, active INTEGER);
+         CREATE VIEW connect_current_participants_v161 AS SELECT * FROM participants;
          CREATE TABLE message_receipts(message_id TEXT, participant_id TEXT, membership_epoch INTEGER, channel TEXT, delivery_id TEXT);
          CREATE TABLE sessions(id TEXT, state_revision INTEGER);
          CREATE TABLE artifacts(id TEXT, state_revision INTEGER);
@@ -66,7 +67,7 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
                 )
             })
             .collect();
-        crate::journal_append::append_all(db, &rows)
+        crate::runtime_journal::as_ordered(|| crate::journal_append::append_all(db, &rows))
     };
     let audience = |db: &Connection| -> Vec<String> {
         db.prepare("SELECT recipient FROM journal ORDER BY sequence")

@@ -18,9 +18,20 @@ pub(crate) fn allocator(c: &Connection) -> Option<Arc<connect_durable::JournalOr
     )
 }
 
-pub(crate) fn pruned(c: &Connection, sequence: i64) -> Result<()> {
+/// Account for one retention batch in its own transaction: `removed` rows
+/// left the journal and `highest` is the newest of them. The cursor floor
+/// moves once for the batch, not once for each row.
+pub(crate) fn pruned(c: &Connection, removed: usize, highest: i64) -> Result<()> {
+    if removed == 0 {
+        return Ok(());
+    }
+    c.prepare_cached("UPDATE journal_retention SET floor=MAX(floor,?1) WHERE singleton=1")
+        .and_then(|mut update| update.execute([highest]))
+        .map_err(|_| Error::storage())?;
+    let removed = i64::try_from(removed).map_err(|_| Error::storage())?;
+    crate::authority_writer_boundary::occupancy::journal(c, -removed)?;
     if let Some(order) = allocator(c) {
-        order.stage(c, 0, sequence).map_err(fault)?;
+        order.stage(c, 0, highest).map_err(fault)?;
     }
     Ok(())
 }

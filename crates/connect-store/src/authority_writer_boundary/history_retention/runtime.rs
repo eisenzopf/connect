@@ -91,12 +91,13 @@ impl Store {
             let mut delete = tx
                 .prepare_cached("DELETE FROM journal WHERE sequence=?1")
                 .map_err(sql_error)?;
-            for sequence in journal_rows {
+            for sequence in &journal_rows {
                 if delete.execute([sequence]).map_err(sql_error)? != 1 {
                     return Err(Error::storage());
                 }
-                crate::events::order::pruned(&tx, sequence)?;
             }
+            let highest = journal_rows.last().copied().unwrap_or_default();
+            crate::events::order::pruned(&tx, journal_rows.len(), highest)?;
             drop(permit);
         }
 

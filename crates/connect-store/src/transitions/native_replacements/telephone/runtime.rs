@@ -980,11 +980,12 @@ impl Store {
                 [&attempt.effect],
             )
             .map_err(|_| Error::storage())?;
-            tx.execute(
+            crate::operations::update_operation(
+                &tx,
+                crate::operations::Prior::state(OperationState::Preparing),
                 "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='preparing'",
                 [&prepared.record],
-            )
-            .map_err(|_| Error::storage())?;
+            )?;
             workers::invalidate(&tx, &prepared.record)?;
         }
         native_handoffs::touch_at(&tx, &prepared.record, self, recorded_at)?;

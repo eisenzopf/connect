@@ -328,11 +328,12 @@ impl Store {
             ).map_err(|_|Error::storage())?;
         }
         let (state, problem) = binding.phase.outcome(row.record.cancel_requested);
-        tx.execute(
+        crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(row.record.state),
             "UPDATE operations SET state=?2,problem_json=?3 WHERE record_id=?1",
             params![p.record, state, problem],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         workers::invalidate(&tx, &p.record)?;
         if scoped {
             let sid = row

@@ -62,9 +62,7 @@ fn reserve(
             params![origin.record,now,origin.digest,actor.identity_id,origin.tenant(),origin.request.session_id],
             |r| r.get::<_,usize>(0)).map_err(|_|Error::storage())?
     } else {
-        tx
-        .execute(
-            "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
+        crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Accepted), "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
          worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0,
          revision=revision+1,updated_at=?5
          WHERE record_id=?1 AND state='accepted' AND ledger_version=1 AND tombstoned=0
@@ -86,8 +84,7 @@ fn reserve(
                 origin.tenant(),
                 origin.request.session_id
             ],
-        )
-        .map_err(|_| Error::storage())?
+        )?
     };
     if changed == 0 {
         // A retry can recover only the exact unstarted original. The old
