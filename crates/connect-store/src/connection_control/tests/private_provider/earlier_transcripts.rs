@@ -25,10 +25,7 @@ fn earlier_in((f, sources, candidate, origin, _, endpoint): ProviderFixture) -> 
     let receipt = delivered(&f, &context);
     let native = established(&f, &sources, &candidate, &origin);
     f.store.record_native_consultation_decoded(&native).unwrap();
-    f.store
-        .complete_native_consultation(&native)
-        .unwrap()
-        .unwrap();
+    unbusy(|| f.store.complete_native_consultation(&native)).unwrap();
     let before = hidden_from(&f);
     let message = f
         .store
@@ -134,22 +131,14 @@ impl Earlier {
         let remote = crate::ConsultationMediaOrigin::Native(remote);
         let pair = [primary, private].map(crate::ConsultationMediaOrigin::Native);
         // A clock step or a late publication answers busy. Read again then.
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let prepared = f
-                .store
+        settled(|| {
+            f.store
                 .try_native_consultation_scene_read(&origin, &remote, &pair, &outside, &[])
                 .and_then(|read| {
                     f.store
                         .prepare_private_provider_context(read, context_key, &self.endpoint)
-                });
-            match prepared {
-                Err(e) if e.code == "authority-busy" && std::time::Instant::now() < until => {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                answer => return answer,
-            }
-        }
+                })
+        })
     }
     /// What the provider of this consultation is given. Nothing left out of
     /// it is counted or dated.
@@ -288,10 +277,7 @@ fn a_later_consultation_of_the_same_two_people_reads_their_earlier_transcript() 
     // Selecting it told nobody else.
     hidden_from(f);
     let receipt = e.exported(&context);
-    assert!(f
-        .store
-        .try_private_provider_media_read(&context, &receipt)
-        .is_ok());
+    unbusy(|| f.store.try_private_provider_media_read(&context, &receipt));
     hidden_from(f);
 }
 
@@ -319,7 +305,7 @@ fn a_person_who_rejoined_loses_the_earlier_transcript_until_it_is_shared_with_th
         let context = e.again(0, 3, &[0, 1], &f.keys[0]);
         assert_eq!(has_line(&e.selected(&context)), shared);
         let receipt = e.exported(&context);
-        let reuse = || f.store.try_private_provider_media_read(&context, &receipt);
+        let reuse = || settled(|| f.store.try_private_provider_media_read(&context, &receipt));
         assert!(reuse().is_ok());
         let Some(sharing_id) = share else {
             continue;
@@ -331,7 +317,7 @@ fn a_person_who_rejoined_loses_the_earlier_transcript_until_it_is_shared_with_th
             MembershipAction::RevokeHistoryShare { sharing_id },
         );
         assert!(e.may_read(0) && !e.may_read(2));
-        assert!(reuse().is_err());
+        assert_eq!(reuse().err().unwrap().code, "forbidden");
         assert!(f
             .store
             .record_private_provider_transcript(
