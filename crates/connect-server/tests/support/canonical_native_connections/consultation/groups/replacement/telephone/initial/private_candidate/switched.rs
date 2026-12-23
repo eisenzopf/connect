@@ -18,7 +18,7 @@ pub(super) async fn exercise(
     mut observed: Value,
     public_media: Option<std::net::SocketAddr>,
     public_dialog: Option<Dialog>,
-    pending_signal: bool,
+    ending: Ending,
 ) {
     let db = LiveCalls::new(f);
     let cid = observed["conversation_id"].as_str().unwrap().to_owned();
@@ -180,22 +180,21 @@ pub(super) async fn exercise(
     .await;
     let info_before = peer.info.lock().unwrap().len();
     let primary = clients[1].id.clone();
-    clients[1]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.clone()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(primary.clone()),
-                operation_id: Some("primary-to-original-private-sip-candidate".into()),
-                ..Default::default()
-            },
-            "9",
-            100,
-            "info",
-        )
-        .await
-        .unwrap();
+    super::super::super::tone(
+        &mut clients[1].client,
+        CommandScope {
+            conversation_id: Some(cid.clone()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(primary.clone()),
+            operation_id: Some("primary-to-original-private-sip-candidate".into()),
+            ..Default::default()
+        },
+        "9",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
     peer.wait_info_after(info_before).await;
     let info = String::from_utf8(peer.info.lock().unwrap().last().unwrap().clone()).unwrap();
     assert!(info.contains("Signal=9"));
@@ -296,6 +295,35 @@ pub(super) async fn exercise(
         "expired admission/controller replacement redialed the original candidate"
     );
 
+    if ending == Ending::PhoneRevoked {
+        let source = selected_phone
+            .get("endpoint_credential_id")
+            .unwrap_or(&selected_phone["route_credential_id"])
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let store = f.server.store.clone();
+        let admin = store.authenticate(&f.admin).unwrap();
+        tokio::task::spawn_blocking(move || store.revoke(&admin, &source))
+            .await
+            .unwrap()
+            .unwrap();
+        // Only packets admitted before the commit may still arrive.
+        observe_marked(clients, Duration::from_millis(200)).await;
+        assert_eq!(
+            marked(peer, clients).await,
+            vec![0, 0],
+            "revoked private phone was still heard"
+        );
+        drain_audio(peer).await;
+        let (_, sent) = tokio::join!(
+            probe(clients, 1, &[], "private-sip-after-phone-revocation"),
+            audio_by_call(peer, private_media.unwrap(), public_media.unwrap())
+        );
+        assert_eq!(sent, [0, 0], "revoked private phone still received audio");
+        return;
+    }
+
     let key = f
         .server
         .store
@@ -308,7 +336,7 @@ pub(super) async fn exercise(
     let mut cfg = canonical_http_config(f);
     cfg.credential = key.token;
     let mut returning = CanonicalHttpClient::open(cfg).await.unwrap();
-    let pending = if pending_signal {
+    let pending = if ending == Ending::ReturnWithPendingInfo {
         Some(
             return_tail::begin(
                 f,
@@ -370,6 +398,11 @@ pub(super) async fn exercise(
         )
         .await;
     }
+    assert_eq!(
+        marked(peer, clients).await,
+        vec![0, 0],
+        "ended private phone audio was still heard"
+    );
     let before_replay: u64 = db
         .query_row(
             signal_evidence!("SELECT count(*) FROM received_signals"),

@@ -9,6 +9,7 @@ use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
 };
 use std::sync::Arc;
+mod session_held;
 type ProviderFixture = (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
