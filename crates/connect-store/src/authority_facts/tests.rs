@@ -397,6 +397,8 @@ fn journal_limits_use_exact_transaction_local_counts() {
             [id],
         )
         .unwrap();
+        // The writer states its own row. Nothing watches the table.
+        crate::authority_writer_boundary::occupancy::journal(c, 1).unwrap();
     };
     let held = f.writer();
     let mut c = f.store.connection_with_authority(&held).unwrap();

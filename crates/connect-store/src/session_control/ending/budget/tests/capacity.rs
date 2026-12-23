@@ -3,6 +3,8 @@
 use super::*;
 use connect_protocol::{messages::MessageDraft, Operation, Outcome};
 
+mod charges;
+
 /// Unowned commits elsewhere in this process discard every count. Run the
 /// body alone, so a lost debit cannot be hidden by a rebuild.
 fn isolated(name: &str) -> bool {

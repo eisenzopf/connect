@@ -174,6 +174,11 @@ pub(crate) fn append_runtime_journal_in(
     c: &Connection,
     entries: &[RuntimeJournalEntry],
 ) -> Result<usize> {
+    let _ordered = Ordered::enter();
+    append(c, entries)
+}
+
+fn append(c: &Connection, entries: &[RuntimeJournalEntry]) -> Result<usize> {
     if entries.is_empty() {
         return Ok(0);
     }
@@ -218,7 +223,7 @@ pub(crate) fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<Stri
 /// Prepare a connection that is not a Store handle (connect-durable's write
 /// connection) for [`append_runtime_journal_in`]: enforce the Store's
 /// foreign keys on it, as every Store connection does, and register the two
-/// SQL functions the journal's insert check calls. The writer guard registered
+/// SQL functions the journal's insert guard calls. The writer guard registered
 /// here admits only the journal append's own bookkeeping, and only while
 /// the append runs on that thread: every other guarded Store write through
 /// this connection is refused. False if registration failed.
@@ -248,6 +253,36 @@ pub(crate) fn register_runtime_journal_writer(c: &Connection) -> bool {
         && c.execute_batch("PRAGMA foreign_keys=ON").is_ok()
         && c.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))
             .is_ok_and(|on| on == 1)
+}
+
+thread_local! {
+    static ORDERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set while the ordered writer appends on this thread, also when it unwinds.
+struct Ordered(bool);
+impl Ordered {
+    fn enter() -> Self {
+        Self(ORDERED.replace(true))
+    }
+}
+impl Drop for Ordered {
+    fn drop(&mut self) {
+        ORDERED.set(self.0);
+    }
+}
+
+/// Whether the ordered writer is appending on this thread. It charges its
+/// rows itself, in `connect_durable::Charges`.
+pub(crate) fn ordered() -> bool {
+    ORDERED.get()
+}
+
+/// For a test that appends to a table of its own, where no budget exists.
+#[cfg(test)]
+pub(crate) fn as_ordered<T>(body: impl FnOnce() -> T) -> T {
+    let _ordered = Ordered::enter();
+    body()
 }
 
 /// Bind typed journal appends. Session end uses a membership fact. The service
@@ -359,7 +394,7 @@ impl crate::Store {
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let written = append_runtime_journal_in(&tx, entries)?;
+        let written = append(&tx, entries)?;
         // This convenience path has no durable reservation. Check the
         // actual insert count inside the transaction so a duplicate at
         // capacity still succeeds without spending another writer's hold.

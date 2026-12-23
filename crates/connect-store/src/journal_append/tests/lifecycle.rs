@@ -40,6 +40,17 @@ fn a_lifecycle_fact_cannot_be_appended_to_the_ordinary_journal() {
             .collect();
         assert!(append_all(&c, &rows).is_err(), "{kind}");
         assert_eq!(tables.map(count), before, "{kind} left nothing behind");
+        // A row that already carries every derived value takes the direct path.
+        let mut complete = JournalRow::new(format!("{kind}-complete"), &f.ids[0], &f.cid, kind);
+        let member = crate::audience::member(&c, &f.ids[0], &f.cid, true).unwrap();
+        complete.recipient_participant_id = Some(&member.participant_id);
+        complete.recipient_epoch = Some(member.membership_epoch);
+        complete.resource_revision = Some(1);
+        complete.source_json = Some(r#"{"kind":"probe","correlation_id":"probe"}"#.into());
+        complete.data_json = Some(r#"{"operation_id":"probe"}"#.into());
+        assert!(bound::complete(&complete));
+        assert!(append_new(&c, &[complete]).is_err(), "{kind}, complete");
+        assert_eq!(tables.map(count), before, "{kind}, complete");
     }
     // Counter: the same audience still receives an ordinary fact.
     let rows: Vec<_> = f.ids[..3]

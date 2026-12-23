@@ -340,7 +340,11 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
-        tx.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1 AND connection_id=?2 AND retired=0",params![record,connection]).map_err(|_| Error::storage())?;
+        crate::operations::budget::retire_lifetimes(
+            &tx,
+            "operation_record_id=?1 AND connection_id=?2",
+            params![record, connection],
+        )?;
         if !retired {
             // A local Session end/leave fences its original route before the
             // physical owner joins. That exact one-generation terminal slot

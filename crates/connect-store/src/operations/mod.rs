@@ -1,5 +1,8 @@
 //! Shared operation engine. The outer transaction belongs to either the ordinary
 //! control request or its task ledger; no nested handler commits underneath it.
+/// What an operation's writer charges to the durable budget.
+pub(crate) use crate::authority_writer_boundary::occupancy as budget;
+pub(crate) use budget::{update_operation, Prior};
 pub(crate) mod application;
 mod mutations;
 pub(crate) mod namespace;

@@ -1,10 +1,10 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
@@ -288,7 +288,7 @@ pub(crate) mod native_stream_projection;
 mod release_wait;
 mod wake;
 pub use release_wait::{ReleaseScope, Scoped, StoreRelease, StoreReleaseWait};
-pub const SCHEMA_VERSION: u32 = 162;
+pub const SCHEMA_VERSION: u32 = 163;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -1055,7 +1055,6 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
-        authority_writer_boundary::occupancy::install(&connection)?;
         runtime_membership::topology::install(&connection)?;
         if let Some(owner) = runtime_ownership.permit(path)? {
             runtime_membership::topology::restore(&connection, &owner)?;
@@ -1262,6 +1261,8 @@ impl Store {
         Ok(directory)
     }
 }
+#[cfg(test)]
+mod source_scan;
 #[cfg(test)]
 mod test_clock;
 
