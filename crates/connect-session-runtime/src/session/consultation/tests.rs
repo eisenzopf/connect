@@ -107,8 +107,11 @@ struct Call {
 impl Call {
     /// Consultation `k` in the state that `at` names.
     fn new(at: At) -> Self {
+        Self::with(session(), at)
+    }
+    fn with(session: Session, at: At) -> Self {
         let mut call = Self {
-            session: session(),
+            session,
             book: Consultations::default(),
         };
         call.book.begin(&call.session, consult("k")).unwrap();
@@ -1145,47 +1148,117 @@ fn a_call_with_an_attachment_uses_it() {
     assert!(book.get(&o("k")).unwrap().holds(&c("r")));
 }
 
-/// Two consultations may name the same consultant. One device or call serves
-/// only one of them, until that one is over.
-#[test]
-fn one_device_is_never_in_two_private_consultations() {
+/// A session with a second line: customer `r2`, agent `a2`, and a second
+/// device `b2` and `r3` for the consultant and the first customer.
+fn two_lines() -> Session {
     let mut session = session();
-    for (device, who) in [("r2", "customer2"), ("a2", "agent2")] {
+    let more = [
+        ("r2", "customer2"),
+        ("a2", "agent2"),
+        ("b2", "consultant"),
+        ("r3", "customer"),
+        ("a3", "agent"),
+    ];
+    for (device, who) in more {
         session.permit(&p(who), permit(1));
         session.attach(c(device), p(who)).unwrap();
     }
-    let second = || Consult {
+    session
+}
+
+/// They would hear one private talk while in another, whatever device they
+/// use for it, and whether they ask or are asked.
+#[test]
+fn nobody_talks_in_two_private_consultations_even_with_two_devices() {
+    let second = |agent: &str, consultant: &str| Consult {
         remote: Leg::Attached(c("r2")),
-        agent: Leg::Attached(c("a2")),
+        agent: Leg::Attached(c(agent)),
+        consultant: p(consultant),
         ..consult("second")
     };
-    for leg in [Leg::Attached(c("b")), phone("call", "consultant")] {
-        let generation = session.attachment(&c("b")).unwrap().generation;
-        let prepared = || Report::Prepared {
-            leg: leg.clone(),
-            generation,
-        };
+    for at in EVERY_STATE {
+        for (agent, consultant) in [
+            ("a2", "consultant"),
+            ("b2", "agent2"),
+            ("a3", "agent2"),
+            ("a2", "agent"),
+        ] {
+            let mut call = Call::with(two_lines(), at);
+            let new = || second(agent, consultant);
+            let result = call.book.begin(&call.session, new());
+            if at == At::Abandoned {
+                // An abandoned one holds nobody.
+                result.unwrap();
+                continue;
+            }
+            let taken = Err(Refusal::GuardRejected("privateScope"));
+            assert_eq!(result, taken, "{at:?}: {agent}, {consultant}");
+            assert_eq!(call.book.len(), 1);
+            if at == At::Restoring {
+                call.ok(Report::ReturnApplied(o("back")));
+                call.book.begin(&call.session, new()).unwrap();
+            }
+        }
+    }
+}
+
+/// Somebody on hold in one consultation may be asked into another, but not on
+/// the device or call that is on hold.
+#[test]
+fn a_device_on_hold_is_never_a_consultants_private_device() {
+    let session = two_lines();
+    for held in [Leg::Attached(c("r")), phone("call", "customer")] {
         let mut book = Consultations::default();
-        for new in [consult("first"), second()] {
+        let first = Consult {
+            remote: held.clone(),
+            ..consult("first")
+        };
+        let second = Consult {
+            remote: Leg::Attached(c("r2")),
+            agent: Leg::Attached(c("a2")),
+            consultant: p("customer"),
+            ..consult("second")
+        };
+        for new in [first, second] {
             let id = new.original.clone();
             book.begin(&session, new).unwrap();
             book.report(&session, &id, Report::Reserved).unwrap();
         }
-        let (first, other) = (o("first"), o("second"));
-        book.report(&session, &first, prepared()).unwrap();
-        book.report(&session, &first, Report::Applied).unwrap();
-        let taken = Err(Refusal::GuardRejected("privateScope"));
-        assert_eq!(book.report(&session, &other, prepared()), taken);
-        assert_eq!(book.get(&other).unwrap().at(), At::Preparing);
-        let back = Report::Return {
-            original: o("back"),
-            revision: 1,
-            authorized: true,
+        let generation = session.attachment(&c("r")).unwrap().generation;
+        let on_hold = Report::Prepared {
+            leg: held,
+            generation,
         };
-        book.report(&session, &first, back).unwrap();
-        assert_eq!(book.report(&session, &other, prepared()), taken);
-        let restored = Report::ReturnApplied(o("back"));
-        book.report(&session, &first, restored).unwrap();
-        book.report(&session, &other, prepared()).unwrap();
+        let taken = Err(Refusal::GuardRejected("privateScope"));
+        assert_eq!(book.report(&session, &o("second"), on_hold), taken);
+        assert_eq!(book.get(&o("second")).unwrap().at(), At::Preparing);
+        let other = on(&session, "r3");
+        book.report(&session, &o("second"), other).unwrap();
     }
+}
+
+/// The second consultation looks where people are now, not where they were
+/// when the first one last heard of them.
+#[test]
+fn a_device_move_is_followed_before_somebody_is_asked_again() {
+    let mut call = Call::new(At::Private);
+    let plan = replace(&mut call.session, "m", "customer", "r", "r9");
+    call.session
+        .complete_cut(&plan.attempt, CutOutcome::Published, 2)
+        .unwrap();
+    call.session.permit(&p("expert"), permit(1));
+    let mut again = Consult {
+        remote: Leg::Attached(c("r9")),
+        agent: Leg::Attached(c("x")),
+        consultant: p("expert"),
+        revision: call.session.topology_revision(),
+        ..consult("second")
+    };
+    let mut ask = |new| call.book.begin(&call.session, new);
+    let taken = Err(Refusal::GuardRejected("privateScope"));
+    assert_eq!(ask(again.clone()), taken);
+    call.session.permit(&p("caller"), permit(1));
+    call.session.attach(c("r8"), p("caller")).unwrap();
+    again.remote = Leg::Attached(c("r8"));
+    call.book.begin(&call.session, again).unwrap();
 }
