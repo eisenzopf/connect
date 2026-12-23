@@ -1,0 +1,131 @@
+//! The media engine refused a submitted consultation before its first effect,
+//! or was never entered. Nobody is in private, and the caller is heard again.
+use super::*;
+
+fn cancel(f: &Fixture) {
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: "cancel-refused".into(),
+                target_operation_id: "native-consultation".into(),
+                reason: None,
+            },
+        )
+        .unwrap();
+}
+
+fn heard(f: &Fixture, sources: &[Arc<NativeMediaOrigin>]) -> bool {
+    f.store
+        .try_native_media_read(&sources[0], Some(&sources[1]))
+        .is_ok_and(|read| !read.target().publication_suspended)
+}
+
+#[test]
+fn a_consultation_that_changed_nothing_fails_and_the_caller_is_heard_again() {
+    for cancelled in [false, true] {
+        let (f, sources, _, origin) = fixture();
+        assert!(heard(&f, &sources));
+        let attempt = begin(&f, prepare(&f, &sources, &origin));
+        assert!(!heard(&f, &sources));
+        if cancelled {
+            cancel(&f);
+            assert_eq!(status(&f).state, OperationState::Preparing);
+        }
+        f.store
+            .record_native_consultation_not_applied(&attempt)
+            .unwrap();
+        let done = status(&f);
+        assert_eq!(
+            done.state,
+            if cancelled {
+                OperationState::Cancelled
+            } else {
+                OperationState::Failed
+            }
+        );
+        assert_eq!(done.effects.len(), 1);
+        assert_eq!(done.effects[0].state, EffectState::Failed);
+        assert_eq!(done.effects[0].attempt, 1);
+        if !cancelled {
+            assert_eq!(
+                done.problem.as_ref().unwrap()["code"],
+                "native-consultation-not-applied"
+            );
+        }
+        assert!(heard(&f, &sources));
+        // The consultant's leg was prepared for this original alone.
+        assert!(f
+            .store
+            .try_native_media_read(&sources[2], Some(&sources[1]))
+            .is_err());
+
+        // A repeated report writes nothing, and a late result is refused.
+        let written = f.count("durable_journal_facts");
+        f.store
+            .record_native_consultation_not_applied(&attempt)
+            .unwrap();
+        let seen = observed(&plan(&sources, &origin));
+        let media = crate::native_stream_projection::unchanged_audience_metadata_for_test(&seen);
+        let receipt = attempt.applied(seen, media).unwrap();
+        assert!(f
+            .store
+            .record_native_consultation_applied(&receipt)
+            .is_err());
+        assert_eq!(f.count("durable_journal_facts"), written);
+        assert_eq!(status(&f), done);
+
+        let key = f.keys[0].clone();
+        let later = f.restart();
+        let action = OperationAction::Get {
+            operation_id: "native-consultation".into(),
+        };
+        let read = later.store.execute_operation_action(&key, action).unwrap();
+        assert_eq!((read.state, read.effects), (done.state, done.effects));
+    }
+}
+
+#[test]
+fn a_reader_finishes_what_an_interrupted_report_left() {
+    for by_status in [false, true] {
+        let (f, sources, _, origin) = fixture();
+        let attempt = begin(&f, prepare(&f, &sources, &origin));
+        // The report stops after its first fact.
+        assert!(f
+            .store
+            .mark_private_switch_unchanged(&attempt.proof())
+            .unwrap()
+            .is_some());
+        if !by_status {
+            assert_eq!(f.store.recover_transition_work(10).unwrap(), 1);
+        }
+        let done = status(&f);
+        assert_eq!(done.state, OperationState::Failed);
+        assert_eq!(
+            done.problem.unwrap()["code"],
+            "native-consultation-not-applied"
+        );
+        assert!(heard(&f, &sources));
+    }
+}
+
+#[test]
+fn a_consultation_that_ended_unknown_is_not_changed_by_a_late_proof() {
+    let (f, sources, _, origin) = fixture();
+    let attempt = begin(&f, prepare(&f, &sources, &origin));
+    crate::runtime_membership::topology::attempts::reporter::lose_for_test(
+        &f.store.connection().unwrap(),
+        origin.record_id(),
+    );
+    let expires = status(&f).expires_at.unwrap();
+    let clock = crate::test_clock::Clock::at(expires + 1);
+    f.store.recover_transition_work(10).unwrap();
+    drop(clock);
+    let done = status(&f);
+    assert_eq!(done.state, OperationState::Unknown);
+    f.store
+        .record_native_consultation_not_applied(&attempt)
+        .unwrap();
+    assert_eq!(status(&f), done);
+    assert!(!heard(&f, &sources));
+}

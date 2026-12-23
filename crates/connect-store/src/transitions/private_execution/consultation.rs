@@ -41,7 +41,7 @@ pub(in crate::transitions) fn issued(c: &Connection, id: &str) -> Result<Option<
             plan: a.plan.clone().ok_or_else(Error::storage)?,
             runtime: a.runtime.clone(),
             credential: a.credential.clone(),
-            started: a.started,
+            started: a.submitted(),
             applied: a.applied.clone(),
             decoded: a.decoded,
             failure: a.failure.clone(),
@@ -74,7 +74,7 @@ pub(in crate::transitions) fn completion(
                 .plan
                 .as_ref()
                 .is_some_and(|plan| Arc::ptr_eq(plan, &issued.plan))
-            || !a.started
+            || !a.submitted()
             || a.applied.is_none()
             || a.applied != issued.applied
             || !a.decoded

@@ -166,3 +166,48 @@ fn a_restart_reads_the_same_claim_from_the_journal() {
         assert_eq!(holder(&next.store, &origin), before);
     }
 }
+
+#[test]
+fn a_switch_that_changed_nothing_waits_only_for_its_provider() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let receipt = delivered(&f, &context);
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    f.store
+        .record_native_consultation_not_applied(&attempt)
+        .unwrap();
+    // The provider still exists, so the original is not over. Nobody is held
+    // in private for it.
+    assert_eq!(state(&f, &origin), OperationState::Preparing);
+    assert_eq!(f.store.recover_transition_work(10).unwrap(), 0);
+    assert!(f
+        .store
+        .try_native_media_read(&sources[0], Some(&sources[1]))
+        .is_ok());
+    refused(&f, &sources, "too-early");
+    f.store.record_private_provider_closed(&receipt).unwrap();
+    let done = original(&f, &origin);
+    assert_eq!(done.state, OperationState::Failed);
+    assert_eq!(
+        done.problem.unwrap()["code"],
+        "native-consultation-not-applied"
+    );
+}
+
+#[test]
+fn a_cancelled_preparation_that_never_began_waits_for_its_provider() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let receipt = delivered(&f, &context);
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
+    cancel(&f, &origin, "cancel-before-begin");
+    f.store
+        .settle_native_consultation_preparation(&lease.preparation())
+        .unwrap();
+    assert_eq!(state(&f, &origin), OperationState::Preparing);
+    f.store.record_private_provider_closed(&receipt).unwrap();
+    assert_eq!(state(&f, &origin), OperationState::Cancelled);
+}

@@ -1571,6 +1571,7 @@ mod tests {
             spent: true,
             reporting: false,
             provider_only: false,
+            unchanged: false,
         });
         assert!(state.prepare_step(&d, None, observed).is_err());
         d.progress.previous = 3;

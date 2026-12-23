@@ -396,3 +396,78 @@ fn an_uncertain_cancelled_return_finishes_unknown_and_keeps_the_private_audience
         .try_native_media_read(&sources[1], Some(&sources[0]))
         .is_err());
 }
+
+#[test]
+fn a_refused_return_leaves_the_consultation_private_and_another_may_follow() {
+    for cancelled in [false, true] {
+        let (f, command, key, _, sources) = consultation_returns::fixture_full();
+        let private = || {
+            let hears = |to: usize, from: usize| {
+                f.store
+                    .try_native_media_read(&sources[to], Some(&sources[from]))
+                    .is_ok()
+            };
+            [hears(0, 3), hears(3, 0), hears(1, 0), hears(0, 1)]
+        };
+        let before = private();
+        assert_eq!(before, [true, true, false, false]);
+        let consultation = get(&f, &f.keys[0], "native-consultation");
+        let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
+        let begun = |lease: crate::NativeConsultationReturnLease| {
+            let read = f
+                .store
+                .native_consultation_return_attempt_read(&lease)
+                .unwrap();
+            f.store
+                .begin_native_consultation_return(lease, read)
+                .unwrap()
+                .0
+        };
+        let plan = lease.plan().unwrap();
+        let attempt = begun(lease);
+        if cancelled {
+            cancel(&f, &key, &command.operation_id);
+        }
+        f.store
+            .record_native_consultation_return_not_applied(&attempt)
+            .unwrap();
+        let done = get(&f, &key, &command.operation_id);
+        assert_eq!(
+            done.state,
+            if cancelled {
+                OperationState::Cancelled
+            } else {
+                OperationState::Failed
+            }
+        );
+        assert_eq!(done.effects[0].state, EffectState::Failed);
+        assert_eq!(private(), before);
+        assert_eq!(get(&f, &f.keys[0], "native-consultation"), consultation);
+
+        // The late result of the refused return is not the next one's.
+        let seen = consultation_returns::observation(&plan);
+        let late = attempt
+            .applied(seen.clone(), unchanged_media(&seen))
+            .unwrap();
+        let mut again = command.clone();
+        again.operation_id = "return-again".into();
+        let (lease, _) = consultation_returns::prepared(&f, again, &key, &sources);
+        let plan = lease.plan().unwrap();
+        let attempt = begun(lease);
+        assert!(f
+            .store
+            .record_native_consultation_return_applied(&late)
+            .is_err());
+        let seen = consultation_returns::observation(&plan);
+        let receipt = attempt
+            .applied(seen.clone(), unchanged_media(&seen))
+            .unwrap();
+        f.store
+            .record_native_consultation_return_applied(&receipt)
+            .unwrap();
+        assert_eq!(
+            get(&f, &key, "return-again").effects[0].state,
+            EffectState::Confirmed
+        );
+    }
+}

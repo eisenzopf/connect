@@ -446,7 +446,7 @@ pub(crate) fn applied_lifetime(
         || origin.restore
         || *origin != attempt.origin
         || runtime != attempt.runtime
-        || !attempt.started
+        || !attempt.submitted()
         || attempt.applied.is_none()
         || confirmed && (!attempt.decoded || attempt.failure.is_some())
     {

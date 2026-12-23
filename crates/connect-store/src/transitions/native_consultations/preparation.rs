@@ -77,6 +77,10 @@ impl Store {
         if row.record.state.terminal() {
             return Ok(false);
         }
+        // It was already cancelled. Only its provider's end is still open.
+        if execution::provider_ending(&tx, self, &proof.record)? {
+            return Ok(false);
+        }
         if attempt != 0 || !matches!(state.as_str(), "prepared" | "cancelled") {
             return Err(Error::forbidden());
         }

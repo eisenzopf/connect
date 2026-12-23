@@ -35,8 +35,11 @@ pub(crate) use control::{
 mod readers;
 pub(crate) mod receipts;
 mod streams;
+mod unchanged;
 use crate::runtime_membership::topology::attempts::media;
 pub(crate) use readers::{install, register};
+pub(super) use unchanged::problem as not_applied;
+pub(crate) use unchanged::Proof as NotApplied;
 
 fn err<T>(_: T) -> Error {
     Error::storage()
@@ -76,6 +79,8 @@ pub(super) enum Change {
     Restore(Plan),
     Begin,
     Uncertain,
+    /// The media engine proved that the submitted switch changed nothing.
+    NotApplied,
     Applied(String),
     Decoded,
     Failure(String),
@@ -310,6 +315,7 @@ struct Attempt {
     plan: Option<Arc<Plan>>,
     remote: Option<Arc<str>>,
     started: bool,
+    unchanged: bool,
     applied: Option<Arc<String>>,
     decoded: bool,
     failure: Option<String>,
@@ -357,6 +363,7 @@ impl State {
             plan: None,
             remote: None,
             started: false,
+            unchanged: false,
             applied: None,
             decoded: false,
             failure: None,
@@ -408,10 +415,13 @@ impl State {
                         }
                         a.started = true;
                     }
-                    Change::Uncertain if a.started && !a.uncertain && a.applied.is_none() => {
+                    Change::Uncertain if a.submitted() && !a.uncertain && a.applied.is_none() => {
                         a.uncertain = true
                     }
-                    Change::Applied(v) if a.started && a.applied.is_none() => {
+                    Change::NotApplied if a.submitted() && !a.uncertain && a.applied.is_none() => {
+                        a.unchanged = true
+                    }
+                    Change::Applied(v) if a.submitted() && a.applied.is_none() => {
                         json(v)?;
                         a.applied = Some(Arc::new(v.clone()));
                     }
@@ -487,8 +497,11 @@ impl State {
             self.attempts.insert(p.attempt.clone());
         }
         if let Some(t) = &a.target {
-            if a.started {
+            if a.submitted() {
                 self.returning.insert(t.source.clone(), a.origin.id.clone());
+            } else if a.unchanged {
+                // The consultation is still private. Another return may begin.
+                self.returning.remove(&t.source);
             }
         }
         self.records.insert(a.origin.id.clone(), a);
@@ -804,7 +817,9 @@ fn stage_inner(
     // reservation and private lifetime trigger paths for historical rows.
     let reserve = matches!(change, Change::Return { .. } | Change::Prepare { .. });
     let route = match (&change, previous.as_deref()) {
-        (Change::Begin | Change::Failure(_), Some(a)) if !a.origin.restore => Some(id),
+        (Change::Begin | Change::Failure(_) | Change::NotApplied, Some(a)) if !a.origin.restore => {
+            Some(id)
+        }
         (Change::Applied(_), Some(a)) => a.target.as_ref().map(|t| t.source.as_str()),
         _ => None,
     };
