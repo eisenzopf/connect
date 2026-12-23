@@ -363,6 +363,50 @@ pub(crate) fn consumed(
     })
 }
 
+/// Private consultations that a completed handoff ended while it kept this
+/// same physical remote. They no longer hold it. Any other one still does.
+pub(crate) fn ended_beside(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    retained: &str,
+) -> Result<Lookup<BTreeSet<String>>> {
+    let ends = read(c, runtime, session, |group, records, _| {
+        let mut ends = Vec::new();
+        for (record, audience) in &group.confirmed {
+            let Some(consultation) = &audience.consultation else {
+                continue;
+            };
+            let attempt = records.by_record.get(record).ok_or_else(Error::storage)?;
+            let plan: Value = serde_json::from_str(&attempt.binding.plan).map_err(err)?;
+            let port = plan["handoff"]["retained"].as_str();
+            if port.is_some()
+                && audience.selected.iter().any(|slot| {
+                    slot["connection_id"] == retained
+                        && slot["runtime_connection_id"].as_str() == port
+                })
+            {
+                ends.push((record.clone(), consultation.clone()));
+            }
+        }
+        Ok(ends)
+    })?;
+    let Lookup::Mounted(ends) = ends else {
+        return Ok(Lookup::Historical);
+    };
+    // The receipts have their own lock. Never read them under the ledger's.
+    let mut ended = BTreeSet::new();
+    if !ends.is_empty() {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        for (record, consultation) in ends {
+            if super::super::completed::completed(&owner, &record)? {
+                ended.insert(consultation);
+            }
+        }
+    }
+    Ok(Lookup::Mounted(ended))
+}
+
 pub(crate) fn members(
     c: &Connection,
     runtime: &str,

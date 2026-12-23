@@ -1,4 +1,5 @@
 //! Exact ordinary audio prepared while the original private return owns its scene.
+use super::handoff_cut::HandoffSeal;
 use super::*;
 use crate::NativeReturnRead;
 
@@ -32,6 +33,43 @@ impl PrivateReturn {
         ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)
     }
 
+    /// Whether this primary asked in private after a completed handoff gave it
+    /// the call. That handoff ended its own preparation and earlier private
+    /// context. Only the predecessor named by the consultation counts.
+    fn took_over(
+        &self,
+        store: &Store,
+        c: &Connection,
+        primary: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<bool> {
+        let Some(selected) = crate::transitions::private_execution::floor::selection(
+            c,
+            &self.consultation,
+            &self.runtime,
+            true,
+        )?
+        else {
+            return Ok(false);
+        };
+        let Some(handoff) = selected["predecessor_handoff_record"].as_str() else {
+            return Ok(false);
+        };
+        let retained = selected["remote"]["connection_id"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        check_original_runtime(primary, owner)?;
+        ConsultationPredecessor::settled(
+            store,
+            c,
+            handoff,
+            primary.session_id(),
+            primary.connection_id(),
+            retained,
+        )?;
+        Ok(true)
+    }
+
     pub(super) fn checked_route(
         &self,
         store: &Store,
@@ -46,7 +84,11 @@ impl PrivateReturn {
             return Ok(ordinary);
         }
         if self.applied(store, c)? {
-            return Err(Error::forbidden());
+            // A primary who took the call over is public by that handoff alone,
+            // however its own connection was first offered.
+            return HandoffSeal::settled(store, c, target, owner)?
+                .ok_or_else(Error::forbidden)?
+                .checked_route(store, c, target, source, owner);
         }
         let primary = crate::connection_control::private_consultation::replacement_lineage::primary_for_return(
             c, &self.consultation, &self.runtime,
@@ -61,6 +103,9 @@ impl PrivateReturn {
             check_original_runtime(origin, owner)?;
             if origin.connection_id() == primary {
                 let (mut view, scopes, expires_at) = returns::closure_facts(store, c, origin)?;
+                if self.took_over(store, c, origin, owner)? {
+                    view = HandoffSeal::public_projection(&view);
+                }
                 if view.handoff_preparation
                     || view
                         .private_consultation
@@ -74,7 +119,14 @@ impl PrivateReturn {
                 view.private_consultation = None;
                 Ok((view, scopes, expires_at))
             } else {
-                ordinary_origin(store, c, origin)?;
+                if let Err(refused) = ordinary_origin(store, c, origin) {
+                    // Someone else whom the same handoffs made public, such as
+                    // an observer who once held the call.
+                    let handoff = HandoffSeal::settled(store, c, origin, owner)?.ok_or(refused)?;
+                    let (view, scopes, expires_at, _) =
+                        handoff.physical(store, c, origin, owner)?;
+                    return Ok((view, scopes, expires_at));
+                }
                 facts_for_with_runtime(store, c, origin, ReadPurpose::Media, Some(owner))
             }
         };

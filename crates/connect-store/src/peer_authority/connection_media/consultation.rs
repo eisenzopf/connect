@@ -267,7 +267,7 @@ impl NativeConsultationRead {
         self.selection
             .predecessor
             .as_ref()
-            .map(|prior| prior.record.as_str())
+            .and_then(ConsultationPredecessor::standing)
     }
 
     pub(super) fn private_native_origins(&self) -> impl Iterator<Item = &NativeMediaOrigin> {

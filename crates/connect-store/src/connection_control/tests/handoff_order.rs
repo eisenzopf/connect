@@ -111,8 +111,8 @@ fn deciding(store: &Store, runtime: &str, person: &NativeMediaOrigin) -> String 
     }
 }
 
-#[tokio::test]
-async fn the_later_of_two_handoffs_in_one_second_decides_who_hears_whom() {
+/// Four people in one call, each on an ordinary signed connection.
+async fn call() -> (Fixture, Vec<crate::SessionOfferLease>) {
     let mut f = Fixture::new();
     for index in 0..4 {
         handoff_preparation::grant(&mut f, index);
@@ -128,6 +128,12 @@ async fn the_later_of_two_handoffs_in_one_second_decides_who_hears_whom() {
         let request = f.native_request_for(index, 600, &format!("call-{index}"));
         offers.push(f.signed_consultation_offer(index, &request).await);
     }
+    (f, offers)
+}
+
+#[tokio::test]
+async fn the_later_of_two_handoffs_in_one_second_decides_who_hears_whom() {
+    let (f, offers) = call().await;
     let _watch = f.store.start_media_authorization_watcher().unwrap();
     // The first agent hands the caller to the second, who hands on to a third.
     let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
@@ -180,4 +186,60 @@ async fn the_later_of_two_handoffs_in_one_second_decides_who_hears_whom() {
         assert_eq!(deciding(&next.store, &runtime, person), newer.record_id());
     }
     assert_eq!(deciding(&next.store, &runtime, first), older.record_id());
+}
+
+/// A new private pair may take over the audience of one handoff only: the
+/// newest completed one, and only for its own speaker and caller.
+#[tokio::test]
+async fn only_the_newest_completed_direct_handoff_is_a_consultation_predecessor() {
+    let (f, mut offers) = call().await;
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let [first, caller, second, third] = &people[..] else {
+        unreachable!()
+    };
+    f.engage_session();
+    let named = |session: &str, primary: &NativeMediaOrigin, remote: &NativeMediaOrigin| {
+        let db = f.store.connection().unwrap();
+        f.store
+            .consultation_predecessor(
+                &db,
+                session,
+                Some(primary.connection_id()),
+                remote.connection_id(),
+            )
+            .unwrap()
+    };
+    let sources = [first, caller, second, third].map(Arc::clone);
+    let one = admit(&f, &sources, 0, "one", |_| true);
+    assert!(named("session", second, caller).is_none(), "only accepted");
+    complete(&f, &sources, &one, None, 1);
+    let prior = named("session", second, caller).expect("a completed handoff");
+    assert_eq!(prior.record, one.record_id());
+    assert_eq!(prior.parent, None, "no private consultation was ended");
+    assert_eq!(prior.released_holds, "[]");
+    for (what, session, primary, remote) in [
+        ("the observer", "session", first, caller),
+        ("a bystander", "session", third, caller),
+        ("the caller as speaker", "session", caller, second),
+        ("another remote", "session", second, first),
+        ("another Session", "elsewhere", second, caller),
+    ] {
+        assert!(named(session, primary, remote).is_none(), "{what}");
+    }
+
+    let sources = [second, caller, third, first].map(Arc::clone);
+    let two = admit(&f, &sources, 2, "two", |_| true);
+    assert_eq!(
+        named("session", second, caller)
+            .map(|p| p.record)
+            .as_deref(),
+        Some(one.record_id()),
+        "an accepted handoff has not moved the call yet"
+    );
+    complete(&f, &sources, &two, Some(first), 2);
+    assert!(named("session", second, caller).is_none(), "handed on");
+    let next = named("session", third, caller).expect("the newer handoff");
+    assert_eq!(next.record, two.record_id());
+    offers.remove(1).retire();
+    assert!(named("session", third, caller).is_none(), "the caller left");
 }
