@@ -682,5 +682,5 @@ async fn refreshed(
         .methods
         .lock()
         .unwrap()
-        .contains(&rvoip_sip::prelude::Method::Bye));
+        .contains(&rvoip_sip_core::prelude::Method::Bye));
 }
