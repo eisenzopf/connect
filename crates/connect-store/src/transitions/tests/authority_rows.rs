@@ -62,8 +62,10 @@ fn authority_rows_preserve_effects_uncertainty_and_full_public_status() {
 
 #[test]
 fn native_journal_append_uses_the_original_member_without_rendering_status() {
-    let f = Fixture::new();
-    let original = f.admit("journal-append-independent-of-recovery");
+    // A SQL ledger row now exists only for a movement recorded before the
+    // owner was mounted; mounted ones append a signed fact instead.
+    let (f, request) = authority_tests::prior_consult();
+    let original = f.get(&request.operation_id);
     let mut scopes = {
         let c = f.store.connection().unwrap();
         crate::authority_admission::conversation_scopes(&c, &f.cid, crate::AuthorityMode::Write)

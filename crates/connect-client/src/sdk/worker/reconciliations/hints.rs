@@ -30,9 +30,10 @@ impl Driver {
     fn deadline(&self) -> Option<Instant> {
         self.jobs
             .iter()
-            .map(|j| {
-                j.deadline
-                    .min(j.query.as_ref().map_or(j.due, |q| q.deadline))
+            .map(|j| match &j.query {
+                Some(query) => j.deadline.min(query.deadline),
+                None if j.read => Instant::now(),
+                None => j.deadline,
             })
             .chain(self.hints.values().map(|hint| hint.deadline))
             .min()
@@ -49,8 +50,21 @@ impl Driver {
         if capacity && slots.available_permits() > 0 {
             return;
         }
+        let jobs = &mut self.jobs;
+        let hints = &mut self.hints;
         let changed = poll_fn(|cx| {
-            for hint in self.hints.values_mut() {
+            for job in jobs.iter_mut() {
+                if job
+                    .parent
+                    .as_mut()
+                    .is_some_and(|parent| parent.as_mut().poll(cx).is_ready())
+                {
+                    job.parent = None;
+                    job.read = true;
+                    return Poll::Ready(());
+                }
+            }
+            for hint in hints.values_mut() {
                 if hint
                     .waiting
                     .as_mut()
@@ -133,7 +147,8 @@ impl Driver {
                 offer: None,
                 announced: Some(hint.value),
                 deadline: hint.deadline,
-                due: now,
+                read: true,
+                parent: None,
                 query: None,
                 confirmed: true,
                 _slot: slot,

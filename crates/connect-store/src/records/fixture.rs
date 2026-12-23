@@ -4,7 +4,7 @@
 use super::*;
 use connect_protocol::{session_control::SessionView, Operation, Outcome};
 
-pub(super) struct Room {
+pub(crate) struct Room {
     pub owner: String,
     pub peer: String,
     pub key: String,
@@ -12,27 +12,31 @@ pub(super) struct Room {
     pub a: String,
     pub b: String,
 }
+/// Give an ephemeral store the one writer a serving installation has.
+pub(crate) fn own_ephemeral(store: &Store) {
+    let lease = store.claim_ephemeral_journal().unwrap();
+    let uri = lease.uri().to_owned();
+    let writer = connect_durable::Durable::open_ephemeral(
+        &uri,
+        connect_durable::Config {
+            installation_id: [4; 16],
+            id_secret: [3; 32],
+            transition_journal: Some(
+                store
+                    .session_capacity(crate::runtime_transition_journal())
+                    .unwrap(),
+            ),
+            ..Default::default()
+        },
+        lease,
+    )
+    .unwrap();
+    store.own_connector_journal(Arc::new(writer)).unwrap();
+}
 impl Room {
     pub fn new(store: &Store) -> Self {
         if store.is_ephemeral() && !store.has_session_journal() {
-            let lease = store.claim_ephemeral_journal().unwrap();
-            let uri = lease.uri().to_owned();
-            let writer = connect_durable::Durable::open_ephemeral(
-                &uri,
-                connect_durable::Config {
-                    installation_id: [4; 16],
-                    id_secret: [3; 32],
-                    transition_journal: Some(
-                        store
-                            .session_capacity(crate::runtime_transition_journal())
-                            .unwrap(),
-                    ),
-                    ..Default::default()
-                },
-                lease,
-            )
-            .unwrap();
-            store.own_connector_journal(Arc::new(writer)).unwrap();
+            own_ephemeral(store);
         }
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;

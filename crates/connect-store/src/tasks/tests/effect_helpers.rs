@@ -60,27 +60,76 @@ pub(super) fn count(f: &Fixture, table: &str) -> u64 {
         // The only control operations in these fixtures are creating the
         // conversation and sending each distinct task message.
         "operation_control_receipts" => facts(SUBJECT_MEMBERSHIP) + facts(SUBJECT_MESSAGE),
-        _ => return retired_count(f, table),
+        _ => {
+            // `retired_count` takes the Store connection again.
+            drop(c);
+            return retired_count(f, table);
+        }
     };
     drop(c);
     assert_eq!(retired_count(f, table), 0, "wrote retired {table}");
     actual
 }
-pub(super) fn effect(f: &Fixture, task: &TaskRecord) -> TaskEffect {
-    let id: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT id FROM task_effects WHERE task_id=?1",
-            [&task.id],
-            |r| r.get(0),
+/// The original decision of the one effect this task dispatched.
+fn original(f: &Fixture, task: &str, path: &str) -> String {
+    let c = f.store.connection().unwrap();
+    let mut q = c
+        .prepare(
+            "SELECT json_extract(CAST(body AS TEXT),?2) FROM durable_journal_facts
+             WHERE subject_kind=?1 AND json_extract(CAST(body AS TEXT),'$.decision.task')=?3
+             AND json_extract(CAST(body AS TEXT),'$.decision.original') IS NOT NULL",
         )
         .unwrap();
+    let found: Vec<String> = q
+        .query_map(
+            rusqlite::params![
+                connect_durable::session_journal::SUBJECT_TASK_EFFECT,
+                path,
+                task
+            ],
+            |r| r.get(0),
+        )
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(found.len(), 1, "one original effect decision");
+    found.into_iter().next().unwrap()
+}
+pub(super) fn effect_id(f: &Fixture, task: &str) -> String {
+    original(f, task, "$.decision.effect")
+}
+pub(super) fn wire_request_id(f: &Fixture, task: &str) -> String {
+    original(f, task, "$.decision.original.wire_request_id")
+}
+/// Reply events the task inbox owner holds, including after its grantor's
+/// credential is revoked and the inbox command itself is refused.
+pub(super) fn reply_events(f: &Fixture, task: &str) -> Vec<TaskReply> {
+    let c = f.store.connection().unwrap();
+    crate::tasks::effect_journal::installed(&c)
+        .unwrap()
+        .page(task, 0, 1_000)
+        .unwrap()
+        .1
+        .into_iter()
+        .filter_map(|e| match e.data {
+            TaskEventData::Reply(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+pub(super) fn task_state(f: &Fixture, task: &str) -> TaskState {
+    let c = f.store.connection().unwrap();
+    crate::tasks::journal::task(&c, task)
+        .unwrap()
+        .unwrap()
+        .0
+        .state
+}
+pub(super) fn effect(f: &Fixture, task: &TaskRecord) -> TaskEffect {
     let TaskOutcome::Effect(effect) = f
         .run(&TaskRequest::new(TaskCommand::EffectGet {
             task_id: task.id.clone(),
-            effect_id: id,
+            effect_id: effect_id(f, &task.id),
         }))
         .unwrap()
     else {

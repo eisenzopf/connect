@@ -271,6 +271,76 @@ fn uri_aliases_cannot_invite_one_participant_twice_or_resolve_an_outside_identit
         "forbidden"
     );
 }
+/// OPS-006. A caller who may not reach a person gets one answer for every
+/// telephone address, whether it is that person's, somebody else's or nobody's.
+#[test]
+fn an_unauthorized_invitation_never_tells_whose_telephone_address_it_named() {
+    let f = Fixture::new();
+    let _gateway = f
+        .store
+        .install_initial_telephone_gateways(vec![f.policy.clone()])
+        .unwrap();
+    let issue = |id: &str, scope| f.store.issue(id, scope, crate::now() + 300).unwrap().id;
+    let outside = f.store.create_identity("no-member").unwrap().id;
+    let revoked = issue(&f.ids[0], crate::Scope::operator());
+    f.store
+        .revoke(&f.store.revalidate(&f.keys[2]).unwrap(), &revoked)
+        .unwrap();
+    let answer = |key: &str, name: &str, targets: &[&str]| {
+        // Only a request in its normal form reaches the target checks.
+        let mut targets = targets.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        targets.sort();
+        f.store
+            .admit_runtime_session(key, &request(&f, name, targets), None)
+            .map(drop)
+            .unwrap_err()
+    };
+    let (theirs, nobodys) = ("tel:+15555550111", "tel:+15555550999");
+    let callers = [
+        ("invented", "no-such-credential".into(), "unauthorized"),
+        ("revoked", revoked, "unauthorized"),
+        (
+            "outside",
+            issue(&outside, crate::Scope::operator()),
+            "forbidden",
+        ),
+        (
+            "no-invite-right",
+            issue(&f.ids[0], crate::Scope::messaging(vec!["*".into()])),
+            "forbidden",
+        ),
+        (
+            "no-recipients",
+            issue(&f.ids[0], crate::Scope::collaboration(vec![])),
+            "forbidden",
+        ),
+        (
+            "other-recipients",
+            issue(
+                &f.ids[0],
+                crate::Scope::collaboration(vec![f.ids[2].clone()]),
+            ),
+            "forbidden",
+        ),
+    ];
+    for (name, key, code) in &callers {
+        let expected = answer(key, name, &[nobodys]);
+        assert_eq!(expected.code, *code, "{name}");
+        for targets in [
+            vec![theirs],
+            vec![theirs, &f.parts[1]],
+            vec![theirs, &f.ids[1]],
+            vec![theirs, &f.parts[2]],
+            vec![nobodys, &f.parts[1]],
+            vec![nobodys, &f.parts[2]],
+        ] {
+            assert_eq!(answer(key, name, &targets), expected, "{name} {targets:?}");
+        }
+    }
+    // An issuer who may reach that person is told what is wrong.
+    let error = answer(&f.keys[0], "allowed", &[theirs, &f.parts[1]]);
+    assert_eq!(error.code, "invalid-request");
+}
 #[test]
 fn original_uri_receipt_cannot_retarget_after_endpoint_revocation_and_address_reassignment() {
     let f = Fixture::new();

@@ -2,7 +2,7 @@
 //! grants no Identity, Session, source audience or delivery authority.
 pub(crate) mod context;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 pub(crate) mod objects;
 pub use context::{RecordContextData, RecordContextInput, RecordContextProjector};
 
@@ -450,6 +450,7 @@ fn put(
         }
         return objects::create(store, c, scope, bytes.clone(), None);
     }
+    crate::authority_facts::refuse_retired_write(c)?;
     let reserved: bool = c
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM session_record_intents WHERE uuid=?1)",
@@ -618,6 +619,7 @@ fn mutate_with_receipt(
             at: chrono::Utc::now(),
         }));
     }
+    crate::authority_facts::refuse_retired_write(tx)?;
     let (due, document) = retention::deadlines(next.as_ref())?;
     tx.execute("UPDATE session_records SET revision=?2,body=?3,manifest=?4,body_hash=?5,manifest_hash=?6,deleted=?7,retention_due=?8,document_expires_at=?9 WHERE uuid=?1",params![id,revision,next.as_ref().map(|b|&b.body),next.as_ref().map(|b|&b.manifest),result.body_hash,result.manifest_hash,next.is_none(),due,document]).map_err(|_|Error::storage())?;
     let at = chrono::Utc::now();
@@ -652,7 +654,7 @@ pub(crate) mod roles;
 mod writer_boundary;
 
 #[cfg(test)]
-fn record_fixture_writer<'a>(
+pub(crate) fn record_fixture_writer<'a>(
     store: &'a Store,
     conversation: &str,
     new_identities: &[&str],

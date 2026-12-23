@@ -582,7 +582,7 @@ async fn production_auxiliary_session_identity_targets_keep_current_authority_an
             vec![f.peer.identity_id.clone(), peer_id.clone()],
         );
         assert!(
-            matches!(writer.session_command(duplicate).await,Err(ClientError::Application(ref e)) if e.code=="forbidden")
+            matches!(writer.session_command(duplicate).await,Err(ClientError::Application(ref e)) if e.code=="invalid-request")
         );
         let mut http =
             connect_client::canonical::CanonicalHttpClient::open(canonical_http_config(&f))

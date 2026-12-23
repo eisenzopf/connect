@@ -629,6 +629,20 @@ impl Runtime {
                     )?;
                     let mut commit = || {
                         pilot_mark("physical_enter");
+                        // Hold the real Session model through this one attempt.
+                        // Core itself then reports the contention.
+                        #[cfg(feature = "test-support")]
+                        let held = self
+                            .busy_handoff_cuts
+                            .fetch_update(
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                                |left| left.checked_sub(1),
+                            )
+                            .ok()
+                            .and_then(|_| self.core.session(sid));
+                        #[cfg(feature = "test-support")]
+                        let _held = held.as_ref().map(|session| session.try_read());
                         pilot_scope("physical_cut", || {
                             self.core.try_commit_prepared_managed_cut(
                                 prepared.take().expect("one linear handoff cut"),

@@ -12,6 +12,8 @@ pub(crate) struct Account {
     pub(crate) principal: AuthenticatedPrincipal,
     pub(crate) witness: RuntimeCredentialWitness,
     tenant: String,
+    /// The account's own `stream.subscribe`: may its telephone hear the call?
+    may_listen: bool,
     authority: LiveRoute,
 }
 
@@ -25,6 +27,7 @@ impl Account {
         // Preserve Actor::permits (wildcard operations) and permits_recipient
         // (the account's own identity is also a permitted recipient).
         actor.require("sip_dial")?;
+        let may_listen = actor.permits("stream.subscribe");
         let authority = LiveRoute {
             route_ref: route.policy.route_reference.clone(),
             credential_id: actor.credential_id,
@@ -45,6 +48,7 @@ impl Account {
             principal,
             witness,
             tenant: meta.tenant_id,
+            may_listen,
             authority,
         }))
     }
@@ -57,7 +61,9 @@ impl Account {
     ) -> Result<LiveRoute> {
         let mut bound = self.authority.clone();
         bound.target_secret_ref = endpoint.secret_ref.clone();
-        if endpoint.withdrawn()
+        // Refused before any dial: a moved call is always audible.
+        if !self.may_listen
+            || endpoint.withdrawn()
             || endpoint.transport != EndpointTransport::Telephone
             || endpoint.tenant != self.tenant
             || endpoint.route_owner != bound.identity_id

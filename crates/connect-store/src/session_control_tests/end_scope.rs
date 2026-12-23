@@ -248,13 +248,8 @@ fn active_end_authority_eliminates_the_topology_reads_but_preserves_receipt_look
         request.operation_id = operation.into();
         READS.set((0, 0));
         f.store.connection().unwrap().trace(Some(trace));
-        if !f
-            .store
-            .require_runtime_owner()
-            .unwrap()
-            .memberships
-            .installed()
-        {
+        // The first attempt also loads the members and publishes the roster.
+        if operation == "unloaded-original" {
             publish(&f, false);
         }
         let ids = f
@@ -283,6 +278,27 @@ fn active_end_authority_eliminates_the_topology_reads_but_preserves_receipt_look
     assert_eq!(live, old);
     assert_eq!(repeated, live);
     assert!(before.0 > after.0);
-    assert_eq!(after, (1, 1));
+    // Receipts are in the owner's index too, so an active end reads no table.
+    assert_eq!(after, (0, 0));
     assert_eq!(again, after);
+    // The absence was looked up each time: the same question finds the
+    // receipt once this member commits a command under that name.
+    f.store
+        .execute(
+            &f.keys[1],
+            &Operation::ReceiptPreferencesSet {
+                request_id: "active-original".into(),
+                conversation_id: f.cid.clone(),
+                delivery: true,
+                read: false,
+            },
+        )
+        .unwrap();
+    assert!(crate::operations::receipts::receipt(
+        &f.store.connection().unwrap(),
+        &actor.identity_id,
+        "active-original"
+    )
+    .unwrap()
+    .is_some());
 }

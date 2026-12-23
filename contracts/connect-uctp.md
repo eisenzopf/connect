@@ -92,7 +92,7 @@ permission, assurance, membership/source/recipient authority and revision rules
 still govern the ordinary cancellation transaction. The reference grants no
 authority. Other correlated families remain observations. Unsigned HTTP rejects
 native wire references and accepts ordinary logical cancellation commands.
-Every unsigned HTTP command excludes `in_reply_to`. A bearer invitation requires `operation_id`. Its replies remain correlated. An initial empty target list admits only the present issuer with accepted capability intent and no outbound invite. Starting media or declaring Active requires later readiness evidence. An additional invitation on an existing Session requires current revision and at least one target. Exact original replay keeps its original receipt after a join.
+Every unsigned HTTP command excludes `in_reply_to`. A bearer invitation requires `operation_id`. Its replies remain correlated. An initial empty target list admits only the present issuer with accepted capability intent and no outbound invite. Starting media or declaring Active requires later readiness evidence. An additional invitation on an existing Session requires current revision and at least one target. Exact original replay keeps its original receipt after a join. An invitation that names one Participant more than once, under any alias, is refused with `invalid-request` (400 `validation/invalid_request`), and one that names its own issuer is refused with `forbidden` (403 `auth/forbidden`); a target outside the issuer's recipient permission is `forbidden` even when another target is repeated under a different alias.
 
 Opaque cursor/page tokens use URI-unreserved ASCII with a separate 1–2048 byte
 bound. They are not resource identifiers. History returns chronological

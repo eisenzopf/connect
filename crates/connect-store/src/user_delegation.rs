@@ -251,6 +251,7 @@ impl Store {
                 }));
                 issue = Some(grant);
             } else {
+                crate::authority_facts::refuse_retired_write(&tx)?;
                 tx.execute("INSERT INTO main.credentials(id,identity_id,verifier,operations,recipients,expires_at,issued_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,request.identity_id,crate::verifier(&secret),serde_json::to_string(&request.operations).map_err(|_|Error::storage())?,serde_json::to_string(&request.recipients).map_err(|_|Error::storage())?,request.expires_at,now]).map_err(|_|Error::storage())?;
                 tx.execute(
                     "INSERT INTO user_delegations VALUES(?1,?2,?3,?4,?5,?6)",
@@ -421,14 +422,17 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
+            Self::setup(true)
+        }
+        fn setup(owned: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let store = Arc::new(
-                Store::initialize_owned_for_test(
-                    &dir.path().join("state.sqlite3"),
-                    Limits::default(),
-                )
-                .unwrap(),
-            );
+            let store =
+                Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            let store = Arc::new(if owned {
+                store.owned_for_test().unwrap()
+            } else {
+                store
+            });
             let admin = store.create_identity("administrator").unwrap().id;
             let admin_key = store
                 .issue(&admin, Scope::operator(), crate::now() + 600)
@@ -594,6 +598,22 @@ mod tests {
             assert!(f.store.admit_http_credential(&child.token).is_err());
             drop(writer);
         }
+    }
+    #[test]
+    fn delegation_without_an_owner_is_refused_and_records_nothing() {
+        let f = Fixture::setup(false);
+        let before = Store::inspect_snapshot(f.store.path()).unwrap();
+        let refused = f
+            .store
+            .issue_user_delegation(&f.issuer, f.request.clone())
+            .unwrap_err();
+        assert_eq!(refused.code, "authority-unavailable");
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+        // Everything else about the request is valid.
+        crate::authority_facts::retired_history::import(|| {
+            f.store.issue_user_delegation(&f.issuer, f.request.clone())
+        })
+        .unwrap();
     }
     #[test]
     fn explicit_human_delegation_replays_same_secret_and_never_copies_parent_authority() {

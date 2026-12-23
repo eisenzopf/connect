@@ -114,6 +114,22 @@ struct Facts {
     endpoint: Value,
     audience: Vec<(String, String, u64)>,
 }
+/// A live connection's grants name only its own dependencies. Memory is read
+/// from, and transcripts are published to, the whole Conversation, so an
+/// assistant holds its record and every member as well.
+fn assistant_facts(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+    let (view, mut scopes, expires) = facts(store, c, origin)?;
+    scopes.extend(crate::authority_admission::conversation_scopes(
+        c,
+        origin.conversation_id(),
+        AuthorityMode::Read,
+    )?);
+    Ok((view, AuthorityScope::merged(&scopes)?, expires))
+}
 fn resolve(
     store: &Store,
     c: &Connection,
@@ -121,7 +137,7 @@ fn resolve(
     context: &str,
     endpoint: &str,
 ) -> Result<Facts> {
-    let (view, scopes, mut expires) = facts(store, c, origin)?;
+    let (view, scopes, mut expires) = assistant_facts(store, c, origin)?;
     let actor = crate::identity::actor_from_connection(c, context)?;
     let delegate = store.native_media_route_actor(c, origin)?;
     actor.require("context_view")?;
@@ -304,7 +320,7 @@ impl Store {
         // Resolve the context, audience and endpoint once under that guard.
         let needed = {
             let c = connection()?;
-            facts(self, &c, target)?.1
+            assistant_facts(self, &c, target)?.1
         };
         let held = match wait {
             Some(wait) => self.acquire_authority(&needed, wait)?,

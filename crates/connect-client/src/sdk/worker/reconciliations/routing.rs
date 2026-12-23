@@ -3,6 +3,8 @@ use super::*;
 use connect_protocol::native_streams::SelectionObservation;
 use tokio::sync::{futures::OwnedNotified, Notify};
 
+pub(super) type Armed = std::pin::Pin<Box<OwnedNotified>>;
+
 #[derive(Default)]
 pub(in crate::sdk) struct RoutingWaiters(Option<Arc<Notify>>);
 

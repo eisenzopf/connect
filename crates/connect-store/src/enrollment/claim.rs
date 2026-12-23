@@ -70,6 +70,9 @@ impl Store {
             .transpose()?
             .flatten()
             .is_some();
+        if row.state == "pending" && !installed {
+            crate::authority_facts::refuse_retired_write(&tx)?;
+        }
         let mut proofs = vec![];
         if row.state == "pending" && row.request.challenge_expires_at <= crate::now() {
             if !installed {

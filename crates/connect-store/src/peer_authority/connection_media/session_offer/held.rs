@@ -64,6 +64,55 @@ pub(crate) fn held_connection(
     held_by(&owner, session, id)
 }
 
+/// Who may know about a signed offer that is hidden until a handoff. The live
+/// owner answers after readiness; before it, and after the connection ended,
+/// the mark of the admitted offer does.
+pub(crate) fn hidden_preparation(
+    c: &Connection,
+    id: &str,
+) -> Result<Option<registry::HiddenPreparation>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    crate::authority_facts::used_process_state();
+    let Some(origin) = owner.session_offers.observation_origin(id)? else {
+        return owner.session_offers.hidden_preparation(id);
+    };
+    Ok(origin
+        .prepared_for_handoff()?
+        .then(|| registry::HiddenPreparation {
+            session: origin.session_id().into(),
+            participant: origin.participant_id().into(),
+            epoch: origin.membership_epoch(),
+            runtime: origin.runtime_connection_id().into(),
+        }))
+}
+
+impl NativeMediaOrigin {
+    pub(in crate::peer_authority::connection_media) fn withdraw_private(
+        &self,
+        parent: &str,
+    ) -> Result<()> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        if active.view.private_consultation.as_deref() != Some(parent) {
+            return Err(Error::forbidden());
+        }
+        if active.phase.swap(RETIRED, Ordering::AcqRel) != RETIRED {
+            active.phase_changed.notify(usize::MAX);
+        }
+        Ok(())
+    }
+
+    /// Whether the target signed this connection as hidden until a handoff.
+    fn prepared_for_handoff(&self) -> Result<bool> {
+        Ok(self
+            .session_active()
+            .ok_or_else(Error::forbidden)?
+            .view
+            .handoff_preparation)
+    }
+}
+
 pub(crate) fn held_by(
     owner: &Arc<InstallationOwnership>,
     session: &str,

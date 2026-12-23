@@ -384,6 +384,11 @@ pub struct PhoneRoute {
 /// restart the server so it loads the configuration. Call before
 /// `establish_call`: a restart ends live calls.
 pub async fn configure_phone(host: &mut Host, phone: Phone) -> PhoneRoute {
+    configure_phone_as(host, phone, Scope::operator()).await
+}
+
+/// As above, with the exact permissions of the route's own account.
+pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -> PhoneRoute {
     let store = host.server().store.clone();
     let admin = store.authenticate(&host.admin).unwrap();
     let ProvisioningOutcome::Identity {
@@ -404,11 +409,7 @@ pub async fn configure_phone(host: &mut Host, phone: Phone) -> PhoneRoute {
         panic!("route owner")
     };
     let route_key = store
-        .issue(
-            &route_owner,
-            Scope::operator(),
-            chrono::Utc::now().timestamp() + 600,
-        )
+        .issue(&route_owner, account, chrono::Utc::now().timestamp() + 600)
         .unwrap();
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = store
         .execute_provisioning(

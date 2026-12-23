@@ -35,6 +35,7 @@ impl Store {
         &self,
         cid: &str,
         request: Option<&Request>,
+        credential: &str,
         wait: &AuthorityWait,
     ) -> Result<(
         RuntimeSessionDirectory,
@@ -53,6 +54,20 @@ impl Store {
         let Action::Invite { participants, .. } = &mut resolved.action else {
             return Err(Error::forbidden());
         };
+
+        // Whose address this is stays private: refuse a caller who may not
+        // invite here before looking one up, so every such caller gets the
+        // same answer for any address. This check grants nothing. The caller
+        // of this function repeats it under the complete set of fences.
+        let mut addressed = false;
+        for reference in participants.iter() {
+            addressed |= selector(reference)?.is_some();
+        }
+        if addressed {
+            let (directory, _guard) = self.hold_runtime_directory(cid, wait)?;
+            let (metadata, _) = self.session_credential(credential, wait)?;
+            directory.issuer_command(&metadata, raw)?;
+        }
 
         // Discover only scope names. No credential or policy decision made
         // before acquiring the entire set of fences can grant a route.
@@ -118,7 +133,12 @@ impl Store {
         })?;
         drop(c);
         wait.check()?;
-        resolved.normalize()?;
+        // Two references may now name one person. That fact links a telephone
+        // address to a Participant, so only `RuntimeSessionDirectory::command`
+        // reports it, after it has authorized the issuer for every target.
+        if let Action::Invite { participants, .. } = &mut resolved.action {
+            participants.sort();
+        }
         let proof = Resolved {
             raw: raw.clone(),
             request: resolved,

@@ -133,6 +133,7 @@ impl Store {
         }
         let managed = objects::intent(&tx, uuid)?.is_some();
         if !managed {
+            crate::authority_facts::refuse_retired_write(&tx)?;
             put(self, &tx, &intent.scope, &bytes, true)?;
         }
         for epoch in &epochs {
