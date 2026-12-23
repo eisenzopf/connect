@@ -17,6 +17,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 mod credential_refresh;
 mod private_audio;
+pub(crate) use private_audio::PreparedSipPair;
 pub use private_audio::SipPrivateRequest;
 
 pub struct SipEstablishedMedia<T> {
@@ -82,6 +83,14 @@ impl SipCutPeer {
             Self::Initial(_) => 1,
             Self::Established(origin) => origin.snapshot().generation,
         }
+    }
+
+    fn audio(&self) -> Result<EstablishedRtpFormat> {
+        let codec = match self {
+            Self::Initial(origin) => origin.codec(),
+            Self::Established(origin) => &origin.snapshot().media.codec,
+        };
+        EstablishedRtpFormat::new("audio", codec)
     }
 
     fn same_origin(&self, other: &Self) -> bool {

@@ -185,17 +185,9 @@ impl Store {
         } else {
             facts.candidate.as_str()
         };
-        let (sender, pid, epoch): (String, String, u64) = tx
-            .query_row(
-                "SELECT identity_id,participant_id,membership_epoch FROM current_native_connections WHERE id=?1",
-                [sender_connection],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(|_| Error::storage())?;
-        if !facts
-            .audience
-            .contains(&(sender.clone(), pid.clone(), epoch))
-        {
+        let sender = private_member(&tx, context, &facts, sender_connection)?;
+        let sender = (sender.identity, sender.participant, sender.epoch);
+        if !facts.audience.contains(&sender) {
             return Err(Error::forbidden());
         }
         let digest = hex::encode(Sha256::digest(
@@ -233,7 +225,7 @@ impl Store {
                     &context.delivery,
                     &facts.conversation,
                     &facts.audience,
-                    &sender,
+                    &sender.0,
                     &id,
                     body,
                     facts.expires_at,

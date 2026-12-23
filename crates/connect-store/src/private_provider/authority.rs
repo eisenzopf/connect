@@ -580,6 +580,72 @@ fn provider_participant(
     Ok((identity, kind, person.kind.clone()))
 }
 
+/// The person who uses one of this call's two private connections, as the call
+/// has it now.
+pub(super) struct PrivateMember {
+    pub identity: String,
+    pub participant: String,
+    pub epoch: u64,
+    pub generation: u64,
+}
+
+/// The Session owner answers for a connection it holds, and refuses one that
+/// has ended or changed its credential. The Store has a row only for a
+/// connection it issued itself. The AI's connection must belong to this
+/// consultation.
+pub(super) fn private_member(
+    c: &Connection,
+    context: &PrivateProviderContext,
+    facts: &Facts,
+    connection: &str,
+) -> Result<PrivateMember> {
+    let session = &context.selection.origin.request.session_id;
+    if let Some(live) = crate::peer_authority::held_connection(c, session, connection)? {
+        if connection == facts.candidate
+            && live.private_parent()? != Some(context.consultation_record_id())
+        {
+            return Err(Error::forbidden());
+        }
+        let origin = live.origin();
+        return Ok(PrivateMember {
+            identity: live.identity()?.into(),
+            participant: origin.participant_id().into(),
+            epoch: origin.membership_epoch(),
+            generation: origin.generation(),
+        });
+    }
+    c.query_row(
+        "SELECT identity_id,participant_id,membership_epoch,generation FROM current_native_connections WHERE id=?1 AND session_id=?2",
+        params![connection, session],
+        |r| {
+            Ok(PrivateMember {
+                identity: r.get(0)?,
+                participant: r.get(1)?,
+                epoch: r.get(2)?,
+                generation: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|_| Error::storage())?
+    .ok_or_else(Error::forbidden)
+}
+
+/// Asks whether `connection` may speak as the AI of this consultation.
+#[cfg(test)]
+impl Store {
+    pub(crate) fn private_ai_for_test(
+        &self,
+        context: &PrivateProviderContext,
+        connection: &str,
+    ) -> Result<(String, u64)> {
+        let c = self.connection()?;
+        let mut facts = resolve(self, &c, context)?;
+        facts.candidate = connection.into();
+        private_member(&c, context, &facts, connection).map(|ai| (ai.participant, ai.generation))
+    }
+}
+
 pub(crate) fn require_for_native(
     c: &Connection,
     store: &Store,
