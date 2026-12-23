@@ -54,13 +54,13 @@ pub(crate) struct Target {
     pub audience: Vec<(String, String, u64)>,
 }
 impl Target {
-    /// An update of this same call. People may have left it, nobody joined.
-    fn covers(&self, update: &Self) -> bool {
-        let same = Self {
+    /// Everything but the listeners is the same.
+    fn same_call(&self, other: &Self) -> bool {
+        let other = Self {
             audience: self.audience.clone(),
-            ..update.clone()
+            ..other.clone()
         };
-        &same == self && update.audience.iter().all(|p| self.audience.contains(p))
+        &other == self
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -205,6 +205,18 @@ impl Row {
             t.endpoint_json.clone(),
             serde_json::to_string(&t.audience).map_err(err)?,
         ))
+    }
+    /// Each of these listeners already belongs to the call. Some may have left.
+    fn remain(&self, audience: &[(String, String, u64)], principals: &[i64]) -> bool {
+        let listens = |who| {
+            self.seed
+                .target
+                .audience
+                .iter()
+                .zip(self.principals.iter())
+                .any(|known| known == who)
+        };
+        audience.len() == principals.len() && audience.iter().zip(principals).all(listens)
     }
     fn held(&self) -> bool {
         self.seed.parent.is_none()
