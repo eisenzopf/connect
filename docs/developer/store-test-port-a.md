@@ -252,8 +252,8 @@ stay as it is.
 
 `commit::candidate_adoption_successor_recovery_*` calls none of the three. It
 checks the offer cleanup that stays, so it was not removed. It still fails in
-its old setup. `contracts/device-replacement.md` still describes the removed
-steps.
+its old setup. `contracts/device-replacement.md` now describes what the Session
+owner does after a restart.
 
 ## Sixth part: a moved private consultation after a restart
 
