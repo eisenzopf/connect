@@ -38,6 +38,10 @@ impl Policy {
             .activation()?
             .ok_or(StreamControlError::NotReady)?
             .current(owner)?;
+        if output {
+            let epoch = read.handoff_silence_epoch().map_err(denied)?;
+            return Ok(Box::new(HandoffSilence { owner, read, epoch }));
+        }
         Ok(Box::new(Fresh::new(owner, read, None)))
     }
 }
@@ -57,6 +61,33 @@ impl Connection {
         }
         *slot = Some(Arc::new(value));
         Ok(())
+    }
+}
+
+/// The server's own silence for a prepared connection, never remote media.
+struct HandoffSilence {
+    owner: MediaOwner,
+    read: NativeMediaRead,
+    epoch: connect_store::HandoffSilenceEpoch,
+}
+struct SilenceEpoch(connect_store::HandoffSilenceEpoch);
+impl rvoip_core::staged_streams::PacketEpoch for SilenceEpoch {
+    fn current(&self) -> bool {
+        self.0.current()
+    }
+}
+impl MediaAuthorityLease for HandoffSilence {
+    fn authority(&self) -> &MediaOwner {
+        &self.owner
+    }
+    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        Some(
+            chrono::DateTime::from_timestamp(self.read.expires_at(), 0)
+                .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC),
+        )
+    }
+    fn packet_epoch(&self) -> Option<Arc<dyn rvoip_core::staged_streams::PacketEpoch>> {
+        Some(Arc::new(SilenceEpoch(self.epoch.clone())))
     }
 }
 

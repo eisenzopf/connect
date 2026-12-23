@@ -247,6 +247,18 @@ impl NativeMediaRead {
             source: self._source_live.as_ref().map(|lease| lease.packet_epoch()),
         })
     }
+    /// Epoch for silence the server itself sends to a connection that is only
+    /// being prepared for a handoff. Refused for every other read.
+    pub fn handoff_silence_epoch(&self) -> Result<HandoffSilenceEpoch> {
+        if !self.target.handoff_preparation || self.source.is_some() {
+            return Err(Error::forbidden());
+        }
+        let route = self._live.as_ref().ok_or_else(Error::forbidden)?;
+        Ok(HandoffSilenceEpoch {
+            route: route.packet_epoch(),
+            session: self.target.session_lifetime.clone(),
+        })
+    }
     /// Bind this published pair to the exact original source admission. All
     /// comparisons are immutable facts/atomic currentness; no SQL or OS calls.
     pub fn bound_to_original_source(
@@ -371,6 +383,21 @@ pub struct NativeMediaSnapshotEpoch {
     route: crate::media_authorization::Epoch,
     source: Option<crate::media_authorization::Epoch>,
     source_may_publish: bool,
+}
+/// The receiver of the server's own silence publishes nothing, so this epoch
+/// asks nothing of its role: a handoff can prepare a person who is still an
+/// observer. It cannot stand in for `NativeMediaSnapshotEpoch`, which guards
+/// media from a person, phone or assistant. Any new publication of the route
+/// ends it, as does the end of the connection or Session.
+#[derive(Clone)]
+pub struct HandoffSilenceEpoch {
+    session: SessionLifetime,
+    route: crate::media_authorization::Epoch,
+}
+impl HandoffSilenceEpoch {
+    pub fn current(&self) -> bool {
+        self.route.current() && self.session.current()
+    }
 }
 impl NativeMediaSnapshotEpoch {
     pub fn current(&self) -> bool {

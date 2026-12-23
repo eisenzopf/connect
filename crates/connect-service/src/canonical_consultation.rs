@@ -1,5 +1,6 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
+mod consultant;
 #[cfg(test)]
 mod movement_wait_tests;
 #[cfg(test)]
@@ -13,7 +14,7 @@ use crate::{
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
 use connect_store::ConsultationMediaOrigin;
 use rvoip_core::{
-    ids::SessionId,
+    ids::{ConnectionId, SessionId},
     staged_streams::{
         audio_subscriptions::AudioSubscription,
         consultation::{PrivateConsultationHandle, PrivateConsultationRequest},
@@ -469,6 +470,11 @@ impl Runtime {
             }
         };
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+        // A telephone consultant holds no credential that can be revoked.
+        let consultant = read
+            .native_candidate()
+            .map(|origin| ConnectionId::from_string(origin.runtime_connection_id()))
+            .and_then(|id| self.media.entry(&id).ok());
         let invocation = AudienceInvocation {
             policy: self.media.clone(),
             plan: plan.audience().clone(),
@@ -556,6 +562,9 @@ impl Runtime {
             applied.confirmation_carried = !carry_failed;
         }
         drop(invocation);
+        if let Some(consultant) = consultant {
+            self.watch_consultant(consultant, credential, record);
+        }
         self.settle_consultation(origin.record_id()).await
     }
     async fn settle_consultation(&self, record: &str) -> Result<()> {

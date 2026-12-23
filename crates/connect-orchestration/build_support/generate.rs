@@ -439,8 +439,14 @@ pub(crate) fn region_groups(m: &Chart) -> Vec<Vec<String>> {
     groups.into_values().collect()
 }
 
+/// The movement group keeps this name however many rows other regions gain.
+const MOVEMENT: &str = "Connection.selection";
+
 /// A group's module name: its region named by the most rows (ties by name).
 fn group_name(m: &Chart, regions: &[String]) -> String {
+    if regions.iter().any(|r| r == MOVEMENT) {
+        return snake(MOVEMENT);
+    }
     let rows = |r: &String| {
         m.transitions
             .iter()

@@ -5,12 +5,9 @@ use crate::{
     AuthorityScope, NativeDtmfRecipient, NativeMediaOrigin, SipNativeSignalRead, SipSignalOrigin,
     TelephoneSignalDirection::FromTelephone,
 };
+use connect_orchestration::typed::signal::{self, SignalEffect, SignalFacts, SignalIntent};
 use connect_protocol::{
     native_dtmf::SubmissionDisposition as Disposition, received_dtmf::SourceObservation,
-};
-use connect_session_runtime::{
-    connection::{SignalEffect, SignalFacts, SignalIntent},
-    RuntimeModel,
 };
 use std::collections::BTreeSet;
 struct Source {
@@ -508,7 +505,7 @@ impl Store {
             signal_scope: read.current() && actor.permits("dtmf.send"),
         };
         if !matches!(
-            RuntimeModel::compiled().signal(SignalIntent::Observation, guard),
+            signal::decide(SignalIntent::Observation, guard),
             Ok(SignalEffect::Attributed)
         ) {
             return Err(Error::forbidden());

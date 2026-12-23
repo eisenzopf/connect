@@ -1,5 +1,6 @@
 //! Owned native handoff: actual opaque Core plan, one attempt and captured facts.
 mod managed_final;
+mod parties;
 use crate::{
     authentication::canonical_principal,
     canonical_consultation::{descriptor, retry_metadata, store_call, MovementWait},
@@ -704,9 +705,10 @@ impl Runtime {
         );
         // Connections are projected under their principal's tenant.
         let followed_tenant = principal.tenant.clone();
-        // Retain the selected physical candidate's completion notice even if
-        // its custodian removes it from the registry before settlement.
-        let candidate = self.media.entry(&request.admitted).map_err(denied)?;
+        let parties = Arc::new(parties::Parties::capture(
+            self,
+            [&request.admitted, &request.old, &request.retained],
+        )?);
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
         *stage = HandoffStage::Prepare;
@@ -752,7 +754,6 @@ impl Runtime {
         )?;
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
-        let candidate_lifetime = Some(candidate.physical_retirement.clone());
         let execution = permit
             .run(lease.clone(), until, |lease, until| {
                 self.commit_prepared_handoff(
@@ -762,25 +763,18 @@ impl Runtime {
                     lease,
                     until,
                     pin,
-                    candidate_lifetime,
+                    parties.clone(),
                     owner_shadow.clone(),
                 )
             })
             .await;
         let (physical, result_capacity) = match execution {
             Err(error) => {
-                if lease.session_owner_reservation().is_some() {
-                    let id = ConnectionId::from_string(
-                        candidate.origin.runtime_connection_id().to_owned(),
-                    );
-                    if !self.stop.is_cancelled()
-                        && error.code != "reconciliation-required"
-                        && (candidate.physical_retirement.peer_ended()
-                            || !self.native_connection_live(&id))
-                    {
-                        self.settle_lost_handoff_candidate(lease, &candidate)
-                            .await?;
-                    }
+                if lease.session_owner_reservation().is_some()
+                    && !self.stop.is_cancelled()
+                    && error.code != "reconciliation-required"
+                {
+                    self.settle_withdrawn_handoff(lease, &parties).await?;
                 }
                 return Err(error);
             }
@@ -935,21 +929,22 @@ impl Runtime {
             scope,
         )
     }
-    async fn settle_lost_handoff_candidate(
+    /// End a reserved handoff whose switch can never be made.
+    async fn settle_withdrawn_handoff(
         &self,
         lease: Arc<connect_store::NativeHandoffLease>,
-        candidate: &crate::canonical_media::Connection,
+        parties: &parties::Parties,
     ) -> Result<()> {
         // Subscribe before reading the journal. The exact custodian signals
-        // only after the candidate's retirement commits. An early signal is
+        // only after a party's retirement commits. An early signal is
         // retained. No authority reader, physical permit or SQL unit is held.
-        let completion = candidate.physical_retirement.notice();
+        let completion = parties.pending_retirement(self);
         let settle = || {
             retry_metadata(&self.media.store, &self.stop, || {
                 let store = self.media.store.clone();
                 let lease = lease.clone();
-                handoff_store_call("settle_retired_candidate", move || {
-                    store.refuse_retired_native_handoff_candidate(&lease)
+                handoff_store_call("settle_withdrawn", move || {
+                    store.refuse_withdrawn_native_handoff(&lease)
                 })
             })
         };
@@ -962,8 +957,8 @@ impl Runtime {
                 .saturating_sub(chrono::Utc::now().timestamp())
                 .max(0) as u64;
             tracing::debug!(target: "connect_service::canonical_handoff",
-                record = lease.record_id(), phase = "awaiting-candidate-retirement",
-                "Awaiting the physically lost candidate's durable disposition");
+                record = lease.record_id(), phase = "awaiting-party-retirement",
+                "Awaiting the disconnected party's durable disposition");
             tokio::select! {
                 biased;
                 _ = self.stop.cancelled() => return Ok(()),

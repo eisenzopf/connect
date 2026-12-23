@@ -660,7 +660,10 @@ pub(super) fn read_step(
         }
         return Ok(None);
     }
-    actor.require(&row.record.command_type)?;
+    actor.require(super::native_returns::scope(
+        &row.record.command_type,
+        &row.record.operation_id,
+    ))?;
     let cid = row
         .record
         .conversation_id
