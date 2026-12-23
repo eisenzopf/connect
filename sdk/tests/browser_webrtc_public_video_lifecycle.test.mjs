@@ -108,7 +108,7 @@ async function scenario(run,options={}){
             return()=>eventListeners.delete(fn);
         },
         async requestReplacementContinuation(type,body,sentScope){requests.push({type,body:structuredClone(body),scope:structuredClone(sentScope)});
-            if(type==='operation.get'){statusCalls++;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
+            if(type==='operation.get'){statusCalls++;const lost=options.loseRead?.({bridgeFeeding,keyframes});if(lost)throw lost;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
             assert.equal(type,'connection.offer');const marker=body.replacement_preparation;
             const refusal=options.refuseReady?.(marker.profile);if(refusal)throw refusal;
             if(marker.profile==='connect-replacement-preparation-v1')return[record('target','preparing')];
@@ -269,6 +269,25 @@ for(const [stage,profile] of Object.entries(readinessProfiles))
             f.abort();await assert.rejects(f.begun.completed);
         },{bridge:true,refuseReady:value=>value===profile&&refused<2&&++refused
             ?new ConnectError('refused','controlled refusal',{code:503,category:'storage',reason:'storage_unavailable'}):undefined});
+    });
+
+for(const [stage,profile] of Object.entries(readinessProfiles))
+    test(`one lost ${stage} readiness and one lost status read still replay without a notice`,()=>{
+        let refused=false,loseNext=false;
+        return scenario(async f=>{
+            const sends=()=>f.requests.filter(row=>row.body.replacement_preparation?.profile===profile);
+            await f.begun.prepared;await f.publicElement();await f.privateInput();
+            if(stage!=='private'){
+                await f.privateSeen();const picture=await f.publicInput();
+                if(stage==='public'){await f.bridgeSeen();for(let i=0;i<3;i++)f.frame(picture);}
+            }
+            for(let turn=0;turn<20;turn++)await tick();
+            assert.equal(sends().length,2);assert.equal(loseNext,false);
+            assert.equal(canonicalJson(sends()[0].body),canonicalJson(sends()[1].body));
+            f.abort();await assert.rejects(f.begun.completed);
+        },{bridge:true,
+            refuseReady:value=>value===profile&&!refused?(refused=loseNext=true,new ConnectError('timeout','controlled readiness loss')):undefined,
+            loseRead:()=>loseNext?(loseNext=false,new ConnectError('timeout','controlled status loss')):undefined});
     });
 
 test('decoded-ready and uncertain original status recover by reads only without resubmitting a public marker',()=>scenario(async f=>{

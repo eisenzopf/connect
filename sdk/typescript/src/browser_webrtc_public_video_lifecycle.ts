@@ -3,7 +3,7 @@ import { bridgeCanonical, parseWebRtcReceiverPostCut, parseWebRtcPreCutKeyframes
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserReplacementReceipt } from "./browser_replacement.js";
 import { ConnectError } from "./errors.js";
-import { ReadinessReplay } from "./browser_readiness_replay.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import type { OperationWatch } from "./operation_watch.js";
 import { jsonObject, type JsonObject } from "./uctp_json.js";
 import { BrowserWebRtcReplacement, recoverableReadinessFailure, type WebRtcDecodedReadiness } from "./browser_webrtc_replacement.js";
@@ -143,7 +143,10 @@ export class BrowserWebRtcPublicVideoLifecycle {
         const wake=await this.run(()=>this.moved.next(Math.max(1,this.budget.remaining())));
         if(wake==="notice")for(const replay of replays)replay.noticed();
     }
-    private async read():Promise<JsonObject> {
+    private read():Promise<JsonObject> {
+        return readReadinessStatus(()=>this.readOnce(),recoverableReadinessFailure);
+    }
+    private async readOnce():Promise<JsonObject> {
         const value=await this.run(()=>this.original.reservedStatus(this.options()));this.check();
         if (["failed","cancelled"].includes(String(value.state))) throw new ConnectError("refused","Original reserved replacement did not complete");
         if (!["accepted","preparing","ready","committing","unknown","interrupted","completed"].includes(String(value.state))) throw invalid();

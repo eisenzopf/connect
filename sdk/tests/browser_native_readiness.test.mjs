@@ -9,7 +9,7 @@ import {envelope} from '../typescript/dist/uctp_wire.js';
 const root={recordId:'record',operationId:'move',conversationId:'room',sessionId:'session',sourceConnectionId:'source',retainedConnectionId:'retained',targetConnectionId:'target',endpointId:'endpoint',deviceId:'device'};
 const scope={cid:'room',sid:'session',connid:'target',operation_id:'move',expected_revision:0};
 const challenge={nonce:'nonce',source_generation:1,target_generation:2,stream_revision:2};
-function fixture({video=true,beforeReady,status='completed',changed,expire=false}={}) {
+function fixture({video=true,beforeReady,status='completed',pendingState='preparing',pendingPrepared=true,statusFailure,changed,expire=false}={}) {
  const streams=['audio',...(video?['send','receive']:[])],marker={profile:'connect-replacement-media-v1',operation_record_id:'record',readiness:challenge};
  const parameters={substrate_setup:{kind:'native-prepared/1',revision:1,offer_id:'offer',streams:bindNativeStreams([{strm_id:'audio',kind:'audio',direction:'sendrecv',stream_local_id:1},...(video?[{strm_id:'receive',kind:'video',direction:'sendonly',stream_local_id:2}]:[])],2)},replacement_preparation:structuredClone(marker)};
  const answer=envelope('connection.answer',parameters,{...scope,in_reply_to:'offer'}),callback=envelope('connection.offer',structuredClone(parameters),scope);
@@ -24,7 +24,8 @@ function fixture({video=true,beforeReady,status='completed',changed,expire=false
   watchOperation(){return this.watch=new OperationWatch(()=>{delete this.watch;});},
   async requestReplacementContinuation(type,payload,sentScope){calls.push({type,payload:structuredClone(payload),scope:{...sentScope}});
   if(type==='connection.offer'){attempts++;const error=beforeReady?.(attempts,{owner,setCommitted(){committed=true;}});if(error)throw error;committed=true;}
-  const state=committed?status:'preparing';return [envelope('operation.updated',{record_id:'record',operation_id:'move',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:true,...(type==='operation.get'&&state==='completed'?{result}: {})},sentScope)];
+  if(type==='operation.get'){const failure=statusFailure?.();if(failure)throw failure;}
+  const state=committed?status:pendingState;return [envelope('operation.updated',{record_id:'record',operation_id:'move',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:committed||pendingPrepared,...(type==='operation.get'&&state==='completed'?{result}: {})},sentScope)];
  }};
  return {owner,original,calls,client,video,vi,audio,setCurrent:v=>{current=v;},get attempts(){return attempts;},
   observe({key=true,at=performance.now(),wrongAudio=false,wrongVideo=false}={}){
@@ -65,6 +66,19 @@ test('native repeated temporary refusal replays once, then only after a notice',
  f.client.watch.notify();await quiet();assert.equal(f.attempts,3);
  f.client.watch.notify();assert.equal((await work).state,'completed');assert.equal(f.attempts,4);
  for(const ready of readyCalls(f)){assert.deepEqual(ready,readyCalls(f)[0]);if(ready!==readyCalls(f)[0])assert.equal(f.calls[f.calls.indexOf(ready)-1].type,'operation.get');}
+});
+for(const [name,fail] of [['refused',temporary],['lost',()=>new ConnectError('timeout','lost')]])test(`native one ${name} readiness and one ${name} status read still recover without a notice`,async()=>{
+ let reads=0;const f=fixture({beforeReady:attempt=>attempt===1?fail():undefined,statusFailure:()=>++reads===1?fail():undefined});f.observe();
+ assert.equal((await f.finish(900)).state,'completed');assert.equal(f.attempts,2);assert.deepEqual(readyCalls(f)[0],readyCalls(f)[1]);
+});
+test('native two lost status reads wait for a notice, which earns two more',async()=>{
+ let reads=0;const f=fixture({beforeReady:attempt=>attempt===1?temporary():undefined,statusFailure:()=>++reads<4?new ConnectError('timeout','lost'):undefined});f.observe();const work=f.finish(2000);
+ await new Promise(resolve=>setTimeout(resolve,300));assert.equal(reads,2,'no timer may read again');assert.equal(f.attempts,1);
+ f.client.watch.notify();assert.equal((await work).state,'completed');assert.equal(f.attempts,2);
+});
+for(const [pendingState,pendingPrepared] of [['unknown',true],['interrupted',true],['committing',true],['preparing',false]])test(`native readiness does not replay without current prepared status: ${pendingState}/${pendingPrepared}`,async()=>{
+ const f=fixture({pendingState,pendingPrepared,beforeReady:temporary});f.observe();const work=assert.rejects(f.finish(200),{code:'timeout'});
+ await new Promise(setImmediate);f.client.watch.notify();await work;assert.equal(f.attempts,1);assert.ok(f.calls.filter(v=>v.type==='operation.get').length>=2);assert.equal(f.owner.mayHaveCommitted,true);
 });
 test('lost post-capture ready reply recovers completed original root without duplicate activation',async()=>{
  const f=fixture({beforeReady(_attempt,state){state.setCommitted();return new ConnectError('timeout','lost original reply');}});f.observe();await f.finish();assert.equal(f.attempts,1);assert.equal(f.owner.mayHaveCommitted,true);assert.equal(f.owner.readinessSubmissionAttempted,true);

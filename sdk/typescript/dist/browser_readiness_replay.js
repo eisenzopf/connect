@@ -1,5 +1,18 @@
 /** Most sends of one frozen readiness observation, the first included. */
 const MAXIMUM_SENDS = 8;
+/** Reads the original's status, once more if the first read was lost. No notice
+ * follows a readiness message the server never saw, so waiting after one lost
+ * read could leave its promised replay unsent. A second loss does wait. */
+export async function readReadinessStatus(read, recoverable) {
+    try {
+        return await read();
+    }
+    catch (error) {
+        if (!recoverable(error))
+            throw error;
+    }
+    return read();
+}
 /** Decides when one frozen readiness observation may be sent again. There is
  * no clock here. A temporary refusal or a missed reply is one event and earns
  * one replay. Each later replay needs a new notice that the original moved.

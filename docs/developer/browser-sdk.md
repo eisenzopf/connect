@@ -69,7 +69,8 @@ original operation. A temporary readiness refusal or uncertain delivery permits
 bounded replay of the exact frozen readiness observation only after a fresh
 status read proves the same preparation is still pending. No timer drives that
 replay. The first refusal or missed reply earns one replay. Each later one needs
-a new operation notice, up to eight sends in all. The server holds a readiness
+a new operation notice, up to eight sends in all. A lost status read is likewise
+repeated once, and then waits for a notice. The server holds a readiness
 message while its metadata is busy or a statement fails, until the original
 cutoff, so the target does not have to ask again. Readiness replies are
 acknowledgements; the final receipt always comes from the original operation.

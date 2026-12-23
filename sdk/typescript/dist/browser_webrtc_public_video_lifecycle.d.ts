@@ -66,6 +66,7 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private run;
     private news;
     private read;
+    private readOnce;
     reserveAudioHandoff(): Pick<AudioHandoff, "ready" | "acknowledge" | "fail">;
     private phase;
     complete(observePrivate: () => Promise<WebRtcDecodedReadiness>, privateCurrent: () => boolean): Promise<BrowserReplacementReceipt>;

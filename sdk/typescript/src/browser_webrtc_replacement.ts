@@ -18,7 +18,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier, type Scope } from "./uctp_wire.js";
-import { ReadinessReplay } from "./browser_readiness_replay.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import type { OperationWatch } from "./operation_watch.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
@@ -609,6 +609,10 @@ export class BrowserWebRtcReplacement {
                 Math.max(1, Math.floor(budget.remaining() / 2)),
             ),
         });
+        const recoverable = (error: unknown) =>
+            !options.signal?.aborted &&
+            !this.client.closed &&
+            recoverableReadinessFailure(error);
         const moved = this.watch();
         const news = async () => {
             const wake = await budget.run(
@@ -638,12 +642,7 @@ export class BrowserWebRtcReplacement {
                 );
                 replay.settled();
             } catch (error) {
-                if (
-                    options.signal?.aborted ||
-                    this.client.closed ||
-                    !recoverableReadinessFailure(error)
-                )
-                    throw error;
+                if (!recoverable(error)) throw error;
                 replay.uncertain();
             }
         };
@@ -652,14 +651,12 @@ export class BrowserWebRtcReplacement {
             for (;;) {
                 let value: JsonObject;
                 try {
-                    value = await this.status(ioOptions());
+                    value = await readReadinessStatus(
+                        () => this.status(ioOptions()),
+                        recoverable,
+                    );
                 } catch (error) {
-                    if (
-                        options.signal?.aborted ||
-                        this.client.closed ||
-                        !recoverableReadinessFailure(error)
-                    )
-                        throw error;
+                    if (!recoverable(error)) throw error;
                     await news();
                     continue;
                 }

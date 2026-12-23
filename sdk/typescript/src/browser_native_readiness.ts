@@ -15,7 +15,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier, type Envelope, type Scope } from "./uctp_wire.js";
-import { ReadinessReplay } from "./browser_readiness_replay.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import { OperationWatch } from "./operation_watch.js";
 import {
     replacementFrame,
@@ -627,30 +627,33 @@ export class BrowserNativeReadiness {
                 decoder.close();
                 detach?.();
             }
+            const read = async () =>
+                observe(
+                    replacementFrame(
+                        this.root,
+                        await client.requestReplacementContinuation(
+                            "operation.get",
+                            { operation_id: this.root.operationId },
+                            {
+                                cid: this.root.conversationId,
+                                sid: this.root.sessionId,
+                                connid: this.root.sourceConnectionId,
+                            },
+                            options(),
+                        ),
+                        this.root.sourceConnectionId,
+                    ),
+                );
+            const recoverable = (error: unknown) =>
+                !signal?.aborted && !client.closed && transient(error);
             await send();
             for (;;) {
                 check();
                 let status: JsonObject;
                 try {
-                    status = observe(
-                        replacementFrame(
-                            this.root,
-                            await client.requestReplacementContinuation(
-                                "operation.get",
-                                { operation_id: this.root.operationId },
-                                {
-                                    cid: this.root.conversationId,
-                                    sid: this.root.sessionId,
-                                    connid: this.root.sourceConnectionId,
-                                },
-                                options(),
-                            ),
-                            this.root.sourceConnectionId,
-                        ),
-                    );
+                    status = await readReadinessStatus(read, recoverable);
                 } catch (error) {
-                    if (signal?.aborted || client.closed || !transient(error))
-                        throw error;
+                    if (!recoverable(error)) throw error;
                     await news();
                     continue;
                 }

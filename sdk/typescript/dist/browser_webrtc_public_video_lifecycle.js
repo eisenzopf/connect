@@ -1,7 +1,7 @@
 import { ReceiverVideoReleaseOwner } from "./browser_receiver_video_release.js";
 import { bridgeCanonical, parseWebRtcReceiverPostCut, parseWebRtcPreCutKeyframes, receiverScope, requireWebRtcBridgeRelease } from "./browser_webrtc_public_video_bridge.js";
 import { ConnectError } from "./errors.js";
-import { ReadinessReplay } from "./browser_readiness_replay.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import { jsonObject } from "./uctp_json.js";
 import { recoverableReadinessFailure } from "./browser_webrtc_replacement.js";
 import { WebRtcPublicVideoPhaseOwner } from "./browser_webrtc_public_video_phase.js";
@@ -155,7 +155,10 @@ export class BrowserWebRtcPublicVideoLifecycle {
             for (const replay of replays)
                 replay.noticed();
     }
-    async read() {
+    read() {
+        return readReadinessStatus(() => this.readOnce(), recoverableReadinessFailure);
+    }
+    async readOnce() {
         const value = await this.run(() => this.original.reservedStatus(this.options()));
         this.check();
         if (["failed", "cancelled"].includes(String(value.state)))

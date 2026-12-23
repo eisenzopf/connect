@@ -6,7 +6,7 @@ import { replacementFrame, replacementReceipt, replacementRoot, } from "./browse
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
-import { ReadinessReplay } from "./browser_readiness_replay.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import { receiverScope } from "./browser_webrtc_public_video_bridge.js";
 import { parseReceiverVideoRelease } from "./browser_receiver_video_release.js";
 const protocol = (message) => new ConnectError("protocol", message);
@@ -526,6 +526,9 @@ export class BrowserWebRtcReplacement {
             // Leave time in the original budget for authoritative recovery.
             timeoutMs: Math.min(1000, Math.max(1, Math.floor(budget.remaining() / 2))),
         });
+        const recoverable = (error) => !options.signal?.aborted &&
+            !this.client.closed &&
+            recoverableReadinessFailure(error);
         const moved = this.watch();
         const news = async () => {
             const wake = await budget.run(() => moved.next(Math.max(1, budget.remaining())), options.signal);
@@ -544,9 +547,7 @@ export class BrowserWebRtcReplacement {
                 replay.settled();
             }
             catch (error) {
-                if (options.signal?.aborted ||
-                    this.client.closed ||
-                    !recoverableReadinessFailure(error))
+                if (!recoverable(error))
                     throw error;
                 replay.uncertain();
             }
@@ -556,12 +557,10 @@ export class BrowserWebRtcReplacement {
             for (;;) {
                 let value;
                 try {
-                    value = await this.status(ioOptions());
+                    value = await readReadinessStatus(() => this.status(ioOptions()), recoverable);
                 }
                 catch (error) {
-                    if (options.signal?.aborted ||
-                        this.client.closed ||
-                        !recoverableReadinessFailure(error))
+                    if (!recoverable(error))
                         throw error;
                     await news();
                     continue;

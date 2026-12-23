@@ -2,7 +2,7 @@ import { nativeActivation, nativeEgressIdentity, } from "./browser_native_activa
 import { ConnectError } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
-import { ReadinessReplay } from "./browser_readiness_replay.js";
+import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import { OperationWatch } from "./operation_watch.js";
 import { replacementFrame, replacementReceipt, } from "./browser_replacement.js";
 const copy = (v) => parseCanonicalJson(new TextEncoder().encode(canonicalJson(v)));
@@ -462,19 +462,21 @@ export class BrowserNativeReadiness {
                 decoder.close();
                 detach?.();
             }
+            const read = async () => observe(replacementFrame(this.root, await client.requestReplacementContinuation("operation.get", { operation_id: this.root.operationId }, {
+                cid: this.root.conversationId,
+                sid: this.root.sessionId,
+                connid: this.root.sourceConnectionId,
+            }, options()), this.root.sourceConnectionId));
+            const recoverable = (error) => !signal?.aborted && !client.closed && transient(error);
             await send();
             for (;;) {
                 check();
                 let status;
                 try {
-                    status = observe(replacementFrame(this.root, await client.requestReplacementContinuation("operation.get", { operation_id: this.root.operationId }, {
-                        cid: this.root.conversationId,
-                        sid: this.root.sessionId,
-                        connid: this.root.sourceConnectionId,
-                    }, options()), this.root.sourceConnectionId));
+                    status = await readReadinessStatus(read, recoverable);
                 }
                 catch (error) {
-                    if (signal?.aborted || client.closed || !transient(error))
+                    if (!recoverable(error))
                         throw error;
                     await news();
                     continue;

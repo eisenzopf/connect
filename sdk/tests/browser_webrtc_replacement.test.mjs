@@ -152,3 +152,13 @@ test('RTC read-only recovery cannot promote pending or cancelled originals and p
  await assert.rejects(f.owner.recoverCompletion(uncertain,{timeoutMs:200,signal:abort.signal}),{code:'cancelled'});assert.equal(f.requests.length,count);
  f.setTerminal('cancelled');await assert.rejects(f.owner.recoverCompletion(uncertain,{timeoutMs:200}),{code:'refused'});assert.equal(f.owner.mayHaveCommitted,false);
 });
+for(const [name,fail] of [['refused',()=>transient('storage','storage_unavailable')],['lost',()=>new ConnectError('timeout','lost')]])test(`RTC one ${name} readiness and one ${name} status read still recover without a notice`,async()=>{
+ let reads=0;const f=fixture({beforeReady:attempt=>attempt===1?fail():undefined,statusFailure:()=>++reads===1?fail():undefined});await prepared(f);
+ assert.equal((await f.owner.complete(evidence(),{timeoutMs:900})).generation,2);assert.equal(f.attempts,2);assert.equal(f.commits,1);
+});
+test('RTC two lost status reads wait for a notice, which earns two more',async()=>{
+ let reads=0;const f=fixture({beforeReady:attempt=>attempt===1?transient('storage','storage_unavailable'):undefined,statusFailure:()=>++reads<4?new ConnectError('timeout','lost'):undefined});await prepared(f);
+ const work=f.owner.complete(evidence(),{timeoutMs:2000});await quiet();assert.equal(reads,2);
+ await new Promise(resolve=>setTimeout(resolve,300));assert.equal(reads,2,'no timer may read again');assert.equal(f.attempts,1);
+ f.notice();assert.equal((await work).generation,2);assert.equal(f.attempts,2);
+});
