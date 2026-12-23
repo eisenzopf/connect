@@ -591,6 +591,28 @@ pub async fn join_audio_in(
     connection: &str,
     stream: &str,
 ) -> u16 {
+    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    offer_audio(client, (cid, session), operation, connection, offer).await
+}
+
+/// Open an isolated audio connection that may later take a call over.
+pub async fn prepare_audio(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    connection: &str,
+) -> u16 {
+    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"handoff_preparation":{"profile":"connect-handoff-preparation-v1"},"streams_offered":[{"id":format!("{connection}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    offer_audio(client, (cid, SESSION), operation, connection, offer).await
+}
+
+async fn offer_audio(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    offer: Value,
+) -> u16 {
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some(session.into()),
@@ -598,7 +620,6 @@ pub async fn join_audio_in(
         operation_id: Some(operation.into()),
         expected_revision: Some(0),
     };
-    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
     let request = client
         .send_value("connection.offer", offer, scope.clone())
         .await
