@@ -84,6 +84,12 @@ fn give_back(id: &str) -> Report {
         authorized: true,
     }
 }
+fn failed(request: Request) -> Report {
+    Report::Failed {
+        request,
+        engagement: Active,
+    }
+}
 fn ready(s: &Session) -> Report {
     on(s, "b")
 }
@@ -127,10 +133,21 @@ impl Call {
             At::Uncertain => drop(call.ok(Report::Unknown)),
             At::Restoring => drop(call.ok(give_back("back"))),
             At::Committing => drop(call.ok(Report::Handoff(commit("pass")))),
+            At::Closing | At::Lifting => {
+                call.revoke("consultant");
+                assert_eq!(call.changed(), [GONE]);
+            }
             _ => {}
+        }
+        if at == At::Lifting {
+            let isolated = Report::Isolated(call.request());
+            assert_eq!(call.ok(isolated), ["ORCH-CONSULT/candidate-isolated"]);
         }
         assert_eq!(call.at(), Some(at));
         call
+    }
+    fn request(&self) -> Request {
+        self.book.get(&o("k")).unwrap().request.unwrap()
     }
     fn at(&self) -> Option<At> {
         self.book.get(&o("k")).map(Consultation::at)
@@ -152,8 +169,10 @@ impl Call {
     }
 }
 
+const GONE: &str = "ORCH-CONSULT/party-gone";
+const PRESENT: &str = "ORCH-CONSULT/applied-parties-present";
 const BEFORE_THE_SWITCH: [At; 2] = [At::Reserving, At::Preparing];
-const EVERY_STATE: [At; 8] = [
+const EVERY_STATE: [At; 10] = [
     At::Reserving,
     At::Preparing,
     At::Publishing,
@@ -161,6 +180,8 @@ const EVERY_STATE: [At; 8] = [
     At::Private,
     At::Committing,
     At::Restoring,
+    At::Closing,
+    At::Lifting,
     At::Abandoned,
 ];
 
@@ -238,7 +259,7 @@ fn yaml_181_nobody_is_in_two_consultations() {
 
 // durable_consult_waits_for_the_reservation_and_releases_a_late_one
 #[test]
-fn yaml_182_to_184_a_late_reservation_is_released_once() {
+fn yaml_182_to_184_and_266_a_late_reservation_is_released_once() {
     let mut call = Call::new(At::Reserving);
     let prepared = ready(&call.session);
     assert_eq!(call.send(prepared), Err(Refusal::OutOfState));
@@ -257,6 +278,14 @@ fn yaml_182_to_184_a_late_reservation_is_released_once() {
     assert_eq!(
         call.ok(Report::ReservationAbsent),
         ["ORCH-CONSULT/reservation-absent"]
+    );
+    assert_eq!(call.at(), None);
+
+    // The Store refused it: the people are free at once.
+    let mut call = Call::new(At::Reserving);
+    assert_eq!(
+        call.ok(Report::ReservationAbsent),
+        ["ORCH-CONSULT/reservation-refused"]
     );
     assert_eq!(call.at(), None);
 }
@@ -316,12 +345,12 @@ fn yaml_68_the_switch_needs_the_same_people_in_time() {
     assert_eq!(call.ok(prepared), ["ORCH-CONSULT/consult.prepared"]);
     call.ok(Report::Applied);
     call.session.detach(&c("b2"));
-    assert_eq!(call.changed(), ["ORCH-CONSULT/consultant-fenced"]);
+    assert_eq!(call.changed(), [GONE]);
 }
 
 // a_definite_preparation_refusal_ends_the_consultation
 #[test]
-fn yaml_69_to_71_only_an_answer_ends_an_uncertain_switch() {
+fn yaml_70_71_269_and_270_only_an_answer_ends_an_uncertain_switch() {
     let mut call = Call::new(At::Publishing);
     assert_eq!(call.ok(Report::Unknown), ["ORCH-CONSULT/consult.unknown"]);
     // Neither the deadline, nor a cancel, nor a loss settles it.
@@ -334,8 +363,12 @@ fn yaml_69_to_71_only_an_answer_ends_an_uncertain_switch() {
     // The answer comes, and the loss is dealt with in the same turn.
     assert_eq!(
         call.ok(Report::Applied),
-        ["ORCH-CONSULT/consult.applied", "ORCH-CONSULT/agent-fenced"]
+        ["ORCH-CONSULT/applied-party-gone"]
     );
+    assert_eq!(call.at(), Some(At::Closing));
+    for at in [At::Publishing, At::Uncertain] {
+        assert_eq!(Call::new(at).ok(Report::Applied), [PRESENT]);
+    }
     for at in [At::Preparing, At::Publishing, At::Uncertain] {
         let mut call = Call::new(at);
         assert_eq!(call.ok(Report::Refused), ["ORCH-CONSULT/consult.refused"]);
@@ -377,25 +410,25 @@ fn yaml_185_to_188_deadline_and_cancel_before_the_switch() {
 // revocation_before_apply_ends_the_consultation,
 // a_repeated_withdrawal_report_does_not_revoke
 #[test]
-fn yaml_189_to_194_any_loss_before_the_switch_ends_it() {
+fn yaml_193_194_267_and_268_any_loss_before_the_switch_ends_it() {
     for (at, state) in BEFORE_THE_SWITCH
         .into_iter()
         .zip(["reserving", "preparing"])
     {
         for (device, who) in PEOPLE.into_iter().filter(|(d, _)| *d != "x") {
-            let row = |loss: &str| vec![format!("ORCH-CONSULT/{loss}-{state}")];
+            let row = |loss: &str| [format!("ORCH-CONSULT/{loss}-{state}")];
             // The consultant has no device yet that could be lost.
             let waiting = device == "b";
             let mut call = Call::new(at);
             assert!(call.changed().is_empty(), "nothing happened");
             if !waiting {
                 call.session.detach(&c(device));
-                assert_eq!(call.changed(), row("connection-ended"));
+                assert_eq!(call.changed(), row("anyone-gone"));
                 assert!(call.changed().is_empty(), "once");
             }
             let mut call = Call::new(at);
             call.revoke(who);
-            let loss = if waiting { "withdrawn" } else { "party-fenced" };
+            let loss = if waiting { "withdrawn" } else { "anyone-gone" };
             assert_eq!(call.changed(), row(loss));
             let mut call = Call::new(at);
             call.session.withdraw(&p(who), Withdrawal::Send, 1);
@@ -407,35 +440,173 @@ fn yaml_189_to_194_any_loss_before_the_switch_ends_it() {
     }
 }
 
+type Loss = fn(&mut Session, &str, &str);
+const LOSSES: [Loss; 3] = [
+    |s, device, _| drop(s.detach(&c(device))),
+    |s, _, who| drop(s.permit(&p(who), None)),
+    |s, device, _| s.lease(&c(device), 0),
+];
+
 // revoking_the_agent_during_an_applied_consultation_fences_and_ends_it,
 // revoking_the_consultant_during_an_applied_consultation_returns_the_agent,
 // revoking_the_remote_fences_it_and_keeps_the_private_floor
 #[test]
-fn yaml_195_to_197_each_loss_during_the_private_talk() {
-    type Loss = fn(&mut Session, &str, &str);
-    let losses: [Loss; 3] = [
-        |s, device, _| drop(s.detach(&c(device))),
-        |s, _, who| drop(s.permit(&p(who), None)),
-        |s, device, _| s.lease(&c(device), 0),
-    ];
-    for lose in losses {
-        let mut call = Call::new(At::Private);
-        lose(&mut call.session, "r", "customer");
-        assert_eq!(call.changed(), ["ORCH-CONSULT/remote-fenced"]);
-        assert_eq!(call.at(), Some(At::Private));
-        assert!(call.changed().is_empty(), "once");
-        lose(&mut call.session, "b", "consultant");
-        assert_eq!(call.changed(), ["ORCH-CONSULT/consultant-fenced"]);
-        assert_eq!(call.at(), None);
-        let mut call = Call::new(At::Private);
-        lose(&mut call.session, "a", "agent");
-        assert_eq!(call.changed(), ["ORCH-CONSULT/agent-fenced"]);
-        assert_eq!(call.at(), None);
+fn yaml_271_to_277_a_loss_shuts_the_private_device_off_before_the_hold_ends() {
+    for lose in LOSSES {
+        for (device, who, end) in [
+            ("b", "consultant", "ORCH-CONSULT/hold-ended"),
+            ("a", "agent", "ORCH-CONSULT/hold-ended-remote-alone"),
+        ] {
+            let mut call = Call::new(At::Private);
+            lose(&mut call.session, "r", "customer");
+            assert_eq!(call.changed(), ["ORCH-CONSULT/remote-fenced"]);
+            assert_eq!(call.at(), Some(At::Private));
+            assert!(call.changed().is_empty(), "once");
+            lose(&mut call.session, device, who);
+            assert_eq!(call.changed(), [GONE]);
+
+            let mut call = Call::new(At::Private);
+            lose(&mut call.session, device, who);
+            let done = call.book.changed(&call.session);
+            assert_eq!(done[0].1.row.id, GONE);
+            assert_eq!(
+                done[0].1.row.effects,
+                &[
+                    Command::AuthorityFenceCandidate,
+                    Command::AdapterDiscardCandidate
+                ]
+            );
+            let isolate = done[0].1.request.unwrap();
+            assert!(call.changed().is_empty(), "once");
+            let done = call
+                .book
+                .report(&call.session, &o("k"), Report::Isolated(isolate))
+                .unwrap();
+            assert_eq!(done[0].row.effects, &[Command::CoreRestoreExactGraph]);
+            let restore = done[0].request.unwrap();
+            assert_eq!(call.ok(Report::HoldEnded(restore)), [end]);
+            assert_eq!(call.at(), None);
+        }
     }
     // A muted person is still here.
     let mut call = Call::new(At::Private);
     call.session.withdraw(&p("consultant"), Withdrawal::Send, 1);
     assert!(call.changed().is_empty());
+}
+
+#[test]
+fn an_answer_counts_once_and_only_for_its_own_request() {
+    let mut call = Call::new(At::Closing);
+    let isolate = call.request();
+    // Core can't end the hold before the private device is shut off.
+    assert!(call.send(Report::HoldEnded(isolate)).is_err());
+    assert!(call.send(Report::Isolated(Request(9))).is_err());
+    assert_eq!(call.at(), Some(At::Closing));
+    // Losing the remote meanwhile doesn't replace the open request.
+    call.revoke("customer");
+    let done = call.book.changed(&call.session);
+    assert_eq!(done[0].1.row.id, "ORCH-CONSULT/remote-fenced-closing");
+    assert_eq!(done[0].1.request, None, "it asks for nothing new");
+    assert_eq!(
+        call.ok(Report::Isolated(isolate)),
+        ["ORCH-CONSULT/candidate-isolated"]
+    );
+    let restore = call.request();
+    assert_ne!(restore, isolate);
+    for stale in [
+        Report::Isolated(isolate),
+        failed(isolate),
+        Report::HoldEnded(isolate),
+        Report::Isolated(restore),
+    ] {
+        assert!(call.send(stale).is_err());
+        assert_eq!(call.at(), Some(At::Lifting));
+    }
+    // Nobody is left who could be told: not alone, just over.
+    call.revoke("agent");
+    assert_eq!(
+        call.ok(Report::HoldEnded(restore)),
+        ["ORCH-CONSULT/hold-ended"]
+    );
+    assert_eq!(call.at(), None);
+}
+
+#[test]
+fn yaml_274_278_and_279_a_failed_step_ends_the_session_once() {
+    for (at, row) in [
+        (At::Closing, "ORCH-CONSULT/isolation-failed"),
+        (At::Lifting, "ORCH-CONSULT/hold-end-failed"),
+    ] {
+        let mut call = Call::new(at);
+        call.revoke("customer");
+        assert_eq!(call.changed(), ["ORCH-CONSULT/remote-fenced-closing"]);
+        let request = call.request();
+        let ending = crate::SessionEngagement::Ending;
+        assert!(call.send(failed(Request(9))).is_err());
+        let late = Report::Failed {
+            request,
+            engagement: ending,
+        };
+        assert!(call.send(late).is_err(), "it ends already");
+        let done = call
+            .book
+            .report(&call.session, &o("k"), failed(request))
+            .unwrap();
+        assert_eq!(done[0].row.id, row);
+        assert_eq!(done[0].state.session_engagement, ending);
+        assert_eq!(done[0].request, None);
+        // The hold isn't over, and neither answer comes a second time.
+        assert_eq!(call.at(), Some(at));
+        assert!(call.send(failed(request)).is_err());
+        assert!(call.send(Report::Isolated(request)).is_err());
+        assert!(call.send(Report::HoldEnded(request)).is_err());
+    }
+}
+
+#[test]
+fn yaml_280_a_move_that_was_running_at_the_end_can_still_leave_the_remote_alone() {
+    let told = ["ORCH-CONSULT/move-settled-remote-alone"];
+    let start = |at| {
+        let mut call = Call::new(at);
+        let plan = replace(&mut call.session, "m", "agent", "a", "a2");
+        call.session.detach(&c("a"));
+        assert!(call.changed().is_empty(), "the move covers them");
+        let end = match at {
+            At::Lifting => Report::HoldEnded(call.request()),
+            _ => Report::ReturnApplied(o("back")),
+        };
+        assert_eq!(call.ok(end).len(), 1);
+        // It is over: it holds nobody and answers nothing more.
+        assert_eq!(call.at(), Some(At::Public));
+        assert!(!call.book.get(&o("k")).unwrap().holds(&c("r")));
+        assert!(call.send(give_back("late")).is_err());
+        (call, plan)
+    };
+    for at in [At::Lifting, At::Restoring] {
+        // The new device is in place.
+        let (mut call, plan) = start(at);
+        call.session
+            .complete_cut(&plan.attempt, CutOutcome::Published, 2)
+            .unwrap();
+        assert!(call.changed().is_empty());
+        assert_eq!(call.book.len(), 0);
+        // Nobody can say. The agent doesn't count as here.
+        let (mut call, plan) = start(at);
+        call.session
+            .complete_cut(&plan.attempt, CutOutcome::Uncertain, 2)
+            .unwrap();
+        assert_eq!(call.changed(), told);
+        assert_eq!(call.book.len(), 0, "told once");
+        // The move ran out of time.
+        let (mut call, _) = start(at);
+        call.session.at(50);
+        assert_eq!(call.changed(), told);
+        // The remote left as well.
+        let (mut call, _) = start(at);
+        call.revoke("customer");
+        call.session.at(50);
+        assert!(call.changed().is_empty());
+    }
 }
 
 fn uplink() -> TrackKey {
@@ -485,13 +656,13 @@ fn a_device_move_keeps_its_person_until_its_own_deadline() {
     assert!(call.changed().is_empty());
     // From here the new device counts.
     call.session.detach(&c("b2"));
-    assert_eq!(call.changed(), ["ORCH-CONSULT/consultant-fenced"]);
+    assert_eq!(call.changed(), [GONE]);
 
     let mut call = Call::new(At::Private);
     replace(&mut call.session, "m", "consultant", "b", "b2");
     call.session.detach(&c("b"));
     call.session.at(50);
-    assert_eq!(call.changed(), ["ORCH-CONSULT/consultant-fenced"]);
+    assert_eq!(call.changed(), [GONE]);
 
     // A move that nobody can confirm doesn't protect anybody.
     let mut call = Call::new(At::Private);
@@ -500,13 +671,13 @@ fn a_device_move_keeps_its_person_until_its_own_deadline() {
     call.session
         .complete_cut(&plan.attempt, CutOutcome::Uncertain, 2)
         .unwrap();
-    assert_eq!(call.changed(), ["ORCH-CONSULT/consultant-fenced"]);
+    assert_eq!(call.changed(), [GONE]);
 }
 
 // return_restores_exactly_the_authorized_held_routes_and_retires_the_candidate,
 // the row only
 #[test]
-fn yaml_72_to_74_and_244_a_return_is_settled_by_its_own_answer() {
+fn yaml_72_73_281_and_283_a_return_is_settled_by_its_own_answer() {
     let mut call = Call::new(At::Private);
     assert!(call
         .send(Report::Return {
@@ -525,7 +696,7 @@ fn yaml_72_to_74_and_244_a_return_is_settled_by_its_own_answer() {
     assert_eq!(call.at(), Some(At::Restoring));
     assert_eq!(
         call.ok(Report::ReturnRefused(o("back"))),
-        ["ORCH-RETURN/refused"]
+        ["ORCH-RETURN/refused-parties-present"]
     );
     assert_eq!(call.at(), Some(At::Private));
     // The refused return is over. Its late answer moves nothing.
@@ -533,15 +704,57 @@ fn yaml_72_to_74_and_244_a_return_is_settled_by_its_own_answer() {
     assert!(call.send(Report::ReturnApplied(o("back"))).is_err());
     assert_eq!(
         call.ok(Report::ReturnApplied(o("second"))),
-        ["ORCH-RETURN/restored"]
+        ["ORCH-RETURN/restored-with-agent"]
     );
     assert_eq!(call.at(), None);
+}
+
+#[test]
+fn a_remote_whose_device_move_is_unknown_may_still_be_there() {
+    let mut call = Call::new(At::Restoring);
+    let plan = replace(&mut call.session, "m", "customer", "r", "r2");
+    call.session.detach(&c("r"));
+    call.session
+        .complete_cut(&plan.attempt, CutOutcome::Uncertain, 2)
+        .unwrap();
+    call.revoke("agent");
+    call.changed();
+    assert_eq!(
+        call.ok(Report::ReturnApplied(o("back"))),
+        ["ORCH-RETURN/restored-remote-alone"]
+    );
+}
+
+// return_after_the_remote_departed_reports_no_continuing_call, the row
+#[test]
+fn yaml_283_to_286_a_return_says_who_it_came_back_to() {
+    for (gone, row) in [
+        (&["consultant"][..], "restored-with-agent-consultant-gone"),
+        (&["agent"], "restored-remote-alone"),
+        (
+            &["agent", "consultant"],
+            "restored-remote-alone-consultant-gone",
+        ),
+        (&["customer"], "restored-with-agent"),
+        (&["customer", "agent"], "restored-with-agent"),
+    ] {
+        let mut call = Call::new(At::Restoring);
+        for who in gone {
+            call.revoke(who);
+        }
+        call.changed();
+        assert_eq!(
+            call.ok(Report::ReturnApplied(o("back"))),
+            [format!("ORCH-RETURN/{row}")]
+        );
+        assert_eq!(call.at(), None);
+    }
 }
 
 // handoff_rules, handoff_that_does_not_publish_keeps_the_private_context,
 // linked_and_standalone_handoffs_require_current_engagement
 #[test]
-fn yaml_198_to_203_a_handoff_out_of_the_consultation() {
+fn yaml_198_to_200_and_272_a_handoff_out_of_the_consultation() {
     let mut call = Call::new(At::Private);
     let change = |f: fn(&mut Commit)| {
         let mut wrong = commit("pass");
@@ -574,7 +787,7 @@ fn yaml_198_to_203_a_handoff_out_of_the_consultation() {
     assert!(call.send(Report::HandoffPublished(o("other"))).is_err());
     assert_eq!(
         call.ok(Report::HandoffUnpublished(o("pass"))),
-        ["ORCH-CONSULT/handoff-unpublished"]
+        ["ORCH-CONSULT/handoff-unpublished-parties-present"]
     );
     assert_eq!(call.at(), Some(At::Private));
     let mut live = commit("live");
@@ -594,18 +807,15 @@ fn yaml_198_to_203_a_handoff_out_of_the_consultation() {
 // revocation_while_a_return_waits_drops_the_restored_route
 #[test]
 fn a_loss_during_a_handoff_or_a_return_waits_for_that_answer() {
-    for (who, row) in [
-        ("agent", "ORCH-CONSULT/handoff-unpublished-agent-fenced"),
-        (
-            "consultant",
-            "ORCH-CONSULT/handoff-unpublished-consultant-fenced",
-        ),
-    ] {
+    for who in ["agent", "consultant"] {
         let mut call = Call::new(At::Committing);
         call.revoke(who);
         assert!(call.changed().is_empty());
-        assert_eq!(call.ok(Report::HandoffUnpublished(o("pass"))), [row]);
-        assert_eq!(call.at(), None);
+        assert_eq!(
+            call.ok(Report::HandoffUnpublished(o("pass"))),
+            ["ORCH-CONSULT/handoff-unpublished-party-gone"]
+        );
+        assert_eq!(call.at(), Some(At::Closing));
     }
     let mut call = Call::new(At::Restoring);
     call.revoke("customer");
@@ -613,8 +823,9 @@ fn a_loss_during_a_handoff_or_a_return_waits_for_that_answer() {
     assert_eq!(call.changed(), ["ORCH-CONSULT/remote-fenced"]);
     assert_eq!(
         call.ok(Report::ReturnRefused(o("back"))),
-        ["ORCH-RETURN/refused", "ORCH-CONSULT/consultant-fenced"]
+        ["ORCH-RETURN/refused-party-gone"]
     );
+    assert_eq!(call.at(), Some(At::Closing));
 }
 
 // a_successor_revoked_during_a_leave_cut_settles_revoked_not_success, the row
@@ -678,6 +889,20 @@ fn a_finished_consultation_leaves_nothing_behind() {
             At::Private => {
                 call.revoke("agent");
                 call.changed();
+                let isolate = call.request();
+                call.ok(Report::Isolated(isolate));
+                let restore = call.request();
+                call.ok(Report::HoldEnded(restore));
+            }
+            At::Closing => {
+                let isolate = call.request();
+                call.ok(Report::Isolated(isolate));
+                let restore = call.request();
+                call.ok(Report::HoldEnded(restore));
+            }
+            At::Lifting => {
+                let restore = call.request();
+                call.ok(Report::HoldEnded(restore));
             }
             At::Committing => drop(call.ok(Report::HandoffPublished(o("pass")))),
             At::Restoring => drop(call.ok(Report::ReturnApplied(o("back")))),
@@ -744,6 +969,14 @@ fn random_histories_never_keep_a_private_talk_without_its_people() {
                 30..=33 => Some(Report::Handoff(commit("pass"))),
                 34 => Some(Report::HandoffPublished(o("pass"))),
                 35 => Some(Report::HandoffUnpublished(o("pass"))),
+                36..=38 => call.book.get(&o("k")).and_then(|k| k.request).map(|open| {
+                    match dice(&mut seed) % 4 {
+                        0 => Report::Isolated(Request(1)),
+                        1 => Report::HoldEnded(Request(1)),
+                        2 => Report::Isolated(open),
+                        _ => Report::HoldEnded(open),
+                    }
+                }),
                 _ => Some(Report::ReturnApplied(o("other"))),
             };
             if let Some(report) = report {

@@ -69,7 +69,7 @@ pub(crate) struct Commit {
 #[derive(Clone, Debug)]
 pub(crate) enum Report {
     Reserved,
-    /// The writer proved that the reservation was never committed.
+    /// The Store refused the reservation, or proved that it never committed.
     ReservationAbsent,
     /// The consultant's muted device proved its tracks.
     Prepared {
@@ -101,7 +101,22 @@ pub(crate) enum Report {
     /// The handoff switched, and its successor had lost its right by then.
     /// The Session still holds this handoff as a move at its cut.
     HandoffRevokedAtCut(OriginalId),
+    /// Connect confirmed that the private device can neither hear nor speak.
+    Isolated(Request),
+    /// Core confirmed that the remote is off hold.
+    HoldEnded(Request),
+    /// Either of the two can't be confirmed. The Session ends, unless it is
+    /// already ending.
+    Failed {
+        request: Request,
+        engagement: crate::SessionEngagement,
+    },
 }
+
+/// One request to shut off the private device or to end the hold. Its own
+/// answer uses it up, so no answer is taken for another one or counted twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Request(u64);
 
 /// One chart row that ran. `state` is the source for the linked move that the
 /// same row opens or closes; this owner keeps only the consultation's region.
@@ -109,14 +124,8 @@ pub(crate) enum Report {
 pub(crate) struct Decision {
     pub row: Step,
     pub state: State,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Absence {
-    /// The connection ended and no device move covers it.
-    Ended,
-    /// Revoked, expired or removed.
-    Fenced,
+    /// What the answer to this row's effect has to carry.
+    pub request: Option<Request>,
 }
 
 /// The return or the handoff that currently owns the consultation.
@@ -135,6 +144,40 @@ pub(crate) struct Consultation {
     at: SessionConsultation,
     follower: Option<Follower>,
     remote_fenced: bool,
+    /// The one open request of `closing` or `lifting`, and how many there were.
+    request: Option<Request>,
+    requests: u64,
+    /// The hold has ended while a device move of the agent was still running.
+    /// If that move loses them, the application is told.
+    unsettled: bool,
+}
+
+/// Who is missing, asked once for every row of one turn.
+struct Missing {
+    remote: bool,
+    agent: bool,
+    consultant: bool,
+    /// The agent is gone and the remote is not.
+    alone: bool,
+}
+
+impl Missing {
+    fn party(&self) -> bool {
+        self.agent || self.consultant
+    }
+
+    fn facts(&self) -> GuardValues {
+        GuardValues {
+            fact_party_gone: self.party(),
+            fact_parties_present: !self.party(),
+            fact_anyone_gone: self.party() || self.remote,
+            fact_consultant_gone: self.consultant,
+            fact_consultant_present: !self.consultant,
+            fact_remote_alone: self.alone,
+            fact_not_remote_alone: !self.alone,
+            ..GuardValues::default()
+        }
+    }
 }
 
 impl Consultation {
@@ -149,6 +192,20 @@ impl Consultation {
             self.at,
             SessionConsultation::Public | SessionConsultation::Abandoned
         ) && self.parties().iter().any(|p| p.on(connection))
+    }
+
+    fn over(&self) -> bool {
+        self.at == SessionConsultation::Public && !self.unsettled
+    }
+
+    fn missing(&self, session: &Session) -> Missing {
+        let agent = session.gone(&self.agent);
+        Missing {
+            remote: session.gone(&self.remote),
+            agent,
+            consultant: session.gone(&self.consultant),
+            alone: agent && session.reachable(&self.remote),
+        }
     }
 
     fn parties(&self) -> [&Party; 3] {
@@ -167,7 +224,23 @@ impl Consultation {
         };
         let (state, row) = chart_step(source, event, &guards)?;
         self.at = state.session_consultation;
-        Ok(Decision { row, state })
+        let moved = self.at != source.session_consultation;
+        if moved {
+            let asks = matches!(
+                self.at,
+                SessionConsultation::Closing | SessionConsultation::Lifting
+            );
+            self.requests += u64::from(asks);
+            self.request = asks.then_some(Request(self.requests));
+        } else if state.session_engagement != source.session_engagement {
+            // The Session ends because this request failed. It fails once.
+            self.request = None;
+        }
+        Ok(Decision {
+            row,
+            state,
+            request: self.request.filter(|_| moved),
+        })
     }
 
     /// A completed device move carries the person to the new connection.
@@ -186,7 +259,7 @@ impl Consultation {
     /// same attachments under the same epochs.
     fn unchanged(&self, session: &Session) -> bool {
         self.parties().iter().all(|p| {
-            session.absence(p).is_none()
+            !session.gone(p)
                 && session.epoch(&p.participant) == p.epoch
                 && p.device.as_ref().is_none_or(|(c, generation)| {
                     session
@@ -201,9 +274,11 @@ impl Consultation {
         use SessionConsultation as At;
         let mine = |follower: &Option<Follower>, named: Follower| *follower == Some(named);
         let plain = State::default();
+        let missing = self.missing(session);
+        let party = missing.party();
         let answer = |correlated| GuardValues {
             event_custody_matches_fact_custody: correlated,
-            ..GuardValues::default()
+            ..missing.facts()
         };
         let applied = |correlated| GuardValues {
             event_applied_witness: true,
@@ -216,7 +291,12 @@ impl Consultation {
         match report {
             Report::Reserved => self.run(plain, Event::ConsultReserved, applied(true)),
             Report::ReservationAbsent => {
-                self.run(plain, Event::ConsultReservationAbsent, refused(true))
+                let event = if self.at == At::Reserving {
+                    Event::ConsultReserveRefused
+                } else {
+                    Event::ConsultReservationAbsent
+                };
+                self.run(plain, event, refused(true))
             }
             Report::Prepared { device, generation } => {
                 let ready = session.party(&device).filter(|p| {
@@ -237,7 +317,14 @@ impl Consultation {
                 self.consultant.device = ready.and_then(|p| p.device);
                 Ok(done)
             }
-            Report::Applied => self.run(plain, Event::ConsultApplied, applied(true)),
+            Report::Applied => {
+                let event = if party {
+                    Event::ConsultAppliedPartyGone
+                } else {
+                    Event::ConsultAppliedPartiesPresent
+                };
+                self.run(plain, event, applied(true))
+            }
             Report::Unknown => self.run(plain, Event::ConsultUnknown, answer(true)),
             Report::Refused => self.run(plain, Event::ConsultRefused, refused(true)),
             Report::Deadline { at } => {
@@ -274,7 +361,15 @@ impl Consultation {
             }
             Report::ReturnApplied(o) => {
                 let mine = mine(&self.follower, Follower::Return(o));
-                self.run(plain, Event::ReturnApplied, applied(mine))
+                let event = match (missing.alone, missing.consultant) {
+                    (false, false) => Event::ReturnAppliedWithAgent,
+                    (false, true) => Event::ReturnAppliedWithAgentConsultantGone,
+                    (true, false) => Event::ReturnAppliedRemoteAlone,
+                    (true, true) => Event::ReturnAppliedRemoteAloneConsultantGone,
+                };
+                let done = self.run(plain, event, applied(mine))?;
+                self.unsettled = !missing.alone && session.moving(&self.agent);
+                Ok(done)
             }
             Report::ReturnUnknown(o) => {
                 let mine = mine(&self.follower, Follower::Return(o));
@@ -282,7 +377,12 @@ impl Consultation {
             }
             Report::ReturnRefused(o) => {
                 let mine = mine(&self.follower, Follower::Return(o));
-                self.run(plain, Event::ReturnRefused, refused(mine))
+                let event = if party {
+                    Event::ReturnRefusedPartyGone
+                } else {
+                    Event::ReturnRefusedPartiesPresent
+                };
+                self.run(plain, event, refused(mine))
             }
             Report::Handoff(commit) => self.commit(session, commit),
             Report::HandoffPublished(o) => {
@@ -291,12 +391,10 @@ impl Consultation {
             }
             Report::HandoffUnpublished(o) => {
                 let mine = mine(&self.follower, Follower::Handoff(o));
-                let event = if session.absence(&self.agent).is_some() {
-                    Event::ConsultHandoffUnpublishedAgentFenced
-                } else if session.absence(&self.consultant).is_some() {
-                    Event::ConsultHandoffUnpublishedConsultantFenced
+                let event = if party {
+                    Event::ConsultHandoffUnpublishedPartyGone
                 } else {
-                    Event::ConsultHandoffUnpublished
+                    Event::ConsultHandoffUnpublishedPartiesPresent
                 };
                 self.run(plain, event, refused(mine))
             }
@@ -306,12 +404,42 @@ impl Consultation {
                     event_binding_matches_fact_binding: true,
                     ..applied(mine(&self.follower, Follower::Handoff(o)))
                 };
-                let event = if session.absence(&self.remote).is_none() {
-                    Event::ConsultHandoffRevokedAtCutRemoteLive
-                } else {
+                let event = if missing.remote {
                     Event::ConsultHandoffRevokedAtCut
+                } else {
+                    Event::ConsultHandoffRevokedAtCutRemoteLive
                 };
                 self.run(source, event, guards)
+            }
+            Report::Isolated(request) => {
+                let mine = self.request == Some(request);
+                self.run(plain, Event::ConsultCandidateIsolated, applied(mine))
+            }
+            Report::HoldEnded(request) => {
+                let mine = self.request == Some(request);
+                let event = if missing.alone {
+                    Event::ConsultHoldEndedRemoteAlone
+                } else {
+                    Event::ConsultHoldEnded
+                };
+                let done = self.run(plain, event, applied(mine))?;
+                self.unsettled = !missing.alone && session.moving(&self.agent);
+                Ok(done)
+            }
+            Report::Failed {
+                request,
+                engagement,
+            } => {
+                let source = State {
+                    session_engagement: engagement,
+                    ..plain
+                };
+                let event = if self.at == At::Closing {
+                    Event::ConsultCandidateIsolationFailed
+                } else {
+                    Event::ConsultHoldEndFailed
+                };
+                self.run(source, event, answer(self.request == Some(request)))
             }
         }
     }
@@ -319,7 +447,7 @@ impl Consultation {
     fn commit(&mut self, session: &Session, commit: Commit) -> Result<Decision, Refusal> {
         let named =
             commit.from == self.agent.participant && commit.to == self.consultant.participant;
-        let present = self.parties().iter().all(|p| session.absence(p).is_none());
+        let present = !self.parties().iter().any(|p| session.gone(p));
         let guards = GuardValues {
             fact_current_authority: commit.authorized,
             event_revision: Some(commit.revision),
@@ -351,50 +479,55 @@ impl Consultation {
     /// own fence runs. Its answer asks again.
     fn losses(&mut self, session: &Session) -> Vec<Decision> {
         use SessionConsultation as At;
-        let bound = || GuardValues {
+        let missing = self.missing(session);
+        let facts = || GuardValues {
             event_custody_matches_fact_custody: true,
             event_binding_matches_fact_binding: true,
-            ..GuardValues::default()
+            ..missing.facts()
         };
         let mut done = Vec::new();
         match self.at {
             At::Reserving | At::Preparing => {
-                let absent = self.parties().iter().find_map(|p| session.absence(p));
                 let newer = self
                     .parties()
                     .iter()
                     .map(|p| (p.epoch, session.epoch(&p.participant)))
                     .find(|(known, now)| now > known);
-                let (event, guards) = match (absent, newer) {
-                    (Some(Absence::Ended), _) => (Event::ConsultConnectionEnded, bound()),
-                    (Some(Absence::Fenced), _) => (Event::ConsultPartyFenced, bound()),
-                    (None, Some((known, now))) => (
+                let (event, guards) = match newer {
+                    _ if missing.party() || missing.remote => {
+                        (Event::ConsultPartyGoneBeforeSwitch, facts())
+                    }
+                    Some((known, now)) => (
                         Event::ConsultWithdrawn,
                         GuardValues {
                             fact_epoch: Some(known),
                             event_epoch: Some(now),
-                            ..bound()
+                            ..facts()
                         },
                     ),
-                    (None, None) => return done,
+                    None => return done,
                 };
                 done.extend(self.run(State::default(), event, guards));
             }
-            At::Private | At::Committing | At::Restoring => {
-                if !self.remote_fenced && session.absence(&self.remote).is_some() {
-                    let row = self.run(State::default(), Event::ConsultRemoteFenced, bound());
+            At::Private | At::Committing | At::Restoring | At::Closing | At::Lifting => {
+                if !self.remote_fenced && missing.remote {
+                    let row = self.run(State::default(), Event::ConsultRemoteFenced, facts());
                     self.remote_fenced = row.is_ok();
                     done.extend(row);
                 }
-                if self.at == At::Private {
-                    let event = if session.absence(&self.agent).is_some() {
-                        Event::ConsultAgentFenced
-                    } else if session.absence(&self.consultant).is_some() {
-                        Event::ConsultConsultantFenced
-                    } else {
-                        return done;
+                if self.at == At::Private && missing.party() {
+                    done.extend(self.run(State::default(), Event::ConsultPartyGone, facts()));
+                }
+            }
+            At::Public if self.unsettled => {
+                self.unsettled = !missing.alone && session.moving(&self.agent);
+                if missing.alone {
+                    let guards = GuardValues {
+                        fact_hold_ended_here: true,
+                        ..facts()
                     };
-                    done.extend(self.run(State::default(), event, bound()));
+                    let event = Event::ConsultMoveSettledRemoteAlone;
+                    done.extend(self.run(State::default(), event, guards));
                 }
             }
             At::Publishing | At::Uncertain | At::Public | At::Abandoned => {}
@@ -403,8 +536,9 @@ impl Consultation {
     }
 }
 
-/// The consultations of one Session. A finished one is dropped: the journal
-/// answers a repeated command, not this list.
+/// The consultations of one Session. A finished one is dropped, and kept only
+/// while a device move of its agent can still leave the remote alone. The
+/// journal answers a repeated command, not this list.
 #[derive(Default)]
 pub(crate) struct Consultations(BTreeMap<OriginalId, Consultation>);
 
@@ -464,6 +598,9 @@ impl Consultations {
             at: SessionConsultation::INITIAL,
             follower: None,
             remote_fenced: false,
+            request: None,
+            requests: 0,
+            unsettled: false,
         };
         let done = new.run(State::default(), event, guards)?;
         self.0.insert(consult.original, new);
@@ -494,17 +631,12 @@ impl Consultations {
             let rows = own.losses(session);
             done.extend(rows.into_iter().map(|row| (own.original.clone(), row)));
         }
-        self.0
-            .retain(|_, own| own.at != SessionConsultation::Public);
+        self.0.retain(|_, own| !own.over());
         done
     }
 
     fn forget(&mut self, original: &OriginalId) {
-        if self
-            .0
-            .get(original)
-            .is_some_and(|own| own.at == SessionConsultation::Public)
-        {
+        if self.0.get(original).is_some_and(Consultation::over) {
             self.0.remove(original);
         }
     }
@@ -518,7 +650,7 @@ impl Session {
             epoch: self.epoch(&a.participant),
             device: Some((connection.clone(), a.generation)),
         };
-        (a.state == AttachmentState::Active && self.absence(&party).is_none()).then_some(party)
+        (a.state == AttachmentState::Active && !self.gone(&party)).then_some(party)
     }
 
     /// The device that a completed move put in this one's place.
@@ -540,34 +672,63 @@ impl Session {
     /// Whether this person is gone, read now and never taken from a report.
     /// Someone who may still speak or still listen isn't gone. Someone without a
     /// device can't have lost it: only a newer epoch ends their part.
-    fn absence(&self, party: &Party) -> Option<Absence> {
-        let (connection, _) = party.device.as_ref()?;
-        let withdrawn = self.withdrawn.get(&party.participant);
-        let allowed = self.permits.get(&party.participant).is_some_and(|p| {
-            (p.may_send && !withdrawn.is_some_and(|w| w.0))
-                || (p.may_receive && !withdrawn.is_some_and(|w| w.1))
-        });
-        if !allowed || !self.connection_authorized(connection) {
-            return Some(Absence::Fenced);
-        }
-        let live = !self.pending_detach.contains(connection)
-            && self
-                .attachments
-                .get(connection)
-                .is_some_and(|a| a.state != AttachmentState::Retired);
+    fn gone(&self, party: &Party) -> bool {
         // A device move keeps its person's place until its own deadline, and
         // not once nobody can tell whether it happened.
-        let moving = || {
-            self.moves.values().any(|m| {
-                matches!(&m.request.variant, MoveVariant::ReplaceAttachment { old, .. }
-                    if old == connection)
-                    && matches!(
-                        m.flow.phase(),
-                        MovePhase::Reserving | MovePhase::Preparing | MovePhase::CutInFlight { .. }
-                    )
-                    && self.now < m.request.deadline
-            })
+        let covered = |m: &Move| {
+            matches!(
+                m.flow.phase(),
+                MovePhase::Reserving | MovePhase::Preparing | MovePhase::CutInFlight { .. }
+            ) && self.now < m.request.deadline
         };
-        (!live && !moving()).then_some(Absence::Ended)
+        party.device.is_some()
+            && !(self.allowed(party) && (self.live(party) || self.moves_of(party).any(covered)))
+    }
+
+    /// Whether this person may still be on the call: also while nobody can
+    /// tell whether their device move happened.
+    fn reachable(&self, party: &Party) -> bool {
+        self.allowed(party) && (self.live(party) || self.moving(party))
+    }
+
+    /// A device move of this person that nothing has settled yet.
+    fn moving(&self, party: &Party) -> bool {
+        self.moves_of(party).any(|m| {
+            matches!(
+                m.flow.phase(),
+                MovePhase::Reserving
+                    | MovePhase::Preparing
+                    | MovePhase::CutInFlight { .. }
+                    | MovePhase::Uncertain { .. }
+            )
+        })
+    }
+
+    fn moves_of<'a>(&'a self, party: &'a Party) -> impl Iterator<Item = &'a Move> {
+        self.moves.values().filter(|m| {
+            matches!(&m.request.variant, MoveVariant::ReplaceAttachment { old, .. }
+                if party.on(old))
+        })
+    }
+
+    fn allowed(&self, party: &Party) -> bool {
+        let withdrawn = self.withdrawn.get(&party.participant);
+        self.permits.get(&party.participant).is_some_and(|p| {
+            (p.may_send && !withdrawn.is_some_and(|w| w.0))
+                || (p.may_receive && !withdrawn.is_some_and(|w| w.1))
+        }) && party
+            .device
+            .as_ref()
+            .is_some_and(|(c, _)| self.connection_authorized(c))
+    }
+
+    fn live(&self, party: &Party) -> bool {
+        party.device.as_ref().is_some_and(|(c, _)| {
+            !self.pending_detach.contains(c)
+                && self
+                    .attachments
+                    .get(c)
+                    .is_some_and(|a| a.state != AttachmentState::Retired)
+        })
     }
 }
