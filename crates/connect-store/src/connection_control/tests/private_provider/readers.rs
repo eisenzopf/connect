@@ -42,7 +42,7 @@ fn walk(store: &Store, cid: &str, key: &str, limit: u32) -> (Vec<String>, Vec<St
 }
 /// The caller on hold is a person here, so nothing but the private pair keeps
 /// the consultation from their own view.
-fn person_on_hold() -> ProviderFixture {
+pub(super) fn person_on_hold() -> ProviderFixture {
     let f = Fixture::with_identity_kinds(
         vec!["audio".into(), "video".into()],
         [
