@@ -34,7 +34,8 @@ fn session_offer_routing_is_bound_to_the_admission_not_the_offer_fields() {
             .unwrap()
     };
     let initial = admit();
-    assert!(!initial.admitted_session_offer());
+    // The installed Session owner issues every ordinary offer from the start.
+    assert!(initial.admitted_session_offer());
     drop(initial);
     let writer = open(&f);
     f.store.bind_session_writer(&writer).unwrap();

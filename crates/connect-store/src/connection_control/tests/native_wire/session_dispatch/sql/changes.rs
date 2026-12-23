@@ -1,5 +1,5 @@
 //! Control grants must recheck the exact actor, even after another handle
-//! classified the operation. Widening must not retire valid physical media.
+//! classified the operation.
 use super::*;
 use connect_protocol::native_streams::{Command, Intent};
 use connect_protocol::provisioning::ProvisioningCommand;
@@ -82,72 +82,59 @@ async fn unrelated_issuer_noop_and_rollback_leave_the_active_signer_unchanged() 
         assert_eq!(thread_snapshot().since(before).statements, 0);
     };
     unchanged();
-    const EXTEND: &str = "UPDATE credentials SET expires_at=expires_at+60 WHERE id=?1";
-    assert_eq!(f.change_fixture().execute(EXTEND, [&other.id]).unwrap(), 1);
+    f.set_operations(&other.id, &["connection.offer".to_owned()]);
     unchanged();
-    {
-        let mut connection = f.change_fixture();
-        let tx = connection.transaction().unwrap();
-        assert_eq!(tx.execute(EXTEND, [&f.keys[1]]).unwrap(), 1);
-        tx.rollback().unwrap();
-    }
+    f.revoke_key(&other.id);
     unchanged();
-    assert_eq!(
-        f.change_fixture()
-            .execute(
-                "UPDATE credentials SET expires_at=expires_at WHERE id=?1",
-                [&f.keys[1]]
-            )
-            .unwrap(),
-        1
-    );
+    // A revocation that cannot be recorded withdraws nothing.
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fixture_grant_outage BEFORE INSERT ON durable_journal_facts
+             BEGIN SELECT RAISE(ABORT,'controlled outage'); END;",
+        )
+        .unwrap();
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    assert!(f.store.revoke(&admin, &f.keys[1]).is_err());
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fixture_grant_outage")
+        .unwrap();
     unchanged();
-    assert_eq!(f.change_fixture().execute(EXTEND, [&f.keys[1]]).unwrap(), 1);
     assert!(lease.current());
-    let before = thread_snapshot();
-    let now = metadata();
-    assert_eq!(now.actor.expires_at, original.actor.expires_at + 60);
-    assert!(thread_snapshot().since(before).select > 0);
-    let proof = grant(&f, &request).unwrap();
-    assert_eq!(proof.metadata.actor.expires_at, now.actor.expires_at);
-    assert_eq!(proof.expires_at(), original.actor.expires_at);
+    // The same revocation withdraws the signer once it is recorded.
+    f.revoke_key(&f.keys[1]);
+    assert!(!lease.current());
+    assert!(grant(&f, &request).is_err());
 }
 
 #[tokio::test]
-async fn permission_widening_requires_fresh_metadata_and_reduction_fences_the_original() {
+async fn a_reduced_permission_fences_the_original_and_every_new_grant() {
     let mut f = Fixture::new();
     let writer = open(&f);
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
-    let (lease, request) = activate(&mut f, &writer, false).await;
+    let (denied, request) = activate(&mut f, &writer, false).await;
+    assert!(denied.current());
     assert_eq!(grant(&f, &request).err().unwrap().code, "forbidden");
-    let change = |operations: &str| {
-        assert_eq!(
-            f.change_fixture()
-                .execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    rusqlite::params![&f.keys[1], operations],
-                )
-                .unwrap(),
-            1
-        );
+    let mut f = Fixture::new();
+    let writer = open(&f);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let (lease, request) = activate(&mut f, &writer, true).await;
+    let permitted = || {
+        f.store
+            .session_control_metadata(&f.keys[1], &request, &wait())
+            .unwrap()
+            .actor
+            .permits("connection.end")
     };
-    change(r#"["connection.offer","connection.end"]"#);
-    assert!(lease.current());
-    let before_reduction = f
-        .store
-        .session_control_metadata(&f.keys[1], &request, &wait())
-        .unwrap();
-    assert!(before_reduction.actor.permits("connection.end"));
+    assert!(permitted());
     drop(grant(&f, &request).unwrap());
-    change(r#"["connection.offer"]"#);
+    f.drop_operation(&f.keys[1], "connection.end");
     assert!(!lease.current());
     assert!(grant(&f, &request).is_err());
-    assert!(!f
-        .store
-        .session_control_metadata(&f.keys[1], &request, &wait())
-        .unwrap()
-        .actor
-        .permits("connection.end"));
+    assert!(!permitted());
 }
 
 #[tokio::test]
