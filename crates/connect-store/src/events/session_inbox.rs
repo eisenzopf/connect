@@ -131,7 +131,7 @@ pub(crate) fn context_event(
             }
         }
         29 => crate::records::mutations::journal::event(c, actor, member, seq),
-        33 => crate::records::objects::event(c, actor, member, seq),
+        33 => crate::records::objects::context_event(c, actor, member, seq),
         _ => Ok(None),
     }
 }

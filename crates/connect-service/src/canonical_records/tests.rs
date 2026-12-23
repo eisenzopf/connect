@@ -1013,6 +1013,121 @@ fn context_membership(
     .unwrap_or_else(|error| panic!("{operation}: {error:?}"))
 }
 
+/// A member added after the fixture's Session, who may read context and records.
+fn late_reader(f: &Fixture) -> (String, String, String) {
+    let late = f.store.create_identity("late-reader").unwrap().id;
+    let credential = f
+        .store
+        .issue(
+            &late,
+            connect_store::Scope {
+                operations: vec![
+                    "context_view".into(),
+                    "record_get".into(),
+                    "conversation.history.share".into(),
+                ],
+                recipients: vec!["*".into()],
+            },
+            chrono::Utc::now().timestamp() + 300,
+        )
+        .unwrap();
+    let participant = add_reader(f, "late-add", &late);
+    (late, credential.id, participant)
+}
+fn add_reader(f: &Fixture, operation: &str, identity: &str) -> String {
+    use connect_protocol::membership::*;
+    let MembershipOutcome::Participant { participant, .. } = context_membership(
+        f,
+        operation,
+        MembershipAction::Add {
+            identity_id: identity.into(),
+            kind: connect_protocol::provisioning::IdentityKind::Human,
+            role: "member".into(),
+        },
+    ) else {
+        panic!("participant")
+    };
+    participant.participant_id
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn record_context_names_a_changed_record_once_and_only_to_its_readers() {
+    use connect_protocol::record_mutations::*;
+    let f = Fixture::new().await;
+    let (service, uuid) = context_record_fixture(&f).await;
+    let (_, late, _) = late_reader(&f);
+    let eraser = f
+        .store
+        .issue(
+            &f.store.revalidate(&f.credential).unwrap().identity_id,
+            connect_store::Scope {
+                operations: vec![
+                    "record_get".into(),
+                    "record_redact".into(),
+                    "record_delete".into(),
+                ],
+                recipients: vec!["*".into()],
+            },
+            chrono::Utc::now().timestamp() + 300,
+        )
+        .unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let (service, store_scope, uuid_ref, key) = (&service, &f.scope, &uuid, &eraser.id);
+    let change = |operation: &'static str, expected_revision, action: Action| async move {
+        loop {
+            let answer = service
+                .mutate_record(
+                    key.clone(),
+                    Request {
+                        operation_id: operation.into(),
+                        conversation_id: store_scope.conversation_id().to_string(),
+                        session_id: store_scope.session_id().to_string(),
+                        uuid: uuid_ref.clone(),
+                        expected_revision,
+                        action: action.clone(),
+                    },
+                )
+                .await;
+            match answer {
+                Err(e) if e.code == "authority-busy" && std::time::Instant::now() < end => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                answer => return answer,
+            }
+        }
+    };
+    let named = |credential: &str| {
+        let view = context_view(&f, credential);
+        view.items
+            .into_iter()
+            .filter(|i| i.source_id == uuid)
+            .collect::<Vec<_>>()
+    };
+    let sources = vec![Source {
+        target: Target::SessionOutcome,
+        mode: Mode::Content,
+    }];
+    change("context-redact", 1, Action::Redact { sources })
+        .await
+        .unwrap();
+    let items = named(&f.credential);
+    assert_eq!(items.len(), 1);
+    let reference = items[0].record.as_ref().unwrap();
+    assert_eq!(reference.revision, 2);
+    assert!(named(&late).is_empty());
+    change("context-delete", 2, Action::Delete).await.unwrap();
+    let items = named(&f.credential);
+    assert_eq!(items.len(), 1);
+    assert!(items[0].body.is_empty());
+    let reference = items[0].record.as_ref().unwrap();
+    assert_eq!(
+        reference.state,
+        connect_protocol::ContextRecordState::Deleted
+    );
+    assert!(reference.content_hash.is_none());
+    // The explanation names the record, so it stays with the record's readers.
+    assert!(named(&late).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_shares_ready_and_future_records_with_original_revocation_and_no_new_mutation_rights(
 ) {
