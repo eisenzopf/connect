@@ -513,6 +513,12 @@ fn append(
                 row.seed.target.session.clone(),
             )
         });
+    if let Some(row) = provider {
+        let instance = row.seed.parent.as_deref().unwrap_or(id);
+        store
+            .authority_writer_boundary
+            .stage_assistant_context(instance)?;
+    }
     tx.commit().map_err(err)?;
     debit.committed();
     next.publish(&mut rows, &d, digest);

@@ -82,6 +82,8 @@ struct Session {
     controls: OnceLock<Generation>,
     connection_ends: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
+    /// The exact people present. A role or topology change keeps it.
+    audience: OnceLock<Generation>,
 }
 
 impl Session {

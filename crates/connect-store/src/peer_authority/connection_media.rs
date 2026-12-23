@@ -30,9 +30,10 @@ pub use assistant::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, NativeAssistantContextRead,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    NativeAssistantContextRead,
 };
 mod consultation;
 mod consultation_successor;

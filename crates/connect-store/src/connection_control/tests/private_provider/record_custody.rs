@@ -3,6 +3,14 @@ use super::*;
 use crate::{AuthorityMode, AuthorityScope};
 
 pub(super) fn ready_shared_record(f: &Fixture) -> (String, crate::records::RecordScope) {
+    ready_record_for(f, &[0, 2])
+}
+
+/// A finished record that exactly these members may read.
+pub(in crate::connection_control::tests) fn ready_record_for(
+    f: &Fixture,
+    members: &[usize],
+) -> (String, crate::records::RecordScope) {
     use crate::records::{
         RecordBytes, RecordContextData, RecordContextInput, RecordContextProjector,
         RecordSourceEpoch,
@@ -71,9 +79,9 @@ pub(super) fn ready_shared_record(f: &Fixture) -> (String, crate::records::Recor
                     "sources":[{"id":"document","target":{"kind":"document"}}]}))
                 .unwrap(),
             };
-            let epochs = [0, 2]
-                .into_iter()
-                .map(|index| RecordSourceEpoch {
+            let epochs = members
+                .iter()
+                .map(|&index| RecordSourceEpoch {
                     source_group: "session".into(),
                     participant_id: f.pids[index].clone(),
                     membership_epoch: 1,

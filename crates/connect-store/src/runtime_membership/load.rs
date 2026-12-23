@@ -118,6 +118,7 @@ impl RuntimeRoster {
             controls: OnceLock::new(),
             connection_ends: OnceLock::new(),
             enrollment: OnceLock::new(),
+            audience: OnceLock::new(),
         })
     }
 }
@@ -224,6 +225,7 @@ impl Store {
             let current = entries.sessions.get(id.as_ref());
             prior.transfer_controls(current, Refresh::Membership, &mut retired);
             prior.transfer_presence(current, defer_resume, &mut retired);
+            prior.transfer_audience(current, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
             }
@@ -266,6 +268,7 @@ impl Store {
         if let Some(prior) = &removed {
             prior.withdraw_controls(&mut retired);
             prior.transfer_presence(None, false, &mut retired);
+            prior.transfer_audience(None, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
             }

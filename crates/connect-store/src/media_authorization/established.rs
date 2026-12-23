@@ -129,7 +129,12 @@ impl Key {
         Self::new("given-content", cid, None)
     }
 
-    /// The same, for a journal fact that names its Conversation by row key.
+    /// One public assistant instance and every update it received.
+    pub(crate) fn assistant_context(instance: &str) -> Self {
+        Self::new("assistant-context", instance, None)
+    }
+
+    /// The same as `given_content`, for a journal fact that names its Conversation by row key.
     /// Without one it concerns every Conversation.
     pub(crate) fn room_content(room: Option<i64>) -> Self {
         let id = room.map_or_else(|| "*".to_owned(), |room| room.to_string());

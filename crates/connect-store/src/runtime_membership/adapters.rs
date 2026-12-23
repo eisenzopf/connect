@@ -115,6 +115,13 @@ pub(crate) fn granted(
     .ok_or_else(Error::forbidden)
 }
 
+/// Ends when anyone joins or leaves the people `roster` returns.
+pub(crate) fn audience(c: &Connection, sid: &str) -> Result<Generation> {
+    inspect(c, sid, |s| {
+        Ok(s.audience.get_or_init(Generation::default).clone())
+    })
+}
+
 pub(crate) fn roster(c: &Connection, sid: &str) -> Result<Vec<AdapterMember>> {
     let mut rows = inspect(c, sid, |s| {
         Ok(s.original

@@ -238,6 +238,25 @@ impl Session {
         }
     }
 
+    /// Everyone present, each in one appearance.
+    fn present(&self) -> BTreeSet<(&str, &str, u64)> {
+        self.original
+            .iter()
+            .filter(|(_, m)| m.active && m.present_role.is_some())
+            .map(|(pid, m)| (pid.as_str(), m.identity.as_str(), m.epoch))
+            .collect()
+    }
+
+    pub(super) fn transfer_audience(&self, next: Option<&Session>, withdrawals: &mut Withdrawals) {
+        let Some(audience) = self.audience.get() else {
+            return;
+        };
+        let kept = next.filter(|new| new.view.is_open() && new.present() == self.present());
+        if !kept.is_some_and(|new| new.audience.set(audience.clone()).is_ok()) {
+            withdrawals.invalidate(audience);
+        }
+    }
+
     /// A conversation movement holds the handoff until its exact writer settles.
     /// Installation happens before the old physical lifetime is continued.
     pub(super) fn transfer_presence(

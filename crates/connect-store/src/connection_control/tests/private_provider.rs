@@ -3,7 +3,7 @@
 use super::*;
 use crate::changed_rows::Changed as _;
 mod media_route;
-mod record_custody;
+pub(super) mod record_custody;
 use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
 };

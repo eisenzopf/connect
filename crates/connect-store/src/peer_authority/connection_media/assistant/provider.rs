@@ -51,10 +51,12 @@ pub struct AssistantProviderApplied {
 macro_rules! redacted {($($t:ty),*)=>{$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 mod initialization;
 mod installed;
+mod media_route;
 use crate::assistant_lifecycle::{self as journal, Change};
 mod observations;
 mod updates;
 pub use initialization::AssistantProviderInitialization;
+pub use media_route::AssistantProviderMediaRoute;
 pub use observations::{
     AssistantContextFailure, AssistantProviderClosed, AssistantProviderEnd,
     AssistantProviderRejected,
@@ -340,6 +342,42 @@ impl Store {
         context: &AssistantProviderContext,
         applied: &AssistantProviderApplied,
     ) -> Result<crate::events::observations::memory::Facts> {
+        let facts = resolve(
+            self,
+            c,
+            &context.origin,
+            &context.credential,
+            &context.endpoint,
+        )?;
+        let expires = self.assistant_memory(c, context, applied, &facts, None)?;
+        let target = facts.view.connection;
+        Ok(crate::events::observations::memory::Facts {
+            cid: target.conversation_id,
+            sid: target.session_id,
+            connection: target.connection_id,
+            pid: target.participant_id,
+            epoch: target.membership_epoch,
+            generation: target.generation,
+            audience: facts
+                .audience
+                .into_iter()
+                .map(|(_, pid, epoch)| (pid, epoch))
+                .collect(),
+            scopes: facts.scopes,
+            expires_at: expires,
+        })
+    }
+    /// Check everything this instance was given against the current facts.
+    /// `own` names an update that may be on its way to the provider. Returns
+    /// when the first of these rights ends.
+    fn assistant_memory(
+        &self,
+        c: &Connection,
+        context: &AssistantProviderContext,
+        applied: &AssistantProviderApplied,
+        facts: &Facts,
+        own: Option<&str>,
+    ) -> Result<i64> {
         original_runtime(self, context)?;
         bound(c, context)?;
         if applied.context.delivery != context.delivery
@@ -358,21 +396,14 @@ impl Store {
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         ).map_err(|_| Error::forbidden())?
         };
-        let facts = resolve(
-            self,
-            c,
-            &context.origin,
-            &context.credential,
-            &context.endpoint,
-        )?;
         if crate::now() >= facts.expires
             || endpoint != crate::provisioning::canonical_json(&facts.endpoint)?
             || audience != serde_json::to_string(&facts.audience).map_err(|_| Error::storage())?
         {
             return Err(Error::forbidden());
         }
-        updates::validate_saved(self, c, &facts, context, &json)?;
-        updates::validate_rows(self, c, &facts, context, None)?;
+        updates::validate_saved(self, c, facts, context, &json)?;
+        updates::validate_rows(self, c, facts, context, own)?;
         if crate::now() >= facts.expires {
             return Err(Error::new(
                 "authority-busy",
@@ -384,22 +415,7 @@ impl Store {
         if crate::now() >= expires {
             return Err(Error::forbidden());
         }
-        let target = facts.view.connection;
-        Ok(crate::events::observations::memory::Facts {
-            cid: target.conversation_id,
-            sid: target.session_id,
-            connection: target.connection_id,
-            pid: target.participant_id,
-            epoch: target.membership_epoch,
-            generation: target.generation,
-            audience: facts
-                .audience
-                .into_iter()
-                .map(|(_, pid, epoch)| (pid, epoch))
-                .collect(),
-            scopes: facts.scopes,
-            expires_at: expires,
-        })
+        Ok(expires)
     }
     /// Control reservation writes the Conversation's provider ledger and
     /// depends on the same live physical Connection from the selected context.

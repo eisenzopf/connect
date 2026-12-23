@@ -350,6 +350,11 @@ impl State {
         self.stage_journal_change(key)
     }
 
+    /// What a public assistant was given, or how its provider call stands.
+    pub(crate) fn stage_assistant_context(&self, instance: &str) -> Result<()> {
+        self.stage_journal_change(established::Key::assistant_context(instance))
+    }
+
     /// The commit that opens a private consultation also ends every installed
     /// route between its caller and anyone but the consulted person.
     pub(crate) fn stage_private_context(&self, primary: &str) -> Result<()> {

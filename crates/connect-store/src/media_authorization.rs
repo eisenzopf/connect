@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod assistant_reads;
 pub(crate) mod established;
+pub(crate) mod installed_audio;
 mod watch;
 pub(crate) use watch::Watch;
 

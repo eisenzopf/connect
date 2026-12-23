@@ -1,6 +1,7 @@
 //! Controlled Store origins only; no physical provider/media claim.
 use super::*;
 use std::sync::Arc;
+mod media_route;
 mod observation_sources;
 mod phases;
 fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String, usize) {
