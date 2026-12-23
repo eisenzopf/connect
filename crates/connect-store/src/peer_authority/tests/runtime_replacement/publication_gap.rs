@@ -193,6 +193,22 @@ fn an_overlapping_change_does_not_forget_that_the_owner_publishes_next() {
     assert_eq!(reader.code(&f, &original), "authority-busy");
 }
 
+#[test]
+fn an_observation_does_not_revive_a_roster_that_waits_for_its_owner() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let observed = [("session-observation", original.session.as_str())];
+    commit(&f, &original, &observed);
+    assert_eq!(reader.code(&f, &original), "ok");
+    add_newcomer(&f, &original);
+    commit(&f, &original, &observed);
+    assert_eq!(reader.code(&f, &original), "authority-busy");
+    let refused = f.store.refuse_awaited_rosters(&original.conversation, None);
+    refused.unwrap();
+    commit(&f, &original, &observed);
+    assert_eq!(reader.code(&f, &original), "forbidden");
+}
+
 fn revoke_identity(f: &Fixture, identity: &str) {
     use connect_protocol::provisioning::{ProvisioningCommand, ProvisioningOutcome};
     let found = {
@@ -282,4 +298,49 @@ fn revoking_somebody_who_already_left_keeps_the_others_connected() {
         }
         assert_eq!(stays.code(&f, &original), "ok");
     }
+}
+
+#[test]
+fn a_save_begun_before_a_removal_does_not_readmit_the_removed_person() {
+    let (f, original) = setup();
+    let readers = [Reader::owner(&f), Reader::retained(&f, &original)];
+    let read = || readers.each_ref().map(|r| r.code(&f, &original));
+    let moves = || {
+        let claim = claim(&original, false);
+        f.store
+            .admit_runtime_operation(&f.user, crate::now() + 60, &claim, &original, &wait())
+            .is_ok_and(|grant| grant.current())
+    };
+    let before = f
+        .store
+        .runtime_session_directory(&original.conversation)
+        .unwrap();
+    let late = |revision| roster(&f, &original, revision);
+    let saves = [late(2), late(3), late(4)];
+    let mut next = late(5);
+    assert!(moves());
+    change(&f, &original, |held| revoke(&f, held, &original));
+    assert!(!before.current());
+    let [during, blind, after] = saves;
+    // The result is published, but only the owner ends the others' wait.
+    let publish = |late| f.store.publish_provisioned_roster(late, &before);
+    publish(during).unwrap();
+    assert_eq!(read(), ["forbidden", "authority-busy"]);
+    assert!(!moves());
+    // A publisher without a directory cannot restore the removed person either.
+    f.store.publish_runtime_roster(blind).unwrap();
+    assert_eq!(read(), ["forbidden", "ok"]);
+    assert!(!moves());
+    // Nor does a late one undo the owner's own final answer.
+    let waits = [("conversation", original.conversation.as_str())];
+    commit(&f, &original, &waits);
+    assert_eq!(read(), ["forbidden", "authority-busy"]);
+    let refused = f.store.refuse_awaited_rosters(&original.conversation, None);
+    refused.unwrap();
+    publish(after).unwrap();
+    assert_eq!(read(), ["forbidden"; 2]);
+    removed(&mut next, &original);
+    next.conversation_revision += 1;
+    f.store.publish_runtime_roster(next).unwrap();
+    assert_eq!(read(), ["forbidden", "ok"]);
 }

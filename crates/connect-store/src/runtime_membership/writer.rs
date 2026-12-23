@@ -233,6 +233,15 @@ impl Index {
                 if let Some(settled) = ticket.settled.get() {
                     retired.invalidate(settled);
                 }
+            } else if refresh == Refresh::Observation
+                && entries
+                    .sessions
+                    .get(sid.as_str())
+                    .is_some_and(|session| !session.generation.current())
+            {
+                // An observation renews the roster it found in force. It must
+                // not revive one that already waits for its owner.
+                refresh = Refresh::Membership;
             }
             if let Some(current) = entries.sessions.get(sid.as_str()) {
                 if let Some(roster) = current.enrollment.get() {

@@ -436,9 +436,11 @@ impl Host {
                 }
             }
         }
-        store
-            .publish_runtime_roster(roster)
-            .map_err(|_| Refusal::Unavailable)
+        match &directory.provisioning {
+            Some(provisioning) => store.publish_provisioned_roster(roster, provisioning),
+            None => store.publish_runtime_roster(roster),
+        }
+        .map_err(|_| Refusal::Unavailable)
     }
 
     pub(crate) fn dispatch(&self, slot: SlotRef, decision: Decision) {

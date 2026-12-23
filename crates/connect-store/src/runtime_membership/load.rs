@@ -126,6 +126,25 @@ impl RuntimeRoster {
 impl Store {
     /// Called on the durable receipt lane. No SQL, blocking IO or host callback.
     pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {
+        self.install_runtime_roster(roster, || true)
+    }
+
+    /// A save that began before a membership change still publishes its result,
+    /// with the members it knew. While that change waits for the owner, such a
+    /// roster updates the Session but does not answer for the owner.
+    pub fn publish_provisioned_roster(
+        &self,
+        roster: RuntimeRoster,
+        directory: &crate::RuntimeSessionDirectory,
+    ) -> Result<()> {
+        self.install_runtime_roster(roster, || directory.current())
+    }
+
+    fn install_runtime_roster(
+        &self,
+        roster: RuntimeRoster,
+        provisioned: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
         let mut terminal = terminal_records::Pending::capture(&roster, index)?;
@@ -141,8 +160,11 @@ impl Store {
         let id = next.id.clone();
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        let mut moving = false;
+        let mut waiting = false;
         if let Some(ticket) = entries.suspended.get(id.as_ref()) {
             ticket.project_roles(&mut next)?;
+            moving = ticket.movement.get().is_some();
         }
         if next.original.len() > index.limits.participants
             || (entries.sessions.len() as u64 >= index.limits.sessions
@@ -167,7 +189,19 @@ impl Store {
             if terminal.is_some() && old.view.session == next.view.session {
                 terminal = None;
             }
+            // A movement publishes from the directory that its own commit
+            // retires, and settles that itself.
+            waiting = !old.generation.current() && !moving && !provisioned();
+            if waiting {
+                next.awaits_owner = old.awaits_owner;
+                retired.invalidate(&next.generation);
+            }
             for (pid, m) in &mut next.original {
+                // A removal is final for its epoch, whatever the publisher knew.
+                m.active &= old
+                    .original
+                    .get(pid)
+                    .is_none_or(|v| v.active || v.identity != m.identity || v.epoch != m.epoch);
                 if let Some(prior) = old.original.get(pid).filter(|v| {
                     v.identity == m.identity && v.epoch == m.epoch && m.present_role.is_some()
                 }) {
@@ -199,19 +233,17 @@ impl Store {
                 Arc::make_mut(&mut prior.view).session.is_main = false;
             }
         }
-        let defer_resume = if let Some(change) = entries
+        let moved = entries
             .suspended
             .get(id.as_ref())
-            .and_then(|ticket| ticket.movement.get())
-        {
+            .and_then(|ticket| ticket.movement.get());
+        if let Some(change) = moved {
             change
                 .published
                 .set(next.generation.clone())
                 .map_err(|_| Error::storage())?;
-            true
-        } else {
-            false
-        };
+        }
+        let defer_resume = waiting || moving;
         entries.bindings.reconcile(&next);
         let previous = entries.remove(&id, &mut retired);
         // SessionProjection::is_open concerns the Conversation fence.
