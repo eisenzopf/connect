@@ -3,7 +3,7 @@ use super::*;
 use connect_service::{ConsultationInitialization, ConsultationInitializer};
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, Weak},
+    sync::{Mutex, OnceLock, Weak},
 };
 
 /// Protected host configuration. No participant command chooses peers, keys,
@@ -14,6 +14,52 @@ pub struct PrivateVapiTarget {
     pub provider_endpoint: String,
     pub profile: PrivateVapiProfile,
 }
+/// How long one shutdown waits for these jobs.
+const DRAIN_BUDGET: Duration = Duration::from_secs(10);
+/// How long after the stop an unsaved end may still wait for the Store. The
+/// drain above must still see that job finish.
+const LAST_RECORDING: Duration = Duration::from_secs(9);
+
+/// The request to stop, and when it was made. Every job of one server counts
+/// its last recordings from that same moment.
+#[derive(Clone, Default)]
+pub(super) struct Stop {
+    token: CancellationToken,
+    at: Arc<OnceLock<tokio::time::Instant>>,
+}
+impl Stop {
+    fn request(&self) {
+        self.at.get_or_init(tokio::time::Instant::now);
+        self.token.cancel();
+    }
+    fn child(&self) -> Self {
+        Self {
+            token: self.token.child_token(),
+            at: self.at.clone(),
+        }
+    }
+    /// The end of the last recordings after a stop.
+    async fn limit(&self) {
+        self.token.cancelled().await;
+        let at = *self.at.get_or_init(tokio::time::Instant::now);
+        tokio::time::sleep_until(at + LAST_RECORDING).await;
+    }
+    #[cfg(test)]
+    pub(super) fn requested_past_its_limit() -> Self {
+        let stop = Self::default();
+        let now = tokio::time::Instant::now();
+        stop.at.set(now - LAST_RECORDING).unwrap();
+        stop.token.cancel();
+        stop
+    }
+}
+impl std::ops::Deref for Stop {
+    type Target = CancellationToken;
+    fn deref(&self) -> &CancellationToken {
+        &self.token
+    }
+}
+
 struct Job {
     ready: watch::Receiver<Option<Result<()>>>,
     state: watch::Receiver<PrivateVapiStatus>,
@@ -23,7 +69,7 @@ pub struct PrivateVapiCoordinator {
     service: Weak<Service>,
     targets: BTreeMap<String, Arc<PrivateVapiTarget>>,
     secrets: ProviderSecrets,
-    stop: CancellationToken,
+    stop: Stop,
     jobs: Mutex<BTreeMap<String, Job>>,
     registered: tokio::sync::Notify,
     draining: tokio::sync::Mutex<()>,
@@ -61,7 +107,7 @@ impl PrivateVapiCoordinator {
             service: Arc::downgrade(service),
             targets: configured,
             secrets,
-            stop: CancellationToken::new(),
+            stop: Stop::default(),
             jobs: Mutex::new(BTreeMap::new()),
             registered: tokio::sync::Notify::new(),
             draining: tokio::sync::Mutex::new(()),
@@ -122,8 +168,32 @@ impl PrivateVapiCoordinator {
 }
 impl Drop for PrivateVapiCoordinator {
     fn drop(&mut self) {
-        self.stop.cancel();
+        self.stop.request();
     }
+}
+/// Save an outcome that nobody else will report. A Store that is busy or full
+/// is asked again when a holder releases it or a write succeeds, up to the
+/// deadline or else for as long as the server runs. A stopping server allows it what is left of the drain; a
+/// restart then finishes the original as unknown.
+pub(super) async fn keep_recording<T, W>(
+    store: &Arc<Store>,
+    stop: &Stop,
+    deadline: Option<tokio::time::Instant>,
+    prepare: impl FnMut() -> W,
+) -> Result<T>
+where
+    W: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let last = CancellationToken::new();
+    let recording = crate::store_wait::settle(store, &last, deadline, prepare);
+    tokio::pin!(recording);
+    tokio::select! { biased;
+        result = &mut recording => return result,
+        _ = stop.limit() => {}
+    }
+    last.cancel();
+    recording.await
 }
 #[async_trait::async_trait]
 impl ConsultationInitializer for PrivateVapiCoordinator {
@@ -194,8 +264,9 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                 }
                 let (tx, rx) = watch::channel(None);
                 let (state, state_rx) = watch::channel(PrivateVapiStatus::Preparing);
-                let stop = self.stop.child_token();
+                let stop = self.stop.child();
                 let secrets = self.secrets.clone();
+                let stopping = self.stop.clone();
                 let task = tokio::spawn(async move {
                     let origin = request.origin;
                     let store = service.store.clone();
@@ -226,24 +297,20 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                                 .err()
                                 .map(|e| e.code.clone())
                                 .unwrap_or_else(|| "cancelled".into());
-                            let cleanup = CancellationToken::new();
                             // The bridge has already reported whether the
                             // captured provider ended. Without that report
                             // this owner has reached its limit.
-                            let settled = preflight(
-                                || {
-                                    let store = store.clone();
-                                    let origin = origin.clone();
-                                    let code = code.clone();
-                                    move || {
-                                        Ok(store.fail_native_consultation_initialization(
-                                            &origin, &code,
-                                        )? || store
+                            let settled = keep_recording(&store, &stopping, None, || {
+                                let store = store.clone();
+                                let origin = origin.clone();
+                                let code = code.clone();
+                                move || {
+                                    Ok(store
+                                        .fail_native_consultation_initialization(&origin, &code)?
+                                        || store
                                             .abandon_native_consultation_initialization(&origin)?)
-                                    }
-                                },
-                                &cleanup,
-                            )
+                                }
+                            })
                             .await;
                             if let Err(error) = settled {
                                 tracing::warn!(
@@ -283,13 +350,13 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
         }
     }
     fn cancel(&self) {
-        self.stop.cancel();
+        self.stop.request();
     }
     async fn drain(&self) -> Result<()> {
-        self.stop.cancel();
+        self.cancel();
         let _drain = self.draining.lock().await;
         let mut jobs = std::mem::take(&mut *self.jobs.lock().map_err(|_| Error::storage())?);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + DRAIN_BUDGET;
         let mut failed = false;
         while let Some((record, mut job)) = jobs.pop_first() {
             match tokio::time::timeout_at(deadline, &mut job.task).await {
@@ -308,5 +375,92 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn store() -> (tempfile::TempDir, Arc<Store>) {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::initialize_owned_for_test(
+            &root.path().join("store.sqlite"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap();
+        (root, Arc::new(store))
+    }
+
+    /// Fails like a full disk until `works` is set. Counts its calls.
+    fn failing(
+        works: &Arc<AtomicUsize>,
+        calls: &Arc<AtomicUsize>,
+    ) -> impl FnMut() -> Box<dyn FnOnce() -> Result<bool> + Send> {
+        let (works, calls) = (works.clone(), calls.clone());
+        move || {
+            let (works, calls) = (works.clone(), calls.clone());
+            Box::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                if works.load(Ordering::SeqCst) == 0 {
+                    return Err(Error::storage());
+                }
+                Ok(true)
+            })
+        }
+    }
+    async fn called(calls: &AtomicUsize, times: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while calls.load(Ordering::SeqCst) < times {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_end_the_store_could_not_save_is_saved_after_the_next_write() {
+        let (_dir, store) = store();
+        let progress = crate::store_wait::progress_for_test(&store);
+        let (works, calls) = (Arc::default(), Arc::default());
+        let mut prepare = failing(&works, &calls);
+        let waiter = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                keep_recording(&store, &Stop::default(), None, &mut prepare).await
+            })
+        };
+        called(&calls, 1).await;
+        // Longer than the limit that used to end this wait would need a slow
+        // test. What matters is that no timer asks again.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no timer");
+        works.store(1, Ordering::SeqCst);
+        progress.committed();
+        assert!(tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stopping_server_waits_for_an_unsaved_end_within_the_drain() {
+        let (_dir, store) = store();
+        let (works, calls) = (Arc::default(), Arc::default());
+        // The stop came long enough ago that only one attempt is left.
+        let stop = Stop::requested_past_its_limit();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            keep_recording(&store, &stop, None, failing(&works, &calls)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err().code, "storage-unavailable");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        const { assert!(LAST_RECORDING.as_secs() < DRAIN_BUDGET.as_secs()) };
     }
 }

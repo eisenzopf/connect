@@ -250,7 +250,7 @@ pub(super) async fn initialize(
     context: &PrivateProviderContext,
     profile: &PrivateVapiProfile,
     secrets: &ProviderSecrets,
-    stop: &CancellationToken,
+    stop: &Stop,
 ) -> Result<(
     Socket,
     Arc<PrivateProviderApplied>,
@@ -463,12 +463,11 @@ pub(super) async fn initialize(
                 tokio::time::timeout(Duration::from_secs(2), socket(&url, &secret)).await
             {
                 if terminate(&mut ws, &id).await {
-                    let proof = created.clone();
-                    record(
-                        store,
-                        move |s| s.record_private_provider_created_closed(&proof),
-                        stop,
-                    )
+                    // Nobody else can report this confirmed end.
+                    coordinator::keep_recording(store, stop, None, || {
+                        let (store, proof) = (store.clone(), created.clone());
+                        move || store.record_private_provider_created_closed(&proof)
+                    })
                     .await?;
                 }
             }
