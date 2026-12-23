@@ -90,6 +90,9 @@ impl Selection<'_> {
         self.armed.check_resumed(self.runtime, authority)?;
         current.selection_current()?;
         self.committing(&current)?;
+        let streams = crate::canonical_media::reconciliation::selected_streams(plan.media())
+            .map_err(|_| Error::forbidden())?;
+        self.armed.answered(&streams)?;
         let outcome = prepared
             .activate_with_held(current.clone())
             .await

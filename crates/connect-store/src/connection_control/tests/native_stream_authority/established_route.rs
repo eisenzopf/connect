@@ -291,8 +291,104 @@ fn a_real_additive_upgrade_keeps_the_established_audio() {
     assert_eq!(route.admit().unwrap(), origin.connection_id());
 }
 
+/// Both people signed offers for audio only. Adding video to their Session
+/// keeps that audio, but neither may send or receive video on it. Receiving
+/// needs a subscription whose new offer that person has answered, as in
+/// `production_native_video_subscription_negotiates_real_resources_and_routes_vp8`.
+#[test]
+fn an_audio_only_connection_gains_no_video_from_an_upgrade() {
+    use connect_protocol::session_control::{Action, Request};
+    let formats = json!({"audio":["opus"],"video":["vp8"]});
+    let mut f = Fixture::with_session(
+        ["audio", "video"].map(str::to_owned).to_vec(),
+        "voice",
+        formats.clone(),
+        formats,
+    );
+    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("stream.subscribe".into());
+    f.keys[1] = f
+        .store
+        .issue(&identity, scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    let people = [0, 1].map(|actor| {
+        let mut request = f.native_request_for(actor, 600, &format!("person-{actor}"));
+        let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
+            panic!()
+        };
+        offer.offer["streams_offered"] = json!([{"id":"audio","kind":"audio","direction":"sendrecv","codec_preferences":["opus"]}]);
+        super::super::consultation_reads::ready_request(&f, actor, request)
+    });
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    f.engage_session();
+    let vp8 = || {
+        std::collections::BTreeSet::from(
+            [crate::EstablishedRtpFormat::new("video", "vp8").unwrap()],
+        )
+    };
+    let install = |format: std::collections::BTreeSet<_>, source: Option<usize>| {
+        let target = usize::from(source.is_some());
+        f.store.try_install_native_selected_rtp(
+            &people[target],
+            source.map(|source| &*people[source]),
+            &crate::EstablishedRtpFootprint {
+                source: source.map(|_| format.clone()),
+                target: format,
+            },
+            |_| Ok(()),
+        )
+    };
+    let audio = [
+        install(audio_rtp("opus"), None).unwrap(),
+        install(audio_rtp("opus"), Some(0)).unwrap(),
+    ];
+    let running = || {
+        audio
+            .each_ref()
+            .map(|route| route.admit().is_ok() && route.packet_epoch().current())
+    };
+    // Both directions are checked before asserting, so a failure names each.
+    let video = || {
+        [("send", None), ("receive", Some(0))]
+            .map(|(name, source)| (name, install(vp8(), source).err()))
+    };
+    let refused = [("send", Some("forbidden")), ("receive", Some("forbidden"))];
+    let codes = |results: [(&'static str, Option<crate::Error>); 2]| {
+        results.map(|(name, error)| (name, error.map(|e| e.code)))
+    };
+    let refused = refused.map(|(name, code)| (name, code.map(Into::into)));
+    assert_eq!(codes(video()), refused, "before the upgrade");
+    assert_eq!(running(), [true; 2], "before the upgrade");
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: "live-video-upgrade".into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: "session".into(),
+                    expected_revision: Some(f.runtime_session().session.revision),
+                    by_participant: None,
+                    action: Action::Upgrade {
+                        media: vec!["video".into()],
+                    },
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(f.runtime_session().session.media, ["audio", "video"]);
+    assert_eq!(running(), [true; 2], "adding video ended the audio");
+    assert_eq!(
+        codes(video()),
+        refused,
+        "video was permitted on a connection that offered only audio"
+    );
+}
+
 /// Two people send audio on their own connections, and person 1 also hears
-/// person 0. Person 1's connection offers video too, but only audio is used.
+/// person 0. Both accepted video too, but their connections use only audio.
 struct TwoPeople {
     f: Fixture,
     people: [std::sync::Arc<crate::NativeMediaOrigin>; 2],
@@ -534,6 +630,122 @@ fn a_change_that_takes_nothing_away_keeps_every_route() {
         }
         assert_eq!(call.running(), [true; 3], "{change}, second half");
     }
+}
+
+/// The old rule ended a person's connection when anyone else's epoch changed.
+/// Only the person whose epoch changed loses theirs now.
+#[test]
+fn a_changed_epoch_ends_only_that_persons_routes() {
+    for (person, left) in [(2, [true; 3]), (0, [false, true, false])] {
+        let call = TwoPeople::new();
+        let changed = call.f.pids[person].clone();
+        publish_session(&call.f, |r| {
+            let member = r
+                .members
+                .iter_mut()
+                .find(|m| m.member.participant_id == changed)
+                .unwrap();
+            member.member.membership_epoch += 1;
+        });
+        assert_eq!(call.running(), left, "person {person}");
+    }
+}
+
+/// The same identity as a new participant is a new person here. They get no
+/// route and no connection from the participant they were before.
+#[test]
+fn a_returning_person_does_not_inherit_their_old_connection() {
+    for leaves_first in [false, true] {
+        let call = TwoPeople::new();
+        let old = call.people[0].participant_id().to_owned();
+        let queued = call.sending[0].packet_epoch();
+        if leaves_first {
+            publish_session(&call.f, |r| {
+                let gone = call.member(r, 0);
+                gone.member.active = false;
+                gone.state = "left".into();
+                gone.accepted = None;
+            });
+            assert_eq!(call.running(), [false, true, false]);
+        }
+        publish_session(&call.f, |r| {
+            let member = call.member(r, 0);
+            let identity = member.member.identity_id.clone();
+            member.member.participant_id = "participant-returned".into();
+            assert_eq!(member.member.identity_id, identity);
+        });
+        let returned = crate::runtime_membership::adapters::roster(
+            &call.f.store.connection().unwrap(),
+            "session",
+        )
+        .unwrap();
+        assert!(returned
+            .iter()
+            .any(|m| m.participant == "participant-returned"));
+        assert!(!returned.iter().any(|m| m.participant == old));
+        assert_eq!(call.running(), [false, true, false], "{leaves_first}");
+        assert!(!queued.current());
+        // Their old signed connection starts nothing new either.
+        assert!(call
+            .f
+            .store
+            .try_install_native_selected_rtp(
+                &call.people[0],
+                None,
+                &crate::EstablishedRtpFootprint {
+                    target: audio_rtp("opus"),
+                    source: None,
+                },
+                |_| Ok(()),
+            )
+            .is_err());
+    }
+}
+
+/// A person's changed answer is judged format by format, as the Session's
+/// media are.
+#[test]
+fn a_persons_own_changed_answer_ends_only_what_it_withdraws() {
+    for (answer, left) in [
+        // Everything the routes use is still accepted.
+        (json!({"audio":["opus"]}), [true; 3]),
+        (
+            json!({"data":["reliable-ordered"],"video":["h264","vp8"],"audio":["pcmu","OPUS"]}),
+            [true; 3],
+        ),
+        // Person 0's sending needs opus, and so does person 1 hearing it.
+        (
+            json!({"audio":["pcmu"],"video":["vp8"]}),
+            [false, true, false],
+        ),
+        (json!({"video":["vp8"]}), [false, true, false]),
+        (json!({}), [false, true, false]),
+    ] {
+        let call = TwoPeople::new();
+        publish_session(&call.f, |r| *call.answer(r, 0) = answer.clone());
+        assert_eq!(call.running(), left, "{answer}");
+    }
+}
+
+#[test]
+fn the_order_of_the_media_and_codecs_changes_nothing() {
+    let call = TwoPeople::new();
+    publish_session(&call.f, |r| {
+        r.session.media = ["audio", "video", "data"].map(str::to_owned).to_vec();
+    });
+    assert_eq!(call.running(), [true; 3]);
+    publish_session(&call.f, |r| {
+        r.session.media = ["data", "video", "audio"].map(str::to_owned).to_vec();
+        r.session.capabilities_offer.as_mut().unwrap()["audio"] = json!(["pcmu", "opus"]);
+        for person in [0, 1] {
+            call.answer(r, person)["audio"] = json!(["pcmu", "opus"]);
+        }
+    });
+    assert_eq!(
+        call.f.runtime_session().session.media,
+        ["data", "video", "audio"]
+    );
+    assert_eq!(call.running(), [true; 3]);
 }
 
 #[test]
