@@ -1,7 +1,7 @@
 //! One frozen native-source SIP schedule; no queued permission readers.
 use super::*;
 use crate::canonical_sip_signal::SipLeg;
-use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget, SipSignalOrigin};
+use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget};
 type WriteResult<T> = std::result::Result<T, DtmfWriteError>;
 
 struct Policy {
@@ -42,21 +42,9 @@ impl Policy {
             || route.source.conversation().as_str() != source.conversation_id()
             || route.source.participant().as_str() != source.participant_id()
             || route.recipient.connection().as_str() != phone.runtime_connection_id()
-            || route.recipient.session().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().session_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().session_id,
-                }
-            || route.recipient.conversation().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().conversation_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().conversation_id,
-                }
-            || route.recipient.participant().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().target.participant_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().participant_id,
-                }
+            || route.recipient.session().as_str() != phone.session_id()
+            || route.recipient.conversation().as_str() != phone.conversation_id()
+            || route.recipient.participant().as_str() != phone.participant_id()
             || route.recipient.transport() != rvoip_core::Transport::Sip
             || route.intent.operation_id() != self.target.intent().operation_id
             || route.intent.digits() != self.observed.digits()
@@ -134,7 +122,7 @@ impl Policy {
             deadline = deadline.min(wait::expiry(read.expires_at()));
             let physical = match &self.leg {
                 SipLeg::Initial(leg) => &leg.cancel,
-                SipLeg::Established(_) => &runtime.stop,
+                SipLeg::Established(_) | SipLeg::Installed(_) => &runtime.stop,
             };
             let reservation = read.clone();
             let store = runtime.media.store.clone();

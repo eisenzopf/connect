@@ -420,6 +420,14 @@ impl Runtime {
                             .into_iter()
                             .map(crate::canonical_sip_signal::SipLeg::Established),
                     );
+                    legs.extend(
+                        self.installed_dtmf_targets(&source.origin)
+                            .map_err(|_| {
+                                Error::new("authority-busy", "Installed telephones are changing")
+                            })?
+                            .into_iter()
+                            .map(crate::canonical_sip_signal::SipLeg::Installed),
+                    );
                     let mut registrations = BTreeMap::new();
                     for leg in legs {
                         let id = leg.registration().ok_or_else(Error::forbidden)?.to_owned();
@@ -774,10 +782,15 @@ impl Flight {
             Some(SipLeg::Established(policy)) => Some(Arc::downgrade(policy)),
             _ => None,
         };
+        let installed = match phone {
+            Some(SipLeg::Installed(leg)) => Some(leg.presence()),
+            _ => None,
+        };
         let phone_retired = async {
             match phone {
                 Some(SipLeg::Initial(leg)) => leg.cancel.cancelled().await,
                 Some(SipLeg::Established(policy)) => policy.established_signal_retired().await,
+                Some(SipLeg::Installed(leg)) => leg.retired().await,
                 None => std::future::pending::<()>().await,
             }
         };
@@ -792,6 +805,7 @@ impl Flight {
                         weak.upgrade()
                             .is_some_and(|policy| policy.established_signal_current())
                     })
+                    && installed.as_ref().is_none_or(|present| present())
             },
         ));
         let admission = pending.0.clone();

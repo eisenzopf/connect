@@ -1,10 +1,10 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
@@ -75,10 +75,10 @@ pub use transitions::{
     InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephonePolicy, InitialTelephoneRead,
     InitialTelephoneReadyObservation, InitialTelephoneRuntimeObservation,
     InitialTelephoneSignalDirection, InitialTelephoneSignalRead, InitialTelephoneSignaling,
-    InitialTelephoneSource, NativeConsultationApplied, NativeConsultationAttempt,
-    NativeConsultationLease, NativeConsultationOrigin, NativeConsultationPreparation,
-    NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
-    NativeConsultationReturnLease, NativeConsultationReturnOrigin,
+    InitialTelephoneSource, InstalledTelephone, InstalledTelephoneOrigin,
+    NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
+    NativeConsultationOrigin, NativeConsultationPreparation, NativeConsultationReturnApplied,
+    NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
     NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,

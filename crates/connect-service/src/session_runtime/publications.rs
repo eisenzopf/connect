@@ -48,6 +48,25 @@ struct Observation {
     claimed_candidate: bool,
 }
 
+impl Observation {
+    fn attached(&self, s: &Session) -> bool {
+        s.attachment(&self.runtime).is_some_and(|a| {
+            a.generation == self.generation
+                && a.membership_epoch == self.target.membership_epoch
+                && a.participant.as_str() == self.target.participant_id
+                && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+        })
+    }
+}
+
+/// One committed, attached and still connected telephone.
+pub(crate) struct PublishedTelephone {
+    pub(crate) line: Arc<Line>,
+    pub(crate) conversation: String,
+    pub(crate) identity: Arc<str>,
+    pub(crate) target: ConnectionState,
+}
+
 struct Series {
     slot: SlotRef,
     key: i64,
@@ -222,6 +241,52 @@ impl Publications {
         }
     }
 
+    /// The telephones that are on this call now. A cut still being committed,
+    /// a closed Session and an attachment that has ended name nobody.
+    fn telephones(&self, owner: &SessionRuntime, sid: &str) -> Result<Vec<PublishedTelephone>> {
+        let (slot, cuts) = {
+            let published = self.0.lock().map_err(|_| Error::storage())?;
+            let Some(series) = published.sessions.get(sid).filter(|s| !s.closed) else {
+                return Ok(Vec::new());
+            };
+            let cuts = series
+                .cuts
+                .iter()
+                .enumerate()
+                .filter(|(index, cut)| {
+                    matches!(cut.origin, Origin::Telephone(_))
+                        && !series.pending.values().any(|pending| pending == index)
+                })
+                .map(|(_, cut)| (series.conversation.clone(), cut.clone()))
+                .collect::<Vec<_>>();
+            (series.slot, cuts)
+        };
+        if cuts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found = owner.read(slot, |s| {
+            cuts.into_iter()
+                .filter_map(|(conversation, cut)| {
+                    let Origin::Telephone(line) = &cut.origin else {
+                        return None;
+                    };
+                    let line = line.upgrade().filter(|line| line.published_present())?;
+                    cut.attached(s).then(|| PublishedTelephone {
+                        line,
+                        conversation,
+                        identity: cut.identity.clone(),
+                        target: cut.target,
+                    })
+                })
+                .collect()
+        });
+        match found {
+            Ok(found) => Ok(found),
+            Err(connect_session_runtime::RuntimeError::Stale) => Ok(Vec::new()),
+            Err(_) => Err(Error::new("unavailable", "Session incarnation changed")),
+        }
+    }
+
     fn live(
         &self,
         owner: &SessionRuntime,
@@ -273,12 +338,7 @@ impl Publications {
         let observations = owner.read(slot, |s| {
             cuts.into_iter()
                 .map(|mut cut| {
-                    let current = s.attachment(&cut.runtime).is_some_and(|a| {
-                        a.generation == cut.generation
-                            && a.membership_epoch == cut.target.membership_epoch
-                            && a.participant.as_str() == cut.target.participant_id
-                            && matches!(a.state, connect_session_runtime::AttachmentState::Active)
-                    }) && cut.origin.refresh(&mut cut.target);
+                    let current = cut.attached(s) && cut.origin.refresh(&mut cut.target);
                     RuntimePublication {
                         topology_revision: cut.topology,
                         target: cut.target,
@@ -307,6 +367,10 @@ impl Publications {
 }
 
 impl SessionRuntime {
+    pub(crate) fn published_telephones(&self, sid: &str) -> Result<Vec<PublishedTelephone>> {
+        self.publications.telephones(self, sid)
+    }
+
     /// Record a historical admission and retirement without publishing a
     /// public owner, stream reader or successor activation capability.
     #[allow(clippy::too_many_arguments)]

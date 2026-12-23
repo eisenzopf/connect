@@ -22,19 +22,54 @@ pub struct TelephoneMediaRead {
     expires: i64,
 }
 #[derive(Clone, Copy)]
-pub(super) enum ProjectionPurpose {
+pub(crate) enum ProjectionPurpose {
     Media,
     Signal,
 }
-pub(super) struct TelephoneProjection {
-    pub(super) actor: Actor,
-    pub(super) member: connect_protocol::membership::MemberView,
+pub(crate) struct TelephoneProjection {
+    pub(crate) actor: Actor,
+    pub(crate) member: connect_protocol::membership::MemberView,
     session: connect_protocol::session_control::SessionView,
     conversation_revision: u64,
     pub(super) role: String,
     grant: crate::runtime_membership::RoleGrant,
     accepted: serde_json::Value,
-    pub(super) expires: i64,
+    pub(crate) expires: i64,
+}
+/// Whose telephone this is and through which account it is reached. These
+/// names select current rows; they grant nothing on their own.
+pub(crate) struct TelephoneRoute<'a> {
+    pub(crate) conversation_id: &'a str,
+    pub(crate) session_id: &'a str,
+    pub(crate) participant_id: &'a str,
+    pub(crate) membership_epoch: u64,
+    pub(crate) identity_id: &'a str,
+    pub(crate) endpoint_id: &'a str,
+    pub(crate) device_id: &'a str,
+    pub(crate) endpoint_address: &'a str,
+    pub(crate) route_reference: &'a str,
+    pub(crate) route_owner_id: &'a str,
+    pub(crate) route_credential_id: &'a str,
+    /// Needed only to read media. A signal has none.
+    pub(crate) codec: Option<&'a str>,
+}
+impl TelephoneConnectionSnapshot {
+    pub(super) fn route(&self) -> TelephoneRoute<'_> {
+        TelephoneRoute {
+            conversation_id: &self.conversation_id,
+            session_id: &self.session_id,
+            participant_id: &self.participant_id,
+            membership_epoch: self.membership_epoch,
+            identity_id: &self.identity_id,
+            endpoint_id: &self.endpoint_id,
+            device_id: &self.device_id,
+            endpoint_address: &self.endpoint_address,
+            route_reference: &self.route_reference,
+            route_owner_id: &self.route_owner_id,
+            route_credential_id: &self.route_credential_id,
+            codec: Some(&self.media.codec),
+        }
+    }
 }
 pub trait TelephoneConnectionRuntimeObservation {
     fn observe_absent(&self, runtime_connection_id: &str, generation: u64) -> Result<()>;
@@ -304,52 +339,58 @@ impl Store {
         if !installed {
             return Err(Error::forbidden());
         }
-        self.telephone_route_projection(c, s, until, purpose)
+        self.telephone_route_projection(c, &s.route(), until, purpose)
     }
 
     /// Current route and participation rights independent of the route journal.
     /// A caller separately proves exact installed or committed runtime custody.
-    pub(super) fn telephone_route_projection(
+    pub(crate) fn telephone_route_projection(
         &self,
         c: &Connection,
-        s: &TelephoneConnectionSnapshot,
+        s: &TelephoneRoute<'_>,
         until: i64,
         purpose: ProjectionPurpose,
     ) -> Result<TelephoneProjection> {
-        let actor = actor_from_connection(c, &s.route_credential_id)?;
+        let actor = actor_from_connection(c, s.route_credential_id)?;
         actor.require("sip_dial")?;
-        if actor.identity_id != s.route_owner_id || !actor.permits_recipient(&s.identity_id) {
+        if actor.identity_id != s.route_owner_id || !actor.permits_recipient(s.identity_id) {
             return Err(Error::forbidden());
         }
-        let valid: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM endpoints e
-             JOIN identities route ON route.id=e.route_owner_id AND route.tenant_id=e.tenant_id
-             JOIN conversations v ON v.id=?1 AND v.tenant_id=e.tenant_id
-             WHERE e.id=?2 AND e.identity_id=?3 AND e.device_id=?4 AND e.transport='telephone'
-             AND e.address=?5 AND e.secret_ref=?6 AND e.verification_state='verified'
-             AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) capability WHERE capability.value='audio')
-             AND route.id=?7 AND route.revoked=0 AND v.closed=0)",
-            params![s.conversation_id, s.endpoint_id, s.identity_id, s.device_id,
-                    s.endpoint_address, s.route_reference, s.route_owner_id],
-            |r| r.get(0),
-        ).map_err(|_|Error::storage())?;
-        if !valid {
+        // The running installation owns its endpoints. Their table is history.
+        let endpoint = crate::endpoint_directory::current_in(c, s.endpoint_id)?
+            .ok_or_else(Error::forbidden)?;
+        let open: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND tenant_id=?2 AND closed=0)",
+                params![s.conversation_id, endpoint.tenant],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        if !open
+            || endpoint.identity != s.identity_id
+            || endpoint.device != s.device_id
+            || endpoint.transport != connect_protocol::provisioning::EndpointTransport::Telephone
+            || endpoint.address != s.endpoint_address
+            || endpoint.secret_ref.as_deref() != Some(s.route_reference)
+            || endpoint.route_owner != s.route_owner_id
+            || !endpoint.capabilities.iter().any(|v| v == "audio")
+        {
             return Err(Error::forbidden());
         }
-        let member = crate::audience::member(c, &s.identity_id, &s.conversation_id, true)?;
+        let member = crate::audience::member(c, s.identity_id, s.conversation_id, true)?;
         if member.participant_id != s.participant_id
             || member.membership_epoch != s.membership_epoch
             || !crate::audience::visible_to_identity(
                 c,
-                &s.identity_id,
-                &s.conversation_id,
+                s.identity_id,
+                s.conversation_id,
                 connect_protocol::membership::ContentKind::Session,
-                &s.session_id,
+                s.session_id,
             )?
         {
             return Err(Error::forbidden());
         }
-        let session = crate::session_control::view(c, &s.conversation_id, &s.session_id)?;
+        let session = crate::session_control::view(c, s.conversation_id, s.session_id)?;
         if matches!(
             session.state.as_str(),
             "ended" | "failed" | "cancelled" | "rejected"
@@ -359,8 +400,8 @@ impl Store {
         }
         let (appearance, grant) = crate::runtime_membership::adapters::granted(
             c,
-            &s.session_id,
-            &s.participant_id,
+            s.session_id,
+            s.participant_id,
             s.membership_epoch,
         )?;
         if appearance.identity != s.identity_id {
@@ -373,7 +414,7 @@ impl Store {
             .as_ref()
             .clone();
         let conversation_revision =
-            crate::runtime_membership::adapters::ready(c, &s.conversation_id, &s.session_id)?
+            crate::runtime_membership::adapters::ready(c, s.conversation_id, s.session_id)?
                 .conversation_revision;
         let equivalent = |name: &str| {
             let normalize = |s: &str| match s.to_ascii_lowercase().as_str() {
@@ -381,7 +422,8 @@ impl Store {
                 "pcma" | "g.711-a" => "pcma".to_owned(),
                 other => other.to_owned(),
             };
-            normalize(name) == normalize(&s.media.codec)
+            s.codec
+                .is_some_and(|codec| normalize(name) == normalize(codec))
         };
         let contains = |v: &serde_json::Value| {
             v["audio"]
