@@ -66,6 +66,17 @@ pub(crate) fn next(c: &Connection, now: i64) -> Result<Option<i64>> {
         s.deadlines.first().map(|(at, _)| *at)
     })
 }
+/// The first deadline after this second of a record without a pending job.
+pub(crate) fn later(c: &Connection, after: i64) -> Result<Option<i64>> {
+    let Some(v) = installed(c) else {
+        return Ok(None);
+    };
+    let s = v.state.read().map_err(err)?;
+    Ok(s.deadlines
+        .range((after.saturating_add(1), String::new())..)
+        .find(|(_, id)| !s.jobs.contains_key(id))
+        .map(|(at, _)| *at))
+}
 pub(crate) fn pending(c: &Connection, limit: usize) -> Result<Vec<String>> {
     let Some(v) = installed(c) else {
         return Ok(vec![]);
