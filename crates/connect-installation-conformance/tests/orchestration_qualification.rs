@@ -63,6 +63,8 @@ mod successive_cancel;
 mod successive_interruption;
 #[path = "orchestration_qualification/successive_reserved_stale.rs"]
 mod successive_reserved_stale;
+#[path = "orchestration_qualification/successive_reserved_withdrawn.rs"]
+mod successive_reserved_withdrawn;
 #[path = "orchestration_qualification/successive_stale.rs"]
 mod successive_stale;
 

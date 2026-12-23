@@ -9942,7 +9942,7 @@
         {
           "action": "UPDATE",
           "source": "crates/connect-store/src/transitions/native_handoffs/retired_candidate.rs:74",
-          "symbol": "Store::refuse_retired_native_handoff_candidate"
+          "symbol": "Store::refuse_withdrawn_native_handoff"
         },
         {
           "action": "UPDATE",

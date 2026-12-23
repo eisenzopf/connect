@@ -1,15 +1,13 @@
-//! A stale physical candidate may be observed after Reserve but before Begin.
-//! Only the exact known-unsent effect can be settled from that observation.
+//! A reserved handoff may lose what it needs after Reserve but before Begin:
+//! the caller, the current agent or the candidate disconnects, or the requester
+//! loses permission. Only the exact known-unsent effect can be settled then.
 use super::*;
 
 impl Store {
-    /// Record a definite refusal if this reserved native candidate's physical
-    /// generation has retired. A live candidate, a cancelled original, or any
-    /// possible physical submission retains its existing recovery path.
-    pub fn refuse_retired_native_handoff_candidate(
-        &self,
-        lease: &NativeHandoffLease,
-    ) -> Result<bool> {
+    /// Record a definite refusal if this reserved handoff can never switch.
+    /// An intact reservation, a cancelled original, or any possible physical
+    /// submission retains its existing recovery path.
+    pub fn refuse_withdrawn_native_handoff(&self, lease: &NativeHandoffLease) -> Result<bool> {
         let Some(reservation) = lease.session_owner_reservation() else {
             return Ok(false);
         };
@@ -17,13 +15,6 @@ impl Store {
         if !origin.owner_current(self)? || reservation.was_published() {
             return Ok(false);
         }
-        // The Session owner holds the connections it admitted, and no table or
-        // view lists them. Ask the exact connection reserved with this
-        // original: a later or earlier device proves nothing about it.
-        let ended = match lease.selection.reserved_candidate_ended() {
-            Some(false) => return Ok(false),
-            owned => owned.is_some(),
-        };
         let actor = origin.owner_actor.as_ref().ok_or_else(Error::forbidden)?;
         let scopes = admission::scopes(&actor.identity_id, Some(&origin.request.conversation_id))?;
         let held = self.acquire_authority(
@@ -34,6 +25,10 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        // The Session owner holds the connections it admitted, and no table or
+        // view lists them. A change that withdraws the reservation is settled
+        // before its writer is released, so this writer sees it.
+        let withdrawn = reservation.withdrawn()?;
         // Bind the immutable offer, original admission generation and exact
         // attempt in the same transaction as the refusal. No current route or
         // revoked decision permission can turn this custody proof into media IO.
@@ -55,7 +50,7 @@ impl Store {
                AND n.lease_expires_at=?9 AND n.lease_expires_at>?10 AND o.expires_at>?10
                AND o.cancel_requested=0 AND o.tombstoned=0)",
             params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash,origin.digest,
-                origin.credential,self.transition_runtime,lease.expires_at,crate::now(),ended],
+                origin.credential,self.transition_runtime,lease.expires_at,crate::now(),withdrawn],
             |r|r.get(0),
         ).map_err(|_|Error::storage())?;
         if !exact {
