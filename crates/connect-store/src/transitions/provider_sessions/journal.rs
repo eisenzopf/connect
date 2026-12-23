@@ -843,3 +843,16 @@ pub(super) fn test_effects(
 pub(super) fn test_revision(c: &Connection, id: &str) -> Result<u64> {
     Ok(get(c, id)?.ok_or_else(Error::storage)?.revision)
 }
+
+/// The external resource and cleanup address a call may use, if any.
+#[cfg(test)]
+pub(super) fn test_binding(c: &Connection, id: &str) -> Result<(Option<String>, Option<String>)> {
+    let call = get(c, id)?.ok_or_else(Error::storage)?;
+    Ok((call.provider.clone(), call.control.clone()))
+}
+/// The unattributed answer retained beside, never inside, that binding.
+#[cfg(test)]
+pub(super) fn test_quarantine(c: &Connection, id: &str) -> Result<String> {
+    let call = get(c, id)?.ok_or_else(Error::storage)?;
+    serde_json::to_string(call.quarantine.as_ref().ok_or_else(Error::storage)?).map_err(err)
+}

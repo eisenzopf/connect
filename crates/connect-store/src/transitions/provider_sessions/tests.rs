@@ -680,13 +680,7 @@ fn mismatched_provider_receipt_cannot_bind_an_external_id_or_cleanup_capability(
         ProviderCallState::Unknown
     );
     let c = f.store.connection().unwrap();
-    let binding: (Option<String>, Option<String>) = c
-        .query_row(
-            "SELECT provider_id,control_url FROM provider_session_voice",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    let binding = journal::test_binding(&c, o.id()).unwrap();
     assert_eq!(binding, (None, None));
 }
 #[test]
@@ -891,16 +885,11 @@ fn resource_collision_case(remote_state: &str) {
     );
     assert_eq!(call_revision(&f, &second), before);
     let c = f.store.connection().unwrap();
-    let (resource,control,history):(Option<String>,Option<String>,String)=c.query_row("SELECT provider_id,control_url,quarantine_json FROM provider_session_voice WHERE id=?1",[second.id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let (resource, control) = journal::test_binding(&c, second.id()).unwrap();
+    let history = journal::test_quarantine(&c, second.id()).unwrap();
     assert!(resource.is_none() && control.is_none());
     assert!(history.contains("12345678-1234-1234-1234-123456789015"));
     assert!(history.contains("control"));
-    assert!(c
-        .execute(
-            "UPDATE provider_session_voice SET quarantine_json='{}' WHERE id=?1",
-            [second.id()]
-        )
-        .is_err());
     drop(c);
     assert!(f
         .store
@@ -915,7 +904,7 @@ fn resource_collision_case(remote_state: &str) {
         .begin_provider_session_voice(&w, &second, ProviderSessionVoiceAction::Start, &manifest())
         .unwrap()
         .is_none());
-    assert_eq!(f.count("external_effects"), 2);
+    assert_eq!(effect_states(&f).len(), 2);
     let pending = f.store.pending_provider_session_voice(&w).unwrap();
     assert!(pending.iter().any(|o| o.id() == second.id()));
     assert_eq!(
@@ -924,6 +913,13 @@ fn resource_collision_case(remote_state: &str) {
             .unwrap()
             .state,
         ProviderCallState::Active
+    );
+    // Every refusal leaves the retained answer as it was first recorded.
+    let c = f.store.connection().unwrap();
+    assert_eq!(journal::test_quarantine(&c, second.id()).unwrap(), history);
+    assert_eq!(
+        journal::test_binding(&c, second.id()).unwrap(),
+        (None, None)
     );
 }
 #[test]
@@ -967,43 +963,39 @@ fn original_control_receipt_stays_immutable_while_provider_revision_and_journal_
     let f = Fixture::new();
     let o = f.origin();
     let w = f.worker();
-    let c = f.store.connection().unwrap();
-    let before: (String, String, u64, i64) = c
-        .query_row(
-            "SELECT state,result_json,revision,updated_at FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap();
-    drop(c);
+    let replay = || {
+        f.store
+            .execute(
+                &f.keys[0],
+                &Operation::SessionControl {
+                    request: f.request.clone(),
+                },
+            )
+            .unwrap()
+    };
+    let facts = || {
+        let c = f.store.connection().unwrap();
+        let mut q = c
+            .prepare("SELECT seq,body FROM durable_journal_facts ORDER BY seq")
+            .unwrap();
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
+            .unwrap();
+        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    let (before, prior) = (replay(), facts());
+    let start = call_revision(&f, &o);
     let captured = f
         .begin(&w, &o, ProviderSessionVoiceAction::Start)
         .capture(Ok(receipt(&o, "in-progress", "started", false)));
     let view = f.store.record_provider_session_voice(&captured).unwrap();
     assert!(view.revision > 1);
-    let c = f.store.connection().unwrap();
-    let after: (String, String, u64, i64) = c
-        .query_row(
-            "SELECT state,result_json,revision,updated_at FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap();
-    assert_eq!(before, after);
-    assert!(c
-        .execute(
-            "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
-            [o.invitation_record_id()]
-        )
-        .is_err());
-    let events: u64 = c
-        .query_row(
-            "SELECT count(*) FROM journal WHERE kind='provider_voice' AND operation_record_id=?1",
-            [o.invitation_record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(events, 4);
+    assert!(view.revision > start);
+    assert_eq!(replay(), before);
+    let advanced = facts();
+    assert_eq!(advanced[..prior.len()], prior[..]);
+    // One attempt and one observation; neither rewrites the invitation.
+    assert_eq!(advanced.len(), prior.len() + 2);
 }
 #[test]
 fn a_reordered_nonterminal_end_response_keeps_cleanup_unknown_until_terminal_status() {
@@ -1507,7 +1499,6 @@ fn incoming_recovery_keeps_original_resource_and_cursor_without_creation_permiss
     w.retire();
     drop(w);
     let next = f.worker();
-    f.store.recover_provider_session_voice(&next).unwrap();
     f.store
         .configure_provider_voice_ingress(&next, p.clone())
         .unwrap();

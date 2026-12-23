@@ -40,7 +40,7 @@ pub(crate) use reports::{older_page, report_allowed};
 mod tests;
 pub(crate) use read::{
     event, history, history_bounds, inbox_event, inbox_positions, legacy_rank, preference,
-    receipt_page, since_rank,
+    receipt_page, since_rank, HIDDEN_RECEIPT_SCAN,
 };
 
 type Appearance = (String, u64);
@@ -304,10 +304,15 @@ impl Change {
         let membership_epoch = self.actor.epoch;
         Ok(match &self.operation {
             Operation::Send { .. } => Outcome::Accepted {
-                receipt: Some(connect_protocol::transitions::MutationReceipt::committed(
-                    self.id()?.to_owned(),
-                    cid.clone(),
-                )),
+                // A task's send keeps its receipt inside the task facade. Its
+                // wire name is not a core operation the caller may query.
+                receipt: match self.task {
+                    Some(_) => None,
+                    None => Some(connect_protocol::transitions::MutationReceipt::committed(
+                        self.id()?.to_owned(),
+                        cid.clone(),
+                    )),
+                },
                 message_id: self.message.clone().ok_or_else(Error::storage)?,
                 request_id: self.id()?.into(),
                 conversation_id: cid,

@@ -80,6 +80,14 @@ All referenced identities must be in the caller's recipient scope. Conversation
 membership is immutable at Gate 1; membership and credential scope both apply.
 Unauthorized or unknown foreign resources return equivalent denials.
 
+An inbox page may be empty and still return a later cursor: an event outside
+the caller's scope uses up its position. A receipt event hidden by current
+receipt preferences or by the caller's recipient scope takes no page slot. One
+read passes over a bounded number of hidden receipts and then returns what it
+found with the last scanned cursor. The reply never says that anything was
+hidden, and a receipt the cursor has passed does not return to that cursor
+when preferences change.
+
 ## Persistence and retries
 
 A mutation's request_id identifies one logical operation, scoped to the stable

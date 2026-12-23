@@ -6,11 +6,14 @@ use connect_protocol::tasks::*;
 fn failure_after_ordinary_mutation_rolls_back_effect_receipt_message_and_state() {
     let f = Fixture::new();
     let task = f.task();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_effect BEFORE INSERT ON task_events WHEN json_extract(NEW.data_json,'$.data.state')='succeeded' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_effect BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=32 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let a = send(&f, &task, "retry", "only once", false);
     assert_eq!(f.run(&a).unwrap_err().code, "storage-unavailable");
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert_eq!(count(&f, "messages"), 0);
+    assert_eq!(count(&f, "task_effects"), 0);
+    assert_eq!(task_state(&f, &task.id), TaskState::Ready);
     f.store
         .connection()
         .unwrap()

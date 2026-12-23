@@ -54,6 +54,30 @@ impl Fixture {
             )
             .unwrap()
     }
+    /// The owner's record of this request: the journal rows under its original
+    /// name, and the grants the target identity holds now.
+    fn recorded(&self) -> (Vec<String>, usize) {
+        let c = self.store.connection().unwrap();
+        let mut q = c
+            .prepare(
+                "SELECT CAST(body AS TEXT) FROM main.durable_journal_facts
+                 WHERE subject_kind=?1 AND mutation_id=?2",
+            )
+            .unwrap();
+        let rows = q
+            .query_map(
+                rusqlite::params![
+                    connect_durable::session_journal::SUBJECT_PROVISIONING,
+                    &self.request.operation_id
+                ],
+                |r| r.get(0),
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let live = crate::identity::grants::active_for_test(&c, &self.request.identity_id);
+        (rows, live)
+    }
 }
 
 #[test]
@@ -65,13 +89,26 @@ fn lost_delivery_reopens_original_credential_without_secret_receipt_or_consent()
     reordered.operations.reverse();
     reordered.operations.push("operation.get".into());
     reordered.recipients.push(reordered.recipients[0].clone());
-    // Reopen on-disk state as an administrator after the first response owner is gone.
-    let reopened = Store::open_administration(f.store.path(), Limits::default()).unwrap();
-    let held = reopened
+    // Reopen on-disk state after the first response owner is gone. Only the
+    // installed owner can admit the issuer, so the original runtime ends first.
+    let recorded = f.recorded();
+    assert_eq!((recorded.0.len(), recorded.1), (1, 1));
+    let path = f.store.path().to_owned();
+    let mut f = f;
+    drop(std::mem::replace(
+        &mut f.store,
+        Arc::new(
+            Store::initialize(&f._dir.path().join("gone.sqlite3"), Limits::default()).unwrap(),
+        ),
+    ));
+    f.store = Arc::new(Store::open_owned_for_test(&path, Limits::default()).unwrap());
+    let held = f
+        .store
         .issue_scoped_credential(&f.admin.credential_id, reordered)
         .unwrap();
     assert_eq!(held.outcome().unwrap(), &original);
     assert_eq!(f.counts(), before);
+    assert_eq!(f.recorded(), recorded);
     let actor = f.store.authenticate(&original.credential).unwrap();
     assert_eq!(actor.identity_id, f.request.identity_id);
     assert!(actor.permits("session.handoff"));
@@ -85,25 +122,22 @@ fn lost_delivery_reopens_original_credential_without_secret_receipt_or_consent()
         .unwrap()
         .user_authorization
         .is_none());
-    let (intent, receipt): (String, String) = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT intent_json,result_json FROM operations WHERE operation_id=?1",
-            [&f.request.operation_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert!(!intent.contains(&original.credential));
+    let [receipt] = &recorded.0[..] else {
+        panic!("one receipt")
+    };
     assert!(!receipt.contains(&original.credential));
+    let receipt: serde_json::Value = serde_json::from_str(receipt).unwrap();
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&receipt)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-        3
+        serde_json::from_value::<connect_protocol::provisioning::ProvisioningOutcome>(
+            receipt["decision"]["outcome"].clone()
+        )
+        .unwrap(),
+        connect_protocol::provisioning::ProvisioningOutcome::Credential {
+            credential_id: original.credential_id.clone(),
+            identity_id: f.request.identity_id.clone(),
+            expires_at: f.request.expires_at,
+            revoked: false,
+        }
     );
     assert_eq!(format!("{held:?}"), "IssuedScopedCredential(redacted)");
     assert_eq!(format!("{original:?}"), "CredentialIssueOutcome(redacted)");
@@ -264,7 +298,13 @@ fn concurrent_original_requests_commit_one_credential_and_one_receipt() {
     barrier.wait();
     let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
     assert_eq!(results[0], results[1]);
-    assert_eq!(f.counts(), (before.0 + 1, before.1 + 1));
+    let (receipts, credentials) = f.recorded();
+    assert_eq!((credentials, receipts.len()), (1, 1));
+    assert_eq!(
+        f.counts(),
+        before,
+        "no legacy credential or operation insert"
+    );
 }
 
 #[test]

@@ -350,23 +350,34 @@ fn a_runtime_entry_commits_or_rolls_back_with_the_foreign_transaction() {
     let (_dir, store, owner, key, cid) = fixture();
     let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
-    let mut c = foreign(&store);
-    {
+    // The other writer is the ordered journal worker, on its own connection.
+    let writer = store
+        .require_runtime_owner()
+        .unwrap()
+        .session_writer
+        .get()
+        .unwrap()
+        .durable
+        .upgrade()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let finish = |commit: bool| {
         let _unit = store.runtime_journal_unit().unwrap();
-        let tx = c.transaction().unwrap();
-        assert_eq!(
-            append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap(),
-            1
-        );
-        tx.rollback().unwrap();
-    }
+        let rows = [entry("rt-f-0", &owner, &cid)];
+        runtime.block_on(writer.write(move |tx| {
+            tx.append_transition_journal(&rows)?;
+            if commit {
+                Ok(())
+            } else {
+                Err(connect_durable::Error::Invalid("fixture rollback"))
+            }
+        }))
+    };
+    assert!(finish(false).is_err());
     assert!(operation_events(&store, &key, &cid, &before).is_empty());
-    {
-        let _unit = store.runtime_journal_unit().unwrap();
-        let tx = c.transaction().unwrap();
-        append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap();
-        tx.commit().unwrap();
-    }
+    finish(true).unwrap();
     assert_eq!(operation_events(&store, &key, &cid, &before).len(), 1);
 }
 

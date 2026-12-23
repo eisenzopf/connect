@@ -264,6 +264,7 @@ impl Shared {
                         }
                         match video_epochs::frame(&owned_native,&owned_media,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         if owned_invitations.frame(&frame) {continue;}
+                        reconciliations.notice(&frame);
                         if owned_operations.frame(&frame) {continue;}
                         match events.frame(&mut peer,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         match owned_data.frame(&owned_native,&owned_media.routes,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}

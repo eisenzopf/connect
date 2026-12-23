@@ -323,6 +323,18 @@ pub(crate) fn installed(c: &Connection) -> Option<Arc<Vault>> {
     Some(vault)
 }
 
+#[cfg(test)]
+impl Vault {
+    pub(super) fn count_for_test(&self, conversation: &str) -> u64 {
+        let state = self.state.read().unwrap();
+        state
+            .current
+            .values()
+            .filter(|r| r.scope.conversation_id == conversation)
+            .count() as u64
+    }
+}
+
 /// Populate the ordinary prefix in the same index used by cold replay.
 /// The boundary admission and the reserved terminal write use the writer.
 #[cfg(test)]

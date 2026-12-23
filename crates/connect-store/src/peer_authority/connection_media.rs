@@ -1423,6 +1423,26 @@ impl Store {
         };
         Ok((view, expiry, public_handoff))
     }
+    /// The grant of one port as handoff `own` reads it again at its cut. The
+    /// Store never admits two unfinished handoffs in one Session, so a test
+    /// names the second one here.
+    #[cfg(test)]
+    pub(crate) fn handoff_cut_port_for_test(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        own: &str,
+    ) -> Result<()> {
+        facts_for_without_connection_dependency_in(
+            self,
+            c,
+            origin,
+            ReadPurpose::Media,
+            Some(own),
+            None,
+        )
+        .map(drop)
+    }
     #[cfg(test)]
     pub(crate) fn native_media_derivations_for_test(
         &self,

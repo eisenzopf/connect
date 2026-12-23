@@ -86,6 +86,8 @@ pub struct InstallationOwnership {
     /// handles cannot use it to authorize an offline writer.
     exclusive: bool,
     retired: Arc<AtomicBool>,
+    /// Cancelled by `retire`, for transports parked on this owner's custody.
+    ended: tokio_util::sync::CancellationToken,
     ephemeral_database_claimed: AtomicBool,
     offline_writer_claimed: AtomicBool,
     epoch: String,
@@ -201,6 +203,7 @@ impl InstallationOwnership {
             _file: file,
             exclusive: !join,
             retired: Arc::new(AtomicBool::new(false)),
+            ended: Default::default(),
             ephemeral_database_claimed: AtomicBool::new(false),
             offline_writer_claimed: AtomicBool::new(false),
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
@@ -274,6 +277,7 @@ impl InstallationOwnership {
         if self.retired.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.ended.cancel();
         if let Some(writer) = self.session_writer.get() {
             writer.telephone.retired.cancel();
         }
@@ -284,6 +288,10 @@ impl InstallationOwnership {
                 signal.retire();
             }
         }
+    }
+    /// Cancelled when this owner retires.
+    pub(crate) fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.ended.clone()
     }
     /// A Rust Session publication can remove an idle blocker without a
     /// Store transaction. Notify only subscribers tracking this Conversation.
@@ -1158,10 +1166,16 @@ mod tests;
 pub struct ProviderWorkerOwnership {
     owner: Arc<InstallationOwnership>,
     retired: AtomicBool,
+    ended: tokio_util::sync::CancellationToken,
 }
 impl ProviderWorkerOwnership {
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
+        self.ended.cancel();
+    }
+    /// Cancelled when this role or its installation owner retires.
+    pub(crate) fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.ended.clone()
     }
     pub(crate) fn current(&self) -> bool {
         !self.retired.load(Ordering::Acquire) && !self.owner.retired.load(Ordering::Acquire)
@@ -1185,6 +1199,7 @@ impl Store {
         let role = Arc::new(ProviderWorkerOwnership {
             owner: owner.clone(),
             retired: AtomicBool::new(false),
+            ended: owner.ended.child_token(),
         });
         *slot = Some(Arc::downgrade(&role));
         Ok(role)

@@ -1,23 +1,16 @@
 use super::{
+    effect_helpers::{message, reply_events, send, task_state},
     fixture::Fixture,
     replies::{setup, task},
 };
-use connect_protocol::{tasks::*, Operation, Outcome};
+use connect_protocol::tasks::*;
 
-/// Seeds the accepted effect boundary that G4-010 will produce. This fixture
-/// exercises reply admission, not a claim that task Invoke is implemented.
+/// Ask through the task itself, so its journaled effect owns the question.
 fn question(f: &Fixture, task: &TaskRecord, id: &str) -> String {
-    let operation = Operation::Send {
-        request_id: id.into(),
-        conversation_id: f.cid.clone(),
-        message: connect_protocol::messages::MessageDraft::text_all(format!("question {id}")),
-    };
-    let outcome = f.store.execute(&f.key.id, &operation).unwrap();
-    let Outcome::Accepted { message_id, .. } = &outcome else {
-        panic!("question")
-    };
-    f.store.connection().unwrap().execute("INSERT INTO task_effects(id,task_id,step_id,request_id,digest,operation_json,state,outcome_json,created_at,updated_at) VALUES(?1,?2,'question',?3,'fixture',?4,'succeeded',?5,?6,?6)",rusqlite::params![format!("effect-{id}"),task.id,id,serde_json::to_string(&operation).unwrap(),serde_json::to_string(&outcome).unwrap(),f.now]).unwrap();
-    message_id.clone()
+    message(
+        &f.run(&send(f, task, id, &format!("question {id}"), false))
+            .unwrap(),
+    )
 }
 fn reply(f: &Fixture, question: &str, id: &str) -> TaskRequest {
     TaskRequest::new(TaskCommand::Reply {
@@ -154,6 +147,16 @@ fn a_terminal_or_revoked_task_retains_new_reply_unassigned_without_reopening() {
             }))
             .unwrap();
         }
+        let before = task_state(&f, &task.id);
+        // Asking the question started the task; neither ending reopens it.
+        assert_eq!(
+            before,
+            if revoke {
+                TaskState::Running
+            } else {
+                TaskState::Cancelled
+            }
+        );
         let outcome = f
             .store
             .execute_task(&key.id, &reply(&f, &question, "late"))
@@ -161,21 +164,8 @@ fn a_terminal_or_revoked_task_retains_new_reply_unassigned_without_reopening() {
         assert!(
             matches!(outcome,TaskOutcome::ReplyAccepted {reply,..} if reply.task_id.is_none() && reply.reply_to.as_ref()==Some(&question))
         );
-        let c = f.store.connection().unwrap();
-        let state: String = c
-            .query_row("SELECT state FROM tasks WHERE id=?1", [&task.id], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(state, if revoke { "ready" } else { "cancelled" });
-        let count: i64 = c
-            .query_row(
-                "SELECT COUNT(*) FROM task_events WHERE json_extract(data_json,'$.kind')='reply'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(task_state(&f, &task.id), before);
+        assert_eq!(reply_events(&f, &task.id), Vec::new());
     }
 }
 
@@ -185,13 +175,16 @@ fn receipt_failure_rolls_back_message_reply_and_task_transition_then_retry_is_sa
     let task = task(&f, &human, "task");
     let question = question(&f, &task, "question");
     let running = Fixture::record(
-        f.run(&Fixture::transition(&task, "run", TaskState::Running))
-            .unwrap(),
+        f.run(&TaskRequest::new(TaskCommand::Get {
+            task_id: task.id.clone(),
+        }))
+        .unwrap(),
     );
+    assert_eq!(running.state, TaskState::Running);
     f.run(&Fixture::transition(&running, "wait", TaskState::Waiting))
         .unwrap();
     let request = reply(&f, &question, "answer");
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_reply BEFORE INSERT ON task_requests BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_reply BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=21 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let before = crate::Store::inspect_snapshot(&f._dir.path().join("state.sqlite3")).unwrap();
     assert_eq!(
         f.store.execute_task(&key.id, &request).unwrap_err().code,
@@ -201,6 +194,8 @@ fn receipt_failure_rolls_back_message_reply_and_task_transition_then_retry_is_sa
         crate::Store::inspect_snapshot(&f._dir.path().join("state.sqlite3")).unwrap(),
         before
     );
+    assert_eq!(task_state(&f, &task.id), TaskState::Waiting);
+    assert_eq!(reply_events(&f, &task.id), Vec::new());
     f.store
         .connection()
         .unwrap()
@@ -213,4 +208,5 @@ fn receipt_failure_rolls_back_message_reply_and_task_transition_then_retry_is_sa
             .unwrap(),
     );
     assert_eq!(current.state, TaskState::Ready);
+    assert_eq!(reply_events(&f, &current.id).len(), 1);
 }

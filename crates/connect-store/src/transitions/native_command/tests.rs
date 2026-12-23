@@ -482,6 +482,13 @@ impl crate::Store {
 }
 
 impl crate::Store {
+    pub(crate) fn revise_retired_connection_for_test(&self, id: &str) {
+        let owner = self.require_runtime_owner().unwrap();
+        let mut state = commands(&owner).unwrap().entries.write().unwrap();
+        let media = Arc::make_mut(state.media.get_mut(id).unwrap());
+        assert_eq!(media.state, "retired");
+        media.revision += 1;
+    }
     pub(crate) fn unknown_observation_for_test(&self, id: &str) {
         let owner = self.require_runtime_owner().unwrap();
         let mut state = commands(&owner).unwrap().entries.write().unwrap();

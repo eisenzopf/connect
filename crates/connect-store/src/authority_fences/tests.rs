@@ -23,6 +23,17 @@ impl Fixture {
                 .unwrap();
         Self::over(dir, store)
     }
+    /// Credentials recorded before the Session owner was installed. An
+    /// external administration process can read these, unlike later grants.
+    fn imported() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let mut f = Self::over(dir, store);
+        let store = Arc::try_unwrap(f.store).ok().unwrap();
+        f.store = Arc::new(store.owned_for_test().unwrap());
+        f
+    }
     fn over(dir: tempfile::TempDir, store: Store) -> Self {
         let store = Arc::new(store);
         let identity = store.create_identity("owner").unwrap().id;
@@ -575,7 +586,7 @@ impl Drop for Process {
 
 #[test]
 fn external_administration_refuses_live_write_and_local_revoke_waits_for_delivery() {
-    let f = Fixture::new();
+    let f = Fixture::imported();
     let Outcome::Conversation(conversation) = f
         .store
         .execute(
@@ -589,68 +600,16 @@ fn external_administration_refuses_live_write_and_local_revoke_waits_for_deliver
     else {
         panic!()
     };
-    let endpoint = f
-        .store
-        .execute_provisioning(
-            &f.admin,
-            ProvisioningCommand::Endpoint {
-                operation_id: "endpoint".into(),
-                identity_id: f.identity.clone(),
-                device: DeviceSpec {
-                    id: "device".into(),
-                    kind: "desktop".into(),
-                    platform: "fixture".into(),
-                },
-                transport: EndpointTransport::Quic,
-                address: "quic://localhost:4444".into(),
-                capabilities: vec!["data".into()],
-                secret_ref: None,
-            },
-        )
-        .unwrap();
-    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = endpoint else {
-        panic!()
-    };
-    let member = f
-        .store
-        .membership_snapshot(&f.user, &conversation.id)
-        .unwrap()
-        .participants
-        .remove(0);
-    let tenant = f.store.credential_metadata(&f.user).unwrap().tenant_id;
-    // Fixture state is a real coordinated write, before the delivery reader
-    // and actual child process begin. The later raw connection only observes.
-    let scopes = {
-        let c = f.store.connection().unwrap();
-        let mut scopes = crate::authority_admission::conversation_scopes(
-            &c,
-            &conversation.id,
-            AuthorityMode::Write,
-        )
-        .unwrap();
-        scopes.push(f.scope(AuthorityMode::Write));
-        scopes
-    };
-    let writer = f
-        .store
-        .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('session',?1,?2,?2,'active','[\"data\"]',1,1)",rusqlite::params![conversation.id,f.identity]).unwrap();
-    c.execute(
-        "INSERT INTO session_participants VALUES('session',?1,?2,?3,1,'participant','present')",
-        rusqlite::params![conversation.id, tenant, member.participant_id],
-    )
-    .unwrap();
-    c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES('connection','session',?1,1,?2,?3,?4,3,'active',?5,1,'{}')",rusqlite::params![member.participant_id,f.identity,tenant,endpoint_id,f.store.runtime_epoch()]).unwrap();
-    drop(c);
-    drop(writer);
-    let c = rusqlite::Connection::open(f.store.path()).unwrap();
+    // The refusal must leave every recorded fact and live grant alone.
+    let recorded = Store::inspect_snapshot(f.store.path()).unwrap();
     let mut child = Process::start(&f, "admin-revoke");
     child.line("FENCE READY");
     child.go();
     child.line("FENCE REFUSED");
     child.finish();
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), recorded);
+    assert!(f.store.revalidate(&f.admin).is_ok());
+    assert!(f.store.revalidate(&f.user).is_ok());
     let read = f
         .store
         .read_authority(
@@ -659,17 +618,6 @@ fn external_administration_refuses_live_write_and_local_revoke_waits_for_deliver
             &AuthorityWait::new(Duration::from_secs(1)),
         )
         .unwrap();
-    let current: (String, u64, String) = c
-        .query_row(
-            "SELECT state,generation,observed_runtime_id FROM connections WHERE id='connection'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        current,
-        ("active".into(), 3, f.store.runtime_epoch().into())
-    );
     let peer = f.peer();
     let admin = peer.revalidate(&f.admin).unwrap();
     let user = f.user.clone();
