@@ -1001,3 +1001,84 @@ fn random_histories_never_keep_a_private_talk_without_its_people() {
     }
     assert_eq!(reached.len(), EVERY_STATE.len(), "{reached:?}");
 }
+
+fn rows(effects: Vec<Effect>) -> Vec<&'static str> {
+    effects
+        .into_iter()
+        .map(|effect| match effect {
+            Effect::Consultation { row, .. } => row,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The Session's own entry: the same rows, its timer, and no question about
+/// losses until the server can shut a private device off.
+#[test]
+fn the_session_runs_the_book_and_its_deadline() {
+    let mut s = session();
+    let k = o("k");
+    s.begin_consultation(consult("k")).unwrap();
+    let armed = s.take_scheduled();
+    assert!(matches!(&armed[..],
+        [DeadlineChange::Arm(id, 100, TimerKind::Consultation)] if *id == k));
+    assert_eq!(s.consultation(&k), Some(At::Reserving));
+    let early = s.expire(&k, TimerKind::Consultation, 99);
+    assert!(early.is_empty());
+    assert_eq!(
+        rows(s.expire(&k, TimerKind::Consultation, 100)),
+        ["ORCH-CONSULT/prepare-deadline-reserving"]
+    );
+    // The writer's late answer still releases what it reserved.
+    assert_eq!(
+        rows(s.report_consultation(&k, Report::Reserved).unwrap()),
+        ["ORCH-CONSULT/late-reservation"]
+    );
+    assert_eq!(s.consultation(&k), None);
+    assert!(s.expire(&k, TimerKind::Consultation, 200).is_empty());
+}
+
+#[test]
+fn a_confirmation_that_comes_too_late_starts_nothing() {
+    let mut s = session();
+    let k = o("k");
+    s.begin_consultation(consult("k")).unwrap();
+    s.at(100);
+    assert_eq!(
+        rows(s.report_consultation(&k, Report::Reserved).unwrap()),
+        [
+            "ORCH-CONSULT/consult.reserved",
+            "ORCH-CONSULT/prepare-deadline-preparing"
+        ]
+    );
+    assert_eq!(s.consultation(&k), None);
+
+    let started = || {
+        let mut s = session();
+        s.begin_consultation(consult("k")).unwrap();
+        s.report_consultation(&o("k"), Report::Reserved).unwrap();
+        assert!(!s.consultation_may_switch(&o("k")), "nothing was decided");
+        let prepared = ready(&s);
+        s.report_consultation(&o("k"), prepared).unwrap();
+        assert!(s.consultation_may_switch(&o("k")));
+        s
+    };
+    let mut s = started();
+    s.at(100);
+    assert!(!s.consultation_may_switch(&k), "too late");
+    assert!(s.expire(&k, TimerKind::Consultation, 100).is_empty());
+    assert_eq!(s.consultation(&k), Some(At::Publishing));
+    for lose in LOSSES {
+        let mut s = started();
+        lose(&mut s, "b", "consultant");
+        assert!(!s.consultation_may_switch(&k), "somebody is gone");
+        s.report_consultation(&k, Report::Refused).unwrap();
+        assert_eq!(s.consultation(&k), None);
+    }
+    // Until the server can shut a device off, a loss changes no state.
+    let mut s = started();
+    s.report_consultation(&k, Report::Applied).unwrap();
+    s.permit(&p("consultant"), None);
+    assert!(s.consultations_changed().is_empty());
+    assert_eq!(s.consultation(&k), Some(At::Private));
+}

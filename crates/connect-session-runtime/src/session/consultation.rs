@@ -6,12 +6,8 @@
 //! which epoch. It touches no route, no audio and no storage, and it assumes
 //! nothing about what kind of device or phone a connection is.
 //!
-//! No caller uses it yet. Until the Store follows this decision, it proves
-//! nothing about what the running server does.
-//!
 //! A decision grants nothing. The Store checks the rights when it appends the
 //! operation, and again before the switch.
-#![allow(dead_code)] // The Store follows this owner in a later change.
 use super::*;
 
 #[cfg(test)]
@@ -21,6 +17,7 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Party {
     participant: ParticipantId,
+    /// Their last withdrawal in this Session. A newer one ends the waiting.
     epoch: u64,
     /// The exact connection and its generation. The consultant has none until
     /// their private device or call has been prepared.
@@ -36,7 +33,7 @@ impl Party {
 /// A new consultation. The admission layer has authenticated the actor and
 /// reserved the finite capacity that it reports here.
 #[derive(Clone, Debug)]
-pub(crate) struct Consult {
+pub struct Consult {
     pub original: OriginalId,
     pub remote: ConnectionId,
     pub agent: ConnectionId,
@@ -51,7 +48,7 @@ pub(crate) struct Consult {
 
 /// A handoff out of an applied consultation.
 #[derive(Clone, Debug)]
-pub(crate) struct Commit {
+pub struct Commit {
     pub original: OriginalId,
     pub from: ParticipantId,
     pub to: ParticipantId,
@@ -67,7 +64,7 @@ pub(crate) struct Commit {
 /// What happened to a consultation. An answer about a return or a handoff
 /// carries the original of that return or handoff, never the consultation's.
 #[derive(Clone, Debug)]
-pub(crate) enum Report {
+pub enum Report {
     Reserved,
     /// The Store refused the reservation, or proved that it never committed.
     ReservationAbsent,
@@ -116,7 +113,7 @@ pub(crate) enum Report {
 /// One request to shut off the private device or to end the hold. Its own
 /// answer uses it up, so no answer is taken for another one or counted twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Request(u64);
+pub struct Request(u64);
 
 /// One chart row that ran. `state` is the source for the linked move that the
 /// same row opens or closes; this owner keeps only the consultation's region.
@@ -126,6 +123,17 @@ pub(crate) struct Decision {
     pub state: State,
     /// What the answer to this row's effect has to carry.
     pub request: Option<Request>,
+}
+
+impl Decision {
+    fn effect(&self, original: &OriginalId) -> Effect {
+        Effect::Consultation {
+            original: original.clone(),
+            row: self.row.id,
+            effects: self.row.effects,
+            request: self.request,
+        }
+    }
 }
 
 /// The return or the handoff that currently owns the consultation.
@@ -150,9 +158,11 @@ pub(crate) struct Consultation {
     /// The hold has ended while a device move of the agent was still running.
     /// If that move loses them, the application is told.
     unsettled: bool,
+    asks: bool,
 }
 
 /// Who is missing, asked once for every row of one turn.
+#[derive(Default)]
 struct Missing {
     remote: bool,
     agent: bool,
@@ -199,6 +209,9 @@ impl Consultation {
     }
 
     fn missing(&self, session: &Session) -> Missing {
+        if !self.asks {
+            return Missing::default();
+        }
         let agent = session.gone(&self.agent);
         Missing {
             remote: session.gone(&self.remote),
@@ -479,6 +492,9 @@ impl Consultation {
     /// own fence runs. Its answer asks again.
     fn losses(&mut self, session: &Session) -> Vec<Decision> {
         use SessionConsultation as At;
+        if !self.asks {
+            return Vec::new();
+        }
         let missing = self.missing(session);
         let facts = || GuardValues {
             event_custody_matches_fact_custody: true,
@@ -539,16 +555,38 @@ impl Consultation {
 /// The consultations of one Session. A finished one is dropped, and kept only
 /// while a device move of its agent can still leave the remote alone. The
 /// journal answers a repeated command, not this list.
-#[derive(Default)]
-pub(crate) struct Consultations(BTreeMap<OriginalId, Consultation>);
+pub(crate) struct Consultations {
+    live: BTreeMap<OriginalId, Consultation>,
+    asks: bool,
+}
+
+impl Default for Consultations {
+    fn default() -> Self {
+        Self {
+            live: BTreeMap::new(),
+            asks: true,
+        }
+    }
+}
 
 impl Consultations {
-    pub(crate) fn get(&self, original: &OriginalId) -> Option<&Consultation> {
-        self.0.get(original)
+    /// Without the question whether anyone is gone. The server runs like this
+    /// until it can shut a private device off: a consultation in `closing`
+    /// that nobody closes would keep its people for ever.
+    pub(crate) fn without_losses() -> Self {
+        Self {
+            asks: false,
+            ..Self::default()
+        }
     }
 
+    pub(crate) fn get(&self, original: &OriginalId) -> Option<&Consultation> {
+        self.live.get(original)
+    }
+
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.live.len()
     }
 
     /// Decide a new consultation. The caller has already asked the journal
@@ -558,7 +596,7 @@ impl Consultations {
         session: &Session,
         consult: Consult,
     ) -> Result<Decision, Refusal> {
-        if self.0.contains_key(&consult.original) {
+        if self.live.contains_key(&consult.original) {
             return Err(Refusal::OutOfState);
         }
         let connections = [&consult.remote, &consult.agent];
@@ -574,7 +612,7 @@ impl Consultations {
             && remote.participant != consultant.participant
             && agent.participant != consultant.participant;
         let free = connections.iter().all(|c| {
-            !session.busy.contains_key(*c) && !self.0.values().any(|other| other.holds(c))
+            !session.busy.contains_key(*c) && !self.live.values().any(|other| other.holds(c))
         });
         let guards = GuardValues {
             fact_current_authority: consult.authorized,
@@ -601,9 +639,10 @@ impl Consultations {
             request: None,
             requests: 0,
             unsettled: false,
+            asks: self.asks,
         };
         let done = new.run(State::default(), event, guards)?;
-        self.0.insert(consult.original, new);
+        self.live.insert(consult.original, new);
         Ok(done)
     }
 
@@ -615,9 +654,15 @@ impl Consultations {
         original: &OriginalId,
         report: Report,
     ) -> Result<Vec<Decision>, Refusal> {
-        let own = self.0.get_mut(original).ok_or(Refusal::OutOfState)?;
+        let own = self.live.get_mut(original).ok_or(Refusal::OutOfState)?;
         own.follow(session);
+        let reserved = matches!(report, Report::Reserved);
         let mut done = vec![own.step(session, report)?];
+        if reserved && own.at == SessionConsultation::Preparing && session.now >= own.deadline {
+            // The confirmation came before the timer did, but too late.
+            let at = own.deadline;
+            done.push(own.step(session, Report::Deadline { at })?);
+        }
         done.extend(own.losses(session));
         self.forget(original);
         Ok(done)
@@ -626,23 +671,88 @@ impl Consultations {
     /// Somebody's connection, right or device move changed.
     pub(crate) fn changed(&mut self, session: &Session) -> Vec<(OriginalId, Decision)> {
         let mut done = Vec::new();
-        for own in self.0.values_mut() {
+        for own in self.live.values_mut() {
             own.follow(session);
             let rows = own.losses(session);
             done.extend(rows.into_iter().map(|row| (own.original.clone(), row)));
         }
-        self.0.retain(|_, own| !own.over());
+        self.live.retain(|_, own| !own.over());
         done
     }
 
     fn forget(&mut self, original: &OriginalId) {
-        if self.0.get(original).is_some_and(Consultation::over) {
-            self.0.remove(original);
+        if self.live.get(original).is_some_and(Consultation::over) {
+            self.live.remove(original);
         }
     }
 }
 
 impl Session {
+    /// Decide a new consultation and hold its people. This reserves them and
+    /// grants nothing. The caller has asked the journal about a repetition.
+    pub fn begin_consultation(&mut self, consult: Consult) -> Result<Vec<Effect>, Refusal> {
+        let (original, deadline) = (consult.original.clone(), consult.deadline);
+        let mut book = self.take_consultations();
+        let done = book.begin(self, consult);
+        self.consultations = book;
+        let done = done?;
+        self.scheduled.push(DeadlineChange::Arm(
+            original.clone(),
+            deadline,
+            TimerKind::Consultation,
+        ));
+        Ok(vec![done.effect(&original)])
+    }
+
+    /// One report about one consultation, from Core, the writer or a command.
+    pub fn report_consultation(
+        &mut self,
+        original: &OriginalId,
+        report: Report,
+    ) -> Result<Vec<Effect>, Refusal> {
+        let mut book = self.take_consultations();
+        let done = book.report(self, original, report);
+        self.consultations = book;
+        Ok(done?.iter().map(|d| d.effect(original)).collect())
+    }
+
+    /// Somebody's connection, right or device move changed.
+    pub fn consultations_changed(&mut self) -> Vec<Effect> {
+        let mut book = self.take_consultations();
+        let done = book.changed(self);
+        self.consultations = book;
+        done.iter().map(|(o, d)| d.effect(o)).collect()
+    }
+
+    /// Where a consultation stands now. `None` once it is over.
+    pub fn consultation(&self, original: &OriginalId) -> Option<SessionConsultation> {
+        self.consultations.get(original).map(Consultation::at)
+    }
+
+    /// Whether Core may still be asked for the switch that was decided: the
+    /// confirmed record may have come too late, or for people who changed.
+    pub fn consultation_may_switch(&self, original: &OriginalId) -> bool {
+        self.consultations.get(original).is_some_and(|own| {
+            own.at == SessionConsultation::Publishing
+                && self.now < own.deadline
+                && own.unchanged(self)
+        })
+    }
+
+    pub(super) fn consultation_expired(&mut self, original: &OriginalId) -> Vec<Effect> {
+        let Some(at) = self.consultations.get(original).map(|own| own.deadline) else {
+            return Vec::new();
+        };
+        // A switch under way is ended by its own answer.
+        self.report_consultation(original, Report::Deadline { at })
+            .unwrap_or_default()
+    }
+
+    /// The book reads the Session while it runs a row, so it stands beside it.
+    fn take_consultations(&mut self) -> Consultations {
+        std::mem::replace(&mut self.consultations, Consultations::without_losses())
+    }
+
     fn party(&self, connection: &ConnectionId) -> Option<Party> {
         let a = self.attachments.get(connection)?;
         let party = Party {
