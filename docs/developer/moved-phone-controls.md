@@ -167,8 +167,18 @@ The consultation never owns the phone. It names it and checks it.
 | | Began on a phone | Moved to a phone |
 | --- | --- | --- |
 | Holds the SIP call | The initial call's worker (`initial_telephone.rs`) | The Session's live line (`owner_telephone/line.rs`) |
-| How the Store finds it | Its signed journal slot, through `sip::issued_by_owner` | The installed origin that the service passes with the command |
+| How the Store finds it | Its signed journal slot, through `sip::issued_by_owner` | The installed origin, which the service takes from the Session's own publication |
 | Counts as current while | The slot is retained: accepted, answered, connected, not cancelled or retired, same generation | The line is present, attached at the same generation, and its three vetoes hold |
+
+The live line is enough proof that a moved phone is on the call, on two
+conditions:
+
+- **Its source.** The Store is given the phone from the Session's own
+  publication. A request may name a connection, but no field of a request can
+  supply the phone, its call or its generation.
+- **Its time.** Presence, generation and vetoes are checked again inside the
+  final cut, and not only before it. If any of them changed, the cut is refused
+  and the call stays as it was.
 
 One lookup replaces `native_slot`. It returns the same names for a device, a
 phone that began the call, and a phone that moved in: connection, runtime
@@ -228,11 +238,13 @@ separate fault and will be reported before any code is written for it.
 ### Final check and hang-up during the commit
 
 Just before the Core cut that changes who hears whom, the code checks the
-command's authority, both private members, the phone's fresh read, the
-phone's presence and the unchanged Session revision.
+command's authority, both private members, the phone's fresh read and the
+unchanged Session revision. The phone's presence, generation and vetoes are
+checked again inside the cut.
 
-If the phone hangs up between the lookup and the cut, the cut is refused and
-the preparation is settled as cancelled. If the outcome of the cut is not
+If the phone hangs up between the lookup and the cut, the cut is refused. The
+operation settles as `failed`, by row `ORCH-OPERATION/not-applied`. It is not
+`cancelled`, because nobody asked to cancel it. If the outcome of the cut is not
 known, the existing `consult.unknown` row applies: the original cut is
 reconciled and never repeated. The phone is not called again.
 
@@ -240,8 +252,10 @@ reconciled and never repeated. The phone is not called again.
 
 1. A phone that began the call as the primary. This restores documented
    behaviour and needs no contract change.
-2. A moved phone as one of the private pair. The contract does not name it, so
-   this needs the coordinator's answer first (question 2 below).
+2. A moved phone as one of the private pair. This also restores documented
+   behaviour: `docs/developer/private-sip-primary-store.md` describes private
+   pairs for "initial and committed SIP" calls. A completed move to a phone is
+   a committed SIP call.
 3. A moved phone on hold, with its contract sentence, in a commit that can be
    reverted alone. The owner has not yet confirmed this. Proposed sentence for
    `contracts/private-consultation.md`: "A telephone that a completed move put
@@ -273,14 +287,21 @@ Steps:
 Moving from one phone to another, or moving while a consultation is open, stays
 refused.
 
-**Final check.** The commit's existing guard runs last: the deadline, the
-controller's credential, the pair of members and the new endpoint. For a phone
-source it also checks the line's presence and the route account's credential.
+**Final check.** The commit's existing guard runs last, inside the cut: the
+deadline, the controller's credential, the pair of members and the new endpoint.
+For a phone source it also checks the line's presence, its generation and its
+vetoes, which include the route account's credential.
 
 **The phone hangs up between the lookup and the commit.** The source is gone, so
-the commit is refused and the prepared device is discarded. The new device does
-not inherit the ended place in the call. If the commit already happened, the
+the commit is refused, the operation settles as `failed` by the same row as
+above, and the prepared device is discarded. The new device does not inherit the ended place in the call. If the commit already happened, the
 hang-up is the expected end of the old leg and changes nothing.
+
+**Open gap: a call that began on a phone.** This design moves back only a phone
+that moved in. The contract does not exclude the other kind: the paragraph on a
+telephone-to-native move in `contracts/device-replacement.md` (line 1024) makes
+no difference between them. Until that case is designed, the move is refused,
+and a test expects the refusal.
 
 ## Every place that needs the installed kind
 
@@ -342,14 +363,19 @@ Also planned:
 - For each control: a phone that is not yet published, has ended, belongs to
   another member or another Session, has a revoked route account, or whose
   member was removed. Each is refused with no effect.
-- A hang-up between the lookup and the commit, for each control.
+- A phone that only the request names is refused.
+- For each control, a lost presence, a newer generation or a veto that appears
+  between the last check and the cut refuses the cut. The call stays as it was.
+- For each control, a hang-up before the cut settles the operation as `failed`.
+- Moving back a call that began on a phone is refused.
 
-## Questions for the validators
+## Answers from the review
 
-1. Is the live line enough proof that a moved phone is on the call, given that
-   its move is already in the Session journal? The alternative is to look the
-   phone up in the Store, which would need new state.
-2. May a moved phone also be one of the private pair? The coordinator's working
-   answer covers a moved phone on hold only.
-3. Does moving back also apply to a call that began on a phone? This design
-   covers only a phone that moved in.
+The independent validator approved the approach. The adversarial validator has
+not answered yet, so no product code is written.
+
+1. The live line is enough proof, on the two conditions under "Who holds the
+   phone".
+2. A moved phone may be one of the two people who talk in private.
+3. Moving back a call that began on a phone is an open gap, listed under
+   "Moving back to a device".
