@@ -39,7 +39,7 @@ export class OperationWatch {
         return moved;
     }
     async next(maximumMs) {
-        await this.waitForChange(maximumMs);
+        return this.waitForChange(maximumMs);
     }
     /** @internal A local decoder wake or cancellation is never a server hint. */
     async waitForChange(maximumMs, signal) {
@@ -72,11 +72,6 @@ export class OperationWatch {
         for (const wake of this.waits)
             wake("closed");
     }
-}
-/** The next replay time, unless it already passed: then only news helps. */
-export function until(next) {
-    const left = next - performance.now();
-    return left > 0 ? left : Infinity;
 }
 /** One client's watches, keyed by operation. */
 export class OperationWatches {
