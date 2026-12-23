@@ -914,6 +914,131 @@ async fn replace_retry_with_same_operation_id_returns_original_and_moves_once() 
     host.finish().await;
 }
 
+/// The other person is removed from the conversation and let back in after a
+/// device move. The Session owner reconciles the change, and the moved device
+/// can still end its own connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_device_can_hang_up_after_the_other_person_is_removed_and_readmitted() {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe", "connection.end"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-then-readmit", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let (done, _) = while_talking(
+        &mut call.remote,
+        &mut call.old,
+        drive_move(&mut controller, &mut target, &command),
+    )
+    .await;
+    assert_eq!(state_of(&done), "completed");
+    let mut moved = target.party();
+    assert!(hears(&mut call.remote, &mut moved).await);
+    assert_eq!(
+        connection_state(&reader, &call.cid, &moved.connection).await,
+        Some(("ready".into(), 2))
+    );
+
+    let store = host.server().store.clone();
+    let service = host.server().service.clone();
+    // A conversation member with the right to change its membership.
+    let admin = store
+        .issue(
+            &host.owner.identity_id,
+            connect_store::Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap()
+        .id;
+    let snapshot = || store.membership_snapshot(&admin, &call.cid).unwrap();
+    let remote = || {
+        let mut people = snapshot().participants.into_iter();
+        people
+            .find(|p| p.participant_id == call.remote_participant)
+            .unwrap()
+    };
+    let before = remote();
+    for (operation, change) in [
+        (
+            "remove-remote",
+            MembershipAction::Remove {
+                participant_id: before.participant_id.clone(),
+                reason: None,
+            },
+        ),
+        (
+            "readmit-remote",
+            MembershipAction::Add {
+                identity_id: before.identity_id.clone(),
+                kind: before.kind.clone(),
+                role: before.role.clone(),
+            },
+        ),
+    ] {
+        service
+            .execute_membership(
+                admin.clone(),
+                MembershipRequest {
+                    operation_id: operation.into(),
+                    conversation_id: call.cid.clone(),
+                    expected_revision: snapshot().revision,
+                    change,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(remote().membership_epoch, before.membership_epoch + 1);
+    assert_eq!(
+        connection_state(&reader, &call.cid, &moved.connection).await,
+        Some(("ready".into(), 2)),
+        "removing the other person must not end the moved connection"
+    );
+
+    let scope = connect_client::canonical::CommandScope {
+        connection_id: Some(moved.connection.clone()),
+        operation_id: Some("moved-hangs-up".into()),
+        ..source_scope(&call.cid)
+    };
+    moved
+        .client
+        .send_value(
+            "connection.end",
+            serde_json::json!({"reason_code":1000,"reason":"finished"}),
+            scope,
+        )
+        .await
+        .unwrap();
+    let reply = receive_control(&mut moved.client).await.unwrap();
+    assert_ne!(reply.kind(), "error", "{:?}", reply.original());
+    wait_command_completed(
+        &host,
+        &target_config.credential,
+        &call.cid,
+        "moved-hangs-up",
+        "connection.end",
+    )
+    .await;
+    assert_ne!(
+        connection_state(&reader, &call.cid, &moved.connection)
+            .await
+            .map(|s| s.0),
+        Some("ready".into())
+    );
+    drop((store, service));
+    let _ = moved.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Server restart
 // ---------------------------------------------------------------------------
