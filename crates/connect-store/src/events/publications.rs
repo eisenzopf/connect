@@ -131,19 +131,19 @@ pub(super) fn connection_visible(
     cid: &str,
     state: &ConnectionState,
 ) -> Result<bool> {
+    use private_consultation as private;
     // A connection that ended is history, which a later handoff never opens.
-    let shown = if state.state == "retired" {
-        private_consultation::visible(c, actor, &state.connection_id)?
-    } else {
-        private_consultation::listed(c, actor, &state.connection_id)?
-    };
     // The first capture followed the whole line of replaced connections.
-    Ok(shown
-        && match &state.replaces {
-            Some(old) => private_consultation::audience_listed(c, actor, old)?,
-            None => true,
-        }
-        && visible(c, actor, cid, state)?)
+    let id = &state.connection_id;
+    let old = state.replaces.as_ref();
+    let shown = if state.state == "retired" {
+        private::visible(c, actor, id)?
+            && old.map_or(Ok(true), |old| private::audience_visible(c, actor, old))?
+    } else {
+        private::listed(c, actor, id)?
+            && old.map_or(Ok(true), |old| private::audience_listed(c, actor, old))?
+    };
+    Ok(shown && visible(c, actor, cid, state)?)
 }
 
 /// A stream is never visible without its connection. The end of a retired
@@ -261,8 +261,9 @@ impl Reader {
         let mut successors = HashMap::new();
         // Moved legs of a private consultation that this reader is not in.
         let mut concealed = HashSet::new();
-        // Private legs that ended after a handoff made them public. Their end
-        // is history, which stays private.
+        // The line of a private leg that a handoff made public. This reader
+        // lists the live end of it. What it replaced is private history.
+        let mut handed_over = HashSet::new();
         let mut history = HashSet::new();
         for cut in chain {
             let existing = index.get(&cut.target.connection_id).copied();
@@ -280,6 +281,11 @@ impl Reader {
                 concealed.insert(target.connection_id.clone());
                 continue;
             }
+            let private_past = handed_over.contains(old)
+                || !private_consultation::audience_visible(c, actor, old)?;
+            if private_past {
+                handed_over.insert(target.connection_id.clone());
+            }
             // A missing old endpoint can mean a revoked device or a restricted
             // recipient. Never infer authority for the successor from it.
             if let Some(&n) = index.get(old) {
@@ -296,10 +302,10 @@ impl Reader {
                 if source.generation != target.generation {
                     return Err(Error::storage());
                 }
-                if private_consultation::visible(c, actor, old)? {
-                    changed.insert(old.clone());
-                } else {
+                if private_past {
                     history.insert(old.clone());
+                } else {
+                    changed.insert(old.clone());
                 }
             }
             if let Some(identity) = cut.current_identity {
@@ -314,7 +320,7 @@ impl Reader {
                 successors.insert(target.connection_id.clone(), streams);
             } else {
                 retire(&mut target)?;
-                if !connection_visible(c, actor, cid, &target)? {
+                if private_past || !connection_visible(c, actor, cid, &target)? {
                     continue;
                 }
             }

@@ -2,36 +2,51 @@
 //! listed yet. The commit that announces an offer cannot also list its
 //! connection, and listing it earlier would show one that may never be
 //! recorded. A reader of the current state therefore waits for this short
-//! step. Nothing here grants authority, and no writer or media path waits.
+//! step. It holds no authority, transaction or lock meanwhile, so neither a
+//! writer nor a revocation waits for it. Nothing here grants authority, and
+//! no media path waits.
 use super::*;
 use crate::peer_authority::connection_media::session_offer::Active;
 use connect_protocol::membership::MemberView;
 
-pub(crate) const UNLISTED: &str = "offer-publication-pending";
+const UNLISTED: &str = "offer-publication-pending";
 
 struct Announced {
     active: Weak<Active>,
     outcome: connect_durable::OfferPublication,
 }
 
+/// The negotiations of one conversation and the signal of its readers.
+struct Room {
+    offers: Vec<Announced>,
+    listed: Arc<crate::wake::Signal>,
+}
+
+impl Room {
+    fn new() -> Self {
+        Self {
+            offers: Vec::new(),
+            listed: crate::wake::Signal::new(),
+        }
+    }
+}
+
 pub(super) struct Announcements {
     // By conversation. A lease removes its own entry when it is listed or
     // retired, so this holds only negotiations in progress.
-    pending: [Mutex<HashMap<String, Vec<Announced>>>; 64],
-    listed: Arc<crate::wake::Signal>,
+    pending: [Mutex<HashMap<String, Room>>; 64],
 }
 
 impl Default for Announcements {
     fn default() -> Self {
         Self {
             pending: std::array::from_fn(|_| Mutex::default()),
-            listed: crate::wake::Signal::new(),
         }
     }
 }
 
 impl Registry {
-    fn announcements(&self, cid: &str) -> &Mutex<HashMap<String, Vec<Announced>>> {
+    fn announcements(&self, cid: &str) -> &Mutex<HashMap<String, Room>> {
         let pending = &self.announced.pending;
         &pending[self.hash.hash_one(cid) as usize % pending.len()]
     }
@@ -47,7 +62,8 @@ impl Registry {
             .announcements(cid)
             .lock()
             .map_err(|_| Error::storage())?;
-        pending.entry(cid.to_owned()).or_default().push(Announced {
+        let room = pending.entry(cid.to_owned()).or_insert_with(Room::new);
+        room.offers.push(Announced {
             active: Arc::downgrade(active),
             outcome,
         });
@@ -55,25 +71,74 @@ impl Registry {
     }
 
     /// This offer is listed, or it ended and never will be. Call it after
-    /// its phase changed, under no other lock.
+    /// its phase changed, under no other lock. Only readers of the same
+    /// conversation try again, and only the first time.
     pub(in crate::peer_authority::connection_media) fn announced(
         &self,
         cid: &str,
         active: &Arc<Active>,
     ) {
+        drop(self.settle(cid, active));
+    }
+
+    fn settle(&self, cid: &str, active: &Arc<Active>) -> Option<Announced> {
         let this = Arc::downgrade(active);
         let mut pending = self
             .announcements(cid)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(offers) = pending.get_mut(cid) {
-            offers.retain(|offer| !offer.active.ptr_eq(&this));
-            if offers.is_empty() {
-                pending.remove(cid);
-            }
+        let room = pending.get_mut(cid)?;
+        let at = room.offers.iter().position(|o| o.active.ptr_eq(&this))?;
+        let settled = room.offers.swap_remove(at);
+        let listed = room.listed.clone();
+        if room.offers.is_empty() {
+            pending.remove(cid);
         }
         drop(pending);
-        self.announced.listed.notify();
+        listed.notify();
+        Some(settled)
+    }
+
+    /// Admit and settle this offer in other conversations. Its own readers
+    /// keep waiting for it.
+    #[cfg(test)]
+    pub(in crate::peer_authority::connection_media) fn settle_elsewhere_for_test(
+        &self,
+        cid: &str,
+        others: &[String],
+        active: &Arc<Active>,
+    ) {
+        let take = |cid: &str| {
+            let mut pending = self.announcements(cid).lock().unwrap();
+            pending.get_mut(cid).unwrap().offers.pop().unwrap()
+        };
+        let give = |cid: &str, offer: Announced| {
+            let mut pending = self.announcements(cid).lock().unwrap();
+            let room = pending.entry(cid.to_owned()).or_insert_with(Room::new);
+            room.offers.push(offer);
+        };
+        let mut offer = take(cid);
+        for other in others {
+            give(other, offer);
+            offer = self.settle(other, active).unwrap();
+        }
+        give(cid, offer);
+    }
+
+    /// Whether an offer of this conversation is still being negotiated.
+    pub(crate) fn negotiating(&self, cid: &str) -> Result<bool> {
+        Ok(self.listing(cid)?.is_some())
+    }
+
+    /// What wakes a reader of this conversation, and its state before a read.
+    fn listing(&self, cid: &str) -> Result<Option<(Arc<crate::wake::Signal>, u64)>> {
+        let pending = self
+            .announcements(cid)
+            .lock()
+            .map_err(|_| Error::storage())?;
+        Ok(pending
+            .get(cid)
+            .map(|room| (room.listed.clone(), room.listed.seen())))
     }
 
     /// Refuse a capture that would show a completed offer to its reader
@@ -83,8 +148,8 @@ impl Registry {
             .announcements(cid)
             .lock()
             .map_err(|_| Error::storage())?;
-        let unlisted = pending.get(cid).is_some_and(|offers| {
-            offers.iter().any(|offer| {
+        let unlisted = pending.get(cid).is_some_and(|room| {
+            room.offers.iter().any(|offer| {
                 offer.outcome.completing()
                     && offer
                         .active
@@ -100,23 +165,39 @@ impl Registry {
 }
 
 impl Store {
-    /// Repeat one read each time an offer was listed or ended, until it no
-    /// longer meets an unlisted completed offer. The reader holds no database
-    /// transaction and no installation lock while it waits.
+    /// For a reader that holds its caller's authority and so cannot wait.
+    pub(crate) fn unlisted_is_busy(error: Error) -> Error {
+        if error.code == UNLISTED {
+            return Error::new(
+                "authority-busy",
+                "A completed offer is not listed yet; retry the same read",
+            );
+        }
+        error
+    }
+
+    /// Repeat one read each time an offer of its conversation was listed or
+    /// ended, until it no longer meets an unlisted completed offer. The read
+    /// must release everything it took before it returns this refusal.
     pub(crate) fn after_listing<T>(
         &self,
+        cid: &str,
         wait: &crate::AuthorityWait,
         read: impl Fn() -> Result<T>,
     ) -> Result<T> {
         let Some(owner) = self.runtime_ownership.permit(&self.path)? else {
             return read();
         };
-        let listed = &owner.session_offers.announced.listed;
         loop {
-            let seen = listed.seen();
-            match read() {
-                Err(error) if error.code == UNLISTED => wait.block(listed, seen)?,
-                result => return result,
+            // A signal that was replaced meanwhile has been notified.
+            let listing = owner.session_offers.listing(cid)?;
+            match (read(), listing) {
+                (Err(error), Some((listed, seen))) if error.code == UNLISTED => {
+                    wait.block(&listed, seen)?;
+                }
+                // The offer was admitted during this read. Look again.
+                (Err(error), None) if error.code == UNLISTED => wait.check()?,
+                (result, _) => return result,
             }
         }
     }

@@ -99,7 +99,7 @@ impl Store {
         session: &str,
         wait: &AuthorityWait,
     ) -> Result<PeerAuthorityGuard> {
-        let mut proof = self.admit_peer_authority(&source.request, wait)?;
+        let mut proof = self.admit_peer_authority_mode(&source.request, wait, false)?;
         let generation = self.session_update_generation(source, session, &proof)?;
         // PeerAuthorityGuard::current is checked by the physical writer.
         // A withdrawal after enqueue invalidates this particular delivery,

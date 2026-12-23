@@ -2436,7 +2436,7 @@ async fn native_operation_changed(
     }
 }
 
-async fn wait_native_operation(f: &Fixture, credential: &str, cid: &str, id: &str) {
+pub(super) async fn wait_native_operation(f: &Fixture, credential: &str, cid: &str, id: &str) {
     use rvoip_uctp::v2::payloads::OperationState;
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     tokio::time::timeout_at(until, async {

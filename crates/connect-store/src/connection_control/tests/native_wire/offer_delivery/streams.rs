@@ -247,11 +247,13 @@ async fn offer_then(
         .unwrap()
         .value;
     drop(unit);
+    // The service keeps this until the connection is listed. Without it a
+    // test sees which authority its own readers hold.
+    drop(activation);
     recorded(&lease);
     if lease.current() {
         lease.publish_ready_with(&row, bindings).unwrap();
     }
-    drop(activation);
     Offered {
         lease,
         row,

@@ -16,6 +16,20 @@ struct Checked {
     offer_member: Option<(String, u64)>,
 }
 
+/// The conversation of which this command reads the current state.
+fn current_state(command: &PeerCommand) -> Option<&str> {
+    match command {
+        PeerCommand::Snapshot {
+            conversation_id,
+            query,
+        } if query.page.is_none() => Some(conversation_id),
+        PeerCommand::Subscription(start) if start.query.after.is_none() => {
+            Some(&start.conversation_id)
+        }
+        _ => None,
+    }
+}
+
 impl Store {
     /// The trusted runtime has located an original or the exact pair for a
     /// new command. Validate the full signed invocation under its readers and
@@ -162,6 +176,22 @@ impl Store {
         let replacement_start = matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
             if intent.offer["replacement_preparation"]["profile"].as_str()
                 == Some("connect-replacement-media-v1"));
+        // A read of the current state waits here for a completed offer that is
+        // not listed yet. Its grant is released meanwhile and admitted again.
+        if let Some(cid) = current_state(&request.command) {
+            return self.after_listing(cid, wait, || {
+                let proof =
+                    self.admit_peer_authority_scoped(request, wait, PeerAdmissionMode::Read)?;
+                let owner = self.require_runtime_owner()?;
+                if owner.session_offers.negotiating(cid)? {
+                    let c = self.connection()?;
+                    let identity = &proof.metadata.actor.identity_id;
+                    let member = crate::audience::member(&c, identity, cid, true)?;
+                    owner.session_offers.require_listed(cid, &member)?;
+                }
+                Ok(proof)
+            });
+        }
         let observed_wait = replacement_start.then(|| wait.clone().observe_projection());
         self.admit_peer_authority_scoped(
             request,
