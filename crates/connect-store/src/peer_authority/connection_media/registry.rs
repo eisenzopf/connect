@@ -671,3 +671,28 @@ impl Registry {
         Ok(())
     }
 }
+
+/// The registry's own answers. Its callers check the connection first, so a
+/// test through them cannot tell which of the two refused.
+#[cfg(test)]
+impl crate::Store {
+    pub(crate) fn bind_connection_for_test(&self, origin: &Arc<NativeMediaOrigin>) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        owner.session_offers.publish(origin, None, || Ok(()))
+    }
+    pub(crate) fn end_connection_for_test(&self, origin: &Arc<NativeMediaOrigin>) {
+        let owner = self.require_runtime_owner().unwrap();
+        owner.session_offers.remove(origin, || {});
+    }
+    pub(crate) fn refresh_connection_for_test(
+        &self,
+        old: &Arc<NativeMediaOrigin>,
+        next: &Arc<NativeMediaOrigin>,
+        revision: u64,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        owner
+            .session_offers
+            .rotate_credentials(&[(old.clone(), next.clone(), revision)])
+    }
+}
