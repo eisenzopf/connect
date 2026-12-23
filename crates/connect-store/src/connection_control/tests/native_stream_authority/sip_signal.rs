@@ -172,6 +172,63 @@ fn a_role_change_on_either_side_ends_an_installed_phone_route() {
         }
     }
 }
+/// The person on the device starts a private consultation while the phone is
+/// in the public call. The commit that opens it ends the pair in both
+/// directions, before the engine has moved anybody. If that move then fails
+/// or stays unclear, the phone still hears nothing of the private talk.
+#[test]
+fn an_open_private_consultation_ends_the_callers_installed_phone_route() {
+    use crate::transitions::private_execution::fixture::Consulted;
+    let (f, native, phone) = commanded();
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let audio = crate::EstablishedRtpFormat::new("audio", "opus").unwrap();
+    let pair = || {
+        f.store.try_install_initial_sip_established(
+            phone.clone(),
+            Some((&native, &audio)),
+            |_, _| Ok(()),
+        )
+    };
+    let both = pair().unwrap();
+    let heard = both.packet_epoch();
+    assert!(both.admit().is_ok() && heard.current());
+    let member = |of: usize| {
+        let identity = f.store.revalidate(&f.keys[of]).unwrap().identity_id;
+        (f.pids[of].clone(), identity, 1)
+    };
+    let consulted = Consulted {
+        store: &f.store,
+        key: &f.keys[0],
+        conversation: &f.cid,
+        session: "session",
+        private: [member(0), member(2)],
+        primary: native.connection_id(),
+        retained: phone.connection_id(),
+        candidate: "connection-consulted",
+    };
+    let record = consulted.reserve("consult");
+    let held = f.controlled_conversation_writer(0);
+    let refusal = consulted.open(&record, &held, || Err(Error::forbidden()));
+    assert_eq!(refusal.unwrap_err().code, "forbidden");
+    assert!(heard.current(), "a refused opening changes nothing");
+    consulted
+        .open(&record, &held, || {
+            assert!(heard.current());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!heard.current(), "the phone still hears the private talk");
+    assert!(both.admit().is_err());
+    consulted.begin(&record, &held);
+    drop(held);
+    assert!(pair().is_err(), "nor by a new route");
+    // The engine never answered: an unclear start stays private.
+    let held = f.controlled_conversation_writer(0);
+    consulted.abandon(&record, &held);
+    drop(held);
+    assert!(pair().is_err() && !heard.current());
+}
+
 #[test]
 fn selected_initial_sip_pair_keeps_its_packet_epoch_when_its_receive_revision_is_recorded() {
     let (f, native, phone) = fixture();

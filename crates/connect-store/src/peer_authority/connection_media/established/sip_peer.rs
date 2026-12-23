@@ -92,6 +92,8 @@ impl Store {
         if view.private_consultation.is_some() {
             return Err(Error::forbidden());
         }
+        let mut keys = BTreeSet::new();
+        attach_private_key(origin, &mut keys);
         self.sip_peer_from_facts(
             c,
             origin,
@@ -100,7 +102,7 @@ impl Store {
             scopes,
             expires_at,
             may_subscribe,
-            BTreeSet::new(),
+            keys,
         )
     }
 
