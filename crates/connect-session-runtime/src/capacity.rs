@@ -574,6 +574,23 @@ impl<H: Holder> CapacityLedger<H> {
         Some(u)
     }
 
+    /// Give back what a telephone move lost in a restart holds. The chart
+    /// already accepted `_decided`, which only the settlement rule can make,
+    /// so no cancel, SIP reply or ordinary cleanup reaches an unknown hold.
+    pub fn release_lost(
+        &mut self,
+        holder: &H,
+        _decided: &connect_call_settlement::Release,
+    ) -> Option<Units> {
+        if !matches!(self.phase(holder)?, Phase::InFlight { unknown: true, .. }) {
+            return None;
+        }
+        let r = self.entries.remove(holder)?;
+        let u = r.kind.units();
+        self.debit(&r.tenant, u);
+        Some(u)
+    }
+
     pub fn held(&self, scope: Scope<'_>) -> Units {
         match scope {
             Scope::All => self.total,

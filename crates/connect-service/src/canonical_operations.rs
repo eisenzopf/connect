@@ -251,6 +251,8 @@ impl Service {
             may_replace: meta.actor.permits("connection.replace"),
             may_read_operation: meta.actor.permits("operation.get"),
             may_cancel_operation: meta.actor.permits("operation.cancel"),
+            may_release: meta.actor.permits("operation.reconcile")
+                && meta.actor.permits("operation.observe"),
             keys: meta.durable_keys.map(|(tenant, principal)| {
                 connect_session_runtime::binding::DurableKeys { tenant, principal }
             }),
@@ -286,6 +288,11 @@ impl Service {
             OperationAction::Get { operation_id } => operation_id,
             OperationAction::Cancel {
                 target_operation_id,
+                ..
+            }
+            | OperationAction::Reconcile {
+                target_operation_id,
+                release: Some(_),
                 ..
             } => target_operation_id,
             OperationAction::Reconcile { .. } => return Ok(None),

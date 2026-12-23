@@ -12,6 +12,7 @@
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
 mod admission;
 pub(crate) mod control_capacity;
+pub(crate) mod custody;
 pub(crate) mod decisions;
 mod dispatch;
 mod effects;

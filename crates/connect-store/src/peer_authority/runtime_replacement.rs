@@ -120,6 +120,18 @@ impl RuntimeReplacement {
                 id(operation_id)?;
                 Ok("operation.cancel")
             }
+            OperationAction::Reconcile {
+                operation_id,
+                target_operation_id,
+                release: Some(_),
+                ..
+            } if target_operation_id == &self.operation
+                && operation_id != target_operation_id
+                && claim.action.well_formed() =>
+            {
+                id(operation_id)?;
+                Ok("operation.reconcile")
+            }
             _ => Err(Error::forbidden()),
         }
     }
@@ -151,7 +163,12 @@ impl RuntimeReplacement {
         meta: &CredentialMetadata,
         claim: &PeerOperationClaim,
     ) -> Result<Option<Generation>> {
-        meta.actor.require(self.operation(claim)?)?;
+        let command = self.operation(claim)?;
+        meta.actor.require(command)?;
+        // A release attests its own evidence.
+        if command == "operation.reconcile" {
+            meta.actor.require("operation.observe")?;
+        }
         meta.actor.require("connection.replace")?;
         self.original_access(
             store,
@@ -176,7 +193,7 @@ impl RuntimeReplacement {
             (PeerCommand::Operation(claim), None) => {
                 let membership = self.check_operation(store, meta, claim)?;
                 Ok((
-                    self.scopes(matches!(claim.action, OperationAction::Cancel { .. }))?,
+                    self.scopes(!matches!(claim.action, OperationAction::Get { .. }))?,
                     meta.actor.expires_at,
                     membership,
                 ))
@@ -304,7 +321,7 @@ impl Store {
         original: &RuntimeReplacement,
         wait: &AuthorityWait,
     ) -> Result<RuntimeOperationGuard> {
-        let mutation = original.operation(claim)? == "operation.cancel";
+        let mutation = original.operation(claim)? != "operation.get";
         self.admit_runtime_read(
             credential,
             expires_at,

@@ -52,7 +52,7 @@ normal = ["connect-orchestration"]
 # ---- L1 core -----------------------------------------------------------------
 
 [crate.connect-session-runtime]
-normal = ["connect-orchestration"]
+normal = ["connect-call-settlement", "connect-orchestration"]
 # In-memory owner of live Sessions. Deliberately no storage dependency.
 dev = ["connect-session-runtime"]
 
@@ -93,9 +93,10 @@ normal = ["connect-connector-api"]
 # ---- L4 composition --------------------------------------------------------
 
 [crate.connect-service]
-normal = ["connect-durable", "connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
+normal = ["connect-call-settlement", "connect-durable", "connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
 dev = ["connect-session-runtime"]
 [crate.connect-service.why]
+"normal:connect-call-settlement" = "Joins the recorded facts of a lost telephone move to the one release rule."
 "normal:connect-orchestration" = "exception: orchestration_owner uses the chart at run time; goes when runtime transitions are generated from connect.yaml."
 "normal:connect-durable" = "connect-service wires the runtime to durable storage (D6): accept, effect-begin and finish records."
 "normal:connect-store" = "exception: legacy persistence; replaced by connect-durable as each command switches to the runtime."

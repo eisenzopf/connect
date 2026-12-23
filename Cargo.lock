@@ -1011,6 +1011,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-call-settlement",
  "connect-durable",
  "connect-media",
  "connect-orchestration",
@@ -1048,6 +1049,7 @@ name = "connect-session-runtime"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "connect-call-settlement",
  "connect-orchestration",
  "connect-session-runtime",
  "serde_json",

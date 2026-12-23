@@ -61,7 +61,9 @@ Current authorization applies before replay, status and duplicate handling.
   was dialled without a ring limit also needs `without_ring_limit: true`.
 
 A record shows `custody` only for such a lost call: `held` while the server keeps
-its connection slot and its Session from ending, then `released`. See
+what it reserved, then `released`. For a first call or a private consultation by
+phone that is a connection slot, and its Session cannot end. For a move to a phone
+it is room in the journal. See
 [the design](telephone-unknown-settlement.md).
 
 A cancel/reconcile response is a completed **decision receipt**. Inspect

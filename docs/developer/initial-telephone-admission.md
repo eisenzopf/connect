@@ -118,7 +118,8 @@ Repeated settlement does not emit duplicate retirement or advance operation
 revision again. An unobserved submission remains unknown after local absence;
 cleanup cannot rewrite its historical outcome to failed. Captured answers remain
 confirmed, and cleanup has its own effect. Pre-submission failures can retire only their dormant reservation.
-After submission, unknown effects retain IDs and Store capacity; generic workers,
+After submission, unknown effects retain IDs, and Store capacity until an attributed
+release of a call lost in a restart ([operations.md](operations.md)); generic workers,
 operator assertions and empty restarted adapters cannot assert readiness or
 cleanup. Startup's runtime-epoch fencing prevents SQL-only media resurrection.
 

@@ -29,6 +29,7 @@ fn caller() -> Caller {
         may_replace: true,
         may_read_operation: true,
         may_cancel_operation: true,
+        may_release: true,
         keys: Some(DurableKeys {
             tenant: 3,
             principal: 5,
@@ -213,11 +214,11 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
     assert_ne!(reply.record_id, pending.record_id);
     assert_eq!(
         reply.record_id,
-        decision_id("op-cancel", &pending.record_id)
+        decision_id("operation.cancel", "op-cancel", &pending.record_id)
     );
     assert_ne!(
         reply.record_id,
-        decision_id("other-cancel", &pending.record_id)
+        decision_id("operation.cancel", "other-cancel", &pending.record_id)
     );
     assert_eq!(reply.conversation_id, pending.conversation_id);
     assert_eq!(reply.session_id, pending.session_id);

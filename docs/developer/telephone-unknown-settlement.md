@@ -1,8 +1,8 @@
 # Settling a telephone call lost in a restart
 
-**Status: design for review.** The chart rows and the restart rule for moves exist on
-this branch. No product code can release a call. Statements about today's code were
-read at `254097687`, not tested. This document does not change
+**Status: built on this branch, for review with its code.** A person can release a
+first call, a consultation leg and a move to a phone. The server never does so by
+itself. "Today" means the code at `254097687`. This document does not change
 [telephone-restart-replies.md](telephone-restart-replies.md).
 
 Revised after both validators' reviews. Both accept the approach at `5954409ac`, with
@@ -61,16 +61,17 @@ dial again nor end.
 The test `a_lost_dial_keeps_its_connection_slot_and_its_session_after_every_restart`
 shows this for a **first call** in the Store, over two restarts. It reopens the
 installation, it does not kill a server process. It checks the condition that
-stops a Session's end, not the whole end. Moves are still known from reading only.
+stops a Session's end, not the whole end. The tests in
+`session_runtime/replace/custody/tests.rs` show it for a move.
 
 A move to a phone may also hold a second provider release,
 `sip-replacement:{record}`, sealed in the release journal
 ([releases.rs](../../crates/connect-store/src/runtime_membership/releases.rs)).
-That journal closes an entry only with the original binding. A test must show
-whether the Session runtime's moves open one, both for an unknown move and for a
-completed move whose phone was connected. If so, the release closes it in the same
-transaction. Tests must also show whether a consultation's parent
-command stays open and keeps its own reservation, which I could not settle by
+Only the older Store path opens one. The test
+`a_released_move_gives_its_units_back_once_and_stays_unknown_after_two_more_starts`
+shows that an unknown move of the Session runtime holds none after a restart. A
+completed one opens none by reading. Tests must still show whether a consultation's
+parent command stays open and keeps its own reservation, which I could not settle by
 reading.
 
 A journal unit is a promise of room for a closing event. Settling writes that
@@ -100,7 +101,7 @@ such call keeps the outcome `unknown`. That is the truth.
   [operations.md](operations.md) describes. It is not exposed on HTTP or to model
   tools.
 
-**Wire gap.** Four things stand in a person's way on a running server today:
+**Wire gap.** Four things stood in a person's way before this branch:
 
 - `operation.reconcile` must name `completed`, `cancelled` or `failed`. It cannot
   ask for "release only".
@@ -112,9 +113,17 @@ such call keeps the outcome `unknown`. That is the truth.
 - It carries no revision. `OperationAction::Reconcile` has only the operation,
   the target, the outcome and the evidence, so a stale decision cannot be noticed.
 
-I propose one new outcome, `unresolved`: the recorded outcome stays as it is and
-only custody ends. It needs a new field, `expected_revision`, for the target. With it, and only with it, the request carries a bounded
-attestation text instead of an `evidence_id`. The server creates the evidence ID
+There is one new outcome, `unresolved`: the recorded outcome stays as it is and
+only custody ends. With it, and only with it, the request carries an object
+`release` instead of an `evidence_id`:
+
+| Field in `release` | Meaning |
+| --- | --- |
+| `expected_revision` | The target's revision that the person read |
+| `attestation` | The bounded text of the claim |
+| `without_ring_limit` | Optional. The person knows that the dial had no ring limit, see condition 4 |
+
+The server creates the evidence ID
 and commits attestation and decision in the same append, naming the credential
 for both. Such a request needs `operation.reconcile` **and** `operation.observe`,
 because recording evidence needs the latter today. A body can carry an
@@ -283,7 +292,7 @@ so a completed call never gets there. The callers are:
 | --- | --- | --- |
 | Move, still `unknown` | `recovery/chart.rs`, with `released` from the movement journal | `restart-unknown-kept` or `restart-unknown-released` |
 | First call and leg, `unknown` or connected | The end of the start-up fold of the signed telephone journal, `Replay::install` in `private_execution.rs`, once every record is read. For each call that was sent, is not retired and has an earlier runtime, it asks `connect-call-settlement`, which runs the generated step | All four restart rows |
-| Move, completed | Nobody by default. A finished move gave its ledger units back. It applies **only if** the test finds its provider release still held. Then the restore of that release asks the same crate, for the provider release only. It never enters the `CapacityLedger`: the move spent its journal unit when it finished, so holding it again would take room that was never held and a release would give back too much. A test counts this over two restarts | `restart-connected` or its twin |
+| Move, completed | Nobody. A finished move gave its ledger units back and opens no provider release, so it holds nothing. Holding it again would take room that was never held | None |
 
 The fold already rebuilds what a call holds. It now does so on the row's answer and
 no longer because a retirement is missing. It is in memory, writes nothing and sends
@@ -301,8 +310,15 @@ SQLite: the live owner already has the facts. After the commit, memory drops the
 reservation and the Session fence, and the provider release last. They sit behind
 separate locks. For a moment too much may be held, never too little.
 
-- **Move:** a new observation in the movement journal, folded on restart. The
-  original stays `unknown`.
+- **Move:** one decision fact in the Session journal, the same kind that records a
+  cancel of a move, with an optional `release` part. A decision without it keeps its
+  old bytes. It names the exact dial: Call-ID, start and runtime. The start reads all
+  decisions first, checks each release against its dial and the rule, and then asks
+  the chart with `released`. A release that does not fit its dial stops the start.
+  This replaces the new observation in the movement journal that earlier versions of
+  this design proposed: a second entry would have said the same thing twice. The
+  original stays `unknown`. No ring limit is recorded for a move, so each release
+  needs `without_ring_limit`.
 - **First call and consultation leg:** a new signed action, `Release`, beside
   `Retire`. It sets a **separate `released` mark** and changes neither the outcome
   nor `retired`. `Retire` cannot be reused: it turns `unknown` into `failed`, and it
@@ -334,7 +350,7 @@ The decision and its evidence type go in a small new crate,
 generated `step`. It has no SQLite and no SIP types. It is a crate because both
 the Session runtime (moves) and the Store's signed telephone journal (first calls
 and legs) need the same rule, and neither may depend on the other. It brings no new registry crate. The layering
-list and the runtime's closure rule each gain its name, in a small commit of its own.
+list and the runtime's closure rule each gain its name.
 The two journal formats stay with their present owners. The service joins them.
 Nothing here touches the media path or a live call: condition 2 excludes every
 call of the current process.

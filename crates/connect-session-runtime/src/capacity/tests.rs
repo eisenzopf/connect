@@ -1220,3 +1220,53 @@ fn at_restart_keeps_a_native_entrys_cancel_flag() {
         }
     }
 }
+
+#[test]
+fn only_a_decided_release_gives_back_what_a_lost_move_holds() {
+    use connect_call_settlement::{release, Attestation, Call, Outcome, Request};
+    let decided = release(
+        &Call {
+            runtime: "1",
+            revision: 4,
+            outcome: Outcome::Unknown,
+            sent_at: Some(1_000),
+            ring_limit: None,
+            retired: false,
+            released: false,
+        },
+        "2",
+        2_000,
+        Request {
+            authorized: true,
+            expected_revision: 4,
+            without_ring_limit: true,
+            evidence: Attestation::new("credential", "The trunk shows no call").unwrap(),
+        },
+    )
+    .unwrap();
+    for cancelled in [false, true] {
+        let mut l = CapacityLedger::<u32>::new();
+        let lost = unknown_native(3, cancelled);
+        l.rehold(1, t("a"), lost).unwrap();
+        l.rehold(2, t("a"), lost).unwrap();
+        admit(&mut l, 3, "a", Kind::native(3)).unwrap();
+        let before = l.held(Scope::All);
+        assert_eq!(l.release(&1), None, "ordinary cleanup proves nothing");
+        assert_eq!(
+            l.release_lost(&3, &decided),
+            None,
+            "a live move is not lost"
+        );
+        assert_eq!(l.release_lost(&9, &decided), None);
+        assert_eq!(l.held(Scope::All), before);
+        let back = l.release_lost(&1, &decided).unwrap();
+        assert_eq!(back, lost.units());
+        assert_eq!(l.release_lost(&1, &decided), None);
+        for scope in [Scope::All, Scope::Tenant(&t("a"))] {
+            let now = l.held(scope);
+            assert_eq!(now.journal + back.journal, before.journal);
+            assert_eq!(now.receipts + back.receipts, before.receipts);
+        }
+        assert_eq!(l.kind(&2), Some(lost));
+    }
+}

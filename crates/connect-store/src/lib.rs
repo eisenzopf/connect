@@ -60,6 +60,7 @@ mod operational;
 mod operations;
 pub mod session_signal;
 mod transitions;
+pub use transitions::private_execution::sip::custody::refusal as lost_call_refusal;
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,

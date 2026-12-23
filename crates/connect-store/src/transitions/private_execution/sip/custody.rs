@@ -163,7 +163,8 @@ pub(in crate::transitions) fn prepare(
     Ok(release)
 }
 
-fn refusal(refused: Refused) -> Error {
+/// One answer per refusal, also for a move whose journal is elsewhere.
+pub fn refusal(refused: Refused) -> Error {
     match refused {
         Refused::Forbidden => Error::forbidden(),
         Refused::NotLost => Error::new(

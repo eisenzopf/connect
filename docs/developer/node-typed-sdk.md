@@ -103,8 +103,8 @@ mutation IDs and return separately recoverable decision operations. Reconciliati
 supplies an evidence ID which the host independently verifies.
 
 The one exception to evidence is a telephone call that the server lost in a
-restart. Its status then shows `custody` as `held`: it still uses a connection
-slot and keeps its Session from ending. `operation.releaseLostCall()`
+restart. Its status then shows `custody` as `held`: the server still keeps what it
+reserved for the call. `operation.releaseLostCall()`
 ends that on the caller's word, with the revision it read and a short text, and
 leaves the recorded outcome as it is. [Operations](operations.md) has the rules.
 
