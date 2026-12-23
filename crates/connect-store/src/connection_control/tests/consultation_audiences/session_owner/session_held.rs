@@ -1,8 +1,10 @@
 //! A reserved handoff whose connections the Session's owner admitted, as on a
 //! running server. No table or view lists them, so only the connections the
 //! reservation itself holds can say whether one of them has ended.
+use super::super::super::consultation_owner::{Live, Told};
 use super::successive::Reserved;
 use super::*;
+use crate::{ConsultationCommand, ConsultationRecord};
 use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +94,19 @@ async fn reserved_handoff_after(ended: Ended) {
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
     let chosen =
         [&scene.agent, &scene.consultant, &scene.caller].map(|offer| offer.origin().clone());
+    let live = Live::install(f);
     let reserved = Reserved::new(f, &scene.record, &chosen, 0, &wait);
+    let told = live.told();
+    let [Told::Decide(turn), Told::Recorded(handoff, ConsultationRecord::Kept)] = told.as_slice()
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!((&turn.consultation, &turn.record), (&scene.record, handoff));
+    let people = ConsultationCommand::Handoff {
+        from: f.pids[0].clone(),
+        to: f.pids[2].clone(),
+    };
+    assert_eq!(turn.command, people);
     for leg in &reserved.legs {
         assert_eq!(leg.session_offer_live(), Some(true));
     }
@@ -123,6 +137,9 @@ async fn reserved_handoff_after(ended: Ended) {
     }
     let ends = ended != Ended::UninvolvedCredential;
     assert_eq!(refuse(), ends, "{ended:?}");
+    // The Session hears once that the handoff is over and the talk goes on.
+    let over = ends.then(|| Told::Ended(handoff.clone(), false));
+    assert_eq!(live.told(), Vec::from_iter(over), "{ended:?}");
     assert!(!refuse(), "{ended:?}: the refusal was recorded twice");
     if ended == Ended::UninvolvedMember {
         // The service republishes the Session after a removal. Until then

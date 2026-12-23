@@ -1105,9 +1105,7 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
         (Change::Settle { .. } | Change::Decision(_), OperationState::Cancelled) => {
             Some(Moment::Ended { cancelled: true })
         }
-        (Change::Settle { .. }, OperationState::Failed) => {
-            Some(Moment::Ended { cancelled: false })
-        }
+        (Change::Settle { .. }, OperationState::Failed) => Some(Moment::Ended { cancelled: false }),
         // A target that may have been submitted keeps its own answer.
         _ => None,
     };

@@ -1,5 +1,5 @@
 //! Controlled native plans/observations exercise custody; no Core media is run.
-fn fixture() -> (
+pub(super) fn fixture() -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
     connect_protocol::transitions::TransitionCommand,
@@ -74,7 +74,7 @@ fn begin(f: &Fixture, lease: NativeConsultationLease) -> NativeConsultationAttem
     drop(read);
     attempt
 }
-fn capture(
+pub(super) fn capture(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     origin: &NativeConsultationOrigin,

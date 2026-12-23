@@ -52,7 +52,7 @@ fn mounted_native_roster_excludes_retired_and_foreign_ports_without_sql() {
     check(BTreeSet::from([second.connection_id().to_owned()]));
 }
 
-fn fixture() -> (Fixture, TransitionCommand, String, String) {
+pub(super) fn fixture() -> (Fixture, TransitionCommand, String, String) {
     let (f, command, key, parent, _) = fixture_full();
     (f, command, key, parent)
 }
