@@ -237,11 +237,6 @@ impl Directory {
         }
     }
 
-    fn audience(&self, connection: &str) -> Option<&str> {
-        self.issued_candidate(connection)
-            .map(|(_, candidate)| candidate.audience.as_str())
-    }
-
     fn verify(&self, parent: &Parent, s: &Step) -> Result<()> {
         let p = &parent.progress;
         let a = &parent.admission;
@@ -384,6 +379,9 @@ pub(crate) fn binding(c: &Connection, record: &str, runtime: &str) -> Result<(St
     Ok((origin.session.clone(), candidate.clone()))
 }
 
+/// The two members of a private leg, for as long as it is private. A confirmed
+/// handoff that used up the consultation made this person public again. An
+/// open, returned, failed or unknown one leaves the leg private.
 pub(crate) fn audience(c: &Connection, connection: &str) -> Result<Option<String>> {
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(None);
@@ -395,8 +393,26 @@ pub(crate) fn audience(c: &Connection, connection: &str) -> Result<Option<String
         return Err(Error::forbidden());
     }
     crate::authority_facts::used_process_state();
-    let state = index.0.read().map_err(err)?;
-    Ok(state.links.audience(connection).map(str::to_owned))
+    let (record, session, runtime, audience) = {
+        let state = index.0.read().map_err(err)?;
+        let Some((origin, leg)) = state.links.issued_candidate(connection) else {
+            return Ok(None);
+        };
+        let audience = leg.audience.clone();
+        // A leg that is still being registered cannot have been handed over.
+        let Some((_, runtime, _)) = state.links.binding(&origin.id) else {
+            return Ok(Some(audience));
+        };
+        (
+            origin.id.clone(),
+            origin.session.clone(),
+            runtime.to_owned(),
+            audience,
+        )
+    };
+    // Never read the handoff directory under the private one.
+    let public = media::consumed(c, &session, &runtime, &record)?;
+    Ok((!public).then_some(audience))
 }
 
 pub(crate) struct Lifetime {

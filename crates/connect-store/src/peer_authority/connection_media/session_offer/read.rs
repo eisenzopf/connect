@@ -84,19 +84,23 @@ impl SessionLifetime {
 impl NativeMediaOrigin {
     /// Read a published offer only inside its original delivery interval.
     /// This observation does not retain the lease or confer media authority.
+    /// `public` says that this person left their private consultation for the
+    /// Session, so its two members are no longer the only readers.
     pub(crate) fn session_publication(
         &self,
         actor: &Actor,
         member: &connect_protocol::membership::MemberView,
+        public: bool,
     ) -> Result<Option<connect_protocol::events::ConnectionState>> {
         let active = self.session_active().ok_or_else(Error::forbidden)?;
         if actor.identity_id != member.identity_id
             || !actor.permits("session_get")
             || !actor.permits_recipient(&active.actor.identity_id)
-            || !active
-                .audience
-                .offer()
-                .is_some_and(|a| a.addressed_to(member))
+            || !(public
+                || active
+                    .audience
+                    .offer()
+                    .is_some_and(|a| a.addressed_to(member)))
             || !active.presence.active()
             || !active.current()
             || active.phase.load(Ordering::Acquire) != READY
@@ -116,6 +120,24 @@ impl NativeMediaOrigin {
             state: "ready".into(),
             replaces: None,
         }))
+    }
+
+    /// Whether a confirmed handoff used up the consultation that this leg was
+    /// signed for. An ordinary leg never had such an audience.
+    pub(crate) fn left_private_consultation(&self, c: &rusqlite::Connection) -> Result<bool> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        match active.view.private_consultation.as_deref() {
+            Some(record) => crate::transitions::private_execution::links::media::consumed(
+                c,
+                self.session_id(),
+                self.owner
+                    .upgrade()
+                    .ok_or_else(Error::forbidden)?
+                    .runtime_epoch(),
+                record,
+            ),
+            None => Ok(false),
+        }
     }
 
     /// The current streams of a connection that the caller has already shown

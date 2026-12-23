@@ -343,3 +343,16 @@ impl Reader {
         Ok(projected)
     }
 }
+
+#[cfg(test)]
+impl Store {
+    /// The check that a later page makes before it sends a frozen entry.
+    pub(crate) fn snapshot_connection_visible_for_test(
+        &self,
+        actor: &Actor,
+        cid: &str,
+        state: &ConnectionState,
+    ) -> Result<bool> {
+        connection_visible(&*self.connection()?, actor, cid, state)
+    }
+}

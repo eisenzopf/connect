@@ -53,11 +53,12 @@ pub(super) fn merge(
             continue;
         }
         for origin in store.session_origins(cid, &session.id)? {
-            let Some(mut state) = origin.session_publication(actor, &member)? else {
+            let public = origin.left_private_consultation(c)?;
+            let Some(mut state) = origin.session_publication(actor, &member, public)? else {
                 continue;
             };
             // The signed audience already excludes other members from a
-            // hidden preparation or a private leg. Ask its owner as well.
+            // hidden preparation or an open private leg. Ask its owner too.
             if !private_consultation::visible(c, actor, &state.connection_id)? {
                 continue;
             }

@@ -15,6 +15,9 @@ use std::{
     time::Duration,
 };
 
+mod handover;
+mod later_pages;
+
 const REVISION: u64 = 5;
 
 struct Offered {
@@ -208,7 +211,9 @@ async fn offer(
     let group = audience.clone();
     let mut outcome = details;
     outcome["streams"] = json!(["audio"]);
-    outcome["stream_revision"] = json!(REVISION);
+    if outcome["stream_revision"].is_null() {
+        outcome["stream_revision"] = json!(REVISION);
+    }
     outcome["participant_revision"] = json!(1);
     body.as_object_mut().unwrap().remove("offer_subjects");
     body["state"] = json!("completed");
