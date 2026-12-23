@@ -470,7 +470,7 @@ fn membership_business_rejection_is_retained_but_receipt_storage_failure_rolls_b
         .unwrap();
     assert_eq!(failed.state, OperationState::Failed);
     let connection = rusqlite::Connection::open(f.store.path()).unwrap();
-    connection.execute_batch("CREATE TRIGGER fail_membership_receipt BEFORE INSERT ON operation_control_receipts WHEN NEW.operation_record_id IN (SELECT record_id FROM operations WHERE operation_id='add') BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END").unwrap();
+    connection.execute_batch("CREATE TRIGGER fail_membership_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.mutation_id='add' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END").unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let add = f.add();
     assert_eq!(
@@ -494,7 +494,7 @@ fn membership_business_rejection_is_retained_but_receipt_storage_failure_rolls_b
     );
     let count: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='add'",
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE mutation_id='add'",
             [],
             |r| r.get(0),
         )

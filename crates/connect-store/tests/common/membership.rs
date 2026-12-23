@@ -89,6 +89,17 @@ impl Fixture {
             .execute_membership(&self.keys[who], self.request(op, change))
             .unwrap_or_else(|e| panic!("membership operation {op} failed: {e:?}"))
     }
+    /// Only a manager may bring back a creator who left.
+    pub(super) fn promote(&self, op: &str, who: usize) {
+        self.apply(
+            0,
+            op,
+            MembershipAction::UpdateRole {
+                participant_id: self.member(who).participant_id,
+                role: "manager".into(),
+            },
+        );
+    }
     pub(super) fn invite(&self, who: usize, op: &str) -> String {
         let MembershipOutcome::Invitation { invitation, .. } = self.apply(
             0,
