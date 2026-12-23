@@ -144,6 +144,7 @@ pub(crate) fn append_new(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usiz
     }
     allocate(c, rows.len(), |tx| {
         if rows.iter().all(bound::complete) {
+            refuse_owner_facts(rows)?;
             return bound::append(tx, rows);
         }
         write(tx, rows, true)
@@ -193,11 +194,9 @@ fn statement(skip_present: bool) -> String {
     }
 }
 
-fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    // The owner journals these facts once, with their own frozen audience.
+/// The owner journals these facts once, with their own frozen audience. The
+/// events projection reads them there, so no path here may store a second one.
+fn refuse_owner_facts(rows: &[JournalRow<'_>]) -> Result<()> {
     if rows.iter().any(|row| {
         matches!(
             row.kind,
@@ -206,6 +205,14 @@ fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<
     }) {
         return Err(Error::storage());
     }
+    Ok(())
+}
+
+fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    refuse_owner_facts(rows)?;
     // Bind one envelope regardless of fanout. A late invalid recipient
     // aborts the entire audience even before the caller rolls back.
     let sql = statement(skip_present);

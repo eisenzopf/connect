@@ -540,7 +540,7 @@ fn appends_take_sequences_above_every_earlier_one() {
     // A removed tail is never reused: AUTOINCREMENT keeps its high-water mark.
     let high = last(&c);
     c.execute_batch(
-        "SAVEPOINT tail; DROP TRIGGER connect_writer_journal_delete; DROP TRIGGER journal_retention_gap;",
+        "SAVEPOINT tail; DROP TRIGGER connect_writer_journal_delete;",
     )
     .unwrap();
     c.execute("DELETE FROM journal WHERE sequence=?1", [high])
