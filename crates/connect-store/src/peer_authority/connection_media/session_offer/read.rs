@@ -85,7 +85,8 @@ impl NativeMediaOrigin {
     /// Read a published offer only inside its original delivery interval.
     /// This observation does not retain the lease or confer media authority.
     /// `public` says that this person left their private consultation for the
-    /// Session, so its two members are no longer the only readers.
+    /// Session, so its two members are no longer the only readers. Whoever
+    /// joined after the offer still does not see it, as for any other one.
     pub(crate) fn session_publication(
         &self,
         actor: &Actor,
@@ -96,11 +97,9 @@ impl NativeMediaOrigin {
         if actor.identity_id != member.identity_id
             || !actor.permits("session_get")
             || !actor.permits_recipient(&active.actor.identity_id)
-            || !(public
-                || active
-                    .audience
-                    .offer()
-                    .is_some_and(|a| a.addressed_to(member)))
+            || !active.audience.offer().is_some_and(|audience| {
+                audience.addressed_to(member) || (public && audience.addressed_once_public(member))
+            })
             || !active.presence.active()
             || !active.current()
             || active.phase.load(Ordering::Acquire) != READY

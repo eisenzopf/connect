@@ -131,15 +131,19 @@ pub(super) fn connection_visible(
     cid: &str,
     state: &ConnectionState,
 ) -> Result<bool> {
-    // The first capture followed the whole line of replaced connections.
-    Ok(
+    // A connection that ended is history, which a later handoff never opens.
+    let shown = if state.state == "retired" {
         private_consultation::visible(c, actor, &state.connection_id)?
-            && match &state.replaces {
-                Some(old) => private_consultation::audience_visible(c, actor, old)?,
-                None => true,
-            }
-            && visible(c, actor, cid, state)?,
-    )
+    } else {
+        private_consultation::listed(c, actor, &state.connection_id)?
+    };
+    // The first capture followed the whole line of replaced connections.
+    Ok(shown
+        && match &state.replaces {
+            Some(old) => private_consultation::audience_listed(c, actor, old)?,
+            None => true,
+        }
+        && visible(c, actor, cid, state)?)
 }
 
 /// A stream is never visible without its connection. The end of a retired
@@ -257,6 +261,9 @@ impl Reader {
         let mut successors = HashMap::new();
         // Moved legs of a private consultation that this reader is not in.
         let mut concealed = HashSet::new();
+        // Private legs that ended after a handoff made them public. Their end
+        // is history, which stays private.
+        let mut history = HashSet::new();
         for cut in chain {
             let existing = index.get(&cut.target.connection_id).copied();
             if existing.is_some_and(|n| !transferred(&items[n], &cut)) {
@@ -269,7 +276,7 @@ impl Reader {
             }
             // The new device of a private leg stays as private as the one it
             // replaced, however often that person has moved.
-            if concealed.contains(old) || !private_consultation::audience_visible(c, actor, old)? {
+            if concealed.contains(old) || !private_consultation::audience_listed(c, actor, old)? {
                 concealed.insert(target.connection_id.clone());
                 continue;
             }
@@ -289,13 +296,17 @@ impl Reader {
                 if source.generation != target.generation {
                     return Err(Error::storage());
                 }
-                changed.insert(old.clone());
+                if private_consultation::visible(c, actor, old)? {
+                    changed.insert(old.clone());
+                } else {
+                    history.insert(old.clone());
+                }
             }
             if let Some(identity) = cut.current_identity {
                 // The signed live origin already checked the exact participant
                 // epoch, credentials and endpoint without a Connection lookup.
                 if !actor.permits_recipient(&identity)
-                    || !private_consultation::visible(c, actor, &target.connection_id)?
+                    || !private_consultation::listed(c, actor, &target.connection_id)?
                 {
                     continue;
                 }
@@ -319,6 +330,14 @@ impl Reader {
         // release ended. Every other stream directly follows its connection.
         let mut ordered = Vec::with_capacity(items.len());
         for item in items.drain(..) {
+            let connection = match &item {
+                SnapshotItem::Connection(v) => Some(&v.connection_id),
+                SnapshotItem::Stream(v) => v.connection_id.as_ref(),
+                _ => None,
+            };
+            if connection.is_some_and(|id| history.contains(id)) {
+                continue;
+            }
             if matches!(&item, SnapshotItem::Stream(s) if s.state != "ended"
                 && s.connection_id.as_ref().is_some_and(|v| retired.contains(v)))
             {

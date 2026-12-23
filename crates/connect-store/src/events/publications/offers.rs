@@ -59,7 +59,7 @@ pub(super) fn merge(
             };
             // The signed audience already excludes other members from a
             // hidden preparation or an open private leg. Ask its owner too.
-            if !private_consultation::visible(c, actor, &state.connection_id)? {
+            if !private_consultation::listed(c, actor, &state.connection_id)? {
                 continue;
             }
             let id = state.connection_id.clone();

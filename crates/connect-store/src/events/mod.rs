@@ -13,6 +13,8 @@ mod publications;
 mod session_inbox;
 pub use publications::RuntimePublication;
 pub(crate) use session_inbox::context_event;
+#[cfg(test)]
+pub(crate) use session_inbox::history_for_test;
 pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
 pub(crate) mod observations;
