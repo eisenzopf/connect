@@ -1078,18 +1078,15 @@ fn roles_do_not_grant_scope_or_rewrite_session_snapshots() {
     let (f, host) = Fixture::mounted();
     let session = f.session("voice", 1);
     let bob = f.member(1);
-    // The Session host's own members, as it reports them.
-    let session_role = |roster: &crate::RuntimeRoster| {
-        roster
-            .members
-            .iter()
-            .find(|m| m.member.participant_id == bob.participant_id && m.member.active)
-            .unwrap()
-            .role
-            .clone()
+    // The role the Store holds for Bob in this Session, not the host's copy.
+    let session_role = || {
+        let owner = f.store.require_runtime_owner().unwrap();
+        owner
+            .memberships
+            .installed_role_for_test(&session.id, &bob.participant_id)
     };
     let roster = host.roster_before_removal(&f.keys[0], &f.cid, &session.id);
-    let original_role = session_role(&roster);
+    let original_role = session_role();
     assert_ne!(original_role, "admin");
     f.apply(
         0,
@@ -1100,9 +1097,9 @@ fn roles_do_not_grant_scope_or_rewrite_session_snapshots() {
         },
     );
     assert_eq!(f.member(1).role, "admin");
+    assert_eq!(session_role(), original_role);
     f.publish(roster);
-    let now = host.roster_before_removal(&f.keys[0], &f.cid, &session.id);
-    assert_eq!(session_role(&now), original_role);
+    assert_eq!(session_role(), original_role);
     let key = f
         .store
         .issue(
@@ -1370,30 +1367,51 @@ fn history_journal_fanout_preserves_each_selected_target_and_source_in_order() {
         .iter()
         .map(|(_, who)| (f.member(*who), *who))
         .collect();
+    let mut recipients: Vec<_> = readers
+        .iter()
+        .map(|(member, who)| {
+            let owner = f.store.identity_durable_keys(&f.ids[*who]).unwrap();
+            let (_, principal) = owner.keys.unwrap();
+            (principal, member.membership_epoch)
+        })
+        .collect();
+    recipients.sort_unstable();
     // One journal fact for each shared source, in the order of the sources,
     // addressed to every target.
     let c = f.store.connection().unwrap();
     let subject = connect_durable::session_journal::SUBJECT_HISTORY_SOURCE;
     let mut query = c
         .prepare(
-            "SELECT seq,body,revision,occurred_ms,
-                (SELECT count(*) FROM durable_journal_deliveries d WHERE d.seq=f.seq)
-             FROM durable_journal_facts f WHERE subject_kind=?1 ORDER BY seq",
+            "SELECT seq,body,revision,occurred_ms
+             FROM durable_journal_facts WHERE subject_kind=?1 ORDER BY seq",
         )
         .unwrap();
-    let facts: Vec<(i64, Vec<u8>, u64, i64, usize)> = query
+    let facts: Vec<(i64, Vec<u8>, u64, i64)> = query
         .query_map([subject], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(facts.len(), resources.len());
-    assert!(facts.iter().all(|fact| fact.4 == readers.len()));
+    let mut query = c
+        .prepare(
+            "SELECT recipient_k,membership_epoch FROM durable_journal_deliveries
+             WHERE seq=?1 ORDER BY recipient_k",
+        )
+        .unwrap();
+    for (seq, ..) in &facts {
+        let addressed: Vec<(i64, u64)> = query
+            .query_map([seq], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(addressed, recipients);
+    }
     for (reader, who) in &readers {
         let actor = crate::identity::actor_from_connection(&c, &f.keys[*who]).unwrap();
         let mut seen = vec![];
-        for (seq, body, revision, at, _) in &facts {
+        for (seq, body, revision, at) in &facts {
             let event = crate::membership::journal::event(
                 &c, &actor, reader, *seq, subject, body, *revision, *at,
             )
