@@ -152,13 +152,18 @@ impl Obligation {
     }
 }
 
-/// Charge the primary writer that borrowed this connection. A reader, the
-/// ordered journal writer and a Store with no owner keep no such account.
+/// Charge the primary writer that borrowed this connection. Only the ordered
+/// journal writer keeps its account elsewhere. Any other connection that
+/// charges would go uncounted, so a debug build stops there.
 fn charge(c: &Connection, delta: Delta) -> Result<()> {
     if delta == Delta::default() {
         return Ok(());
     }
     let Some(writer) = crate::authority_facts::active_writer(c) else {
+        debug_assert!(
+            crate::runtime_journal::ordered(),
+            "{delta:?} is charged on a connection that names no writer"
+        );
         return Ok(());
     };
     let mut slot = writer.slot.lock().map_err(|_| Error::storage())?;
