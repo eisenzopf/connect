@@ -472,8 +472,10 @@ fn a_start_refuses_a_release_that_does_not_fit_its_dial() {
         |r| r.dial.call_id = "another@pbx".into(),
         |r| r.dial.sent_at -= 1,
         |r| r.dial.runtime += 1,
-        // The runtime that dialled cannot have decided, nor one still to come.
+        // The runtime that dialled cannot have decided, nor an earlier one or
+        // one still to come.
         |r| r.runtime = 1,
+        |r| r.runtime = 0,
         |r| r.runtime = 99,
         |r| r.expected_revision = 3,
         |r| r.without_ring_limit = false,
