@@ -11,6 +11,8 @@ enum Lost {
     Agent,
     /// The grant that asked for the handoff. Nobody disconnects.
     Requester,
+    /// The new device's grant. Its connection is fenced, not closed.
+    CandidateGrant,
 }
 
 /// The rest of the 60 second lease must not decide the result.
@@ -29,6 +31,12 @@ async fn co_r025_reserved_handoff_ends_when_the_current_agent_disconnects() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn co_r025_reserved_handoff_ends_when_the_requester_loses_permission() {
     verify(Lost::Requester).await;
+}
+
+/// ORCH-CONSULT/handoff-unpublished-consultant-fenced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_reserved_handoff_restores_the_call_when_the_new_device_is_revoked() {
+    verify(Lost::CandidateGrant).await;
 }
 
 async fn verify(lost: Lost) {
@@ -88,7 +96,13 @@ async fn verify(lost: Lost) {
             revoke(&h.next.config.credential);
             None
         }
+        Lost::CandidateGrant => {
+            audio.withdraw_successor();
+            revoke(&h.candidate.credential);
+            None
+        }
     };
+    let revoked = audio.mark();
     let released = Instant::now();
     barrier.release();
     let settled: OperationRecord = audio
@@ -128,6 +142,26 @@ async fn verify(lost: Lost) {
         Lost::Caller | Lost::Requester => &[(1, 2), (2, 1)],
         // The caller stays on hold and never hears the consultant.
         Lost::Agent => &[],
+        // The consultation ends with its consultant and the call is restored.
+        Lost::CandidateGrant => &[(0, 1), (1, 0)],
+    };
+    let restored = if lost == Lost::CandidateGrant {
+        audio
+            .during(tokio::time::sleep(Duration::from_millis(1500)))
+            .await;
+        let since = revoked.2;
+        assert_eq!(audio.successor_heard(since), 0, "the revoked device heard");
+        let ended = audio
+            .successor_ended()
+            .expect("the server ended the device");
+        let restored = audio.restored(since).expect("the call was not restored");
+        assert!(
+            ended < restored,
+            "the call was restored before the device left"
+        );
+        Some((ended - since, restored - since))
+    } else {
+        None
     };
     // Let packets of the previous audience drain before counting.
     audio.range(Duration::from_millis(300)).await;
@@ -139,6 +173,8 @@ async fn verify(lost: Lost) {
         "reserved-withdrawn-receipt {}",
         json!({"lost":format!("{lost:?}"),"original":h.second_original,
             "settled_ms":settled_after.as_millis(),"problem":settled.problem,
+            "device_ended_ms":restored.map(|(ended, _)| ended.as_millis()),
+            "restored_ms":restored.map(|(_, restored)| restored.as_millis()),
             "routes":audio.receipt("after",&after)})
     );
     if let Some(peer) = gone {
