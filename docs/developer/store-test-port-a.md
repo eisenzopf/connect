@@ -239,3 +239,24 @@ cancellation releases or cancels the handoff; the grace starts only after the
 cut answers; a later disconnect extends the grace. Removing only the check that
 a grace is already running did not fail it, because the orchestration chart
 refuses a second start as well.
+
+## Fifth part: old restart steps removed
+
+Start-up no longer settles device moves of the old Store worker. The Session
+owner decides moves now, and its own restart steps are unchanged. Removed:
+`recover_native_candidate_claims`, `recover_native_replacement_activations`,
+`recover_native_replacement_cleanup`, the branches only they used, and their
+three tests (`candidate_claim_crash_recovery_*` and both
+`commit::activation_recovery` tests).
+
+Nothing can write a row these steps would read. Only schema 162 opens and no
+importer converts older rows. The old worker had already lost its last caller
+in `f06a52891`, before schema 162 existed (`303dab80b`). One case is not ruled
+out: a database written by an uncommitted local build at schema 162, or by a
+Store with no Session writer. An unfinished old move in such a database would
+stay as it is.
+
+`commit::candidate_adoption_successor_recovery_*` calls none of the three. It
+checks the offer cleanup that stays, so it was not removed. It still fails in
+its old setup. `contracts/device-replacement.md` still describes the removed
+steps.

@@ -1478,7 +1478,6 @@ impl crate::NativeReplacementInstallationObservation for MetadataOnlyInstalled {
 }
 
 mod activation_barrier;
-mod activation_recovery;
 mod diagnostics;
 mod not_submitted;
 mod terminal_retirement;
