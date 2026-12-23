@@ -42,7 +42,6 @@ async fn contender(second_end: bool) {
     let (_, issuer) = issue(&world, &world.owner, Scope::operator()).await;
     let (_, guest) = issue(&world, &peer.identity_id, Scope::operator()).await;
     let runtime = service.canonical_runtime.get().unwrap();
-    let owner = runtime.session_owner.get().unwrap();
     let view = || {
         world
             .store
@@ -51,68 +50,56 @@ async fn contender(second_end: bool) {
     };
     let before = view();
     let cursor = world.cursor();
-    let (slot, ticket, pending) = wait_for_fence(&service, &issuer, &request, 200).await;
-    let first = http(&service, &issuer, &request, 200).await;
-    assert_eq!(first["state"], "committing");
-    let (actor, competing) = if second_end {
+    let (_, held, pending) = wait_for_fence(&service, &issuer, &request, 200).await;
+    let (actor, identity, operation, competing) = if second_end {
         let mut another = request.clone();
         another["id"] = json!("competing");
         another["operation_id"] = json!("other-end");
-        (&issuer, another)
+        (issuer.clone(), &world.owner, "other-end", another)
     } else {
-        (&guest, accept(&world, &request))
+        (guest, &peer.identity_id, "accept", accept(&world, &request))
     };
-    let (code, frames) = service
-        .execute_canonical_http(actor.clone(), Envelope::from_value(competing).unwrap())
-        .await
-        .unwrap();
+    // The contender waits for the first decision. It cannot decide anything
+    // while the fence is held.
+    let mut contender = tokio::spawn({
+        let service = service.clone();
+        async move { refused(&service, &actor, &competing).await }
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), &mut contender)
+            .await
+            .is_err(),
+        "contender resolved before the end it depends on"
+    );
     assert_eq!(
         before,
         view(),
         "contender changed topology despite an active end fence"
     );
-    if second_end {
-        let keys = issuer.durable_keys.unwrap();
-        let principal = connect_durable::PrincipalKey::new(
-            connect_durable::TenantKey::new(keys.tenant),
-            keys.principal,
-        );
-        let competing = runtime
-            .durable
-            .read(move |r| r.operation(principal, b"other-end"))
-            .await
-            .unwrap()
-            .value;
-        assert!(
-            competing.is_none(),
-            "competing end claimed a durable original"
-        );
-    } else {
-        // Session operation records are owned by the Rust runtime view.
-        assert!(runtime
-            .session_operation(&peer.identity_id, "accept")
-            .is_none());
-    }
-    assert!(
-        matches!(code, 403 | 409),
-        "unexpected response {:?}",
-        frames.envelopes
-    );
-    assert_eq!(frames.envelopes[0]["type"], "error");
-    assert_eq!(http(&service, &issuer, &request, 200).await, first);
-    let (_, held) = owner.release_for_record(slot, &ticket).unwrap();
-    held.unwrap().committed();
+    assert!(end_facts(&service, operation).await.is_empty());
+    assert_issued(&end_facts(&service, "end").await);
+    held.committed();
     let completed = tokio::time::timeout(Duration::from_secs(5), pending)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(completed["record_id"], first["record_id"]);
     assert_eq!(completed["state"], "completed");
+    let (code, body) = tokio::time::timeout(Duration::from_secs(5), contender)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(code, 403 | 409),
+        "unexpected response {code} {body}"
+    );
+    // The refused contender never claimed an original of its own.
+    assert!(runtime.session_operation(identity, operation).is_none());
+    assert!(end_facts(&service, operation).await.is_empty());
+    assert_eq!(http(&service, &issuer, &request, 200).await, completed);
+    assert_eq!(end_facts(&service, "end").await.len(), 3);
     assert_eq!(view().topology_revision, before.topology_revision + 1);
     assert_eq!(view().state, "ended");
-    let events = world.operation_events(&cursor);
-    assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|e| e["operation_id"] == "end"));
+    assert_eq!(ended_events(&world, &cursor), 1);
     runtime.stop.cancel();
 }
 

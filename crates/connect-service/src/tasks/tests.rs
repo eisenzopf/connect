@@ -7,6 +7,7 @@ use std::sync::Arc;
 struct Fixture {
     _dir: tempfile::TempDir,
     service: Arc<Service>,
+    _host: Arc<Service>,
     key: String,
     task: TaskRecord,
     cursor: Option<String>,
@@ -14,7 +15,7 @@ struct Fixture {
     release: Arc<tokio::sync::Barrier>,
 }
 impl Fixture {
-    fn new() -> Self {
+    async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
@@ -25,6 +26,7 @@ impl Fixture {
             .issue(&owner, Scope::operator(), now + 600)
             .unwrap()
             .id;
+        let host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let cid = match store
             .execute(
                 &key,
@@ -93,6 +95,7 @@ impl Fixture {
         Self {
             _dir: dir,
             service,
+            _host: host,
             key,
             task,
             cursor,
@@ -139,10 +142,10 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn commit_between_task_catchup_and_wait_is_not_lost_for_owner_or_grant() {
     for use_grant in [false, true] {
-        let f = Fixture::new();
+        let f = Fixture::new().await;
         let grant = f.grant().await;
         let service = f.service.clone();
         let key = f.key.clone();
@@ -180,9 +183,9 @@ async fn commit_between_task_catchup_and_wait_is_not_lost_for_owner_or_grant() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revocation_during_wait_is_rechecked_before_returning_events() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let grant = f.grant().await;
     let id = grant.grant_id().into();
     let service = f.service.clone();

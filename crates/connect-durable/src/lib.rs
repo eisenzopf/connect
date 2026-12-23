@@ -199,6 +199,11 @@ pub enum Error {
     /// rolled back after a sibling lost authority. No receipt was committed.
     #[error("durable writer is busy")]
     Busy,
+    /// Another connection held the database for the whole busy timeout, so
+    /// the transaction never began. Nothing ran and nothing was written.
+    /// The holder's release is the event to wait for.
+    #[error("durable database is held by another connection")]
+    Contended,
     #[error("durable worker is closed")]
     Closed,
     #[error("durable storage failed")]

@@ -390,6 +390,9 @@ impl Writer {
         drop(_ordered);
         for (slot, change) in confirmed {
             dispatch(slot, change);
+            // An end that settled while this withdrawal was open could not
+            // release its slot. Nothing else re-enters a finished Session.
+            self.host.retire_if_complete(slot);
         }
         Ok(())
     }

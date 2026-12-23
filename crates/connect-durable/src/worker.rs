@@ -328,9 +328,9 @@ struct Ran {
     reply: Reply,
 }
 
-/// Runs the job's closure; given no transaction (it could not start), it
-/// answers the caller with [`Error::Storage`] without running the closure.
-type WriteRun = Box<dyn for<'t, 'c> FnOnce(Option<&'t mut Tx<'c>>) -> Option<Ran> + Send>;
+/// Runs the job's closure; given the reason that no transaction could start,
+/// it answers the caller with that error without running the closure.
+type WriteRun = Box<dyn for<'t, 'c> FnOnce(Result<&'t mut Tx<'c>>) -> Option<Ran> + Send>;
 
 /// A failed external COMMIT must release parked waiters even when no
 /// further work arrives. A full queue already gives the worker a turn.
@@ -857,10 +857,13 @@ where
     F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
     R: Send + 'static,
 {
-    Box::new(move |tx: Option<&mut Tx<'_>>| {
-        let Some(tx) = tx else {
-            deliver(Err(Error::Storage));
-            return None;
+    Box::new(move |tx: Result<&mut Tx<'_>>| {
+        let tx = match tx {
+            Ok(tx) => tx,
+            Err(error) => {
+                deliver(Err(error));
+                return None;
+            }
         };
         Some(match body(tx) {
             Ok(value) => Ran {

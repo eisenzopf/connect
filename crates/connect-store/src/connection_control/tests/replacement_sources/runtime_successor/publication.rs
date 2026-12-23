@@ -10,6 +10,7 @@ mod controls;
 mod credential;
 mod fixture;
 mod handoff;
+mod listening;
 use fixture::Move;
 
 pub(super) async fn confirm_private(

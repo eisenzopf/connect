@@ -413,11 +413,7 @@ fn project_event(
                 return Ok(None);
             }
             (
-                match &v.operation {
-                    _ if v.transcript.is_some() => "voice_transcript",
-                    Operation::Send { message, .. } if v.observation.is_some() => &message.label,
-                    _ => "message",
-                },
+                v.event_kind(),
                 JournalData::Message(super::super::project(c, actor, cid, id, None, None)?),
                 1,
             )

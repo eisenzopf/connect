@@ -5,7 +5,9 @@ use crate::session_runtime::{
     durable_keys::provision, durable_open::TestStore, operation_wire_fixture::signed,
 };
 use crate::{Service, StoreCredentialBinding, StoreValidator};
+use connect_durable::session_journal::{Entry, Phase};
 use connect_protocol::{
+    events::{EventQuery, JournalData},
     membership::{MemberView, MembershipAction, MembershipRequest},
     provisioning::IdentityKind,
     session_control::{Action, Request},
@@ -108,12 +110,20 @@ fn status(world: &TestStore) -> Value {
 async fn end_dispatch_replay_checks_the_current_command_and_frozen_audience() {
     let directory = tempfile::tempdir().unwrap();
     let world = TestStore::create(&directory.path().join("replay.sqlite"));
-    let (service, _, request) = setup(&world).await;
+    let (service, peer, request) = setup(&world).await;
     let cursor = world.cursor();
     let (signed_reader, operator) = issue(&world, &world.owner, Scope::operator()).await;
     let answer = http(&service, &operator, &request, 200).await;
     assert_eq!(answer["state"], "completed");
     assert_eq!(answer["command_type"], "session.end");
+    let original = end_facts(&service, "end").await;
+    assert_settled(
+        &original,
+        &[
+            address(&world, &peer),
+            address(&world, &member(&world, &world.owner)),
+        ],
+    );
     let query = status(&world);
     let observed = http(&service, &operator, &query, 200).await;
     assert_eq!(observed["record_id"], answer["record_id"]);
@@ -146,16 +156,167 @@ async fn end_dispatch_replay_checks_the_current_command_and_frozen_audience() {
         http(&service, &narrow, message, 403).await;
     }
     assert_eq!(http(&service, &operator, &request, 200).await, answer);
-    let events = world.operation_events(&cursor);
-    let original: Vec<_> = events
+    // One private issue pair and one public settlement carry this end. Every
+    // replay and refusal above left them, and the signed audience, unchanged.
+    assert_eq!(end_facts(&service, "end").await, original);
+    assert_eq!(ended_events(&world, &cursor), 1);
+    // Session end has no separate accepted/updated notices.
+    assert!(world.operation_events(&cursor).is_empty());
+    let runtime = service.canonical_runtime.get().unwrap();
+    let saved = runtime.session_operation(&world.owner, "end").unwrap();
+    assert_eq!(answer["record_id"], saved.record_id);
+    runtime.stop.cancel();
+}
+
+/// Every Session fact of one end, oldest first.
+async fn end_facts(service: &Arc<Service>, operation: &str) -> Vec<Entry> {
+    let runtime = service.canonical_runtime.get().unwrap();
+    let facts = runtime
+        .durable
+        .read(|r| r.session_recovery(0, 64))
+        .await
+        .unwrap()
+        .value;
+    assert!(facts.len() < 64, "fixture must inspect the whole journal");
+    let Some(first) = facts.iter().find_map(|row| match &row.fact.phase {
+        Phase::Admission { mutation_id, .. } | Phase::Immediate { mutation_id, .. }
+            if mutation_id == operation =>
+        {
+            Some(row.seq)
+        }
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    facts
+        .into_iter()
+        .filter(|row| match &row.fact.phase {
+            Phase::Admission { mutation_id, .. } | Phase::Immediate { mutation_id, .. } => {
+                mutation_id == operation
+            }
+            Phase::Attempt { original_seq }
+            | Phase::Settlement { original_seq, .. }
+            | Phase::Final { original_seq }
+            | Phase::Unknown { original_seq, .. }
+            | Phase::Observation { original_seq } => *original_seq == first,
+            Phase::BatchAttempt { .. } => unreachable!("a stored attempt names its original"),
+        })
+        .collect()
+}
+
+/// An issued end whose outcome is not recorded: the private pair alone.
+fn assert_issued(facts: &[Entry]) {
+    let [admission, attempt] = facts else {
+        panic!("expected the private issue pair, got {}", facts.len())
+    };
+    assert!(matches!(admission.fact.phase, Phase::Admission { .. }));
+    assert!(matches!(attempt.fact.phase, Phase::Attempt { .. }));
+    assert!(admission.fact.deliveries.is_empty() && attempt.fact.deliveries.is_empty());
+}
+
+/// One admission, one attempt and one terminal settlement, addressed to
+/// exactly `audience` as (principal, membership epoch).
+fn assert_settled(facts: &[Entry], audience: &[(i64, i64)]) {
+    let [issue @ .., ended] = facts else {
+        panic!("the end has no facts")
+    };
+    assert_issued(issue);
+    assert!(
+        matches!(ended.fact.phase, Phase::Settlement { attempt_seq, terminal: true, .. }
+        if attempt_seq == issue[1].seq)
+    );
+    let mut addressed: Vec<_> = ended
+        .fact
+        .deliveries
         .iter()
-        .filter(|e| e["operation_id"] == "end")
+        .map(|d| (d.recipient_k, d.membership_epoch.unwrap()))
         .collect();
-    assert_eq!(original.len(), 2);
-    assert!(original
+    addressed.sort_unstable();
+    let mut expected = audience.to_vec();
+    expected.sort_unstable();
+    assert_eq!(addressed, expected);
+}
+
+/// The journal address of a current member.
+fn address(world: &TestStore, member: &MemberView) -> (i64, i64) {
+    let keys = world
+        .store
+        .identity_durable_keys(&member.identity_id)
+        .unwrap();
+    (
+        keys.keys.unwrap().1,
+        i64::try_from(member.membership_epoch).unwrap(),
+    )
+}
+
+fn member(world: &TestStore, identity: &str) -> MemberView {
+    world
+        .store
+        .membership_snapshot(&world.key, &world.conversation)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|m| m.identity_id == identity)
+        .unwrap()
+}
+
+/// Ended events of this Session that the owner can read after `cursor`.
+fn ended_events(world: &TestStore, cursor: &str) -> usize {
+    let page = world
+        .store
+        .conversation_events(
+            &world.key,
+            &world.conversation,
+            EventQuery {
+                after: Some(cursor.into()),
+                limit: Some(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!page.resync_required && !page.has_more);
+    page.events
         .iter()
-        .all(|e| e["data"]["data"]["record_id"] == answer["record_id"]));
-    service.canonical_runtime.get().unwrap().stop.cancel();
+        .filter(|e| matches!(&e.data, JournalData::SessionEnded(v) if v.session.id == "session"))
+        .count()
+}
+
+/// Count the Core teardowns (physical dispatches) of `session` so far.
+fn core_ends(
+    events: &mut tokio::sync::broadcast::Receiver<rvoip_core::Event>,
+    session: &str,
+) -> usize {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut ended = 0;
+    loop {
+        match events.try_recv() {
+            Ok(rvoip_core::Event::SessionEnded { session_id, .. }) => {
+                ended += usize::from(session_id.as_str() == session)
+            }
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => return ended,
+            Err(error) => panic!("Core event stream {error:?}"),
+        }
+    }
+}
+
+/// Send a request that must be refused, whatever the refusal is.
+async fn refused(
+    service: &Arc<Service>,
+    binding: &StoreCredentialBinding,
+    request: &Value,
+) -> (u16, Value) {
+    let (status, response) = service
+        .execute_canonical_http(
+            binding.clone(),
+            Envelope::from_value(request.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let first = &response.envelopes[0];
+    assert!(status >= 400, "{first}");
+    assert_eq!(first["type"], "error", "{first}");
+    (status, first["payload"].clone())
 }
 
 mod core_busy;

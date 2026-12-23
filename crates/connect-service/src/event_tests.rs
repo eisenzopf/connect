@@ -3,20 +3,19 @@
 use super::*;
 use connect_protocol::{events::*, messages::MessageDraft, Limits};
 use connect_store::Scope;
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn event_catchup_requeries_the_journal_after_missing_or_duplicate_wake_hints() {
     for notify in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
-        // Conversation snapshots read Session facts from the runtime view.
-        store.load_runtime_memberships().unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 300;
         let a = store.issue(&alice, Scope::operator(), expiry).unwrap().id;
         let b = store.issue(&bob, Scope::operator(), expiry).unwrap().id;
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Conversation(conv) = store
             .execute(
                 &a,
@@ -95,18 +94,17 @@ async fn event_catchup_requeries_the_journal_after_missing_or_duplicate_wake_hin
         );
     }
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn event_wait_reauthorizes_before_delivering_after_membership_removal() {
     let dir = tempfile::tempdir().unwrap();
     let store =
         Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
-    // Conversation snapshots read Session facts from the runtime view.
-    store.load_runtime_memberships().unwrap();
     let alice = store.create_identity("alice").unwrap().id;
     let bob = store.create_identity("bob").unwrap().id;
     let expiry = chrono::Utc::now().timestamp() + 300;
     let a = store.issue(&alice, Scope::operator(), expiry).unwrap().id;
     let b = store.issue(&bob, Scope::operator(), expiry).unwrap().id;
+    let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(conv) = store
         .execute(
             &a,
@@ -204,6 +202,7 @@ async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     let expiry = chrono::Utc::now().timestamp() + 300;
     let a = store.issue(&alice, Scope::operator(), expiry).unwrap();
     let b = store.issue(&bob, Scope::operator(), expiry).unwrap();
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Conversation(room) = store
         .execute(
             &a.id,
@@ -218,7 +217,6 @@ async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     else {
         panic!()
     };
-    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Session(session) = store
         .execute(
             &a.id,

@@ -156,12 +156,14 @@ impl Store {
             if old != *value {
                 return Err(Error::new("conflict", "Voice route bindings are immutable"));
             }
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "UPDATE voice_routes SET enabled=?2 WHERE id=?1",
                 params![value.id, value.enabled],
             )
             .map_err(|_| Error::storage())?;
         } else {
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "INSERT INTO voice_routes VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![

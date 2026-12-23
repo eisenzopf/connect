@@ -350,6 +350,7 @@ impl Store {
                 }
                 Some(_) => (),
                 None => {
+                    crate::authority_facts::refuse_retired_write(&tx)?;
                     tx.execute(
                         "INSERT INTO provider_message_endpoints VALUES(?1,?2,?3)",
                         params![p.route_id, policy, source],

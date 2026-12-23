@@ -225,9 +225,11 @@ impl Open {
                 cost: done.cost,
                 group: done.group,
             },
-            Err(error @ (durable::Error::Storage | durable::Error::Conflict(_))) => {
-                self.confirm(writer, &answer, error).await?
-            }
+            Err(
+                error @ (durable::Error::Storage
+                | durable::Error::Contended
+                | durable::Error::Conflict(_)),
+            ) => self.confirm(writer, &answer, error).await?,
             Err(error) => return Err(error),
         };
         self.committed

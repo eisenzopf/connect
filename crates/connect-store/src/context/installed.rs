@@ -374,9 +374,9 @@ pub(super) fn view(
     )?;
     let (other, mut candidates) = metadata(c, &scope, 1, last, take, None)?;
     let total = view.items.len() as u64 + view.omitted + messages + other;
-    candidates.extend(ids.into_iter().map(|(rank, id)| Candidate {
+    candidates.extend(ids.into_iter().map(|(rank, id, kind)| Candidate {
         rank,
-        kind: "message".into(),
+        kind,
         source: Source::Message(id),
     }));
     candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.rank));

@@ -561,6 +561,26 @@ def check_changes(index, changes, changed=None):
 
 
 
+def stale(changes, changed):
+    """Everything the change review no longer describes, in one pass."""
+    hashes = changes['sha256'] | changes.get('unchanged_inputs', {})
+    removed = changes.get('removed_fixtures', {}).keys() | changes.get('retired_sources', {}).keys()
+    found = []
+    for path, digest in sorted(hashes.items()):
+        file = ROOT / path
+        if path in removed:
+            if file.exists():
+                found.append(('recorded as removed but present', path))
+        elif not file.is_file():
+            found.append(('missing file', path))
+        elif hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+            found.append(('stale digest', path))
+    found += [('in no change group', path) for path in sorted(changed - changes['sha256'].keys())]
+    found += [('no longer differs from the baseline', path)
+              for path in sorted(changes['sha256'].keys() - changed)]
+    return found
+
+
 def validate(index, edits, review, audit, gaps, journal, ids, changes):
     tx = {v['original'].removeprefix('TX/'): k for k, v in index.items() if v['kind'] == 'Transaction'}
     require(edits['version'] == 1 and len(tx) == 27 and len(ids) == len(set(ids)) == 67,
@@ -1310,10 +1330,19 @@ if __name__ == '__main__':
                         help='Print grouped test commands for the selected change reviews')
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('--diff', action='store_true', help='Require every changed or new product file since the reviewed baseline')
+    parser.add_argument('--stale', action='store_true',
+                        help='List every recorded file that needs a new review, then stop')
     parser.add_argument('--log', nargs=2, action='append', metavar=('RUN', 'FILE'), default=[],
                         help='Compare a local private log to both the receipt digest and every listed test')
     args = parser.parse_args()
     data = inputs()
+    if args.stale:
+        found = stale(data['changes'], product_diff(data['changes']['baseline']))
+        for reason, path in found:
+            print(f'{reason}: {path}')
+        for reason in sorted({reason for reason, _ in found}):
+            print(f'{sum(r == reason for r, _ in found)} {reason}')
+        raise SystemExit(1 if found else 0)
     for name, path in args.log:
         require(name in data['changes']['runs'], 'Unknown run ' + name)
         run = data['changes']['runs'][name]

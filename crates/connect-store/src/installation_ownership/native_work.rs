@@ -449,6 +449,15 @@ impl Store {
         Ok(self.require_runtime_owner()?.movement_work.listen())
     }
 
+    /// The next release of this Store's own database connection. Arm it before
+    /// a write by another connection to the same file, so that a release which
+    /// races the refusal is kept. It is a retry hint, never evidence of a commit.
+    pub fn connection_released(
+        &self,
+    ) -> impl std::future::Future<Output = ()> + Send + Unpin + 'static {
+        self.sql_released.listen()
+    }
+
     /// Only use after dropping the failed metadata reader and all partial
     /// grants. A command's own guard releases cannot wake its own retry.
     pub fn movement_released(&self) -> impl std::future::Future<Output = ()> + Send + 'static {

@@ -90,7 +90,8 @@ impl Runtime {
                     .map(|offer| offer.released(self))
                     .transpose()?
                     .unwrap_or_default();
-                operation.released(self, fact.as_ref()).await?;
+                // An end command waits in its own worker, never here.
+                operation.released(self, fact.as_ref(), None).await?;
                 if let Some(token) = retirement {
                     token.committed();
                 }
