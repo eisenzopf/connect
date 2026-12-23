@@ -1240,3 +1240,19 @@ fn a_caller_on_hold_is_not_asked_into_another_consultation() {
         assert_eq!(book.begin(&session, new), taken);
     }
 }
+
+/// A report is judged by the devices people have now. Nobody has to announce
+/// a finished device move first.
+#[test]
+fn a_report_follows_a_finished_device_move_by_itself() {
+    let mut call = Call::new(At::Preparing);
+    let plan = replace(&mut call.session, "m", "agent", "a", "a9");
+    call.session
+        .complete_cut(&plan.attempt, CutOutcome::Published, 2)
+        .unwrap();
+    call.session.detach(&c("a"));
+    let prepared = ready(&call.session);
+    call.ok(prepared);
+    assert_eq!(call.at(), Some(At::Publishing));
+    assert!(call.book.get(&o("k")).unwrap().holds(&c("a9")));
+}
