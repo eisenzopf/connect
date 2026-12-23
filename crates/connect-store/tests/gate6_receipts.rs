@@ -473,6 +473,90 @@ fn read_opt_in_is_explicit_monotonic_and_preferences_filter_old_events_before_pa
     assert_eq!(f.page(1, &m).receipts[0].state, DeliveryState::Delivered);
     assert!(f.events(0).is_empty());
 }
+/// One read passes over at most 256 hidden receipts. The page is then empty,
+/// but its cursor has moved, so the next read reaches the visible message.
+#[test]
+fn more_hidden_receipts_than_one_read_scans_still_advance_to_the_visible_event() {
+    let f = Fixture::new();
+    f.prefs(1, "bob-on", true, true);
+    f.prefs(2, "carol-on", true, true);
+    let messages = (0..65)
+        .map(|n| f.send(&format!("m-{n}"), MessageAudience::all()))
+        .collect::<Vec<_>>();
+    let read = |cursor: Option<String>, limit| {
+        let Outcome::Inbox { events, cursor } = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::Inbox {
+                    cursor,
+                    limit,
+                    wait_ms: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        (events, cursor)
+    };
+    let (_, start) = read(None, 100);
+    // 65 messages, two readers and two states: 260 receipts.
+    for (n, message) in messages.iter().enumerate() {
+        for reader in [1, 2] {
+            for (name, state) in [
+                ("delivered", ClientReceiptState::Delivered),
+                ("read", ClientReceiptState::Read),
+            ] {
+                let id = format!("{name}-{reader}-{n}");
+                f.store
+                    .execute(&f.keys[reader], &f.report(reader, &id, message, state))
+                    .unwrap();
+            }
+        }
+    }
+    let (shown, _) = read(start.clone(), 100);
+    assert_eq!(
+        shown.len(),
+        100,
+        "each report is an event while it is allowed"
+    );
+    assert!(shown.iter().all(|e| e.receipt.is_some()));
+    f.prefs(1, "bob-off", false, false);
+    f.prefs(2, "carol-off", false, false);
+    let Outcome::Accepted { message_id, .. } = f
+        .store
+        .execute(
+            &f.keys[2],
+            &Operation::Send {
+                request_id: "visible".into(),
+                conversation_id: f.cid.clone(),
+                message: MessageDraft::text(
+                    MessageAudience::Participants(vec![f.participant(0)]),
+                    "visible after hidden receipts",
+                ),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (events, next) = read(start.clone(), 1);
+    assert!(events.is_empty());
+    assert_ne!(next, start, "the cursor must pass the receipts it scanned");
+    let (events, after) = read(next.clone(), 1);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message.as_ref().unwrap().id, message_id);
+    // A larger page has the same bound and the same position.
+    let (events, wide) = read(start, 100);
+    assert!(events.is_empty());
+    assert_eq!(wide, next);
+    // Allowing receipts again does not bring back those the cursor passed.
+    f.prefs(1, "bob-again", true, true);
+    f.prefs(2, "carol-again", true, true);
+    let (events, _) = read(after, 100);
+    assert!(events.is_empty());
+}
 #[test]
 fn receipts_and_their_cursors_recheck_recipient_ceiling_and_current_epoch() {
     let f = Fixture::new();

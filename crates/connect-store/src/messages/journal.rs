@@ -40,7 +40,7 @@ pub(crate) use reports::{older_page, report_allowed};
 mod tests;
 pub(crate) use read::{
     event, history, history_bounds, inbox_event, inbox_positions, legacy_rank, preference,
-    receipt_page, since_rank,
+    receipt_page, since_rank, HIDDEN_RECEIPT_SCAN,
 };
 
 type Appearance = (String, u64);
