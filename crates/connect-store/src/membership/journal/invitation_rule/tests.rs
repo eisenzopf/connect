@@ -135,18 +135,26 @@ impl Fixture {
         });
         let create = Operation::Create {
             request_id: "open".into(),
-            request: CreateRequest::persistent(vec![who[1].clone()]),
+            request: CreateRequest::persistent(vec![]),
         };
         let Outcome::Conversation(room) = store.execute(&keys[0], &create).unwrap() else {
             panic!("room")
         };
-        Self {
+        let f = Self {
             _dir: dir,
             store,
             cid: room.id,
             who,
             keys,
-        }
+        };
+        // Bob invites too, and only a manager may.
+        let bob = MembershipAction::Add {
+            identity_id: f.who[1].clone(),
+            kind: IdentityKind::Human,
+            role: "manager".into(),
+        };
+        f.apply(0, "add-bob", bob);
+        f
     }
     fn revision(&self) -> u64 {
         let c = self.store.connection().unwrap();
