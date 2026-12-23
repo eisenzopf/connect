@@ -625,10 +625,7 @@ impl NativeSessionOwner {
         let held = store.try_acquire_authority(&scopes)?;
         self.read_with_authority(
             store,
-            NativeHandoffSelection {
-                origin: origin.clone(),
-                sources: sources.to_vec(),
-            },
+            NativeHandoffSelection::new(origin.clone(), sources.to_vec(), Vec::new()),
             held,
         )
     }
@@ -689,6 +686,7 @@ impl NativeSessionOwner {
             selection,
             context,
             reads,
+            phone: None,
             expires_at,
             caller: self.outgoing.view.session.clone(),
             session_owner: Some(self.clone()),

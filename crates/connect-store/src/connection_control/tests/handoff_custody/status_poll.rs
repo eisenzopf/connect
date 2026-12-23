@@ -262,7 +262,7 @@ fn cold_handoff_scene_and_refreshed_selection_survive_occupied_command_sql() {
         let wait = AuthorityWait::new(Duration::from_secs(5));
         let (initial, initial_calls) = crate::NativeHandoffSelection::count_resolutions(|| {
             f.store
-                .native_handoff_planning_read(&origin, &sources, &wait)
+                .native_handoff_planning_read(&origin, &sources, &[], &wait)
         });
         let (fresh, fresh_calls) = crate::NativeHandoffSelection::count_resolutions(|| {
             selection.planning_read(&f.store, &wait)
@@ -307,7 +307,7 @@ fn cold_scene_snapshot_pool_refuses_expired_wait_and_rechecks_withdrawn_source()
     let wait = AuthorityWait::new(Duration::from_secs(5));
     let selection = f
         .store
-        .native_handoff_planning_read(&origin, &sources, &wait)
+        .native_handoff_planning_read(&origin, &sources, &[], &wait)
         .unwrap()
         .into_selection()
         .unwrap();

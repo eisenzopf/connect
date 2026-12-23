@@ -330,6 +330,11 @@ impl Store {
     ) -> Result<()> {
         use crate::connection_control::private_consultation::replacement_lineage::open_floor;
         use crate::transitions::private_execution::links::media::registration;
+        // The handoff that kept this phone decides who it talks with. The
+        // private invitation of the person who took over is spent by then.
+        if crate::peer_authority::handed_phone_pair(self, c, native, phone)? {
+            return Ok(());
+        }
         let phone_floor = open_floor(c, phone)?;
         let native_floor = open_floor(c, native.connection_id())?;
         if phone_floor.is_none() && native_floor.is_none() {

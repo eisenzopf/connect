@@ -1398,7 +1398,7 @@ pub use initial_telephone_snapshot::{
 mod sip_established;
 pub use sip_established::{
     SipCutPeer, SipCutPermit, SipCutRequest, SipEstablishedMedia, SipEstablishedPacketEpoch,
-    SipPrivateRequest,
+    SipHandoffRequest, SipPrivateRequest,
 };
 
 mod replacement_preparation_snapshot;

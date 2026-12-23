@@ -293,11 +293,51 @@ impl HandoffSeal {
         source: Option<&NativeMediaOrigin>,
         owner: &Arc<InstallationOwnership>,
     ) -> Result<CheckedFacts> {
-        let (target_view, mut scopes, mut expires_at, life) =
-            self.physical(store, c, target, owner)?;
-        if source.is_none() && target_view.presence_role == "observer" {
+        let (facts, _) = self.route(store, c, target, source, owner)?;
+        if source.is_none() && facts.target.presence_role == "observer" {
             return Err(Error::forbidden());
         }
+        Ok(facts)
+    }
+
+    /// The device side of an audio route to a phone. A former agent who stays
+    /// as an observer has no route of their own to publish on, but may listen.
+    /// `phone` names the call, and whether it is the one that listens, where
+    /// this handoff itself must hold that direction of the pair.
+    pub(super) fn checked_phone_peer(
+        &self,
+        store: &Store,
+        c: &Connection,
+        native: &NativeMediaOrigin,
+        phone: Option<(&str, bool)>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<CheckedFacts> {
+        let (mut facts, life) = self.route(store, c, native, None, owner)?;
+        // A later handoff that leaves this device out ends its phone route too.
+        attach_audience_keys(native, native, &mut facts.keys);
+        let native = native.connection_id();
+        if phone.is_some_and(|(phone, receives)| {
+            !life.pairs.contains(&if receives {
+                (phone.into(), native.into())
+            } else {
+                (native.into(), phone.into())
+            })
+        }) {
+            return Err(Error::forbidden());
+        }
+        Ok(facts)
+    }
+
+    fn route(
+        &self,
+        store: &Store,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<(CheckedFacts, handoff_lifetime::Current)> {
+        let (target_view, mut scopes, mut expires_at, life) =
+            self.physical(store, c, target, owner)?;
         for port in std::iter::once(target).chain(source) {
             if attempts::occupancy::superseded(
                 c,
@@ -344,7 +384,7 @@ impl HandoffSeal {
         // cancelling its receipt cannot revoke an already published route;
         // live identity/credential/member/format changes still revoke exactly,
         // and so does a later handoff.
-        Ok(CheckedFacts {
+        let facts = CheckedFacts {
             captured: Capture {
                 target: Rights::capture(&target_view)?,
                 source: source_view.as_ref().map(Rights::capture).transpose()?,
@@ -356,7 +396,8 @@ impl HandoffSeal {
             scopes: AuthorityScope::merged(&scopes)?,
             keys,
             may_subscribe,
-        })
+        };
+        Ok((facts, life))
     }
 }
 

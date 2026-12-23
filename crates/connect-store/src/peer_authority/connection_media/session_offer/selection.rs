@@ -41,7 +41,8 @@ impl control::PreparedControl {
 
     /// A signed receiver may select an original public telephone appearance.
     /// Its command audience and the telephone invitation must both contain
-    /// the exact appearances. The pair read separately enforces the endpoint,
+    /// the exact appearances. A finished handoff that put the receiver and
+    /// the phone together stands in for that invitation, and for nothing else. The pair read separately enforces the endpoint,
     /// route, private floors, native signer and their current recipient grants.
     pub fn initial_selection_source(
         &self,
@@ -76,11 +77,20 @@ impl control::PreparedControl {
             || source.conversation_id != origin.conversation_id()
             || source.target.participant_id == member.participant_id
             || !active.audience.addressed_to(&source.target)
-            || !(appearance(&source.caller, member)
-                || source.audience.iter().any(|peer| appearance(peer, member)))
             || !target.permits_subscriptions()
         {
             return Ok(None);
+        }
+        let invited = appearance(&source.caller, member)
+            || source.audience.iter().any(|peer| appearance(peer, member));
+        if !invited {
+            let c = store.try_connection()?;
+            match handed_phone_pair(store, &c, origin, phone.connection_id()) {
+                Ok(true) => {}
+                Ok(false) => return Ok(None),
+                Err(error) if error.code == "forbidden" => return Ok(None),
+                Err(error) => return Err(error),
+            }
         }
         let pair = match store.try_initial_telephone_native_read(phone, origin.clone()) {
             Ok(pair) => pair,

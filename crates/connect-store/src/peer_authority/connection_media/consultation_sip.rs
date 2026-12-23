@@ -66,6 +66,13 @@ pub(crate) enum SipSnapshot {
         physical_expires_at: i64,
     },
 }
+/// Whether a recorded slot describes a phone call and not a device.
+pub(crate) fn is_phone(slot: &serde_json::Value) -> bool {
+    matches!(
+        slot["source_kind"].as_str(),
+        Some("initial-sip" | "private-initial-sip" | "established-sip")
+    )
+}
 impl SipSnapshot {
     pub(crate) fn connection_id(&self) -> &str {
         match self {
@@ -275,22 +282,36 @@ impl Store {
             scopes.extend(needed);
             expiry = expiry.min(until);
         }
+        self.require_sip_roster(c, conversation, session, &actual, leaving)?;
+        Ok((scopes, expiry))
+    }
+
+    /// Every phone of the Session is named, and nothing else is. `leaving`: a
+    /// call that Core no longer connects may be missing.
+    pub(super) fn require_sip_roster(
+        &self,
+        c: &Connection,
+        conversation: &str,
+        session: &str,
+        actual: &BTreeSet<String>,
+        leaving: bool,
+    ) -> Result<()> {
         let expected = match crate::transitions::private_execution::sip::installed_roster(
             c,
             conversation,
             session,
-            store.runtime_epoch(),
+            self.runtime_epoch(),
         )? {
             Some(ports) => ports,
-            None => historical_roster(c, conversation, session, store.runtime_epoch())?,
+            None => historical_roster(c, conversation, session, self.runtime_epoch())?,
         };
-        if actual != expected && !(leaving && actual.is_subset(&expected)) {
+        if *actual != expected && !(leaving && actual.is_subset(&expected)) {
             return Err(Error::new(
                 "authority-unavailable",
                 "SIP audience source set changed",
             ));
         }
-        Ok((scopes, expiry))
+        Ok(())
     }
 }
 
@@ -473,16 +494,7 @@ pub(super) fn validate_revisions(
     plan: &serde_json::Value,
 ) -> Result<()> {
     for source in sources {
-        let current = match source {
-            SipAudienceOrigin::Initial(phone) => {
-                crate::transitions::private_execution::sip::receiver_revision(c, phone)?
-            }
-            SipAudienceOrigin::Established(_) => None,
-        };
-        let current: u64 = match current {
-            Some(revision) => revision,
-            None => crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?,
-        };
+        let current = receiver_revision(c, source)?;
         if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
             != Some(current)
         {
@@ -490,4 +502,23 @@ pub(super) fn validate_revisions(
         }
     }
     Ok(())
+}
+
+/// The audience revision that this phone has now, as its owner recorded it.
+pub(super) fn receiver_revision(c: &Connection, source: &SipAudienceOrigin) -> Result<u64> {
+    let recorded = match source {
+        SipAudienceOrigin::Initial(phone) => {
+            crate::transitions::private_execution::sip::receiver_revision(c, phone)?
+        }
+        SipAudienceOrigin::Established(_) => None,
+    };
+    if let Some(revision) = recorded {
+        return Ok(revision);
+    }
+    crate::authority_facts::one(
+        c,
+        "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2",
+        params![source.connection_id(), source.generation()],
+        |r| r.get(0),
+    )
 }
