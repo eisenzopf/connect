@@ -207,6 +207,21 @@ fn a_cancelled_preparation_that_never_began_waits_for_its_provider() {
     f.store
         .settle_native_consultation_preparation(&lease.preparation())
         .unwrap();
+    assert!(!f
+        .store
+        .settle_unentered_native_consultation(&lease.preparation())
+        .unwrap());
+    assert_eq!(state(&f, &origin), OperationState::Preparing);
+    // Nobody works on it any more, so no worker may take it over.
+    let c = f.store.connection().unwrap();
+    let row = crate::transitions::rows::by_record(&c, origin.record_id()).unwrap();
+    assert!(row.worker.is_none() && row.lease_until.is_none());
+    drop(c);
+    // No deadline decides while the provider's owner can still report.
+    let expires = original(&f, &origin).expires_at.unwrap();
+    let clock = crate::test_clock::Clock::at(expires + 1);
+    assert_eq!(f.store.recover_transition_work(10).unwrap(), 0);
+    drop(clock);
     assert_eq!(state(&f, &origin), OperationState::Preparing);
     f.store.record_private_provider_closed(&receipt).unwrap();
     assert_eq!(state(&f, &origin), OperationState::Cancelled);
