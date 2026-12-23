@@ -38,6 +38,7 @@ fn authorization(
     id: &str,
     connector: &str,
     configuration: Option<&std::collections::BTreeMap<String, String>>,
+    installation: &str,
 ) -> Result<(ProviderJob, Vec<AuthorityScope>, i64)> {
     let (job, state) = crate::connector_observations::authorized_job(c, id, connector)?;
     if !["uncertain", "accepted", "completed", "delivered", "failed"].contains(&state.as_str()) {
@@ -68,6 +69,9 @@ fn authorization(
         connect_connector_api::manifest::ConnectorOperation::MessageStatus,
     )?;
     let source: String = if let Some(j) = crate::messages::journal::providers::job(c, id)? {
+        if !j.sent_by(installation) {
+            return Err(Error::forbidden());
+        }
         j.credential
     } else {
         c.query_row(
@@ -130,13 +134,25 @@ impl Store {
         let owner = self.require_runtime_owner()?;
         let guard = self.stable_authority(wait, || {
             self.require_runtime_owner()?;
-            authorization(&*self.connection()?, id, connector, configuration)
-                .map(|(_, scopes, _)| scopes)
+            authorization(
+                &*self.connection()?,
+                id,
+                connector,
+                configuration,
+                self.authority.state_identity(),
+            )
+            .map(|(_, scopes, _)| scopes)
         })?;
         let mut c = self.connection()?;
         let tx = c.transaction().map_err(|_| Error::storage())?;
         self.require_runtime_owner()?;
-        let (job, scopes, expires_at) = authorization(&tx, id, connector, configuration)?;
+        let (job, scopes, expires_at) = authorization(
+            &tx,
+            id,
+            connector,
+            configuration,
+            self.authority.state_identity(),
+        )?;
         if !self.authority_covers(&guard, &scopes) {
             return Err(Error::forbidden());
         }
