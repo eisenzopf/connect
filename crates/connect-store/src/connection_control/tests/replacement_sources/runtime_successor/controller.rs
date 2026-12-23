@@ -8,7 +8,7 @@ fn wait() -> AuthorityWait {
 
 #[test]
 fn the_next_signed_command_uses_the_installed_successor_and_current_session_without_legacy_rows() {
-    let mut scope = Scope::collaboration(vec!["*".into()]);
+    let mut scope = listener();
     scope.operations.push("connection.replace".into());
     let scene = Scene::with_scope(scope);
     let f = &scene.f;
