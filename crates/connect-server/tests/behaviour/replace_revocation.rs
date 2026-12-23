@@ -35,11 +35,17 @@ enum Access {
 struct Device {
     config: CanonicalClientConfig,
     endpoint: String,
+    /// Of the endpoint: a separate verification counts, an enrolment does not.
+    revision: u64,
 }
 
 fn device(host: &Host, name: &str, operations: &[&str]) -> Device {
     let (config, endpoint) = host.device(&host.owner.identity_id, name, operations);
-    Device { config, endpoint }
+    Device {
+        config,
+        endpoint,
+        revision: 1,
+    }
 }
 
 /// The owner's first device, with the endpoint its own connection names.
@@ -65,6 +71,7 @@ async fn first_device(host: &Host, call: &mut Call) -> Device {
     Device {
         config: host.owner.clone(),
         endpoint,
+        revision: 1,
     }
 }
 
@@ -84,11 +91,10 @@ async fn withdraw(host: &Host, device: &Device, access: Access) {
             device_id: device.config.device_id.clone(),
             expected_revision: 0,
         },
-        // Verification was its first revision.
         _ => ProvisioningCommand::RevokeEndpoint {
             operation_id,
             endpoint_id: device.endpoint.clone(),
-            expected_revision: 1,
+            expected_revision: device.revision,
         },
     };
     let (store, admin) = (host.server().store.clone(), host.admin.clone());
@@ -254,6 +260,8 @@ async fn a_moved_device_loses_the_call_when_its_endpoint_is_revoked() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Who {
     Controller,
+    /// Its credential came from an enrolment, which names one endpoint.
+    EnrolledController,
     Old,
     New,
     /// The other person in the call, who stays on their own device.
@@ -276,12 +284,22 @@ async fn withdrawn_during_the_move(who: Who, access: Access, step: Step) {
     let mut call = establish_call(&host).await;
     let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
     let new = device(&host, "replace-new", &["stream.subscribe"]);
-    let submitter = device(&host, "replace-controller", REPLACE_OPS);
+    let submitter = if who == Who::EnrolledController {
+        let (config, endpoint) = host.enrolled_device("replace-controller", REPLACE_OPS);
+        Device {
+            config,
+            endpoint,
+            revision: 0,
+        }
+    } else {
+        device(&host, "replace-controller", REPLACE_OPS)
+    };
     let old = first_device(&host, &mut call).await;
     // Only this person's credential is withdrawn, which names no endpoint.
     let remote = Device {
         config: call.remote_config.clone(),
         endpoint: String::new(),
+        revision: 0,
     };
     let revision = topology_revision(&reader, &call.cid).await;
     let command = replace_command("withdrawn-move", &call.cid, revision, &new.endpoint);
@@ -295,7 +313,7 @@ async fn withdrawn_during_the_move(who: Who, access: Access, step: Step) {
     controller.transition(command.clone()).await.unwrap();
     let prepared = wait_preparing(&mut status, &command).await;
     let subject = match who {
-        Who::Controller => &submitter,
+        Who::Controller | Who::EnrolledController => &submitter,
         Who::Old => &old,
         Who::New => &new,
         Who::Remote => &remote,
@@ -396,6 +414,7 @@ macro_rules! during_the_move {
 during_the_move! {
     the_controllers_credential_is_revoked_at_each_step: Controller Credential,
     the_controllers_signing_key_is_revoked_at_each_step: Controller SigningKey,
+    the_enrolled_controllers_endpoint_is_revoked_at_each_step: EnrolledController Endpoint,
     the_old_devices_credential_is_revoked_at_each_step: Old Credential,
     the_old_devices_signing_key_is_revoked_at_each_step: Old SigningKey,
     the_old_devices_endpoint_is_revoked_at_each_step: Old Endpoint,
@@ -403,6 +422,55 @@ during_the_move! {
     the_new_devices_signing_key_is_revoked_at_each_step: New SigningKey,
     the_new_devices_endpoint_is_revoked_at_each_step: New Endpoint,
     the_other_persons_credential_is_revoked_at_each_step: Remote Credential,
+}
+
+/// An ordinary credential is tied to no endpoint. Revoking the endpoint of the
+/// device that asked for the move leaves the move alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_completes_when_an_ordinary_controllers_endpoint_is_revoked() {
+    for step in [Step::Allocated, Step::Started, Step::Decoded] {
+        let host = Host::start("EdDSA").await;
+        let mut call = establish_call(&host).await;
+        let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+        let new = device(&host, "replace-new", &["stream.subscribe"]);
+        let submitter = device(&host, "replace-controller", REPLACE_OPS);
+        let revision = topology_revision(&reader, &call.cid).await;
+        let command = replace_command("ordinary-move", &call.cid, revision, &new.endpoint);
+        let mut controller = CanonicalClient::open(submitter.config.clone())
+            .await
+            .unwrap();
+        let mut status = Controller::open(&host, REPLACE_OPS).await;
+        let mut target = Target::open(&new.config).await;
+        controller.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(&mut status, &command).await;
+        let (done, _) = while_talking(&mut call.remote, &mut call.old, async {
+            target
+                .allocate_when_prepared(&mut status, &command, &prepared)
+                .await;
+            if step == Step::Allocated {
+                withdraw(&host, &submitter, Access::Endpoint).await;
+            }
+            target.begin_media(&command, &prepared).await;
+            if step == Step::Started {
+                withdraw(&host, &submitter, Access::Endpoint).await;
+            }
+            target.decode_private_audio().await;
+            if step == Step::Decoded {
+                withdraw(&host, &submitter, Access::Endpoint).await;
+            }
+            target.confirm_ready().await.unwrap();
+            wait_terminal(&mut status, &command).await
+        })
+        .await;
+        assert_eq!(state_of(&done), "completed", "{step:?}");
+        let mut moved = target.party();
+        talking(&mut call.remote, &mut moved, &format!("{step:?}")).await;
+        let _ = controller.shutdown().await;
+        let _ = moved.client.shutdown().await;
+        let _ = call.old.client.shutdown().await;
+        let _ = call.remote.client.shutdown().await;
+        host.finish().await;
+    }
 }
 
 /// A short credential of the new device runs out after it decoded audio and

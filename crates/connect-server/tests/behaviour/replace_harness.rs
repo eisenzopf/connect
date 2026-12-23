@@ -403,6 +403,90 @@ impl Host {
             .unwrap();
         (config, endpoint_id)
     }
+
+    /// A device of the owner that enrolled itself: an operator approved the
+    /// request and the device proved its key. The credential it got names one
+    /// endpoint.
+    pub fn enrolled_device(
+        &self,
+        name: &str,
+        operations: &[&str],
+    ) -> (CanonicalClientConfig, String) {
+        use connect_protocol::enrollment::{
+            EnrollmentClaim, EnrollmentRequest, EnrollmentTransport,
+        };
+        use ed25519_dalek::Signer;
+        let store = &self.server().store;
+        let actor = store.authenticate(&self.admin).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let mut scope = Scope::collaboration(vec![]).operations;
+        scope.extend(operations.iter().map(|op| (*op).to_owned()));
+        let mut config = self.owner.clone();
+        config.device_id = format!("{name}-device");
+        config.signing_key_id = format!("{name}-key");
+        config.signing_algorithm = "EdDSA".into();
+        config.signing_private_key = self.temp.path().join(format!("{name}.der"));
+        signing(&config.signing_private_key, "EdDSA");
+        // The seed follows the fixed 16-byte head of an Ed25519 PKCS#8 file.
+        let file = std::fs::read(&config.signing_private_key).unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(file[16..48].try_into().unwrap());
+        let approved = store
+            .approve_enrollment(
+                &actor.credential_id,
+                EnrollmentRequest {
+                    operation_id: format!("{name}-approve"),
+                    completion_operation_id: format!("{name}-complete"),
+                    identity_id: config.identity_id.clone(),
+                    device: DeviceSpec {
+                        id: config.device_id.clone(),
+                        kind: config.device_kind.clone(),
+                        platform: config.device_platform.clone(),
+                    },
+                    key_id: config.signing_key_id.clone(),
+                    algorithm: SigningAlgorithm::EdDSA,
+                    public_key: URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
+                    transport: EnrollmentTransport::Quic,
+                    endpoint_address: format!(
+                        "quic://localhost:{}/{name}",
+                        self.server().address.port()
+                    ),
+                    capabilities: vec!["audio".into()],
+                    browser_origin: None,
+                    operations: scope.into_iter().collect(),
+                    // The people in the call, and who provisioned the target.
+                    recipients: vec![
+                        self.peer.identity_id.clone(),
+                        self.owner.identity_id.clone(),
+                        actor.identity_id.clone(),
+                    ],
+                    credential_expires_at: now + 600,
+                    challenge_expires_at: now + 300,
+                },
+            )
+            .unwrap();
+        let offer = approved.outcome().unwrap().clone();
+        drop(approved);
+        let claimed = store
+            .claim_enrollment(
+                EnrollmentClaim {
+                    operation_id: offer.request.completion_operation_id.clone(),
+                    enrollment_id: offer.enrollment_id.clone(),
+                    identity_id: offer.request.identity_id.clone(),
+                    device_id: offer.request.device.id.clone(),
+                    endpoint_id: offer.endpoint_id.clone(),
+                    key_id: offer.request.key_id.clone(),
+                    transport: offer.request.transport,
+                    browser_origin: None,
+                    challenge: offer.challenge.clone(),
+                    signature: URL_SAFE_NO_PAD
+                        .encode(key.sign(&offer.proof_message().unwrap()).to_bytes()),
+                },
+                None,
+            )
+            .unwrap();
+        config.credential = claimed.outcome().unwrap().credential.credential.clone();
+        (config, offer.endpoint_id)
+    }
 }
 
 /// Wait for one control reply, skipping passive lifecycle facts and journal hints.
