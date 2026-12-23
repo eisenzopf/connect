@@ -97,7 +97,9 @@ qualification remain separate.
 A later handoff consumes the current actual source audience, with fresh target
 IO and independent current authorization. Prior unselected Observers receive
 empty programmes and gain no access to the later audience or its physical
-metadata. Completed operation replay cannot restore an earlier audience. An
+metadata. The same applies to anyone else who heard the retained remote, on a
+device or by phone, and isn't named in the handoff. Completed operation replay
+cannot restore an earlier audience. An
 unrelated audience commit can invalidate a closed target's old IO proof; its
 bounded owner can obtain fresh actual output through the same guarded writer.
 
