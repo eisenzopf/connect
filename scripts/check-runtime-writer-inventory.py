@@ -564,7 +564,7 @@ def participant_schema(store, binding, digest):
                 require(re.fullmatch(r'\w+',name),f'Invalid schema name {name}')
                 db.execute(f'DROP {kind} main."{name}"')
                 db.execute(changed)
-        require(db.execute('PRAGMA main.user_version').fetchone()==(162,), 'Unexpected participant schema version')
+        require(db.execute('PRAGMA main.user_version').fetchone()==(164,), 'Unexpected participant schema version')
         # Record the runtime-generated guards distinctly from migration SQL.
         # Their registration and query boundaries are audited under WR-036.
         def reference(target, name, marker):
@@ -615,7 +615,8 @@ def db_schema():
         triggers,generated = {},[]
         if crate=='store':
             final,prepare,install=participant_schema(store,binding,digest)
-            paths.append(final)
+            # Later migrations run after the parent bindings.
+            paths = [p for p in paths if p < final] + [final] + [p for p in paths if p > final]
             prior=sqlite3.connect(':memory:')
             for name,arity in [('connect_session_source_v1',2),('connect_session_original_v1',5)]:
                 prior.create_function(name,arity,forbid)

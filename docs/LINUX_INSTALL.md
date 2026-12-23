@@ -171,6 +171,11 @@ never run the original and restored identity simultaneously on public endpoints.
 Runtime restart recovery remains authoritative for uncertain operations; restore
 does not replay calls or create replacement logical operation IDs.
 
+Use only `connect backup` and `connect restore` to copy an installation. They mark
+each copy, so messages still queued at the backup become uncertain in the restored
+copy instead of being sent twice. A plain file copy (`cp`, `rsync`, a disk snapshot)
+put back over the original carries no such mark and can send them again.
+
 To upgrade, stop and take a verified backup, then run the **new** package's
 installer without `--initialize`. It installs a new version and atomically selects
 it while preserving configuration, state and injected secrets. Start and repeat

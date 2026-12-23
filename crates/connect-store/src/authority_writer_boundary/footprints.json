@@ -1084,7 +1084,8 @@
       "columns": [
         "singleton",
         "id",
-        "cursor_key"
+        "cursor_key",
+        "copy_id"
       ]
     },
     "journal": {

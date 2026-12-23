@@ -178,7 +178,8 @@ listener, complete current reader policy or network/media lifetime permits.
 
 ### Provider dispatch custody, schema 31
 
-Schema 31 records an immutable enqueue-time file identity and single-use claim
+Schema 31 records an immutable enqueue-time file identity (since schema 164 also
+the random `installation.copy_id`, new in every backup and restore) and single-use claim
 stamp for every provider message job. Dispatch admission is durable and monotone;
 backup digests include these rows. The worker runtime, exact source authority,
 body, frozen context and previous chat must match again at last-mile admission.

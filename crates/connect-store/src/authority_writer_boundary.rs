@@ -38,6 +38,32 @@ pub(crate) const MESSAGE_BIRTH_FUNCTION: &str = "connect_store_message_birth_v1"
 
 pub(crate) const PARENT_BIRTH_FUNCTION: &str = "connect_store_parent_birth_v1";
 
+/// Give a private, unpublished copy of the database its own name. Nothing else
+/// can hold its file yet, so the whole installation is exclusively ours. This
+/// connection may write the installation row and no other guarded one.
+pub(crate) fn rename_offline_copy(copy: &Connection) -> Result<()> {
+    copy.create_scalar_function(
+        FUNCTION,
+        2,
+        FunctionFlags::SQLITE_UTF8,
+        |context| match context.get::<String>(0)?.as_str() {
+            "bookkeeping" | "exclusive-installation" => Ok(1_i64),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        },
+    )
+    .map_err(|_| Error::storage())?;
+    let named = copy
+        .execute(
+            "UPDATE installation SET copy_id=lower(hex(randomblob(16)))",
+            [],
+        )
+        .map_err(|_| Error::storage())?;
+    if named != 1 {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BirthKind {
     Message,

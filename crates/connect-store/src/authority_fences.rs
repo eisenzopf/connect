@@ -559,6 +559,7 @@ pub(crate) struct Manager {
     _ephemeral_directory: Option<tempfile::TempDir>,
     secret: Vec<u8>,
     fingerprint: (u64, u64, u32),
+    copy: String,
     state_identity: String,
     media_snapshots: Mutex<Weak<crate::media_authorization::Registry>>,
     // One bounded set of unlock observers survives registry handover.
@@ -607,7 +608,15 @@ impl Manager {
         *saved = Arc::downgrade(&registry);
         Ok(registry)
     }
-    pub(crate) fn open(path: &Path, secret: &str, ephemeral: bool) -> Result<Arc<Self>> {
+    pub(crate) fn open(
+        path: &Path,
+        secret: &str,
+        copy: &str,
+        ephemeral: bool,
+    ) -> Result<Arc<Self>> {
+        if copy.is_empty() {
+            return Err(Error::storage());
+        }
         static MANAGERS: OnceLock<Mutex<BTreeMap<String, Weak<Manager>>>> = OnceLock::new();
         let database = fs::canonicalize(path).map_err(|_| Error::storage())?;
         let fingerprint = fingerprint(&database)?;
@@ -626,6 +635,7 @@ impl Manager {
         managers.retain(|_, manager| manager.strong_count() > 0);
         if let Some(manager) = managers.get(&name).and_then(Weak::upgrade) {
             if manager.fingerprint != fingerprint
+                || manager.copy != copy
                 || self::fingerprint(&manager.database)? != fingerprint
             {
                 return Err(Error::new(
@@ -662,11 +672,19 @@ impl Manager {
             |directory| directory.path().to_path_buf(),
         );
         create_directory(&directory, fingerprint.2)?;
+        // Lock names follow the file alone. Who queued an effect also needs
+        // the copy: a backup put over the original has the same file number.
+        let state_identity = opaque(
+            secret.as_bytes(),
+            b"installation-copy",
+            format!("{name}:{copy}").as_bytes(),
+        )?;
         let manager = Arc::new(Self {
             released: crate::wake::Signal::new(),
             lock_waits: Arc::default(),
             database,
-            state_identity: name.clone(),
+            copy: copy.into(),
+            state_identity,
             media_snapshots: Mutex::new(Weak::new()),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             media_unlocks: Arc::default(),
@@ -770,6 +788,8 @@ impl Manager {
     pub(crate) fn test_admission_attempts(&self) -> u64 {
         self.admission_attempts.load(Ordering::Relaxed)
     }
+    /// The installation that queues or sends an effect: this file and this copy
+    /// of its contents. A restart keeps it, a backup or restore does not.
     pub(crate) fn state_identity(&self) -> &str {
         &self.state_identity
     }

@@ -25,14 +25,14 @@ impl Store {
         c: &Connection,
         ephemeral: bool,
     ) -> Result<Arc<Manager>> {
-        let secret: String = c
+        let (secret, copy): (String, String) = c
             .query_row(
-                "SELECT cursor_key FROM installation WHERE singleton=1",
+                "SELECT cursor_key,copy_id FROM installation WHERE singleton=1",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(|_| Error::storage())?;
-        Manager::open(path, &secret, ephemeral)
+        Manager::open(path, &secret, &copy, ephemeral)
     }
     /// Protected backend composition. A guard is not admission by itself:
     /// recheck the principal, exact resource and signed intent while it is held.
