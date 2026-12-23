@@ -24,13 +24,17 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             RoleScope::Conversation,
         ),
     ] {
+        let (running, (), caller) =
+            codecs::setup_handoff_with_source(Fixture::with_native_end_scope("EdDSA", 12).await)
+                .await;
         let codecs::Running {
             f,
             mut clients,
             cid,
-            sh,
+            mut sh,
             th,
-        } = codecs::setup().await;
+        } = running;
+        let mut caller_id = "codec-source";
         let room = clients[1]
             .list_conversations(Default::default())
             .await
@@ -46,6 +50,7 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             .unwrap()
             .participant_id
             .clone();
+        let original_pid = owner_pid.clone();
         let remote_pid = room
             .participants
             .iter()
@@ -53,6 +58,22 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             .unwrap()
             .participant_id
             .clone();
+        // A handoff can begin only in an active call. Both original people hear
+        // each other before a third one, who has no public media yet, joins.
+        let mut wire = WireClock::new();
+        for source in 0..2 {
+            route_probe_many(
+                &mut clients,
+                &mut [],
+                [sh, th],
+                [true, true],
+                &[],
+                source,
+                &[1 - source],
+                &mut wire,
+            )
+            .await;
+        }
         let ai = if ai_source {
             Some(
                 enroll_kind(
@@ -75,7 +96,7 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
         } else {
             IdentityKind::Ai
         };
-        let target = enroll_kind(
+        let mut target = enroll_kind(
             &f,
             &mut clients[1],
             &cid,
@@ -108,12 +129,22 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             // Establish the actual AI/human call and retire the original human
             // endpoint before handoff. Every later operation is public native/
             // HTTP control; the AI's own credential supplies its named grant.
+            // An offer's signed audience never grows. The caller can hear the
+            // AI only through an offer signed after the AI joined.
+            let earlier = std::mem::replace(
+                &mut clients[0],
+                CanonicalClient::open(caller.clone()).await.unwrap(),
+            );
+            let _ = earlier.shutdown().await;
+            wait_slots(&f, 2).await;
+            caller_id = "caller-after-ai";
+            sh = offer_public_audio(&f, &mut clients[0], &cid, caller_id, &caller.credential).await;
             stream_control(
                 &mut clients[0],
                 &cid,
-                "codec-source",
+                caller_id,
                 "select-ai",
-                stream_revision(&f, "codec-source"),
+                stream_revision(&f, caller_id),
                 "stream.subscribe",
                 json!({"subscriptions":[{"from_participant":ai.participant,"kinds":["audio"]}]}),
             )
@@ -156,8 +187,20 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             )
         };
         let config = target.config.unwrap();
+        if ai_source {
+            // Read both signed departures, so that preparation sees only its own
+            // offer: the caller's first connection and the original human.
+            for (gone, reason) in [
+                (&remote_pid, "disconnected"),
+                (&original_pid, "explicit-leave"),
+            ] {
+                let left = target.client.receive().await.unwrap();
+                assert_eq!(left.kind(), "session.participant.left");
+                assert_eq!(left.original()["payload"]["participant_id"], *gone);
+                assert_eq!(left.original()["payload"]["reason"], reason);
+            }
+        }
         let mut prepared=target.client.prepare_handoff_native_audio(CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some(target_id.clone()),operation_id:Some("prepare-public-incoming".into()),expected_revision:Some(0)},json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":"incoming-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],"handoff_preparation":{"profile":"connect-handoff-preparation-v1"}})).await.unwrap();
-        let mut wire = WireClock::new();
         let late_ready = ai_source && observer && disposition == OutgoingDisposition::Observe;
         for source in 0..if late_ready { 2 } else { 3 } {
             let allowed = if source < 2 { vec![1 - source] } else { vec![] };
@@ -172,9 +215,9 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             )
             .await;
         }
-        let desired_role:String=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&primary_pid],|r|r.get(0)).unwrap();
+        let desired_role = session_role(&f, &primary_pid);
         if observer {
-            let before:String=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&target_pid],|r|r.get(0)).unwrap();
+            let before = session_role(&f, &target_pid);
             assert_eq!(before, "observer");
         }
         let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -210,7 +253,7 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             intent: TransitionIntent::Handoff {
                 source_participant: primary_pid.clone(),
                 target_participant: target_pid.clone(),
-                retained_connid: "codec-source".into(),
+                retained_connid: caller_id.into(),
                 candidate_connid: Some(target_id.clone()),
                 outgoing: disposition,
                 role_scope,
@@ -229,7 +272,7 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             assert_eq!(pending.state, OperationState::Accepted);
             assert!(pending.effects.is_empty());
             assert!(pending.result.is_none());
-            let before:String=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&target_pid],|r|r.get(0)).unwrap();
+            let before = session_role(&f, &target_pid);
             assert_eq!(before, "observer");
             let mut competing = command.clone();
             competing.operation_id = "competing-prepared-takeover".into();
@@ -240,6 +283,7 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
             assert_eq!(problem.code, "conflict");
             let competing_rows:u64=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT COUNT(*) FROM operations WHERE operation_id='competing-prepared-takeover'",[],|r|r.get(0)).unwrap();
             assert_eq!(competing_rows, 0);
+            assert_eq!(evidence::reservations(&f, "competing-prepared-takeover"), 0);
             let cancel = controller
                 .request_value(
                     "operation.cancel",
@@ -327,7 +371,7 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
         assert_eq!(record.effects[0].attempt, 1);
         assert_eq!(
             record.result.as_ref().unwrap()["retained_connection_ids"],
-            json!(["codec-source"])
+            json!([caller_id])
         );
         assert_eq!(
             record.result.as_ref().unwrap()["admitted_connection_ids"],
@@ -341,10 +385,7 @@ async fn production_prepared_handoff_ai_human_directions_promote_observer_only_a
                 .result,
             record.result
         );
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let role:String=c.query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&target_pid],|r|r.get(0)).unwrap();
-        assert_eq!(role, desired_role);
-        drop(c);
+        assert_eq!(session_role(&f, &target_pid), desired_role);
         let observe = disposition == OutgoingDisposition::Observe;
         if observe {
             let mut stale = command.clone();
