@@ -205,6 +205,7 @@ mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod endpoint_directory;
 mod provisioning;
+pub mod ringing;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{

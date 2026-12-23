@@ -58,6 +58,7 @@ impl Worker {
                         let result: anyhow::Result<OriginationOutcome> = async {
                             let session = resolver
                                 .project_credential(&job.credential_id, &job.leg.session_id)?;
+                            let deadline = ring_deadline(store.clone(), job.clone()).await?;
                             let prepared = orchestrator
                                 .prepare_outbound_connection(
                                     OriginateRequest::new(
@@ -67,7 +68,10 @@ impl Worker {
                                         Direction::Outbound,
                                         CapabilityDescriptor::default(),
                                     )
-                                    .with_transport(Transport::Sip),
+                                    .with_transport(Transport::Sip)
+                                    .with_context(
+                                        connect_service::invite_expiry::ringing_until(deadline),
+                                    ),
                                 )
                                 .await?;
                             let connection_id = prepared.connection_id().clone();
@@ -174,6 +178,27 @@ async fn check_authority(store: Arc<Store>, job: connect_store::SipLegJob) -> an
         .await
         .map_err(|_| connect_protocol::Error::storage())?
         .map_err(Into::into)
+}
+
+// A call that may no longer be placed has no time left. The admission check
+// before commit records that refusal, so nothing is sent for it.
+async fn ring_deadline(
+    store: Arc<Store>,
+    job: connect_store::SipLegJob,
+) -> anyhow::Result<tokio::time::Instant> {
+    let until = tokio::task::spawn_blocking(move || store.sip_deadline(&job))
+        .await
+        .map_err(|_| connect_protocol::Error::storage())??;
+    let left = until.map_or(0, |until| {
+        until
+            .saturating_mul(1000)
+            .saturating_sub(chrono::Utc::now().timestamp_millis())
+            .max(0) as u64
+    });
+    let now = tokio::time::Instant::now();
+    Ok(now
+        .checked_add(Duration::from_millis(left))
+        .unwrap_or(now + connect_store::ringing::LONGEST_RING))
 }
 
 // A resolver translates storage faults to its protocol-facing 503 error. Keep
