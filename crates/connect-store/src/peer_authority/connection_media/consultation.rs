@@ -277,6 +277,13 @@ impl NativeConsultationRead {
             .filter_map(ConsultationMediaOrigin::native)
     }
 
+    /// The person consulted, unless a telephone carries them.
+    pub fn native_candidate(&self) -> Option<&NativeMediaOrigin> {
+        let primary = self.selection.origin.request().connection_id.as_deref();
+        self.private_native_origins()
+            .find(|origin| Some(origin.connection_id()) != primary)
+    }
+
     /// Each private phone beside each signed native member of the same pair.
     pub(super) fn private_sip_pairs(
         &self,

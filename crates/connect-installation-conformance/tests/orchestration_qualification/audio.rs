@@ -64,6 +64,8 @@ pub(super) struct Programme {
     started: Instant,
     observer_revoked: bool,
     observer_closed: bool,
+    successor_revoked: bool,
+    successor_ended: Option<Instant>,
     marker_lane: Option<usize>,
     outgoing_silent: bool,
 }
@@ -87,6 +89,8 @@ impl Programme {
             started,
             observer_revoked: false,
             observer_closed: false,
+            successor_revoked: false,
+            successor_ended: None,
             marker_lane: None,
             outgoing_silent: false,
         }
@@ -123,6 +127,32 @@ impl Programme {
     }
     pub(super) fn withdraw_observer(&mut self) {
         self.observer_revoked = true;
+    }
+    /// The new device keeps its connection open and keeps listening. Only the
+    /// server may end it.
+    pub(super) fn withdraw_successor(&mut self) {
+        self.successor_revoked = true;
+    }
+    pub(super) fn successor_ended(&self) -> Option<Instant> {
+        self.successor_ended
+    }
+    /// When the caller and the current agent first heard each other again.
+    pub(super) fn restored(&self, since: Instant) -> Option<Instant> {
+        self.decoded
+            .iter()
+            .filter(|d| d.time > since && matches!((d.source, d.receiver), (0, 1) | (1, 0)))
+            .map(|d| d.time)
+            .min()
+    }
+    /// Audio sent after `since` that the new device still decoded.
+    pub(super) fn successor_heard(&self, since: Instant) -> usize {
+        self.decoded
+            .iter()
+            .filter(|d| {
+                d.receiver == 2
+                    && self.submitted[d.ordinal][d.source].is_some_and(|sent| sent > since)
+            })
+            .count()
     }
     pub(super) fn mark_session(&mut self, lane: usize) {
         assert!(lane < 2 && self.submitted.is_empty());
@@ -173,7 +203,12 @@ impl Programme {
                     let mut submitted=[None;3];
                     for (source,peer) in self.peers.iter_mut().enumerate(){
                         let Some(peer) = peer else { continue };
-                        if source != 1 || !(self.observer_revoked || self.outgoing_silent) {
+                        let silent = match source {
+                            1 => self.observer_revoked || self.outgoing_silent,
+                            2 => self.successor_revoked,
+                            _ => false,
+                        };
+                        if !silent {
                             let local = self.submitted.len();
                             let wire = self.marker_lane.map_or(local, |lane| local * 2 + lane);
                             let bytes=sequence::payload(source, wire);
@@ -186,7 +221,7 @@ impl Programme {
                 }
                 bytes=Self::receive(retained)=>(0,bytes),
                 bytes=Self::receive(outgoing), if !self.observer_closed=>(1,bytes),
-                bytes=Self::receive(candidate)=>(2,bytes),
+                bytes=Self::receive(candidate), if self.successor_ended.is_none()=>(2,bytes),
             };
             let time = Instant::now();
             let data = match data {
@@ -196,6 +231,14 @@ impl Programme {
                     | connect_client::ClientError::Authentication,
                 ) if receiver == 1 && self.observer_revoked => {
                     self.observer_closed = true;
+                    continue;
+                }
+                Err(
+                    connect_client::ClientError::Transport
+                    | connect_client::ClientError::MediaEnded
+                    | connect_client::ClientError::Authentication,
+                ) if receiver == 2 && self.successor_revoked => {
+                    self.successor_ended = Some(time);
                     continue;
                 }
                 other => other.unwrap(),
