@@ -164,3 +164,122 @@ fn a_change_without_a_provisioning_owner_stays_final() {
     });
     assert_eq!(reader.code(&f, &original), "forbidden");
 }
+
+/// Commits changes of these keys. Each begins before the one before it ends.
+fn commit(f: &Fixture, original: &RuntimeReplacement, relations: &[(&str, &str)]) {
+    use crate::media_authorization::established::Key;
+    let owner = f.store.require_runtime_owner().unwrap();
+    change(f, original, |held| {
+        let c = f.store.connection_with_authority(held).unwrap();
+        let begun = relations.iter().map(|(relation, id)| {
+            let mut ticket = Suspended::new();
+            let changes = [Key::new(relation, id, None)].into();
+            owner.memberships.suspend(&changes, &mut ticket).unwrap();
+            ticket
+        });
+        for ticket in begun.collect::<Vec<_>>() {
+            owner.memberships.settle(&c, ticket, true);
+        }
+    });
+}
+
+#[test]
+fn an_overlapping_change_does_not_forget_that_the_owner_publishes_next() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let provisioning = ("conversation", original.conversation.as_str());
+    let session = ("session-view", original.session.as_str());
+    commit(&f, &original, &[provisioning, session]);
+    assert_eq!(reader.code(&f, &original), "authority-busy");
+}
+
+fn revoke_identity(f: &Fixture, identity: &str) {
+    use connect_protocol::provisioning::{ProvisioningCommand, ProvisioningOutcome};
+    let found = {
+        let c = f.store.connection().unwrap();
+        crate::identity::directory::lookup(&c, identity)
+            .unwrap()
+            .outcome()
+            .unwrap()
+    };
+    let ProvisioningOutcome::Identity { revision, .. } = found else {
+        panic!("expected an identity")
+    };
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store
+        .execute_provisioning(
+            &admin.credential_id,
+            ProvisioningCommand::RevokeIdentity {
+                operation_id: "revoke-former-member".into(),
+                identity_id: identity.into(),
+                expected_revision: revision,
+            },
+        )
+        .unwrap();
+}
+
+/// The same call, seen from the person who did not start it.
+fn other_side(f: &Fixture, original: &RuntimeReplacement) -> RuntimeReplacement {
+    let c = f.store.connection().unwrap();
+    let cid = &original.conversation;
+    let other = crate::audience::member(&c, &original.retained_owner, cid, true).unwrap();
+    RuntimeReplacement {
+        tenant: original.tenant.clone(),
+        owner: original.retained_owner.clone(),
+        durable_keys: original.durable_keys,
+        operation: original.operation.clone(),
+        record: original.record.clone(),
+        conversation: original.conversation.clone(),
+        session: original.session.clone(),
+        source: original.retained.clone(),
+        retained: original.source.clone(),
+        candidate: None,
+        participant: other.participant_id,
+        epoch: other.membership_epoch,
+        initiator: original.initiator.clone(),
+        retained_owner: original.owner.clone(),
+        target: None,
+    }
+}
+
+fn removed(roster: &mut crate::RuntimeRoster, gone: &RuntimeReplacement) {
+    let entry = actor_member(roster, gone);
+    entry.member.active = false;
+    entry.state = "removed".into();
+}
+
+/// Nobody publishes after these revocations. The conversation's owner watches
+/// its present members only, so the roster of those who stay has to last.
+#[test]
+fn revoking_somebody_who_already_left_keeps_the_others_connected() {
+    for (initiator, published) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (f, original) = setup();
+        let other = other_side(&f, &original);
+        let (gone, stays) = if initiator {
+            (&original, Reader::retained(&f, &original))
+        } else {
+            (&other, Reader::owner(&f))
+        };
+        assert_eq!(gone.owner == original.initiator, initiator);
+        let mut next = roster(&f, &original, 2);
+        change_with(&f, &original, &gone.owner, |held| revoke(&f, held, gone));
+        removed(&mut next, gone);
+        next.conversation_revision += 1;
+        let directory = f
+            .store
+            .runtime_session_directory(&original.conversation)
+            .unwrap();
+        let mut next = Some(next);
+        if published {
+            let next = next.take().unwrap();
+            f.store.publish_runtime_roster(next).unwrap();
+            assert_eq!(stays.code(&f, &original), "ok");
+        }
+        revoke_identity(&f, &gone.owner);
+        assert!(directory.current(), "nothing wakes the owner");
+        if let Some(next) = next {
+            f.store.publish_runtime_roster(next).unwrap();
+        }
+        assert_eq!(stays.code(&f, &original), "ok");
+    }
+}
