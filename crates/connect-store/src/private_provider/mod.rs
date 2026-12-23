@@ -632,9 +632,15 @@ impl Store {
     )> {
         // The original read validated these names. They route admission only;
         // fresh complete facts/footprint below and inside TX remain mandatory.
-        let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(5));
+        // Wait in line like any other command, so that readers which keep
+        // overlapping cannot hold the lock for good. If one reader outlasts
+        // that wait, the immediate attempt arms its release for the caller.
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let held = admission_stage(phase, "file-admission", || {
-            self.acquire_authority(hint, &wait)
+            match self.acquire_authority(hint, &wait) {
+                Err(error) if error.code == "authority-busy" => self.try_acquire_authority(hint),
+                result => result,
+            }
         })?;
         let c = admission_stage(phase, "sql-reacquire", || self.try_connection())?;
         let current = admission_stage(phase, "scope-rederive", || {

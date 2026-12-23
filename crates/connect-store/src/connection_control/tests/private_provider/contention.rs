@@ -61,3 +61,91 @@ fn a_permission_that_runs_out_during_the_check_is_refused() {
     let answer = check_across_a_second(1);
     assert!(!matches!(answer, Ok(Some(_))), "{answer:?}");
 }
+
+/// Refuses `reserve` while another reader holds the conversation, then checks
+/// that the release of exactly that reader wakes the caller.
+async fn wakes_on_release<T>(
+    f: &Fixture,
+    context: &PrivateProviderContext,
+    mut reserve: impl FnMut(crate::PrivateProviderRead) -> crate::Result<T>,
+) -> T {
+    let read = unbusy(|| f.store.try_private_provider_read(context));
+    let conversation =
+        crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
+    let held = f.store.try_acquire_authority(&[conversation]).unwrap();
+    let (refused, mut wake) = Store::contended_attempt(|| reserve(read));
+    assert_eq!(refused.err().unwrap().code, "authority-busy");
+    assert!(wake.blocked(), "the caller has no release to wait for");
+    {
+        let mut waiting = std::pin::pin!(wake.released());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let answer = std::future::Future::poll(waiting.as_mut(), &mut cx);
+        assert!(answer.is_pending(), "nothing was released yet");
+    }
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(5), wake.released())
+        .await
+        .expect("the holder's release wakes the caller");
+    let mut read = Some(unbusy(|| f.store.try_private_provider_read(context)));
+    unbusy(|| {
+        let read = read
+            .take()
+            .map_or_else(|| f.store.try_private_provider_read(context), Ok)?;
+        reserve(read)
+    })
+}
+
+#[tokio::test]
+async fn a_busy_conversation_delays_the_creation_and_the_export_until_its_release() {
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let attempt = wakes_on_release(&f, &context, |read| {
+        f.store
+            .begin_private_provider_context(context.clone(), read)
+    })
+    .await;
+    let receipt = attempt.created("contended-provider".into()).unwrap();
+    unbusy(|| f.store.record_private_provider_created(&receipt));
+    wakes_on_release(&f, &context, |read| {
+        f.store.begin_private_provider_export(context.clone(), read)
+    })
+    .await;
+}
+
+/// Two readers whose holds always overlap, as media refreshes and status reads
+/// of a busy call do. The conversation is never free unless a writer waits.
+#[test]
+fn readers_that_keep_overlapping_do_not_end_the_creation() {
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let started = std::sync::Barrier::new(3);
+    let hold = std::time::Duration::from_millis(40);
+    let result = std::thread::scope(|threads| {
+        for offset in [hold / 2, hold] {
+            let (f, stop, started) = (&f, &stop, &started);
+            threads.spawn(move || {
+                let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read)
+                    .unwrap();
+                let first = f.store.try_acquire_authority(std::slice::from_ref(&scope));
+                started.wait();
+                std::thread::sleep(offset);
+                drop(first.unwrap());
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(held) = f.store.try_acquire_authority(std::slice::from_ref(&scope)) {
+                        std::thread::sleep(hold);
+                        drop(held);
+                    }
+                }
+            });
+        }
+        started.wait();
+        let result = f
+            .store
+            .begin_private_provider_context(context.clone(), read);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        result
+    });
+    result.unwrap();
+}
