@@ -5,6 +5,7 @@ use crate::{NativeConsultationRead, NativeConsultationSelection};
 use execution::consultation::{completion, issued, Issued};
 use std::sync::Weak;
 mod preparation;
+pub(super) use preparation::preflight_stopped;
 pub(crate) use preparation::settle_after_provider_closed;
 pub use preparation::NativeConsultationPreparation;
 
@@ -211,6 +212,7 @@ pub(super) fn recovery_disposition(
             c,
             &row.record.record_id,
         )?
+        || super::private_execution::provider_ending(c, store, &row.record.record_id)?
     {
         return Ok(None);
     }

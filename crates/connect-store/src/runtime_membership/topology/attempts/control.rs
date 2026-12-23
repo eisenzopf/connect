@@ -263,6 +263,12 @@ pub(crate) fn reporting(c: &Connection, id: &str) -> Result<bool> {
         || private::physical(c, id)?.is_some_and(|a| a.reporting))
 }
 
+/// This original was cancelled or stopped, and what it started has yet to
+/// report its end. It may not be used for anything new.
+pub(crate) fn ending(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| s.state(id))? == Some(OperationState::Preparing))
+}
+
 /// `unknown` is this original's final result, not only what can be read now.
 pub(crate) fn finished_unknown(c: &Connection, id: &str) -> Result<bool> {
     Ok(read(c, |s| s.state(id))? == Some(OperationState::Unknown))
@@ -534,7 +540,15 @@ impl State {
                             return Err(Error::storage());
                         }
                         result.problem = problem.clone();
-                        if started {
+                        if p.state == OperationState::Preparing
+                            && base.progress.state == OperationState::Accepted
+                            && attempt.is_none()
+                            && private.is_some_and(|v| v.provider_only)
+                        {
+                            // It stopped before its media switch. Its provider
+                            // still has to report its own end.
+                            OperationState::Preparing
+                        } else if started {
                             OperationState::Unknown
                         } else if base.cancelled {
                             OperationState::Cancelled
@@ -1223,6 +1237,21 @@ pub(crate) fn settle(
     problem: Option<serde_json::Value>,
     receipt: Option<Decision>,
 ) -> Result<Pending> {
+    let wait = receipt.is_none() && private::awaits_provider(c, store, &row.record.record_id)?;
+    settle_as(store, c, row, problem, receipt, wait)
+}
+/// The provider's owner gave up without observing the provider's end.
+pub(crate) fn abandon(store: &Store, c: &Connection, row: &Saved) -> Result<Pending> {
+    settle_as(store, c, row, None, None, false)
+}
+fn settle_as(
+    store: &Store,
+    c: &Connection,
+    row: &Saved,
+    problem: Option<serde_json::Value>,
+    receipt: Option<Decision>,
+    wait: bool,
+) -> Result<Pending> {
     let id = &row.record.record_id;
     let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
     let mut p = base.progress.clone();
@@ -1237,6 +1266,8 @@ pub(crate) fn settle(
         OperationState::Completed
     } else if receipt.is_some() && row.record.state != OperationState::Unknown && reporting(c, id)?
     {
+        OperationState::Preparing
+    } else if wait && base.progress.state == OperationState::Accepted {
         OperationState::Preparing
     } else if started || row.record.state == OperationState::Unknown {
         OperationState::Unknown
@@ -1507,6 +1538,7 @@ mod tests {
             steps: 2,
             spent: true,
             reporting: false,
+            provider_only: false,
         });
         assert!(state.prepare_step(&d, None, observed).is_err());
         d.progress.previous = 3;
@@ -1679,10 +1711,21 @@ mod tests {
             s.originals["opr_a"].progress.state,
             OperationState::Preparing
         );
-        // Once nobody can report it, the original finishes unknown. That is final.
-        d.change = Change::Settle { problem: None };
+        // A second request with another ID finds the first one. It stops nothing again.
+        let Change::Decision(ref mut v) = d.change else {
+            unreachable!()
+        };
+        v.record.push_str("_second");
+        v.operation.push_str("-second");
         d.progress.previous = 4;
         d.progress.revision = 5;
+        let update = s.prepare(&d, Some(&attempt)).unwrap();
+        assert!(!update.released && !update.abort_original);
+        s.publish(update);
+        // Once nobody can report it, the original finishes unknown. That is final.
+        d.change = Change::Settle { problem: None };
+        d.progress.previous = 5;
+        d.progress.revision = 6;
         d.progress.state = OperationState::Cancelled;
         assert!(s.prepare(&d, Some(&attempt)).is_err());
         d.progress.state = OperationState::Unknown;
@@ -1690,8 +1733,8 @@ mod tests {
         assert!(!update.released && !update.abort_original);
         s.publish(update);
         assert_eq!(s.originals["opr_a"].progress.state, OperationState::Unknown);
-        d.progress.previous = 5;
-        d.progress.revision = 6;
+        d.progress.previous = 6;
+        d.progress.revision = 7;
         assert!(s.prepare(&d, Some(&attempt)).is_err());
     }
 

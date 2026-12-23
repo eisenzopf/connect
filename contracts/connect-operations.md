@@ -350,7 +350,8 @@ topology; or a named person's custody release, when the server has itself checke
 facts that make it safe. Only that confirmed closure or a custody release frees a
 reservation here. Neither changes the outcome, so waiters keep waiting.
 
-- A closure frees the claim of a consultation whose media switch was never submitted.
+- A closure frees the claim of a consultation whose media switch was never submitted and
+  that finished before its provider's end was known.
   The topology is then the one before it, and what it left behind is its own provider
   or telephone leg. The end of another leg, a deadline or a restart is no evidence.
 - A submitted switch keeps its reservation. The end of a leg does not show who controls

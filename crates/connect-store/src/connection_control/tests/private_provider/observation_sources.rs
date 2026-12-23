@@ -232,6 +232,32 @@ fn private_source_rejects_uncertain_memory_and_a_departed_speaker_before_buffer_
     assert!(settled(|| f.store.try_private_provider_media_read(&context, &applied)).is_err());
 }
 
+/// Lines were published. A confirmed export cannot become uncertain later: its
+/// receipt consumes the attempt that alone may report a doubt.
+#[test]
+fn published_private_lines_end_with_the_device_they_came_from() {
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let applied = Arc::new(delivered(&f, &context));
+    let _native = established(&f, &sources, &candidate, &origin);
+    let source = f
+        .store
+        .bind_private_provider_observation_source(&publisher(&f), &context, applied.clone(), caps())
+        .unwrap();
+    f.store
+        .publish_session_observation(&source, "one", transcript())
+        .unwrap();
+    assert_eq!(page(&f, 0).observations.len(), 1);
+    // The consultant's device goes away and its generation advances.
+    f.retire_offer(&candidate);
+    assert!(page(&f, 0).observations.is_empty());
+    assert!(f
+        .store
+        .publish_session_observation(&source, "late", transcript())
+        .is_err());
+    assert!(settled(|| f.store.try_private_provider_media_read(&context, &applied)).is_err());
+}
+
 #[test]
 fn private_buffer_is_hidden_when_original_human_listener_loses_exported_history() {
     use connect_protocol::{membership::*, messages::*, Operation, Outcome};

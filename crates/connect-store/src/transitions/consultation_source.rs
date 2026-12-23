@@ -125,6 +125,14 @@ fn initialization_outstanding(c: &Connection, record: &str, mounted: bool) -> Re
     rows::unsettled(c, record)
 }
 
+/// The media attempt decides this original. A preparation that was stopped
+/// before its switch leaves only the provider, whose owner then reports.
+fn media_attempted(c: &Connection, row: &rows::Saved) -> Result<bool> {
+    Ok((row.native_consultation || !row.record.effects.is_empty())
+        && !(super::native_control::ending(c, &row.record.record_id)?
+            && row.record.effects.iter().all(|effect| effect.attempt == 0)))
+}
+
 /// What the live Session owner holds under the linked private Connection.
 #[derive(Clone, Copy)]
 struct HeldLeg<'a> {
@@ -199,10 +207,7 @@ impl Store {
             let row = rows::by_record(&c, &origin.record)?;
             // These facts are monotonic; ordinary completed media must not
             // acquire a new Conversation writer merely to reject settlement.
-            if row.record.state.terminal()
-                || row.native_consultation
-                || !row.record.effects.is_empty()
-            {
+            if row.record.state.terminal() || media_attempted(&c, &row)? {
                 return Ok(false);
             }
         }
@@ -229,8 +234,7 @@ impl Store {
         }
         let mounted = super::native_control::admission(&tx, &origin.record)?.is_some();
         if row.record.state.terminal()
-            || row.native_consultation
-            || !row.record.effects.is_empty()
+            || media_attempted(&tx, &row)?
             || initialization_outstanding(&tx, &origin.record, mounted)? != unconfirmed
         {
             return Ok(false);
@@ -240,8 +244,7 @@ impl Store {
             if !mounted || recorded == Some(OperationState::Unknown) {
                 return Ok(false);
             }
-            super::native_control::settle(self, &tx, &row, None, None)?
-                .commit(self, tx, || Ok(()))?;
+            super::native_control::abandon(self, &tx, &row)?.commit(self, tx, || Ok(()))?;
             return Ok(true);
         }
         let (state, code) = if row.record.cancel_requested {

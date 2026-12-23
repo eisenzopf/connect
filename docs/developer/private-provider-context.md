@@ -261,8 +261,10 @@ blocked while that provisional floor is unsubmitted, preventing queued private
 input from being reclassified as public when the floor is removed. The candidate
 remains private. A captured preparation cannot cancel a possible native submission.
 Revoked execution credentials do not prevent narrow no-IO metadata settlement.
-Provider cleanup remains independently unknown until actual termination is
-recorded, including lease-expiry recovery.
+The original stays `preparing` while the provider's owner can still report its end,
+also after the lease or the deadline has passed. The recorded end settles it
+`failed`, or `cancelled` when that was requested. If the owner gives up or the
+server restarts first, it finishes `unknown` and a later end is evidence only.
 
 Provider PCM is buffered for at most 200 ms from the earliest received fragment,
 within 1280 bytes. Complete and partial expired frames are discarded; subsequent

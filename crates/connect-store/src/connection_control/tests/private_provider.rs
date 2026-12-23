@@ -9,7 +9,9 @@ mod released_claims;
 use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
 };
-use connect_protocol::transitions::{OperationAction, OperationRecord, OperationState};
+use connect_protocol::transitions::{
+    EffectState, OperationAction, OperationRecord, OperationState,
+};
 use std::sync::Arc;
 mod session_held;
 type ProviderFixture = (
@@ -138,8 +140,8 @@ fn read(
     candidate: &Arc<NativeMediaOrigin>,
     origin: &NativeConsultationOrigin,
 ) -> crate::NativeConsultationRead {
-    f.store
-        .try_native_consultation_scene_read(
+    unbusy(|| {
+        f.store.try_native_consultation_scene_read(
             origin,
             &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
             &[sources[0].clone(), candidate.clone()]
@@ -149,7 +151,7 @@ fn read(
             &[sources[2].clone()],
             &[],
         )
-        .unwrap()
+    })
 }
 fn prepared(
     f: &Fixture,
@@ -158,9 +160,34 @@ fn prepared(
     origin: &NativeConsultationOrigin,
     endpoint: &str,
 ) -> PrivateProviderContext {
-    f.store
-        .prepare_private_provider_context(read(f, sources, candidate, origin), &f.keys[0], endpoint)
-        .unwrap()
+    unbusy(|| {
+        f.store.prepare_private_provider_context(
+            read(f, sources, candidate, origin),
+            &f.keys[0],
+            endpoint,
+        )
+    })
+}
+/// The media preparation of a consultation whose context was delivered.
+fn prepared_media(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &NativeConsultationOrigin,
+) -> crate::NativeConsultationLease {
+    unbusy(|| {
+        f.store.prepare_native_consultation(
+            read(f, sources, candidate, origin),
+            media_plan(origin, sources, candidate),
+        )
+    })
+    .unwrap()
+}
+fn state(f: &Fixture, origin: &NativeConsultationOrigin) -> OperationState {
+    let action = OperationAction::Get {
+        operation_id: origin.request().operation_id.clone(),
+    };
+    unbusy(|| f.store.execute_operation_action(&f.keys[0], action.clone())).state
 }
 /// The immediate reads never wait. A background publication of the last commit
 /// may still hold the fence for a moment, which callers retry as busy.
@@ -614,14 +641,7 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
         let (f, sources, candidate, origin, endpoint) = fresh_fixture();
         let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
         let receipt = delivered(&f, &context);
-        let lease = f
-            .store
-            .prepare_native_consultation(
-                read(&f, &sources, &candidate, &origin),
-                media_plan(&origin, &sources, &candidate),
-            )
-            .unwrap()
-            .unwrap();
+        let lease = prepared_media(&f, &sources, &candidate, &origin);
         let proof = lease.preparation();
         if started {
             let read = f.store.native_consultation_attempt_read(&lease).unwrap();
@@ -645,22 +665,47 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
                 )
                 .unwrap()
         };
-        // Stopping this preparation settled the original as unknown, and no
-        // later close changes a settled original.
-        assert_eq!(get().state, OperationState::Unknown);
+        // The provider still exists and its owner still reports its end, so a
+        // stopped preparation decides nothing. A possible switch does.
+        assert_eq!(
+            get().state,
+            if started {
+                OperationState::Unknown
+            } else {
+                OperationState::Preparing
+            }
+        );
         if !started {
+            assert_eq!(get().effects[0].state, EffectState::Cancelled);
+            assert_eq!(f.store.recover_transition_work(10).unwrap(), 0);
             assert!(f
                 .store
                 .try_native_media_read(&sources[0], Some(&sources[1]))
                 .is_ok());
+            // Nothing new may use the private context.
+            assert_eq!(
+                settled(|| f.store.native_consultation_target(&origin))
+                    .err()
+                    .unwrap()
+                    .code,
+                "forbidden"
+            );
+            assert_eq!(private_view(&f, &origin).unwrap_err().code, "forbidden");
         }
         f.store.record_private_provider_closed(&receipt).unwrap();
-        assert_eq!(get().state, OperationState::Unknown);
+        let ended = get();
         if started {
+            assert_eq!(ended.state, OperationState::Unknown);
             assert!(f
                 .store
                 .try_native_media_read(&sources[0], Some(&sources[1]))
                 .is_err());
+        } else {
+            assert_eq!(ended.state, OperationState::Failed);
+            assert_eq!(
+                ended.problem.unwrap()["code"],
+                "native-consultation-preflight-stopped"
+            );
         }
         assert!(!f
             .store
@@ -670,18 +715,11 @@ fn stopped_native_preparation_keeps_provider_uncertainty_until_actual_captured_t
 }
 
 #[test]
-fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unknown() {
+fn expired_unstarted_native_preparation_waits_for_its_provider_to_report_its_end() {
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let _lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
+    let _lease = prepared_media(&f, &sources, &candidate, &origin);
     // The worker's lease ends. Nobody renewed it.
     let expired = lease_end(&f, &origin);
     let _clock = crate::test_clock::Clock::at(expired);
@@ -696,7 +734,7 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
             .unwrap()
     };
     let pending = get();
-    assert_eq!(pending.state, OperationState::Unknown);
+    assert_eq!(pending.state, OperationState::Preparing);
     assert_eq!(
         pending.effects[0].state,
         connect_protocol::transitions::EffectState::Cancelled
@@ -706,7 +744,75 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
         .try_native_media_read(&sources[0], Some(&sources[1]))
         .is_ok());
     f.store.record_private_provider_closed(&receipt).unwrap();
-    assert_eq!(get().state, OperationState::Unknown);
+    assert_eq!(get().state, OperationState::Failed);
+}
+
+#[test]
+fn a_cancelled_unstarted_preparation_settles_on_its_providers_end() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let receipt = delivered(&f, &context);
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
+    let decision = cancel(&f, &origin, "cancel-prepared");
+    assert_eq!(decision["disposition"], "cancel_requested");
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    // The prepared switch can no longer be submitted.
+    assert!(f.store.native_consultation_attempt_read(&lease).is_err());
+    f.store.record_private_provider_closed(&receipt).unwrap();
+    assert_eq!(original(&f, &origin).state, OperationState::Cancelled);
+}
+
+#[test]
+fn the_providers_owner_does_not_decide_a_submitted_switch() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let _receipt = delivered(&f, &context);
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    drop(read);
+    cancel(&f, &origin, "cancel-submitted");
+    // The switch can still be reported, whatever became of the provider.
+    assert!(!f
+        .store
+        .abandon_native_consultation_initialization(&origin)
+        .unwrap());
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    f.store.native_consultation_uncertain(attempt).unwrap();
+}
+
+#[test]
+fn a_cancelled_consultation_admits_no_private_connection_while_its_provider_ends() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let _capture = created(&f, &context, "ending-while-offered");
+    let mut intent = f.request(2, "late-private").intent;
+    intent.session_id = origin.request().session_id.clone();
+    let digest = {
+        let c = f.store.connection().unwrap();
+        crate::runtime_membership::topology::attempts::control::parent(&c, origin.record_id())
+            .unwrap()
+            .unwrap()
+            .progress
+            .original_digest
+    };
+    // Every offer for the private leg first asks for its open consultation.
+    let parent = || {
+        settled(|| {
+            crate::connection_control::private_consultation::session::current_parent(
+                &f.store,
+                origin.record_id(),
+                &digest,
+                &f.keys[0],
+                &intent,
+            )
+            .map(|_| ())
+        })
+    };
+    parent().unwrap();
+    cancel(&f, &origin, "cancel-before-offer");
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    assert_eq!(parent().unwrap_err().code, "forbidden");
 }
 
 #[test]
@@ -1296,14 +1402,7 @@ fn private_provider_confirmed_initialization_allows_one_native_ai_preparation() 
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
     assert_eq!(lease.record_id(), origin.record_id());
     f.store
         .record_private_provider_transcript(
@@ -1363,14 +1462,32 @@ fn private_provider_context_source_loss_recovery_distinguishes_unstarted_from_po
                 },
             )
             .unwrap();
-        assert_eq!(
-            status.state,
-            if started {
-                connect_protocol::transitions::OperationState::Unknown
-            } else {
-                connect_protocol::transitions::OperationState::Failed
-            }
-        );
+        if started {
+            // The provider may be created. Its owner still has to report that.
+            assert_eq!(status.state, OperationState::Preparing);
+            // A status check now needs no writer, so running audio cannot refuse it.
+            let packet = f.store.try_native_media_read(&sources[1], None).unwrap();
+            let action = OperationAction::Get {
+                operation_id: origin.request().operation_id.clone(),
+            };
+            let again = f
+                .store
+                .execute_operation_action(&f.keys[0], action)
+                .unwrap();
+            assert_eq!(again, status);
+            drop(packet);
+            assert!(!f
+                .store
+                .fail_native_consultation_initialization(&origin, "gave-up")
+                .unwrap());
+            assert!(f
+                .store
+                .abandon_native_consultation_initialization(&origin)
+                .unwrap());
+            assert_eq!(state(&f, &origin), OperationState::Unknown);
+        } else {
+            assert_eq!(status.state, OperationState::Failed);
+        }
         assert_eq!(f.count("native_consultation_attempts"), 0);
     }
 }
@@ -1681,14 +1798,21 @@ fn private_provider_changed_session_revision_settles_stopped_preparation_without
                 },
             )
             .unwrap();
-        assert_eq!(
-            status.state,
-            if started {
-                connect_protocol::transitions::OperationState::Unknown
-            } else {
-                connect_protocol::transitions::OperationState::Failed
-            }
-        );
+        if started {
+            // The provider may be created. Its owner still has to report that.
+            assert_eq!(status.state, OperationState::Preparing);
+            assert!(!f
+                .store
+                .fail_native_consultation_initialization(&origin, "gave-up")
+                .unwrap());
+            assert!(f
+                .store
+                .abandon_native_consultation_initialization(&origin)
+                .unwrap());
+            assert_eq!(state(&f, &origin), OperationState::Unknown);
+        } else {
+            assert_eq!(status.state, OperationState::Failed);
+        }
         assert!(f.store.try_private_provider_read(&context).is_err());
         assert_eq!(f.count("native_consultation_attempts"), 0);
     }
@@ -2688,14 +2812,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let _lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
+    let _lease = prepared_media(&f, &sources, &candidate, &origin);
     let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let scopes = [
         crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Read).unwrap(),
@@ -2776,10 +2893,10 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
         worker.join().unwrap();
         result.unwrap()
     });
-    assert_eq!(recovered.state, OperationState::Unknown);
+    assert_eq!(recovered.state, OperationState::Preparing);
     assert_eq!(recovered.effects[0].state, EffectState::Cancelled);
-    // No audience IO started. Unconfirmed provider termination still prevents
-    // a failed/no-effect result; its original closure receipt settles that fact.
+    // No audience IO started. The provider's owner still has to report its end,
+    // and only that closure receipt settles the original.
     let packet = f.store.try_native_media_read(&sources[2], None).unwrap();
     let again = f
         .store
@@ -2802,8 +2919,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
             },
         )
         .unwrap();
-    // A settled unknown is final. The close is evidence about it.
-    assert_eq!(closed.state, OperationState::Unknown);
+    assert_eq!(closed.state, OperationState::Failed);
     assert_eq!(closed.effects[0].id, recovered.effects[0].id);
 }
 

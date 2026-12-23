@@ -149,14 +149,17 @@ pub(super) fn due(
         return Ok(None);
     }
     if row.record.command_type != "session.handoff" {
-        // No deadline settles a requested cancellation while the provider's
-        // owner is still here to report its end.
-        if row.record.cancel_requested
-            && !row.native_consultation
-            && original.runtime == store.runtime_epoch()
-            && private_execution::provider::owned(c, &row.record.record_id)?
-        {
-            return Ok(None);
+        if native_control::ending(c, &row.record.record_id)? {
+            // No deadline settles a cancelled or stopped original while the
+            // provider's owner is still here to report its end.
+            if private_execution::awaits_provider(c, store, &row.record.record_id)? {
+                return Ok(None);
+            }
+            // The provider reported its end, and no switch was submitted.
+            if private_execution::physical(c, &row.record.record_id)?.is_some_and(|p| !p.spent) {
+                let stopped = row.native_consultation && !row.record.cancel_requested;
+                return Ok(Some(stopped.then(native_consultations::preflight_stopped)));
+            }
         }
         let interrupted =
             store.recover_foreign_runtime && original.runtime != store.runtime_epoch();

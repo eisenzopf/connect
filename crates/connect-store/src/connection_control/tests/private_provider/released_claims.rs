@@ -42,8 +42,8 @@ fn refused(f: &Fixture, sources: &[Arc<NativeMediaOrigin>], operation: &str) {
     assert_eq!(consult(f, sources, operation).unwrap_err().code, "conflict");
 }
 
-/// The media preparation was stopped before anything was submitted. The
-/// provider that was prepared for it is still there.
+/// The media preparation was stopped before anything was submitted, and nobody
+/// could say whether the provider that was prepared for it had ended.
 fn stopped() -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
@@ -53,17 +53,16 @@ fn stopped() -> (
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
     assert!(f
         .store
         .settle_native_consultation_preparation(&lease.preparation())
+        .unwrap());
+    // The provider's owner ends without having observed the provider's end.
+    assert_eq!(original(&f, &origin).state, OperationState::Preparing);
+    assert!(f
+        .store
+        .abandon_native_consultation_initialization(&origin)
         .unwrap());
     assert_eq!(original(&f, &origin).state, OperationState::Unknown);
     (f, sources, origin, receipt)
@@ -106,14 +105,7 @@ fn a_submitted_switch_keeps_the_session_after_the_provider_ended() {
     let (f, sources, candidate, origin, endpoint) = fresh_fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
-    let lease = f
-        .store
-        .prepare_native_consultation(
-            read(&f, &sources, &candidate, &origin),
-            media_plan(&origin, &sources, &candidate),
-        )
-        .unwrap()
-        .unwrap();
+    let lease = prepared_media(&f, &sources, &candidate, &origin);
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
     let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
     drop(read);
