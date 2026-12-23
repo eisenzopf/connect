@@ -585,6 +585,187 @@ fn whoever_an_earlier_handoff_left_behind_hears_nobody_after_the_next() {
     assert!(prepare(&plan).unwrap().is_some());
 }
 
+/// A spent invitation lets its connection give the call away once more. It
+/// never lets the call come back to that same connection.
+#[test]
+fn a_spent_invitation_does_not_bring_the_call_back_to_its_connection() {
+    let talk = PrivateTalk::new();
+    let (_, before) = talk.taken_by(&talk.colleague);
+    talk.pass_on(&before);
+    let back = [
+        &talk.last,
+        &talk.caller,
+        &talk.colleague,
+        &talk.first,
+        &talk.second_device,
+    ]
+    .map(Arc::clone);
+    let returned = talk.ask(3, "gives-back", &back, false);
+    let refused = talk.f.store.try_native_handoff_read(&returned, &back);
+    assert_eq!(refused.err().unwrap().code, "forbidden");
+}
+
+/// One caller is in one unfinished handoff at most. Nobody can ask for a second
+/// one before the first has an outcome, and what Core is carrying out cannot be
+/// planned again either.
+#[test]
+fn a_caller_is_never_in_two_unfinished_handoffs() {
+    let talk = PrivateTalk::new();
+    let (_, before) = talk.taken_by(&talk.colleague);
+    let onward = talk.onward();
+    let store = &talk.f.store;
+    let one = talk.ask(2, "passes-on", &onward, false);
+    // The colleague asks again, for somebody else. The last agent asks for the
+    // same caller on behalf of the colleague.
+    let [colleague, caller, last, first, second_device] = onward.each_ref();
+    let elsewhere = [colleague, caller, first, last, second_device].map(Arc::clone);
+    let second_is_refused = |when: &str| {
+        for (issuer, scene) in [(2, &elsewhere), (2, &onward), (3, &onward)] {
+            let revision = talk.f.runtime_session().session.topology_revision;
+            let mut command =
+                handoff_reads::command(&talk.f, scene, OutgoingDisposition::Observe, revision);
+            command.operation_id = format!("second-by-{issuer}-{when}");
+            let refused = store.admit_transition_command(&talk.f.keys[issuer], command);
+            assert_eq!(refused.err().unwrap().code, "conflict", "{when}");
+        }
+    };
+    second_is_refused("accepted");
+    let plan = talk.onward_plan(&one, &before);
+    let attempt = talk.start(&one, &onward, &plan);
+    second_is_refused("started");
+    let again = store.try_native_handoff_read(&one, &onward);
+    assert_eq!(again.err().unwrap().code, "handoff-pending");
+    let receipt = talk.applied(attempt, &one, &onward, &plan);
+    second_is_refused("applied");
+    store.complete_native_handoff(&receipt).unwrap().unwrap();
+}
+
+/// An invitation is spent only by the handoff that ended the talk and gave the
+/// call to the invited connection itself, and only once that has completed.
+#[test]
+fn only_the_handoff_that_gave_them_the_call_spends_an_invitation() {
+    use crate::runtime_membership::topology::attempts::occupancy::{self, Lookup};
+    let talk = PrivateTalk::new();
+    let store = &talk.f.store;
+    let runtime = store.runtime_epoch();
+    let spent = |record: &str, port: &NativeMediaOrigin| {
+        let c = store.connection().unwrap();
+        occupancy::admitted_from(&c, runtime, "session", record, port.connection_id()).unwrap()
+    };
+    // The talk holds the caller until the handoff that ends it completes.
+    let released = || {
+        let c = store.connection().unwrap();
+        match occupancy::ended_beside(&c, runtime, "session", talk.caller.connection_id()).unwrap()
+        {
+            Lookup::Mounted(ended) => ended.contains(&talk.record),
+            Lookup::Historical => panic!("no Session ledger"),
+        }
+    };
+    let onward = talk.onward();
+    let early = talk.ask(2, "too-early", &onward, false);
+    let plan = handoff_custody::plan(&talk.f, &onward, &early, OutgoingDisposition::Observe);
+    let kept_private = |handoff| {
+        store
+            .private_floor_blocks_for_test(&talk.colleague, handoff, &plan)
+            .unwrap()
+    };
+    assert!(kept_private(&early));
+    talk.cancel(2, "too-early");
+
+    let scene = talk.away(&talk.colleague);
+    let taken = talk.ask(0, "takes-over", &scene, true);
+    let steps = handoff_custody::plan(&talk.f, &scene, &taken, OutgoingDisposition::Observe);
+    let unfinished = |when: &str| {
+        assert!(!spent(&talk.record, &talk.colleague), "{when}");
+        assert!(!released(), "{when}");
+        assert!(kept_private(&early), "{when}");
+    };
+    unfinished("accepted");
+    let attempt = talk.start(&taken, &scene, &steps);
+    unfinished("started");
+    let receipt = talk.applied(attempt, &taken, &scene, &steps);
+    unfinished("applied");
+    store.complete_native_handoff(&receipt).unwrap().unwrap();
+
+    assert!(released() && spent(&talk.record, &talk.colleague));
+    assert!(!spent("another-talk", &talk.colleague));
+    for port in [&talk.first, &talk.caller, &talk.second_device, &talk.last] {
+        assert!(!spent(&talk.record, port), "they were never invited");
+    }
+    let next = talk.ask(2, "passes-on", &onward, false);
+    assert!(!kept_private(&next));
+}
+
+/// A talk that ended before a handoff says nothing about the audience of that
+/// handoff. Whoever listened after it is closed out by the next one.
+#[test]
+fn an_older_returned_talk_does_not_reopen_a_later_audience() {
+    let (mut f, command, key, _, sources) = consultation_returns::fixture_full();
+    let (lease, _) = consultation_returns::prepared(&f, command, &key, &sources);
+    let plan = lease.plan().unwrap();
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, read) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    drop(read);
+    let observed = consultation_returns::observation(&plan);
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    f.store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    f.retire_offer(&sources[3]);
+    f.store
+        .complete_native_consultation_return(&receipt)
+        .unwrap()
+        .unwrap();
+    for index in [0, 2] {
+        handoff_reads::add_policy(&f, index);
+    }
+    let last = one_more_agent(&mut f);
+    f.engage_session();
+    let [first, caller, second] = [0, 1, 2].map(|index| sources[index].clone());
+
+    let scene = [&first, &caller, &second, &last].map(Arc::clone);
+    let revision = f.runtime_session().session.topology_revision;
+    let mut command = handoff_reads::command(&f, &scene, OutgoingDisposition::Observe, revision);
+    command.operation_id = "gives-away".into();
+    f.store
+        .admit_transition_command(&f.keys[0], command.clone())
+        .unwrap();
+    let given = f.store.native_handoff_origin(&f.keys[0], command).unwrap();
+    let before = handoff_custody::plan(&f, &scene, &given, OutgoingDisposition::Observe);
+    let receipt = handoff_roles::capture(&f, &scene, &given, OutgoingDisposition::Observe);
+    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+
+    let scene = [&second, &caller, &last, &first].map(Arc::clone);
+    let revision = f.runtime_session().session.topology_revision;
+    let mut command = handoff_reads::command(&f, &scene, OutgoingDisposition::Observe, revision);
+    command.operation_id = "passes-on".into();
+    f.store
+        .admit_transition_command(&f.keys[2], command.clone())
+        .unwrap();
+    let passed = f.store.native_handoff_origin(&f.keys[2], command).unwrap();
+    let mut plan = handoff_custody::plan(&f, &scene, &passed, OutgoingDisposition::Observe);
+    moved_on(&mut plan, &before, &scene, 1);
+    let prepare = |plan: &serde_json::Value| {
+        let read = f.store.try_native_handoff_read(&passed, &scene).unwrap();
+        f.store.prepare_native_handoff(read, plan.clone())
+    };
+    let listener = first.runtime_connection_id();
+    for speaker in [&second, &caller, &last] {
+        let mut leak = plan.clone();
+        leak["receivers"][listener] = json!([speaker.runtime_connection_id()]);
+        assert!(prepare(&leak).is_err(), "the first agent still listens");
+    }
+    plan["receivers"][listener] = json!([]);
+    assert!(prepare(&plan).unwrap().is_some());
+}
+
 /// A private leg keeps its original offer when a handoff makes it public. No
 /// Session offer stands behind its routes, so a later role change must still
 /// reach them.

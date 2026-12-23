@@ -333,6 +333,46 @@ pub(super) fn establish<T>(
     (receipt, captured)
 }
 
+/// Once a consultation has an audience attempt, Core may act on it. The path
+/// for one that never started must leave it alone from then on.
+#[test]
+fn a_consultation_with_an_audience_attempt_is_never_ended_as_unstarted() {
+    let (f, sources, command, _) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
+    let (f, sources, candidate, origin, _) = prepare_private_fixture(f, sources, command.clone());
+    let record = origin.record_id();
+    let untouched = |when: &str| {
+        let state = || {
+            let c = f.store.connection().unwrap();
+            crate::runtime_membership::topology::attempts::control::parent(&c, record)
+                .unwrap()
+                .unwrap()
+                .progress
+                .state
+        };
+        let before = state();
+        assert!(!before.terminal());
+        let ended =
+            f.store
+                .fail_native_consultation_preflight(record, &command, "preflight-timeout");
+        assert_eq!(ended.map_err(|error| error.code), Ok(false), "{when}");
+        assert_eq!(state(), before, "{when}");
+    };
+    drop(prepare(&f, &sources, &candidate, &origin));
+    untouched("reserved");
+    let (receipt, ()) = establish(&f, &sources, &candidate, &origin, |_, _, _, _, _| {
+        untouched("started")
+    });
+    untouched("applied");
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
+}
+
 #[test]
 fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
     let formats =

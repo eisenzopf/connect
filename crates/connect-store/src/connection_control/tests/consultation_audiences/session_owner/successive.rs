@@ -330,6 +330,15 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         .unwrap()
         .unwrap();
     assert!(f.store.try_native_connection_current(b).unwrap());
+    assert!(
+        !crate::transitions::private_execution::floor::returned_after(
+            &f.store.connection().unwrap(),
+            r.connection_id(),
+            &prior_record
+        )
+        .unwrap(),
+        "this private talk has not returned"
+    );
     observe();
     // Service promotes the confirmed reciprocal and unary private routes before
     // enrolling the next owner. Both members keep their exact physical origin.
