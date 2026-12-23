@@ -260,3 +260,20 @@ stay as it is.
 checks the offer cleanup that stays, so it was not removed. It still fails in
 its old setup. `contracts/device-replacement.md` still describes the removed
 steps.
+
+## Sixth part: a moved private consultation after a restart
+
+`private_successor::return_binding::a_restart_reopens_a_moved_consultation_neither_privately_nor_publicly`
+is new. A consultation's first device moves to another device, and the Store
+restarts. The completed consultation reads back unchanged. No old or new device
+can read media, alone or with any other, including the caller who was on hold.
+The consultation is not current, cannot be returned, and still restricts its
+two original connections.
+
+| Check switched off after the restart, in a scratch copy | Result |
+| --- | --- |
+| Media needs the process that admitted it | Fails: devices can read again |
+| The same, and the private restriction is forgotten | Fails: the moved device and the caller can read each other |
+| The private restriction is read back | Fails |
+| A return needs the same process | Fails |
+| A current consultation needs the same process | Passes: other checks also refuse it |
