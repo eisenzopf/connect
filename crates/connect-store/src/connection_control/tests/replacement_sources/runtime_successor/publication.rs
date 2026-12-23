@@ -7,6 +7,7 @@ use connect_protocol::replacement_activation::{
 };
 
 mod controls;
+mod credential;
 mod fixture;
 mod handoff;
 mod listening;

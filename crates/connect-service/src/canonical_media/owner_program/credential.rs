@@ -223,6 +223,13 @@ fn rebind_owner(
 }
 
 impl RtpCredentialOwner {
+    /// The phone whose two directions `stage_retained_telephone` rebinds.
+    /// Its call belongs to the Session owner, not to the native registry.
+    pub(crate) fn retained_telephone(&self) -> Result<Option<ConnectionId>> {
+        Ok(retained(&self.previous)?
+            .map(|native| ConnectionId::from_string(native.epoch.audio.from.as_str())))
+    }
+
     pub(crate) fn stage_retained_telephone(
         &self,
         store: &Store,
