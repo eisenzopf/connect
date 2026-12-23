@@ -47,7 +47,7 @@ pub(crate) fn context_messages(
     first: i64,
     last: i64,
     limit: usize,
-) -> Result<(u64, Vec<(u64, String)>)> {
+) -> Result<(u64, Vec<(u64, String, String)>)> {
     let i = index(c).ok_or_else(Error::storage)?;
     let grants = crate::membership::journal::index(c)
         .ok_or_else(Error::storage)?
@@ -111,14 +111,14 @@ pub(crate) fn context_messages(
             .ok_or_else(Error::storage)?;
         if (first..=last).contains(&seq) {
             total = total.checked_add(1).ok_or_else(Error::storage)?;
-            candidates.push((rank as u64, id));
+            candidates.push((rank as u64, id, source.event_kind().to_owned()));
         }
     }
     for seq in seqs {
         let v = s.public.get(&seq).ok_or_else(Error::storage)?;
         let id = v.message.clone().ok_or_else(Error::storage)?;
         let rank = *s.context.get(&id).ok_or_else(Error::storage)?;
-        candidates.push((rank as u64, id));
+        candidates.push((rank as u64, id, v.event_kind().to_owned()));
     }
     candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
     candidates.truncate(limit);

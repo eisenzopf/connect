@@ -204,6 +204,26 @@ pub(crate) fn event(
     m: &MemberView,
     seq: i64,
 ) -> Result<Option<JournalEvent>> {
+    notice_event(c, actor, m, seq, false)
+}
+/// Context keeps naming a record whose content is gone, so its absence is
+/// explained. The caller projects the current state, never this notice. A
+/// redacted record has its own later notice and is not named twice.
+pub(crate) fn context_event(
+    c: &Connection,
+    actor: &crate::Actor,
+    m: &MemberView,
+    seq: i64,
+) -> Result<Option<JournalEvent>> {
+    notice_event(c, actor, m, seq, true)
+}
+fn notice_event(
+    c: &Connection,
+    actor: &crate::Actor,
+    m: &MemberView,
+    seq: i64,
+    gone: bool,
+) -> Result<Option<JournalEvent>> {
     let vault = installed(c).ok_or_else(Error::storage)?;
     let notice = vault
         .state
@@ -222,10 +242,14 @@ pub(crate) fn event(
                 && r.epoch == m.membership_epoch
                 && r.participant == m.participant_id
         })
-        || read::availability(c, actor, &scope.conversation_id, &scope.session_id)?
-            != Some(notice.value())
     {
         return Ok(None);
+    }
+    // None is a refusal. Any other answer describes a permitted record.
+    match read::availability(c, actor, &scope.conversation_id, &scope.session_id)? {
+        Some(RecordAvailability::Unavailable { .. }) if gone => (),
+        Some(current) if current == notice.value() => (),
+        _ => return Ok(None),
     }
     let name = Sha256::digest(
         serde_json::to_vec(&(
