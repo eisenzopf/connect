@@ -667,6 +667,27 @@ async fn a_lost_automatic_end_silences_everybody_and_a_shown_one_nobody() {
     }
 }
 
+/// The journal stops, so neither the end nor the look for it gets an answer.
+/// The call may be over, and that is enough to end its audio.
+#[tokio::test]
+async fn an_unclear_automatic_end_silences_everybody() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("unclear-end.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let end = terminal(&w, &d, AT + 1000);
+    let stopped = w
+        .journal
+        .read(|_| -> connect_durable::Result<()> { panic!("the journal worker stops") })
+        .await;
+    assert!(stopped.is_err());
+    let answer = append(&w, &d, end, AT + 1000).await;
+    assert_eq!(answer.unwrap_err(), Refusal::Unavailable);
+    assert_eq!(w.host.silenced.load(MemoryOrder::Acquire), 1);
+    assert!(d.propagation_failed.load(MemoryOrder::Acquire));
+    assert_eq!(w.views.session("call").unwrap().state, "accepted");
+}
+
 #[tokio::test]
 async fn session_activation_can_publish_observed_join_before_start_without_reviving_terminal_session(
 ) {
