@@ -122,10 +122,7 @@ impl Store {
         sql: &'static str,
         values: &[&dyn ToSql],
     ) -> Result<Arc<AuthorityGuardSet>> {
-        let guard = self.runtime_conversation_authority(|c| conversations(c, sql, values))?;
-        #[cfg(test)]
-        test_boundary()?;
-        Ok(guard)
+        self.runtime_conversation_authority(|c| conversations(c, sql, values))
     }
     pub(crate) fn require_runtime_conversations(
         &self,
@@ -185,26 +182,4 @@ impl Store {
         }
         Ok(ids)
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static ADMISSION_BOUNDARY: std::cell::RefCell<Option<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)>>=const {std::cell::RefCell::new(None)};
-}
-#[cfg(test)]
-pub(crate) fn pause_next_admission(
-    entered: std::sync::mpsc::Sender<()>,
-    release: std::sync::mpsc::Receiver<()>,
-) {
-    ADMISSION_BOUNDARY.with(|slot| *slot.borrow_mut() = Some((entered, release)));
-}
-#[cfg(test)]
-fn test_boundary() -> Result<()> {
-    if let Some((entered, release)) = ADMISSION_BOUNDARY.with(|slot| slot.borrow_mut().take()) {
-        entered.send(()).map_err(|_| Error::storage())?;
-        release
-            .recv_timeout(std::time::Duration::from_secs(8))
-            .map_err(|_| Error::storage())?;
-    }
-    Ok(())
 }

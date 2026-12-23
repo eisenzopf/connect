@@ -84,6 +84,12 @@ pub(super) fn acquire(file: &File, mode: AuthorityMode, wait: &AuthorityWait) ->
     }
 }
 
+/// How many waiter threads still hold their duplicate descriptor.
+#[cfg(test)]
+pub(super) fn parked_for_test() -> usize {
+    PARKED.load(Ordering::Acquire)
+}
+
 fn unavailable() -> Error {
     Error::new("authority-unavailable", "Authority lock failed")
 }
