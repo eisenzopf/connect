@@ -465,9 +465,7 @@ fn an_installed_origin_tracks_session_endpoint_key_and_installation_retirement()
                     .unwrap();
             }
             "session" => {
-                let c = scene.f.change_fixture();
-                assert_eq!(c.execute("UPDATE session_participants SET role='listener' WHERE session_id=?1 AND participant_id=?2",
-                    params![scene.original.session,scene.original.participant]).unwrap(),1);
+                scene.role("listen-only", &scene.original.participant, "observer");
             }
             "owner" => store.require_runtime_owner().unwrap().retire(),
             _ => {
