@@ -8,6 +8,7 @@ use connect_protocol::replacement_activation::{
 
 mod controls;
 mod fixture;
+mod handoff;
 use fixture::Move;
 
 pub(super) async fn confirm_private(

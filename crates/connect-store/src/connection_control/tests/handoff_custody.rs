@@ -4,6 +4,7 @@ use crate::{NativeHandoffAttempt, NativeHandoffLease, NativeHandoffOrigin, Nativ
 use connect_protocol::transitions::{
     EffectState, OperationAction, OperationState, OutgoingDisposition,
 };
+use rusqlite::OptionalExtension as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -53,7 +54,10 @@ pub(super) fn plan(
                     [s.connection_id()],
                     |r| r.get(0),
                 )
-                .unwrap();
+                .optional()
+                .unwrap()
+                // A signed Session offer has no row. Its first grant is 1.
+                .unwrap_or(1);
             (s.runtime_connection_id(), revision)
         })
         .collect::<BTreeMap<_, _>>();
@@ -65,7 +69,9 @@ pub(super) fn plan(
             [sources[2].connection_id()],
             |r| r.get(0),
         )
-        .unwrap();
+        .optional()
+        .unwrap()
+        .unwrap_or(false);
     json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":group,"receivers":{old:outgoing,remote:[new],new:[remote]},"activate_muted":if prepared {Some(new)} else {None},"expected_receiver_revisions":revisions,"handoff":{"outgoing":old,"incoming":new,"retained":remote,"participant_revision":1,"incoming_role":incoming_role,"disposition":disposition}})
 }
 pub(super) fn prepare(

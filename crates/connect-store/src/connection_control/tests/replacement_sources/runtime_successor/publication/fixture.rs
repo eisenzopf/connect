@@ -32,14 +32,9 @@ impl Move {
                 .try_native_media_read(&s.source, private.as_ref().map(|_| s.retained.as_ref()))
                 .unwrap();
             let session = &read.target().session;
-            // A second private move carries the confirmed predecessor's
-            // topology floor even before a Session-level projection runs.
-            let revision = if private.is_some() {
-                session.session.topology_revision
-            } else {
-                17
-            };
-            (session.conversation_k, revision)
+            // This read carries a confirmed predecessor's topology floor even
+            // before a Session-level projection runs.
+            (session.conversation_k, session.session.topology_revision)
         };
         let db = store.test_writer().unwrap();
         let original = &s.original;
