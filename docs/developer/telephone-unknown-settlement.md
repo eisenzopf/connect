@@ -35,8 +35,8 @@ Two facts have been treated as one. Keep them apart:
 
 An authorised, attributed decision can end custody. The outcome stays exactly as
 it was, `unknown` or `completed`, and the record says who released it and why.
-Only authenticated evidence from the provider can change an `unknown` outcome.
-No SIP reply can do either.
+Rule D7 stands: nothing changes a recorded `unknown` outcome, a release least of all.
+No SIP reply can do any of this.
 
 ## What a lost call holds today
 
@@ -81,7 +81,7 @@ event, so the promise is spent on it and any unused remainder returns.
 | Evidence | Who supplies it | May end custody | May change the outcome |
 | --- | --- | --- | --- |
 | Person's attestation | A current credential with the rights below | **Yes** | **No.** It is stored as an attestation |
-| Provider record, for example a carrier's call record | An adapter that made an authenticated read and matched exactly one call to this attempt | **Yes** | **Yes**, to `failed` or `cancelled` only |
+| Provider record, for example a carrier's call record | An adapter that made an authenticated read and matched exactly one call to this attempt | **Yes** | **No** today. Rule D7 would have to change first |
 | Local absence: the process that dialled is gone | The server itself, never a caller | Required for every release. Enough alone only if Jonathan agrees, see below | No |
 | Any SIP message | Nobody | No | No |
 
@@ -254,8 +254,8 @@ history, listed as `history_only`, and replaced by a new row under a new event n
   The caller is named below.
 - **No row changes an outcome yet.** A reviewed rule (D7) says that no row leaves the
   terminal `unknown`, and a test pins it. A provider record would need two rows that
-  do. They would be dead code today, so they wait for the adapter, and the change
-  to D7 is then reviewed with it. What binds them is written here: one authenticated
+  do. They would be dead code today, and the validators confirm that D7 stands. An
+  adapter would need its own reviewed change to D7. If one comes: one authenticated
   provider record, once, `failed` or `cancelled` only, and the slot is not returned
   a second time.
 - New row `ORCH-OPERATION/restart-unknown-released`, on
@@ -343,7 +343,7 @@ call of the current process.
 
 | Point | Source |
 | --- | --- |
-| `unknown` can end after attributed reconciliation, by current authority | `connect-operations.md`, Allowed transitions; `connect-transitions.md`, Failures and concurrency |
+| What is held can end by an attributed decision of current authority. The outcome `unknown` cannot (rule D7). The line in `connect-operations.md` that allows more is being corrected, and nothing here relies on it | `connect-transitions.md`, Failures and concurrency; `connect-operations.md`, External effects |
 | An attestation is recorded as an attestation. It cannot manufacture a remote ending | `connect-transitions.md`; `operations.md` |
 | Provider state where supported, otherwise an attributed decision | `connect-operations.md`, External effects |
 | Reservations stay until that decision, across restarts, and nothing is redialled | `connect-operations.md`; `device-replacement.md`, restart section |
@@ -440,7 +440,7 @@ The independent validator answered the first version's questions:
 
 1. An attestation never changes the outcome. `failed` requires known failure.
 2. A released record does **not** count as finished for retention. A provider
-   record could still settle it once an adapter exists. Keeping the row costs storage, not call
+   record could still arrive once an adapter exists. Keeping the row costs storage, not call
    capacity. Retention is left out of this change.
 3. `unresolved` is the wire addition, not a new command.
 4. One person may attest and decide. Both are recorded.
