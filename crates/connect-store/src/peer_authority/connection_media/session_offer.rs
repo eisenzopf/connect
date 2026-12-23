@@ -105,6 +105,10 @@ impl Active {
     pub(super) fn current(&self) -> bool {
         self.valid(self.media_credential())
     }
+    /// This connection was ended or withdrawn. It never comes back.
+    pub(super) fn retired(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == RETIRED
+    }
     pub(super) fn exact_credential_current(&self) -> bool {
         self.valid(&self.credentials)
     }
