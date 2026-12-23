@@ -10,7 +10,10 @@ use connect_service::{
 use connect_store::{InstallationOwnership, Scope, Store};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rvoip_auth_core::{bearer::ValidatedBearer, sig9421::*, BearerValidator};
-use rvoip_uctp::v2::{auth_dispatch::*, auth_peer::*, payloads::Device, Envelope, Identifier};
+use rvoip_uctp::v2::{
+    auth_dispatch::*, auth_peer::*, payloads::Device, reachability::PeerTransport,
+    server::NativeTransportContext, Envelope, Identifier,
+};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -43,13 +46,29 @@ fn signing_key() -> (Sig9421Signer, String) {
         URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
     )
 }
+/// An authority change that concerns another identity only. Creating an
+/// identity alone changes nobody's rights, so it announces nothing.
+fn bystander(store: &Store) {
+    let id = store.create_identity("bystander").unwrap().id;
+    let until = chrono::Utc::now().timestamp() + 60;
+    let key = store
+        .issue(&id, Scope::operator(), until)
+        .unwrap();
+    let actor = store.authenticate(&key.token).unwrap();
+    store.revoke(&actor, &key.id).unwrap();
+}
 impl Fixture {
     async fn new(capacity: usize, key_seconds: i64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
         drop(Store::initialize(&path, Limits::default()).unwrap());
         let root = InstallationOwnership::acquire(&path).unwrap();
-        let store = Arc::new(Store::open_with_ownership(&path, Limits::default(), &root).unwrap());
+        let store = Arc::new(
+            Store::open_with_ownership(&path, Limits::default(), &root)
+                .unwrap()
+                .owned_for_test()
+                .unwrap(),
+        );
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();
         let admin = store
@@ -239,7 +258,7 @@ async fn store_peer_lifetime_waits_for_authority_commits_instead_of_polling() {
     let other =
         Arc::new(Store::open_with_ownership(f.store.path(), Limits::default(), &f.root).unwrap());
     let writer = other.clone();
-    tokio::task::spawn_blocking(move || writer.create_identity("bystander").unwrap())
+    tokio::task::spawn_blocking(move || bystander(&writer))
         .await
         .unwrap();
     timeout(Duration::from_secs(2), async {
@@ -394,6 +413,146 @@ async fn actual_tcp_idle_signed_peers_retire_for_store_key_device_credential_ide
             .unwrap()
             .unwrap()
             .is_err());
+    }
+}
+async fn checks_past(policy: &StorePeerAuthority, seen: u64) -> u64 {
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let now = policy.lifetime_checks();
+            if now > seen {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("lifetime check")
+}
+/// The gap between lifetime checks may delay closing a revoked peer. It must
+/// never let a delivery that comes due inside the gap reach that peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revocation_between_lifetime_checks_sends_no_delivery_that_comes_due() {
+    use connect_protocol::{Operation, Outcome};
+    // Signing key, Device, credential. Each needs a run whose revocation and
+    // new event both commit before the next check starts.
+    for kind in 0..3 {
+        let mut proved = false;
+        for _ in 0..5 {
+            let f = Fixture::new(8, 300).await;
+            let service = Service::new(f.store.clone());
+            let Outcome::Conversation(room) = service
+                .execute(
+                    f.admin.clone(),
+                    Operation::Create {
+                        request_id: "room".into(),
+                        request: connect_protocol::conversations::CreateRequest::persistent(vec![]),
+                    },
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("conversation")
+            };
+            let say = |id: &str| Operation::Send {
+                request_id: id.into(),
+                conversation_id: room.id.clone(),
+                message: connect_protocol::messages::MessageDraft::text_all(id),
+            };
+            let (server_signer, _) = signing_key();
+            let config = Arc::new(PeerConfig {
+                methods: Arc::new(AuthenticationMethods::new(Some(StoreValidator::canonical(
+                    f.store.clone(),
+                )))),
+                verifier: Arc::new(Sig9421Verifier::new(StoreKeyResolver::new(f.store.clone()))),
+                signer: Arc::new(server_signer),
+                authority: f.policy.clone(),
+                pending_capacity: 8,
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let physical = CancellationToken::new();
+            let handler = CanonicalHandler::physical_factory(service.clone())
+                .handler(NativeTransportContext::new(
+                    PeerTransport::Quic,
+                    physical.clone(),
+                    Instant::now() + Duration::from_secs(30),
+                    (),
+                ))
+                .unwrap();
+            let task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (reader, writer) = stream.into_split();
+                CanonicalPeer::new(config, physical)
+                    .unwrap()
+                    .run(reader, writer, handler.as_ref())
+                    .await
+            });
+            let mut client = TcpStream::connect(address).await.unwrap();
+            write(&mut client,&envelope("auth.hello",json!({"auth_methods":["bearer"],"application_profiles":["connect/2"],"device":{"id":"device","kind":"desktop","platform":"fixture","sdk_version":"fixture"}}))).await;
+            let challenge = read(&mut client).await;
+            let mut response = envelope(
+                "auth.response",
+                json!({"method":"bearer","credential":f.token}),
+            );
+            response["in_reply_to"] = challenge["id"].clone();
+            write(&mut client, &f.signer.sign(&response).unwrap()).await;
+            assert_eq!(read(&mut client).await["type"], "auth.session");
+            let mut subscribe = envelope("conversation.subscribe", json!({"live":true}));
+            subscribe["cid"] = json!(room.id);
+            write(&mut client, &f.signer.sign(&subscribe).unwrap()).await;
+            loop {
+                let frame = read(&mut client).await;
+                assert_ne!(frame["type"], "error", "{frame}");
+                if frame["type"] == "ack" {
+                    break;
+                }
+            }
+            // Control: the same event reaches this peer while it is current.
+            service
+                .execute(f.admin.clone(), say("before"))
+                .await
+                .unwrap();
+            while read(&mut client).await["type"] != "conversation.event" {}
+
+            // Let the gap after any earlier check elapse, then start one check
+            // with a harmless change. The gap that follows is under test.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let seen = f.policy.lifetime_checks();
+            let store = f.store.clone();
+            tokio::task::spawn_blocking(move || bystander(&store))
+                .await
+                .unwrap();
+            let checked = checks_past(&f.policy, seen).await;
+            f.retire(kind).await;
+            service
+                .execute(f.admin.clone(), say("after"))
+                .await
+                .unwrap();
+            proved = f.policy.lifetime_checks() == checked;
+
+            loop {
+                let frame = read(&mut client).await;
+                assert_ne!(
+                    frame["type"], "conversation.event",
+                    "revocation {kind} still delivered"
+                );
+                if frame["type"] == "auth.bye" {
+                    break;
+                }
+            }
+            assert!(timeout(Duration::from_secs(3), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err());
+            if proved {
+                break;
+            }
+        }
+        assert!(
+            proved,
+            "revocation {kind} never landed between two lifetime checks"
+        );
     }
 }
 #[tokio::test]
