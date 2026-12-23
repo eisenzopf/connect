@@ -8,8 +8,6 @@ its journal records. Each test was decided on evidence:
   production path and the assertions are kept, or restated for the new journal
   where the old record type no longer exists. Every restatement is described.
 - **Product fault, fixed**: the port exposed a fault, and this change fixes it.
-- **Product fault, open**: the setup is ported and the assertion is unchanged.
-  The test still fails, and the fault is described below.
 
 No test was deleted. One test was added. All results are from local macOS
 arm64. Nothing here was run on Linux.
@@ -56,9 +54,9 @@ Settlement. The write counts are asserted on those facts.
 | --- | --- | --- |
 | `canonical_records::tests::durable_record_reopens_exact_bytes_manifest_and_local_selector_scope` | Ported | The backup is served by its own runtime with its installation file, as a restore does. Assertions unchanged. |
 | `canonical_records::tests::durable_read_retains_cross_process_custody_until_delivery_drop` | Ported, restated | A second process may write only when it owns the installation. It reports `installation-busy` while the runtime lives, `authority-busy` while the read is held, and `deleted` after the read is dropped. The old test inferred blocking from a child that had not exited. |
-| `canonical_records::tests::record_context_deleted_bytes_invalidate_copied_selection_before_export` | **Product fault, open** | Open fault A. |
-| `canonical_records::tests::record_context_chat_custody_blocks_erasure_and_changed_record_starts_fresh_memory` | **Product fault, open** | Open fault A. |
-| `canonical_records::tests::record_context_shares_ready_and_future_records_with_original_revocation_and_no_new_mutation_rights` | **Product fault, open** | Open faults C and D. |
+| `canonical_records::tests::record_context_deleted_bytes_invalidate_copied_selection_before_export` | Product fault, fixed | Was open fault A; see "Fixed faults" 4. |
+| `canonical_records::tests::record_context_chat_custody_blocks_erasure_and_changed_record_starts_fresh_memory` | Product fault, fixed | Was open fault A; see "Fixed faults" 4. |
+| `canonical_records::tests::record_context_shares_ready_and_future_records_with_original_revocation_and_no_new_mutation_rights` | Product fault, fixed | Was open faults C and D; see "Fixed faults" 6 and 7. The test now repeats a call that got the retryable answer. |
 
 ## Events, waits and other setup
 
@@ -74,8 +72,8 @@ Settlement. The write counts are asserted on those facts.
 | `canonical_session_lifecycle::reconnect::tests::a_dropped_terminal_notification_releases_only_a_confirmed_closed_owner` | Ported | The runtime now retires the cancelled slot itself. The test waits for that, then projects the stale owner it needs. Assertions unchanged. |
 | `canonical_media::tests::mixer_writer::actual_mixer_releases_store_reader_before_writer_budget_when_retained_service_callback_is_queued` | Ported | Opens a Store that owns its installation. Assertions unchanged. |
 | `vapi_observer::tests::cancelling_observer_drain_does_not_detach_the_receiver` | Ported | Host setup. Assertions unchanged. |
-| `vapi_observer::tests::teardown_drains_queued_transcripts_and_records_missing_report` | **Product fault, open** | Open fault B. |
-| `vapi_observer::tests::queued_provider_report_is_not_replaced_by_missing_status` | **Product fault, open** | Open fault B. |
+| `vapi_observer::tests::teardown_drains_queued_transcripts_and_records_missing_report` | Product fault, fixed | Was open fault B; see "Fixed faults" 5. |
+| `vapi_observer::tests::queued_provider_report_is_not_replaced_by_missing_status` | Product fault, fixed | Was open fault B; see "Fixed faults" 5. |
 
 ## Fixed faults
 
@@ -91,28 +89,23 @@ Settlement. The write counts are asserted on those facts.
    released while a removal is open, and nothing tried again once the removal
    finished. The removal now releases it
    (`connect-service/src/session_runtime/membership_journal/withdrawal.rs`).
-
-## Open faults
-
-All four are in `connect-store` production code, which this change did not edit.
-
-- **A. A deleted record disappears from context.** `records/read.rs`
-  `availability` returns `Unavailable` once the object is gone, so
-  `records/objects/read_index.rs` `event` no longer matches the `Ready` notice
-  and drops the item. `docs/developer/record-context.md` requires a reference
-  with state `deleted`, and `contracts/connect-records.md` requires a tombstone.
-- **B. Voice items lose their kind in context.** `context/installed.rs` `view`
-  sets `kind: "message"` for every message candidate. The event projection in
-  `messages/journal/read.rs` uses the observation's label (`voice_transcript`,
-  `voice_outcome`, `voice_context_status`). The append itself succeeds.
-- **C. Sharing a Session does not cover a record finished later.** The audience
-  check for a record knows only the sources that existed when the share was
-  made. `docs/developer/record-context.md` says a Session share keeps the
-  shared record floor.
-- **D. A share right after a membership change can be refused.** Until the
-  runtime republishes the Session, `runtime_membership.rs` `inspect_for`
-  answers `forbidden`, which is final, instead of `authority-busy`, which can
-  be retried. It is intermittent.
+4. **A deleted record disappeared from context.** It now stays as one row with
+   state `deleted`, an empty body and no hash
+   (`contracts/connectors/host-context-v1.md`, lines 47 to 53). The rule changed
+   only for context; discovery, events and recall still suppress it
+   (`connect-store/src/records/objects/read_index.rs`).
+5. **Voice items lost their kind in context.** They now carry the same category
+   as the event (`contracts/connectors/host-context-v1.md`, lines 159 to 164;
+   `connect-store/src/messages/journal.rs`).
+6. **Sharing a Session did not cover a record finished later.** A current
+   Session share now covers that Session's record
+   (`docs/developer/record-context.md`, lines 15 to 17;
+   `connect-store/src/audience.rs`).
+7. **A reader could be refused for good while a Session was republished.** After
+   a membership change, a reader who may still be admitted now gets the
+   retryable `authority-busy` (`contracts/connect-uctp.md`, lines 167 to 172 and
+   180 to 183; `connect-store/src/audience.rs`). A removed member, or a member
+   with no grant, still gets `forbidden`.
 
 ## Known limits
 
