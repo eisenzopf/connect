@@ -7,7 +7,7 @@ itself. "Today" means the code at `254097687`. This document does not change
 
 Revised after both validators' reviews. Both accept the approach at `5954409ac`, with
 seven additions that are now in this text. Parts marked
-**[waits for Jonathan]** are not built until that question is answered.
+**[waits for Jonathan]** depended on a question that Jonathan answered on 2026-12-23.
 
 ## Problem
 
@@ -83,7 +83,7 @@ event, so the promise is spent on it and any unused remainder returns.
 | --- | --- | --- | --- |
 | Person's attestation | A current credential with the rights below | **Yes** | **No.** It is stored as an attestation |
 | Provider record, for example a carrier's call record | An adapter that made an authenticated read and matched exactly one call to this attempt | **Yes** | **No** today. Rule D7 would have to change first |
-| Local absence: the process that dialled is gone | The server itself, never a caller | Required for every release. Enough alone only if Jonathan agrees, see below | No |
+| Local absence: the process that dialled is gone | The server itself, never a caller | Required for every release. Enough alone for unanswered calls only, see the end | No |
 | Any SIP message | Nobody | No | No |
 
 There is no authenticated call-record adapter for a plain SIP trunk today. The
@@ -375,7 +375,11 @@ about the far end. `operations.md` says reconcile needs "an existing attributed
 `evidence_id`" and "A body cannot create evidence". It gains the one exception
 above, for an attestation with `unresolved`.
 
-## Needs Jonathan's decision [waits for Jonathan]
+## Decided by Jonathan on 2026-12-23: yes, for unanswered calls only
+
+The rule that follows from it is in
+[The server frees the space of an unanswered lost call](telephone-unanswered-release.md).
+The rest of this section is the question as it was put.
 
 **May the server also release custody by itself, without a person, for a lost call
 with no recorded answer, once conditions 1 to 3 hold?** The contracts say no
