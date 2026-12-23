@@ -1,25 +1,46 @@
 # Remaining old device-move tests compared with their replacements
 
 Second part of `old-device-move-test-review.md` (PR 15 branch), in the same
-format. One reader read 168 of the other 203 old tests, each body against
-the tests said to cover it, at 69386a82c. No validator has reviewed it. Nothing
-is deleted. Every covering test must pass on the head that deletes anything.
-The 77 covers that existed before this branch passed at 69386a82c, and the new
-ones passed when they were added, except as said under Hold.
+format. One reader read 181 of the other 203 old tests, each body against
+the tests said to cover it. Both validators have answered on an earlier version,
+at a2c738fca. Every test either of them holds is under Hold. Nothing is deleted.
+Every covering test must pass on the head that deletes anything. The 77 covers
+that existed before this branch passed at 69386a82c, and the new ones passed
+when they were added, except as said under Hold.
 
-- **Hold (1):** no test checks the rule on the new path, or its cover is still open.
-- **Delete (167):** covered elsewhere, or only about retired locks, rows or waits.
+- **Hold (6):** no test checks the rule on the new path, or its cover is still open.
+- **Delete (175):** covered elsewhere, or only about retired locks, rows or waits.
 - **Already removed (21) or moved (1):** by c828b1f22 and 41b714f35, not compared again here.
-- **Not read (13):** the C_PRIV tests in `commit/private_successor.rs`; the builder has them.
+- **Private consultation moves (13 of the above):** compared by reading later, and
+  not yet seen by a validator. Their covers in private_continuation.rs all pass on this branch.
+- Tests of the first part that wait for N2 (a move with a third person in the call)
+  wait here too.
 
 Paths are under `crates/connect-store/src/connection_control/tests/replacement_sources/`.
 Groups are those of the first part.
 
 ## Hold
 
+### `allocation.rs`
+
+- replacement_target_rejects_non_duplex_audio_unsupported_media_and_unprovisioned_video_without_effects [C_TARGET]: five of six cases are covered: no or one-way audio by the_gate_selects_one_audio_and_at_most_one_mapped_video and b4_readiness_needs_the_start_and_its_gate; data, screen and video the endpoint may not use by the offer plan tests in canonical_media/tests.rs. No test found refuses a second audio stream on the new device, and the gate takes the first (target.rs:617)
+
+### `commit/private_successor.rs`
+
+- private_successor_cancelled_before_commit_retains_original_private_pair [C_PRIV]: overlapping_private_aliases_require_the_exact_predecessor_and_release_only_its_generation covers the registry, and production_cancelled_private_replacement_keeps_the_original_pair_and_its_return (new) now hears the original pair after a cancelled move, with the caller still shut out; held until both validators agree
+- private_successor_original_private_expiry_is_not_renewed_by_longer_target_grant [C_PRIV]: publication.rs:62 and private.rs:100 keep the shorter expiry, and mounted_private_successor_preserves_the_selection_appearance_and_earliest_expiry refuses a slot that ends sooner, and production_private_replacement_ends_when_the_original_grant_would_have (new) now hears the private audio end at the original time after a move; held until both validators agree
+
+### `commit/scene_unary/final_admission.rs`
+
+- native_commit_same_attempt_readmission_refuses_changed_ledger_identity_currentness_and_foreign_scene [C_TARGET]: third person revoked, or on a changed connection, just before the switch: waits for N2. Its other cases: a_committed_record_cannot_promote_a_stale_or_foreign_physical_successor; cancel: a_cancel_after_the_cut_starts_is_refused_and_stays_committing
+
 ### `commit/scene_unary/runtime_parity.rs`
 
 - the_owner_cut_touches_exactly_the_store_replacement_audience [C_MEDIA]: who a cut affects when a third person is in the call: waits for N2
+
+### `custody.rs`
+
+- replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel [C_ONCE]: both validators hold it until the corrected name reservation is reviewed. Made name: an_ordinary_connection_cannot_take_the_name_reserved_for_a_move, ..._of_a_cancelled_move. Name the client chose: a_pending_candidate_is_retired_once_then_activated_under_its_public_id, cancelled_candidate_preserves_the_same_terminal_record, a_chosen_connection_name_stays_reserved_until_its_move_completes
 
 ## Delete
 
@@ -28,9 +49,9 @@ Groups are those of the first part.
 - replacement_preparation_read_holds_only_current_original_physical_authority_and_no_candidate_io [C_MEDIA]: the_target_path_writes_nothing; replace_preparation_never_interrupts
 - replacement_preparation_read_refuses_a_held_writer_without_waiting_or_reserving_work [D1]: SQL waits, rows or counts of the retired path
 - replacement_source_has_no_idle_reader_and_cannot_cross_installation_or_restart [C_RESTART]: replacement_from_a_different_topology_refuses_startup; a_restart_closes_unfinished_replaces
-- replacement_source_pins_original_command_expiry_and_only_the_provisioned_destination_without_effects [C_REVOKE]: a_lapsed_credential_is_forbidden; the_route_resolves_the_target
-- replacement_source_rechecks_endpoint_device_membership_generation_topology_cancel_and_worker [C_TARGET]: stale_epoch_wrong_resources_different_owner_and_absent_permissions_never_authorize; an_installed_origin_tracks_session_endpoint_key_and_installation_retirement
-- replacement_source_requires_current_named_owner_permission_and_new_source_after_revocation [C_REVOKE]: stale_epoch_wrong_resources_different_owner_and_absent_permissions_never_authorize; an_installed_origin_tracks_session_endpoint_key_and_installation_retirement
+- replacement_source_pins_original_command_expiry_and_only_the_provisioned_destination_without_effects [C_REVOKE]: payload changed under one operation: retry_with_the_same_operation_is_one_replace_and_another_intent_conflicts; destination: the_route_resolves_the_target, target_requires_the_signed_device_bound_endpoint_current_controller_and_original_record; expiry: a_lapsed_credential_is_forbidden_and_a_passed_deadline_or_target_expired
+- replacement_source_rechecks_endpoint_device_membership_generation_topology_cancel_and_worker [C_TARGET]: endpoint revision: target_requires_the_signed_device_bound_endpoint_current_controller_and_original_record; device, key: the_new_devices_*_is_revoked_at_each_step; source generation, membership: an_origin_cannot_be_rebound_or_used_after_membership_rollover; other person gone: the_other_persons_credential_is_revoked_at_each_step; topology: projection_advances_exactly_one_session_and_invalidates_a_stale_cut; cancel: cancellation_queued_before_the_worker_starts_prevents_private_attach; worker: retired claim
+- replacement_source_requires_current_named_owner_permission_and_new_source_after_revocation [C_REVOKE]: other credentials: stale_epoch_wrong_resources_different_owner_and_absent_permissions_never_authorize; revoked: the_controllers_credential_is_revoked_at_each_step. A fresh credential no longer takes over an accepted move: the revocation ends it
 - unreserved_endpoint_replacement_worker_claim_is_a_real_writer_and_cannot_borrow_media_custody [D1]: SQL waits, rows or counts of the retired path
 
 ### `allocation.rs`
@@ -47,7 +68,6 @@ Groups are those of the first part.
 - replacement_av_data_target_preserves_resources_under_the_suspended_original_authority [C_MEDIA]: target_admission_can_stage_exact_streams_but_cannot_activate_the_muted_gate
 - replacement_av_target_preserves_video_resources_without_asserting_media_readiness [C_MEDIA]: target_admission_can_stage_exact_streams_but_cannot_activate_the_muted_gate
 - replacement_mutation_owner_drop_restores_independent_established_packet_reads [C_MEDIA]: lock custody; audio during a move: replace_preparation_never_interrupts
-- replacement_target_rejects_non_duplex_audio_unsupported_media_and_unprovisioned_video_without_effects [C_TARGET]: the_gate_selects_one_audio_and_at_most_one_mapped_video; every_path_narrows_through_the_replacement_activation
 - signed_allocation_bad_capture_returns_same_attempt_for_original_uncertainty [C_ONCE]: allocation_is_dispatched_once_and_rechecked_after_core_returns; an_allocation_is_uncertain_unless_every_check_holds
 - signed_allocation_begin_needs_no_sqlite_write [D1]: SQL waits, rows or counts of the retired path
 - signed_allocation_capture_and_replay_do_not_park_writer_on_primary_sql [D1]: SQL waits, rows or counts of the retired path
@@ -70,7 +90,7 @@ Groups are those of the first part.
 - candidate_retirement_uncertainty_cannot_accept_operator_asserted_replacement_completion [C_ONCE]: an_operator_cannot_declare_an_unfinished_transfer_completed (unknown after a restart)
 - fresh_candidate_reservation_never_holds_authority_writers_waiting_for_sql [D1]: SQL waits, rows or counts of the retired path
 - known_candidate_retirement_metadata_survives_revocation_without_granting_fresh_preparation [C_REVOKE]: a_pending_candidate_is_retired_once_then_activated_under_its_public_id; loss_while_preparing_only_discards_the_candidate_and_settles_once
-- ordinary_ready_binding_cannot_be_claimed_as_private_replacement_preparation [C_TARGET]: only_the_exact_signed_admission_can_project; b4_readiness_needs_the_start_and_its_gate
+- ordinary_ready_binding_cannot_be_claimed_as_private_replacement_preparation [C_TARGET]: a_pending_offer_supplies_only_its_own_ordinary_attempt_and_bound_target; b4_readiness_needs_the_start_and_its_gate
 
 ### `commit.rs`
 
@@ -80,11 +100,11 @@ Groups are those of the first part.
 - pending_candidate_commit_transfers_exact_public_slot_and_old_cleanup_cannot_retire_successor [C_ONCE]: release_of_a_published_incumbent_cannot_retire_its_live_successor
 - replacement_audience_revisions_are_atomic_historical_and_keep_surviving_native_controls_current [C_MEDIA]: private_activation_requires_the_original_closed_cut; old audience rows
 - replacement_av_commit_capture_requires_every_original_negotiated_resource_identity [C_TARGET]: a_web_rtc_result_has_no_native_cursor_and_cannot_stand_in_for_one (every offered stream); a_committed_record_cannot_promote
-- replacement_commit_capture_refuses_wrong_incarnation_role_confirmation_and_unobserved_streams [C_TARGET]: a_web_rtc_result_has_no_native_cursor_and_cannot_stand_in_for_one (every offered stream); a_committed_record_cannot_promote
+- replacement_commit_capture_refuses_wrong_incarnation_role_confirmation_and_unobserved_streams [C_TARGET]: identity, endpoint, epoch, generation, session: only_the_exact_signed_admission_can_project_the_owner_successor_without_sql; result: a_committed_record_cannot_promote_a_stale_or_foreign_physical_successor; streams: a_web_rtc_result_has_no_native_cursor_and_cannot_stand_in_for_one; private marker: publications/history/adapter_tests.rs
 - replacement_commit_requires_actual_private_readiness_and_complete_current_scene [C_MEDIA]: b4_readiness_needs_the_start_and_its_gate; phone: answered_phone_that_never_confirms_times_out
-- replacement_established_projection_keeps_target_generation_and_survives_old_key_revocation_and_retirement_race [C_REVOKE]: revoking_the_old_device_leaves_the_new_one_in_the_call; sound_queued_by_the_new_device_is_dropped_when_its_access_ends
-- replacement_known_commit_capture_survives_cancel_revocation_and_failed_metadata_write_without_reexecution [C_REVOKE]: a_cancel_after_the_cut_starts_is_refused_and_stays_committing; restart_after_issue_records_uncertainty_without_resubmission
-- replacement_known_commit_projection_preserves_later_topology_without_replaying_physical_effect [C_ONCE]: a_cancel_after_the_cut_starts_is_refused_and_stays_committing; restart_after_issue_records_uncertainty_without_resubmission
+- replacement_established_projection_keeps_target_generation_and_survives_old_key_revocation_and_retirement_race [C_REVOKE]: revoking_the_old_device_leaves_the_new_one_in_the_call; sound_queued_by_the_new_device_is_dropped_when_its_access_ends; third generation: a_moved_call_moves_again_and_the_middle_device_is_fully_retired; old device closing late: release_of_a_published_incumbent_cannot_retire_its_live_successor
+- replacement_known_commit_capture_survives_cancel_revocation_and_failed_metadata_write_without_reexecution [C_REVOKE]: a_cancel_after_the_cut_starts_is_refused_and_stays_committing; restart_after_issue_records_uncertainty_without_resubmission; revoked after the switch: revoking_the_old_device_leaves_the_new_one_in_the_call
+- replacement_known_commit_projection_preserves_later_topology_without_replaying_physical_effect [C_ONCE]: a_late_cut_outcome_keeps_a_later_topology_and_switches_once (new)
 - replacement_unknown_commit_cannot_be_cancelled_into_candidate_cleanup_or_worker_retry [C_ONCE]: a_cancel_after_the_cut_starts_is_refused_and_stays_committing; restart_after_issue_records_uncertainty_without_resubmission
 
 ### `commit/positive_capture.rs`
@@ -98,6 +118,17 @@ Groups are those of the first part.
 ### `commit/private_successor.rs`
 
 - private_successor_packet_interval_drains_before_original_target_authority_writer [D1]: lock or packet epoch of the retired path
+- installed_private_successor_survives_recording_and_refuses_public_and_retired_sources [C_PRIV]: production_completed_private_replacement_retains_partner_and_excludes_public_remote; production_private_partner_revocation_after_install_stops_before_session_projection, production_private_held_remote_revocation_after_install_stops_before_session_projection
+- private_successor_cached_ancestry_observes_changed_floors_and_current_revocation [C_PRIV]: retired SQL ancestry; a pending device is not public: production_paused_private_replacement_refusal_never_falls_back_to_public_media; revocation: private_successor_return_keeps_current_actor_and_physical_authority
+- private_successor_cached_ancestry_terminates_corrupt_cycle_without_private_fallback [C_PRIV]: a cycle in retired rows; the live owner keeps one latest capture and walks no ancestry
+- private_successor_changed_or_missing_predecessor_root_and_physical_tuple_are_refused [C_PRIV]: private_successor_return_trigger_accepts_only_exact_current_primary_substitution (18 changed captures); mounted_private_successor_preserves_the_selection_appearance_and_earliest_expiry; old lineage rows
+- private_successor_floor_executes_the_original_cached_ancestry_statement [C_PRIV]: statement reuse of the retired SQL ancestry
+- private_successor_requires_actual_matching_parent_and_preserves_immutable_history_and_return [C_PRIV]: installed_private_successor_return_keeps_public_pair_before_and_after_recording; private_successor_return_uses_latest_generation_without_rewriting_original_context
+- private_successor_requires_current_target_key_device_membership_generation_and_runtime [C_PRIV]: a private origin uses the same currentness check as a public one: a_moved_device_loses_the_call_when_* (credential, key, device, endpoint); membership, expiry: an_installed_origin_tracks_session_endpoint_key_and_installation_retirement; generation, runtime: a_committed_record_cannot_promote_a_stale_or_foreign_physical_successor
+- private_successor_same_capture_replay_has_one_effect_and_conflicting_history_is_refused [C_PRIV]: production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners (replay); changed history: mounted_private_successor_preserves_the_selection_appearance_and_earliest_expiry
+- private_successor_second_generation_pins_exact_confirmed_predecessor_and_old_floor_stays_restrictive [C_PRIV]: private_successor_return_uses_latest_generation_without_rewriting_original_context
+- private_successor_stopped_capture_never_publishes_a_private_or_public_owner [C_PRIV]: production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners; production_private_partner_revocation_after_install_stops_before_session_projection, production_private_held_remote_revocation_after_install_stops_before_session_projection
+- private_successor_wrong_or_missing_parent_cannot_be_captured_as_public [C_PRIV]: missing parent: publications/history/adapter_tests.rs (a private move cannot prove a public activation, nor the reverse); wrong parent: mounted_private_successor_preserves_the_selection_appearance_and_earliest_expiry
 
 ### `commit/scene_unary/final_admission.rs`
 
@@ -105,7 +136,6 @@ Groups are those of the first part.
 - native_cold_commit_metadata_actual_sql_exclusion_preserves_facts_and_one_begin [D1]: SQL waits, rows or counts of the retired path
 - native_cold_commit_metadata_sql_fault_and_changed_or_expired_facts_stay_terminal [D1]: SQL waits, rows or counts of the retired path
 - native_commit_grantfree_preparation_releases_actual_source_writer_and_preserves_same_attempt [D1]: SQL waits, rows or counts of the retired path
-- native_commit_same_attempt_readmission_refuses_changed_ledger_identity_currentness_and_foreign_scene [C_TARGET]: a_committed_record_cannot_promote_a_stale_or_foreign_physical_successor
 - native_prepared_final_begin_original_wait_refuses_before_dml_and_rolls_back_before_commit [C_MEDIA]: SQL rollback of retired rows; deadline: a_lapsed_credential_is_forbidden
 - native_prepared_shorter_cutoff_rolls_back_at_actual_dml_and_commit_boundaries [C_MEDIA]: SQL rollback of retired rows; deadline: a_lapsed_credential_is_forbidden
 - ordinary_quic_physical_cut_keeps_original_packet_epoch_and_excludes_external_writers [D1]: lock or packet epoch of the retired path
@@ -136,10 +166,9 @@ Groups are those of the first part.
 - replacement_preflight_retry_requires_the_exact_unreserved_original_and_is_read_only [C_ONCE]: refused_without_permission_writes_nothing; retry_with_the_same_operation
 - replacement_preparation_begins_once_and_unknown_never_authorizes_another_attempt [C_ONCE]: an_operator_cannot_declare_an_unfinished_transfer_completed; restart_after_issue; retry_with_the_same_operation
 - replacement_preparation_cancel_before_begin_preserves_original_and_tombstones_candidate [C_ONCE]: cancellation_queued_before_the_worker_starts_prevents_private_attach
-- replacement_preparation_current_policy_loss_prevents_begin_and_capture_is_not_execution [C_REVOKE]: an_admission_refused_before_the_begin_records_nothing; the_controllers_credential_is_revoked_at_each_step
-- replacement_preparation_refuses_forged_ticket_fields_and_ready_claims [C_TARGET]: target_requires_the_signed_device_bound_endpoint; b4_readiness
+- replacement_preparation_current_policy_loss_prevents_begin_and_capture_is_not_execution [C_REVOKE]: key: the_old_devices_*_is_revoked_at_each_step; endpoint: the_new_devices_endpoint_is_revoked_at_each_step; role: an_installed_origin_tracks_session_endpoint_key_and_installation_retirement; changed plan: retired row
+- replacement_preparation_refuses_forged_ticket_fields_and_ready_claims [C_TARGET]: target_requires_the_signed_device_bound_endpoint_current_controller_and_original_record; only_the_exact_signed_admission_can_project_the_owner_successor_without_sql; ready: b4_readiness_needs_the_start_and_its_gate
 - replacement_reservation_is_exact_idempotent_and_does_not_allocate_or_claim_readiness [C_ONCE]: one_move_is_one_admission_one_attempt; retry_with_the_same_operation_is_one_replace_and_another_intent_conflicts
-- replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel [C_ONCE]: an_ordinary_connection_cannot_take_the_name_reserved_for_a_move; an_ordinary_connection_cannot_take_the_name_of_a_cancelled_move
 - replacement_restart_fences_unstarted_started_and_captured_preparation_without_reexecution [C_RESTART]: a_restart_closes_unfinished_replaces; restart_after_issue
 - replacement_status_recovery_releases_original_read_before_exact_writer [D1]: SQL waits, rows or counts of the retired path
 - replacement_telephone_reservation_requires_explicit_valid_configured_digits_without_dialing [C_MEDIA]: a_phone_route_needs_one_to_sixteen_dialable_confirmation_digits

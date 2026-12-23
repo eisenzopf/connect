@@ -100,6 +100,11 @@ fn a_charge_without_a_writer_is_refused() {
         charge::journal(&rows.c, 1).unwrap_err().code,
         "storage-unavailable"
     );
+    let boundary = &rows.room.store.authority_writer_boundary;
+    let bytes = rows.room.budget().1;
+    let refused = boundary.message_body("a stored body").unwrap_err();
+    assert_eq!(refused.code, "storage-unavailable");
+    assert_eq!(rows.room.budget().1, bytes);
 }
 
 #[test]
