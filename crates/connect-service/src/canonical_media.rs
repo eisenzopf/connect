@@ -1785,16 +1785,7 @@ impl MediaPolicy for Policy {
             return i.media_control(scope, intent);
         }
         if let Some(i) = held.downcast_ref::<handoff::HandoffInvocation>() {
-            return self.consultation_control(
-                scope,
-                intent,
-                &consultation::AudienceInvocation {
-                    policy: i.policy.clone(),
-                    plan: i.plan.media().audience().clone(),
-                    read: consultation::AudienceRead::Handoff(i.read.clone()),
-                    cancel: i.cancel.clone(),
-                },
-            );
+            return self.consultation_control(scope, intent, &i.audience());
         }
         if let Some(i) = held.downcast_ref::<consultation::AudienceInvocation>() {
             return self.consultation_control(scope, intent, i);

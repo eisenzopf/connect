@@ -392,7 +392,11 @@ impl Runtime {
                         &requirements.replacement_rtp_edges,
                         &requirements.replacement_rtp_publishers,
                     )?;
+                    let phones = routes.phones();
                     let bank = FinalResourceBank::capture(requirements, |id| {
+                        if let Some(phone) = phones.get(id) {
+                            return Ok(FinalResourceOwner::RetainedSip(phone.clone()));
+                        }
                         let entry = entries.get(id).ok_or(StreamControlError::Authority)?;
                         Ok(FinalResourceOwner::Canonical {
                             activation: entry.activation()?.ok_or(StreamControlError::NotReady)?,
@@ -550,6 +554,18 @@ impl Runtime {
                     let mut owners = BTreeMap::new();
                     let mut principals = BTreeMap::new();
                     for id in bank.connections() {
+                        if let Some(phone) = phones.get(id) {
+                            if !phone.is_current()
+                                || i.read
+                                    .sip(&i.read.context().retained_connection_id)
+                                    .is_none_or(|read| !read.current())
+                            {
+                                return Err(Error::forbidden());
+                            }
+                            owners.insert(id.clone(), phone.owner.clone());
+                            principals.insert(id.clone(), phone.principal.clone());
+                            continue;
+                        }
                         let entry = entries.get(id).ok_or_else(Error::forbidden)?;
                         let read = i
                             .read

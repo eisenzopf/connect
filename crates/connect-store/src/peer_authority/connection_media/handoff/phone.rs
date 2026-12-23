@@ -131,6 +131,11 @@ pub(super) struct PhoneRead {
 }
 
 impl NativeHandoffRead {
+    /// Whether the caller who stays is on a phone.
+    pub fn keeps_phone(&self) -> bool {
+        self.phone.is_some()
+    }
+
     /// The kept caller's own current read, when the caller is on a phone.
     pub fn sip(&self, id: &str) -> Option<Arc<SipAudienceRead>> {
         self.phone
