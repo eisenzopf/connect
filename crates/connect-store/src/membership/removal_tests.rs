@@ -1,4 +1,4 @@
-//! Who may remove whom, through the ordinary command path.
+//! Who may manage members, and who may remove whom, through the ordinary command path.
 use super::*;
 use crate::Scope;
 use connect_protocol::{
@@ -160,4 +160,96 @@ fn a_manager_retries_a_removal_and_it_survives_restart() {
         store.execute_membership(&f.keys[MANAGER], request.clone()),
         Ok(first)
     );
+}
+
+#[test]
+fn only_the_creator_managers_and_administrators_change_roles_add_and_invite() {
+    let f = Fixture::new();
+    let person = |name: &str| f.store.create_identity(name).unwrap().id;
+    let role = |who: usize, role: &str| MembershipAction::UpdateRole {
+        participant_id: f.participant(who),
+        role: role.into(),
+    };
+    let add = |identity_id: String| MembershipAction::Add {
+        identity_id,
+        kind: IdentityKind::Human,
+        role: "participant".into(),
+    };
+    let invite = |identity_id: String| MembershipAction::Invite {
+        identity_id,
+        kind: IdentityKind::Human,
+        role: "participant".into(),
+        expires_at: now() + 300,
+    };
+    let newcomer = person("newcomer");
+    for by in [MEMBER, GUEST] {
+        for (id, change) in [
+            ("self", role(by, "manager")),
+            ("other", role(MANAGER, "guest")),
+            ("add", add(newcomer.clone())),
+            ("invite", invite(newcomer.clone())),
+        ] {
+            assert_eq!(f.run(by, id, change).unwrap_err().code, "forbidden", "{id}");
+        }
+    }
+    // Nothing above let a guest reach the removal rule.
+    f.refused(GUEST, MEMBER, "guest-member");
+    for (by, name) in [(CREATOR, "c"), (MANAGER, "m"), (ADMIN, "a")] {
+        f.run(by, &format!("{name}-add"), add(person(name)))
+            .unwrap();
+        f.run(
+            by,
+            &format!("{name}-invite"),
+            invite(person(&format!("{name}-guest"))),
+        )
+        .unwrap();
+        f.run(by, &format!("{name}-role"), role(GUEST, name))
+            .unwrap();
+    }
+}
+
+#[test]
+fn an_invitation_is_cancelled_by_a_manager_or_by_the_person_who_sent_it() {
+    let f = Fixture::new();
+    let send = |id: &str| {
+        let MembershipOutcome::Invitation { invitation, .. } = f
+            .run(
+                MANAGER,
+                id,
+                MembershipAction::Invite {
+                    identity_id: f.store.create_identity(id).unwrap().id,
+                    kind: IdentityKind::Human,
+                    role: "participant".into(),
+                    expires_at: now() + 300,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("invitation")
+        };
+        invitation.invitation_id
+    };
+    let cancel = |by: usize, id: &str, invitation_id: &String| {
+        f.run(
+            by,
+            id,
+            MembershipAction::CancelInvitation {
+                invitation_id: invitation_id.clone(),
+            },
+        )
+    };
+    let (first, second) = (send("first"), send("second"));
+    let refused = cancel(MEMBER, "member", &first).unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    cancel(CREATOR, "creator", &first).unwrap();
+    f.run(
+        CREATOR,
+        "demote",
+        MembershipAction::UpdateRole {
+            participant_id: f.participant(MANAGER),
+            role: "participant".into(),
+        },
+    )
+    .unwrap();
+    cancel(MANAGER, "own", &second).unwrap();
 }

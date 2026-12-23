@@ -182,7 +182,11 @@ fn membership_self_leave_receipt_does_not_revive_after_readmission() {
 #[test]
 fn membership_original_manager_epoch_fences_old_add_receipt() {
     let f = Fixture::new();
-    let add = f.add();
+    let mut add = f.add();
+    if let MembershipAction::Add { role, .. } = &mut add.change {
+        // Only a manager can add the creator back.
+        *role = "manager".into();
+    }
     f.store
         .execute_membership(&f.owner_key, add.clone())
         .unwrap();

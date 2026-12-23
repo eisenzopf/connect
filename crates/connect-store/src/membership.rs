@@ -49,11 +49,24 @@ fn manage(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
     }
     Ok(())
 }
-/// Anyone may leave. Removing someone else also needs the manager role, which
-/// the conversation's creator always holds. Only an administrator removes the
-/// creator. The role adds a condition to the credential's own permission and
-/// never replaces it. Checked at admission and on a retry, not at restart: a
-/// removal already committed under an earlier rule stands.
+/// Changing roles, adding and inviting take the manager role or administrator
+/// authority. The conversation's creator manages while a member. The role adds
+/// a condition to the credential's own permission and never replaces it.
+fn manages(c: &Connection, actor: &Actor, cid: &str) -> Result<bool> {
+    manage(c, actor, cid)?;
+    Ok(actor.permits("admin")
+        || journal::room(c, cid)?.creator.as_ref() == Some(&actor.identity_id)
+        || audience::member(c, &actor.identity_id, cid, true)?.role == Role::MANAGER)
+}
+fn require_manager(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
+    manages(c, actor, cid)?
+        .then_some(())
+        .ok_or_else(Error::forbidden)
+}
+/// Anyone may leave. Removing someone else also needs the manager role, and
+/// only an administrator removes the creator. Checked at admission and on a
+/// retry, not at restart: a removal already committed under an earlier rule
+/// stands.
 fn may_remove(c: &Connection, actor: &Actor, cid: &str, participant: &str) -> Result<()> {
     manage(c, actor, cid)?;
     let (_, target) = journal::appearance(c, participant)?
@@ -62,16 +75,10 @@ fn may_remove(c: &Connection, actor: &Actor, cid: &str, participant: &str) -> Re
     if target == actor.identity_id || actor.permits("admin") {
         return Ok(());
     }
-    let creator = journal::room(c, cid)?.creator;
-    if creator.as_ref() == Some(&target) {
+    if journal::room(c, cid)?.creator.as_ref() == Some(&target) {
         return Err(Error::forbidden());
     }
-    if creator.as_ref() == Some(&actor.identity_id)
-        || audience::member(c, &actor.identity_id, cid, true)?.role == Role::MANAGER
-    {
-        return Ok(());
-    }
-    Err(Error::forbidden())
+    require_manager(c, actor, cid)
 }
 fn invitation(c: &Connection, id: &str, cid: &str) -> Result<InvitationView> {
     if let Some(index) = journal::index(c) {
@@ -120,7 +127,21 @@ pub(crate) fn authorize(c: &Connection, actor: &Actor, request: &MembershipReque
         MembershipAction::Remove { participant_id, .. } => {
             may_remove(c, actor, &request.conversation_id, participant_id)?
         }
-        _ => manage(c, actor, &request.conversation_id)?,
+        MembershipAction::Add { .. }
+        | MembershipAction::Invite { .. }
+        | MembershipAction::UpdateRole { .. } => {
+            require_manager(c, actor, &request.conversation_id)?
+        }
+        // The person who sent an invitation can withdraw it without the role.
+        MembershipAction::CancelInvitation { invitation_id } => {
+            if !manages(c, actor, &request.conversation_id)?
+                && control::invitation_issuer(c, request, invitation_id)?.1 != actor.identity_id
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        // Resources limit this to the person who shared, or an administrator.
+        MembershipAction::RevokeHistoryShare { .. } => manage(c, actor, &request.conversation_id)?,
     }
     Ok(())
 }
