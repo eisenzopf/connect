@@ -144,7 +144,7 @@ impl Completion {
                 &accepted.record_id,
                 &successor.entry,
                 false,
-                root.deadline,
+                root,
                 &runtime.stop,
             )
             .await;
@@ -174,7 +174,7 @@ impl Completion {
                     &accepted.record_id,
                     &successor.entry,
                     true,
-                    root.deadline,
+                    root,
                     &runtime.stop,
                 )
                 .await;

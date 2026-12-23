@@ -137,6 +137,7 @@ pub(in super::super) async fn paused(
     cid: &str,
     candidate: &str,
     credential: &str,
+    controller: &mut CanonicalHttpClient,
     target_credential: &str,
     command: &TransitionCommand,
     peers: &mut Vec<Peer>,
@@ -144,52 +145,30 @@ pub(in super::super) async fn paused(
     video: Option<(u16, u16, u16, u16)>,
     original_video_sequence: &mut u16,
     pause: connect_service::canonical_media_projection_fixture::ReplacementProjectionPause,
+    original: super::pre_core::Originals,
     mut preparation_video_tail: Option<&mut decoded_readiness::VideoTail>,
 ) -> (bool, Vec<std::sync::Weak<dyn std::any::Any + Send + Sync>>) {
     tokio::time::timeout(Duration::from_secs(5), pause.entered())
         .await
         .expect("original worker did not reach physical-commit/projection boundary");
     let current = status(f, credential, &command.operation_id).await;
-    assert_eq!(current.state, OperationState::Preparing);
+    // The physical cut is recorded before it is sent, and its result is not in.
+    assert_eq!(current.state, OperationState::Committing);
     assert!(current.result.is_none());
     let effects = current.effects.clone();
-    let owners = f
-        .server
-        .service
-        .canonical_replacement_weak_owners_for_test(&current.record_id)
-        .unwrap();
+    let owners = pause.owners();
     assert!(owners.len() >= 2 && owners.iter().all(|owner| owner.strong_count() > 0));
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let old:String=c.query_row("SELECT runtime_connection_id FROM connection_offers WHERE connection_id='codec-target'",[],|r|r.get(0)).unwrap();
-    let target: String = c
-        .query_row(
-            "SELECT candidate_runtime_id FROM native_replacements WHERE operation_record_id=?1",
-            [&current.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let retained = if matches!(case, Case::Duplex) {
-        Some(c.query_row::<String, _, _>(
-            "SELECT runtime_connection_id FROM connection_offers WHERE connection_id='codec-source'",
-            [], |row| row.get(0),
-        ).map_err(|_| 1u8))
-    } else {
-        None
-    };
+    let old = original.source.runtime_connection_id();
+    let target = original.target.clone();
+    let retained = original.retained.runtime_connection_id();
     let target_expiry = f
         .server
         .store
         .authenticate(target_credential)
         .unwrap()
         .expires_at;
-    let projection_expiry: i64 = c
-        .query_row(
-            "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
-            [&current.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(c);
+    let left = pause.deadline() - tokio::time::Instant::now();
+    let projection_expiry = chrono::Utc::now().timestamp() + left.as_secs() as i64;
     let session = f
         .server
         .service
@@ -208,9 +187,8 @@ pub(in super::super) async fn paused(
             "target must be the actual Core owner"
         );
     }
-    let audio_diagnostic = retained.map(|retained| {
-        PausedAudioDiagnostic::arm(f, retained.as_deref().map_err(|e| *e), &target)
-    });
+    let audio_diagnostic =
+        matches!(case, Case::Duplex).then(|| PausedAudioDiagnostic::arm(f, Ok(retained), &target));
     unpublished(f, candidate, &current.record_id);
     peers[1].live = false;
     // Qualified BEFORE witness: the original live generation moved while the
@@ -269,21 +247,7 @@ pub(in super::super) async fn paused(
         unpublished(f, candidate, &current.record_id);
     }
     if matches!(case, Case::Writer) {
-        let store = f.server.store.clone();
-        let cid = cid.to_owned();
-        let held = tokio::task::spawn_blocking(move || {
-            store.acquire_authority(
-                &[connect_store::AuthorityScope::conversation(
-                    &cid,
-                    connect_store::AuthorityMode::Write,
-                )
-                .unwrap()],
-                &connect_store::AuthorityWait::new(Duration::from_secs(2)),
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        let held = lock_conversation(f, cid).await;
         let sql = rusqlite::Connection::open(&f.config.database).unwrap();
         sql.execute_batch("BEGIN IMMEDIATE").unwrap();
         // Release the real final Ready worker into the held SQL/authority.
@@ -337,7 +301,7 @@ pub(in super::super) async fn paused(
     }
     if matches!(case, Case::Revoke) {
         let sql = rusqlite::Connection::open(&f.config.database).unwrap();
-        sql.execute_batch("CREATE TRIGGER fixture_delayed_ready BEFORE INSERT ON native_replacement_lifetimes WHEN NEW.operation_record_id IN (SELECT record_id FROM operations WHERE operation_id='actual-managed-replacement') BEGIN SELECT RAISE(ABORT,'controlled Ready receipt outage'); END;").unwrap();
+        sql.execute_batch("CREATE TRIGGER fixture_delayed_ready BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=12 AND NEW.terminal=1 BEGIN SELECT RAISE(ABORT,'controlled Ready receipt outage'); END;").unwrap();
         pause.release();
         tokio::time::timeout(Duration::from_secs(2), pause.left())
             .await
@@ -365,6 +329,9 @@ pub(in super::super) async fn paused(
             .unwrap();
         sql.execute_batch("DROP TRIGGER fixture_delayed_ready")
             .unwrap();
+        // The unwritten receipt waits for the journal's next write, not for a
+        // timer. Its owner's repeat of the same command also wakes it.
+        controller.transition(command.clone()).await.unwrap();
         // The live sender has no new target authority. Both endpoints may close;
         // original generation retirement is independently verified after resume.
     } else if matches!(case, Case::Retire) {
@@ -427,30 +394,22 @@ pub(in super::super) async fn paused(
         );
     }
     drop(audio_diagnostic);
-    let runtime = target.as_str();
-    let record_id = current.record_id.as_str();
-    let snapshot = |ordinary| async move {
-        let service = &f.server.service;
-        let until = tokio::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            match service
-                .canonical_replacement_unary_snapshot_for_test(record_id, runtime, ordinary)
-            {
-                Ok(stamp) => break stamp,
-                Err(error)
-                    if error.code == "authority-busy" && tokio::time::Instant::now() < until =>
-                {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                Err(error) => panic!("current original route snapshot unavailable: {error}"),
-            }
-        }
-    };
-    let original_snapshot = if matches!(case, Case::OrdinaryAlias) {
-        Some(snapshot(false).await)
-    } else {
-        None
-    };
+    if matches!(case, Case::OrdinaryAlias) {
+        // The move becomes an ordinary connection while someone is talking.
+        // Its audio may not depend on a Store read made at that moment.
+        let promoted = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            pause.release();
+        };
+        let (heard, ()) = tokio::join!(
+            heard(peers, 0, 2, "audio-across-ordinary-promotion"),
+            promoted
+        );
+        assert!(
+            heard > 90,
+            "promotion interrupted the audio: {heard} frames"
+        );
+    }
     pause.release();
     tokio::time::timeout(Duration::from_secs(2), pause.left())
         .await
@@ -468,12 +427,6 @@ pub(in super::super) async fn paused(
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        if let Some(original) = original_snapshot {
-            assert!(
-                snapshot(true).await == original,
-                "the same original Store snapshot must remain current on the ordinary route"
-            );
-        }
         let boundary = original_preparation
             .activation_from_completed(&serde_json::to_value(&completed).unwrap())
             .unwrap();
@@ -566,4 +519,29 @@ pub(in super::super) fn owners_joined(owners: &[std::sync::Weak<dyn std::any::An
         owners.iter().all(|owner| owner.upgrade().is_none()),
         "joined original cleanup retained a replacement root/policy/continuation/entry owner"
     );
+}
+
+/// Hold the conversation's write authority, as a change to it would.
+async fn lock_conversation(
+    f: &Fixture,
+    conversation: &str,
+) -> std::sync::Arc<connect_store::AuthorityGuardSet> {
+    use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+    let store = f.server.store.clone();
+    let scope = AuthorityScope::conversation(conversation, AuthorityMode::Write).unwrap();
+    tokio::task::spawn_blocking(move || {
+        store.acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(2)))
+    })
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// How many marked frames of a two second talk reach `receiver`, if any.
+async fn heard(peers: &mut [Peer], source: usize, receiver: usize, name: &str) -> usize {
+    super::super::super::observe_audio(peers, source, &[receiver], name, true, None, 0)
+        .await
+        .iter()
+        .filter(|frame| frame.receiver == receiver && frame.non_silent)
+        .count()
 }

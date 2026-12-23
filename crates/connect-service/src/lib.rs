@@ -800,21 +800,6 @@ impl Service {
             .pause_replacement_projection_for_test(record, true)
     }
 
-    /// Observe the actual unary Store slot without retaining its read or handle.
-    #[cfg(feature = "test-support")]
-    pub fn canonical_replacement_unary_snapshot_for_test(
-        &self,
-        record: &str,
-        runtime: &str,
-        ordinary: bool,
-    ) -> Result<connect_store::NativeMediaSnapshotStamp> {
-        self.canonical_runtime
-            .get()
-            .ok_or_else(Error::forbidden)?
-            .media
-            .replacement_unary_snapshot_for_test(record, runtime, ordinary)
-    }
-
     #[cfg(feature = "test-support")]
     pub fn pause_canonical_route_enrollment_for_test(
         &self,

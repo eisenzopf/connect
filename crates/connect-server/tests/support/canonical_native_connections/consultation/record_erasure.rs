@@ -133,7 +133,11 @@ pub(super) async fn verify(
         .fetch_record(cid, sid, selector(&uuid))
         .await
         .unwrap();
-    assert!(original.body.contains("private-consultant"));
+    assert!(
+        original.body.contains("private-consultant"),
+        "{}",
+        original.body
+    );
     assert!(original.body.contains("public-consultant"));
     let mut remote = reader(f, remote_key).await;
     let remote_before = remote
