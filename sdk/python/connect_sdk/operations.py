@@ -220,8 +220,13 @@ class Operations(TaskOperations, ABC):
                              "sip_leg_id": sip_leg_id})["data"]
 
     def sip_release(self, request_id, conversation_id, sip_leg_id, attestation,
-                     original_stopped, call_over, accepted_by_unknown=False):
-        """End the hold on a SIP leg that another copy of the installation accepted.
+                    original_stopped, call_over, accepted_by_unknown=False,
+                    without_ring_limit=False):
+        """End the hold on a SIP leg that this server can't settle itself.
+
+        Another copy of the installation accepted it, or a restart of this
+        server left it uncertain. For the second kind pass
+        original_stopped=False and without_ring_limit=True.
 
         The SIP leg stays uncertain and nothing is sent. Pass original_stopped=True
         only when the original server is stopped or no longer has it, and
@@ -231,6 +236,8 @@ class Operations(TaskOperations, ABC):
                    "call_over": call_over}
         if accepted_by_unknown:
             release["accepted_by_unknown"] = True
+        if without_ring_limit:
+            release["without_ring_limit"] = True
         return self.request({"op": "sip_release", "request_id": request_id,
                              "conversation_id": conversation_id, "sip_leg_id": sip_leg_id,
                              "release": release})["data"]

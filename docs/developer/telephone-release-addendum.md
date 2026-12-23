@@ -1,7 +1,7 @@
 # Addendum: three more holds that a person may release
 
-**Status: kinds 1 and 2 are built, with the conditions below, and wait for review. Kind 3
-is text only.** Keeping Core's own answer to each switch comes first, and is separate
+**Status: kinds 1 and 2 and the release of this server's own SIP leg are built, with the
+conditions below, and wait for review. Kind 3 and browser moves are text only.** Keeping Core's own answer to each switch comes first, and is separate
 work. It settles most of these holds, so kind 3 is built only if enough are left. This
 page extends
 [telephone-unknown-settlement.md](telephone-unknown-settlement.md). What it says about
@@ -254,7 +254,7 @@ move's own effect in place of a dial. No code is written for this section.
 
 ## A SIP leg of this server's own that a crash left uncertain
 
-**Nothing frees it today.** Checked by reading:
+**Nothing freed it before this change.** Checked by reading:
 
 - The settlement after a restart sets the leg to `uncertain` if it was being dialled or
   ended, and to `failed` if it was connected (`Change::Interrupted` in
@@ -265,18 +265,18 @@ move's own effect in place of a dial. No code is written for this section.
   doesn't settle a record, and it covers a leg only in a server that runs such legs.
 - The proposal for vanished phones watches connected calls of the running server. It
   makes no statement about a call whose process is gone.
-- `sip_release` refuses it, because this server accepted it itself.
+- `sip_release` refused it, because this server accepted it itself.
 
 `connect serve` never dials such a leg, so it can only come from an older installation or
 from the assistant task command (`vapi_task`), which runs the older server.
 
-*Proposal: the rule for lost first calls, on the request that exists.* A person releases
-it with `sip_release` when all of this holds:
+*The rule for lost first calls, on the request that exists (approved by both validators,
+built).* A person releases it with `sip_release` when all of this holds:
 
 1. **The runtime ended.** The start found the leg in the journal, before the first
    request. The lock and the list are the same proof as for a browser move. A leg that
    became uncertain in the running process is refused, because its connection can still
-   report the end.
+   report the end. In code: this process has claimed no work of the leg.
 2. **The phone stopped ringing.** The leg has the time of its dial and no ring limit, so
    180 seconds and twice SIP's 32 seconds must have passed since then.
 3. **The person says so.** `call_over: true`, since only the person can judge whether
@@ -289,7 +289,8 @@ it with `sip_release` when all of this holds:
 
 The leg stays `uncertain`, nothing is sent, and a phone that was answered before the
 crash stays the stated gap. The decision goes in the same journal entry, with the reason
-"ended runtime" in place of the copy. The chart needs no new row: it is
+"ended runtime" in place of the copy. When it is read back, the same rule runs again at
+the recorded time. The chart needs no new row: it is
 `custody-release`, as for a first call.
 
 *A route call of this server's own* needs no rule when it has a provider ID, because a

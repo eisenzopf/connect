@@ -59,6 +59,8 @@ pub(super) struct Row {
     /// was copied, so this copy never sent it, or a person released it. What
     /// the original did with it is unknown.
     pub released: bool,
+    /// When a server took the dial from the queue. The phone rang no earlier.
+    pub dialled_at: Option<i64>,
     // Never reconstructed from a journal claim. Only this installation may dispatch.
     pub claimed_here: bool,
     pub order: i64,
@@ -77,14 +79,22 @@ impl Row {
             released: self.released,
         }
     }
+    /// The same for a leg that this copy accepted. A leg that this process
+    /// worked on may still report its end, so only one that the start found in
+    /// the journal belongs to an ended runtime.
+    pub fn own(&self) -> connect_call_settlement::OwnLeg {
+        connect_call_settlement::OwnLeg {
+            ended_runtime: !self.claimed_here,
+            uncertain: self.leg.state == "uncertain",
+            sent_at: self.dialled_at.and_then(|at| u64::try_from(at).ok()),
+            released: self.released,
+        }
+    }
     pub fn foreign(&self, copy: &str) -> bool {
         self.installation_copy.as_deref() != Some(copy)
     }
     pub fn custody(&self) -> Option<connect_protocol::transitions::CallCustody> {
-        crate::copied_calls::shown(
-            self.leg.state == "uncertain",
-            self.holds_conversation(),
-        )
+        crate::copied_calls::shown(self.leg.state == "uncertain", self.holds_conversation())
     }
     fn holds_conversation(&self) -> bool {
         !self.terminal() && !self.released
@@ -162,6 +172,10 @@ pub(super) enum Mutation {
     /// A person ended the hold. The command carries what they stated.
     Release {
         decided_by: crate::copied_calls::Decider,
+        /// The leg is this copy's own, from a runtime that ended. Otherwise
+        /// another copy accepted it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ended_runtime: bool,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -307,6 +321,7 @@ impl Rows {
         match &d.change {
             Change::Claim if row.ready() => {
                 row.leg.state = if state == "pending" {
+                    row.dialled_at = Some(d.at);
                     "starting"
                 } else {
                     "ending"

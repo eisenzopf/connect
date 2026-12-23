@@ -60,7 +60,8 @@ export declare abstract class Operations extends TaskOperations {
     sipDial(request_id: string, conversation_id: string, session_id: string, destination: string): Promise<import("./types.js").SipLeg>;
     sipStatus(conversation_id: string, sip_leg_id: string): Promise<import("./types.js").SipLeg>;
     sipEnd(request_id: string, conversation_id: string, sip_leg_id: string): Promise<import("./types.js").SipLeg>;
-    /** End the hold on a SIP leg that another copy of the installation accepted. */
+    /** End the hold on a SIP leg that another copy of the installation
+     * accepted, or that a restart of this server left uncertain. */
     sipRelease(request_id: string, conversation_id: string, sip_leg_id: string, release: CopiedCallRelease): Promise<import("./types.js").SipLeg>;
     contextView(conversation_id: string, limit?: number): Promise<import("./types.js").ContextView>;
     availabilitySet(request_id: string, state: "available" | "unavailable", expires_at: number, preferred_route?: string | null): Promise<import("./types.js").Availability>;

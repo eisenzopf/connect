@@ -432,6 +432,7 @@ async fn canonical_http_retired_generic_dispatch_refuses_canonical_commands_and_
         original_stopped: true,
         call_over: true,
         accepted_by_unknown: false,
+        without_ring_limit: false,
     };
     for op in [
         Operation::CallRelease {

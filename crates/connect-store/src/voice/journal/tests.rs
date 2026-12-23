@@ -80,6 +80,7 @@ fn a_recorded_release_that_does_not_fit_its_call_is_refused() {
             original_stopped: true,
             call_over: true,
             accepted_by_unknown: false,
+            without_ring_limit: false,
         },
     };
     let plan = |by: Option<&str>, row: &Row, operation: &Operation, announce: bool| {

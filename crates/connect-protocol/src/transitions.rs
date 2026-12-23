@@ -499,8 +499,9 @@ pub struct CustodyRelease {
     pub without_ring_limit: bool,
 }
 /// Ends the hold on a call that another copy of this installation accepted, in
-/// a server opened from its backup. The call stays `uncertain`, nothing is sent,
-/// and this server never dials or ends the call because of it.
+/// a server opened from its backup, or on a SIP leg that a crash of this server
+/// left uncertain. The call stays `uncertain`, nothing is sent, and this server
+/// never dials or ends the call because of it.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -511,10 +512,12 @@ pub struct CopiedCallRelease {
     pub attestation: String,
     /// The original server is stopped or no longer has the call. Without this
     /// the release is refused, unless an operator recorded for this copy that
-    /// it takes over from the original.
+    /// it takes over from the original. Leave it out for a leg that this
+    /// server dialled itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub original_stopped: bool,
-    /// The call has ended, or its phone can no longer ring. A carrier can keep
+    /// Nobody is on this call any more: it has ended, or it was never answered
+    /// and its phone can no longer ring. A carrier can keep
     /// a call up after the server stopped. Without this the release is
     /// refused, also after a takeover.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -523,6 +526,10 @@ pub struct CopiedCallRelease {
     /// and `original_stopped` speaks for every server that may have.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accepted_by_unknown: bool,
+    /// Only for a SIP leg that this server dialled itself, before a restart:
+    /// the caller knows that it was dialled without a ring limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_ring_limit: bool,
 }
 impl CustodyRelease {
     pub fn well_formed(&self) -> bool {

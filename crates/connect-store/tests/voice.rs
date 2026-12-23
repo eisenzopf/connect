@@ -1079,6 +1079,7 @@ fn release(f: &Fixture, id: &str, request: &str, original_stopped: bool) -> Oper
             original_stopped,
             call_over: true,
             accepted_by_unknown: false,
+            without_ring_limit: false,
         },
     }
 }

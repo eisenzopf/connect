@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used)]
-use connect_protocol::transitions::CallCustody;
 use super::{
     journal::{Change, Command, Mutation},
     *,
 };
 use crate::{append_budget::measure, Scope};
+use connect_protocol::transitions::CallCustody;
 use connect_protocol::{conversations::CreateRequest, Limits, Operation, Outcome};
 
 struct Fixture {
@@ -68,6 +68,14 @@ impl Fixture {
             panic!()
         };
         leg
+    }
+    /// The running server lost sight of a dial that it sent.
+    fn report_uncertain(&self, job: &SipLegJob) {
+        self.store.prepare_sip_leg(job, "wire").unwrap();
+        assert!(self.store.sip_dispatch_allowed(job).unwrap());
+        self.store
+            .finish_sip_leg_job(job, "uncertain", None)
+            .unwrap();
     }
     fn end(&self, id: &str, request: &str) -> Operation {
         Operation::SipEnd {
@@ -455,6 +463,7 @@ fn release(f: &Fixture, leg: &str, request: &str) -> Operation {
             original_stopped: true,
             call_over: true,
             accepted_by_unknown: false,
+            without_ring_limit: false,
         },
     }
 }
@@ -669,6 +678,7 @@ fn a_recorded_release_that_does_not_fit_its_leg_is_refused() {
                             copy: decided_by.into(),
                             taken_over: false,
                         },
+                        ended_runtime: false,
                     }),
                 })),
             )
@@ -731,4 +741,145 @@ fn a_takeover_speaks_for_the_original_until_the_next_restore() {
     copy.backup(&third).unwrap();
     let restored = Store::open_owned_for_test(&third, Limits::default()).unwrap();
     assert!(!restored.telephone().unwrap().busy(&f.cid).unwrap());
+}
+
+/// What a person says about a leg that this server dialled itself.
+fn release_own(f: &Fixture, leg: &str, request: &str) -> Operation {
+    change(release(f, leg, request), |r| {
+        r.attestation = "The trunk console shows no call".into();
+        r.original_stopped = false;
+        r.without_ring_limit = true;
+    })
+}
+fn reopen(store: Store) -> Store {
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    store.recover_sip_legs().unwrap();
+    store
+}
+fn busy(store: &Store, f: &str) -> bool {
+    store.telephone().unwrap().busy(f).unwrap()
+}
+
+#[test]
+fn a_person_releases_an_own_leg_that_a_crash_left_uncertain() {
+    // Seen as uncertain only at the start, or already before the crash.
+    for reported in [false, true] {
+        let mut f = Fixture::new();
+        let dialled = crate::now();
+        let leg = {
+            let _clock = crate::test_clock::Clock::at(dialled);
+            let leg = f.invoke();
+            let job = f.store.claim_sip_leg_job().unwrap().unwrap();
+            if reported {
+                f.report_uncertain(&job);
+            }
+            leg
+        };
+        f.store = reopen(f.store);
+        let asked = release_own(&f, &leg.id, "release");
+        let held = f.status(&leg.id);
+        assert_eq!(
+            (held.state.as_str(), held.custody),
+            ("uncertain", Some(CallCustody::Held))
+        );
+        {
+            let _clock = crate::test_clock::Clock::at(dialled + 180 + 32 + 32 - 1);
+            assert_eq!(
+                refused(&f.store, &f.caller, &asked),
+                "reconciliation-required"
+            );
+        }
+        let _clock = crate::test_clock::Clock::at(dialled + 180 + 32 + 32);
+        for (op, code) in [
+            (
+                change(asked.clone(), |r| r.call_over = false),
+                "reconciliation-required",
+            ),
+            (
+                change(asked.clone(), |r| r.original_stopped = true),
+                "invalid-request",
+            ),
+            (
+                change(asked.clone(), |r| r.accepted_by_unknown = true),
+                "invalid-request",
+            ),
+            (
+                change(asked.clone(), |r| r.without_ring_limit = false),
+                "invalid-request",
+            ),
+        ] {
+            assert_eq!(refused(&f.store, &f.caller, &op), code);
+        }
+        assert!(busy(&f.store, &f.cid));
+        let answer = f.store.execute(&f.caller, &asked).unwrap();
+        assert!(!busy(&f.store, &f.cid));
+        assert_eq!(f.store.execute(&f.caller, &asked).unwrap(), answer);
+        assert_eq!(
+            refused(
+                &f.store,
+                &f.peer,
+                &release_own(&f, &leg.id, "release-again")
+            ),
+            "conflict"
+        );
+        // Nothing is dialled or ended, and later starts agree.
+        for _ in 0..2 {
+            assert!(f.store.claim_sip_leg_job().unwrap().is_none());
+            let now = f.status(&leg.id);
+            assert_eq!(
+                (now.state.as_str(), now.custody),
+                ("uncertain", Some(CallCustody::Released))
+            );
+            assert!(!busy(&f.store, &f.cid));
+            f.store = reopen(f.store);
+        }
+        // The decision stands in a copy too.
+        let path = f._dir.path().join("copy.sqlite3");
+        f.store.backup(&path).unwrap();
+        let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        copy.recover_sip_legs().unwrap();
+        assert!(!busy(&copy, &f.cid));
+    }
+}
+
+#[test]
+fn a_leg_that_became_uncertain_in_the_running_server_is_never_released() {
+    let f = Fixture::new();
+    let leg = f.invoke();
+    let job = f.store.claim_sip_leg_job().unwrap().unwrap();
+    f.report_uncertain(&job);
+    let _clock = crate::test_clock::Clock::at(crate::now() + 1000);
+    let asked = release_own(&f, &leg.id, "release");
+    assert_eq!(
+        refused(&f.store, &f.caller, &asked),
+        "reconciliation-required"
+    );
+    assert!(busy(&f.store, &f.cid));
+}
+
+#[test]
+fn a_restored_copy_releases_its_own_lost_leg_only_after_a_takeover() {
+    let f = Fixture::new();
+    let copy = restored(&f);
+    let Outcome::SipLeg(leg) = copy.execute(&f.caller, &f.dial).unwrap() else {
+        panic!()
+    };
+    copy.claim_sip_leg_job().unwrap().unwrap();
+    let copy = reopen(copy);
+    let asked = release_own(&f, &leg.id, "release");
+    let clock = crate::test_clock::Clock::at(crate::now() + 300);
+    assert_eq!(refused(&copy, &f.caller, &asked), "reconciliation-required");
+    assert!(busy(&copy, &f.cid));
+    drop(clock);
+    let path = copy.path().to_owned();
+    drop(copy);
+    let owner = crate::InstallationOwnership::acquire(&path).unwrap();
+    assert!(Store::take_over_provider_account(&owner, &path).unwrap());
+    drop(owner);
+    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _clock = crate::test_clock::Clock::at(crate::now() + 300);
+    copy.execute(&f.caller, &asked).unwrap();
+    assert!(!busy(&copy, &f.cid));
 }

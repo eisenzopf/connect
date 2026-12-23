@@ -486,7 +486,8 @@ export abstract class Operations extends TaskOperations {
             sip_leg_id,
         });
     }
-    /** End the hold on a SIP leg that another copy of the installation accepted. */
+    /** End the hold on a SIP leg that another copy of the installation
+     * accepted, or that a restart of this server left uncertain. */
     sipRelease(
         request_id: string,
         conversation_id: string,

@@ -82,6 +82,7 @@ impl Command {
                     end: None,
                     installation_copy: installation_copy.clone(),
                     released: false,
+                    dialled_at: None,
                     claimed_here: false,
                     order: 0,
                     revision: 0,
@@ -129,7 +130,10 @@ impl Command {
                 row
             }
             (
-                Mutation::Release { decided_by },
+                Mutation::Release {
+                    decided_by,
+                    ended_runtime,
+                },
                 Operation::SipRelease {
                     sip_leg_id,
                     release,
@@ -140,7 +144,19 @@ impl Command {
                 if sip_leg_id != id || self.task.is_some() || !old.may_end(&scope.actor) {
                     return Err(conflict());
                 }
-                crate::copied_calls::replay(&self.credential, &old.copied(), decided_by, release)?;
+                if *ended_runtime == old.foreign(&decided_by.copy) {
+                    return Err(conflict());
+                }
+                if *ended_runtime {
+                    crate::copied_calls::replay_own(&self.credential, &old.own(), at, release)?;
+                } else {
+                    crate::copied_calls::replay(
+                        &self.credential,
+                        &old.copied(),
+                        decided_by,
+                        release,
+                    )?;
+                }
                 Row {
                     released: true,
                     ..old.clone()
@@ -285,15 +301,29 @@ fn decide(
                 .get(sip_leg_id)
                 .filter(|r| &r.scope.cid == conversation_id)
                 .ok_or_else(Error::forbidden)?;
-            crate::copied_calls::decide(
-                actor,
-                row.may_end(&actor.identity_id),
-                &row.copied(),
-                &rows.decider(),
-                release,
-            )?;
+            let may_end = row.may_end(&actor.identity_id);
+            let ended_runtime = !row.foreign(&rows.copy);
+            if ended_runtime {
+                crate::copied_calls::decide_own(
+                    actor,
+                    may_end,
+                    &row.own(),
+                    crate::now(),
+                    !store.takes_incoming_calls(),
+                    release,
+                )?;
+            } else {
+                crate::copied_calls::decide(
+                    actor,
+                    may_end,
+                    &row.copied(),
+                    &rows.decider(),
+                    release,
+                )?;
+            }
             Ok(Mutation::Release {
                 decided_by: rows.decider(),
+                ended_runtime,
             })
         }
         _ => Err(Error::storage()),

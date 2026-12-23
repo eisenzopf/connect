@@ -67,7 +67,7 @@ the native SDK adds the UCTP profile wrapper. HTTP responses include the profile
 | sip_dial | request_id, conversation_id, session_id, destination: SIP URI | durable outbound SIP leg intent |
 | sip_status | conversation_id, sip_leg_id | current durable SIP leg state, with `custody` as in `call_status` |
 | sip_end | request_id, conversation_id, sip_leg_id, optional reason | durable SIP termination intent |
-| sip_release | request_id, conversation_id, sip_leg_id, release: attestation, original_stopped, call_over, optional accepted_by_unknown | the unchanged leg, no longer held; needs operation.reconcile and operation.observe |
+| sip_release | request_id, conversation_id, sip_leg_id, release: attestation, call_over, original_stopped and optional accepted_by_unknown for a leg of another copy, without_ring_limit for a leg of this server that a restart left `uncertain` | the unchanged leg, no longer held; needs operation.reconcile and operation.observe |
 | context_view | conversation_id, limit | authorized ordered context with source provenance, watermark, omission count, and bounded provider-delivery outcomes |
 | context_deliveries | conversation_id, before: opaque cursor or null, limit | newest-first authorized delivery receipts and next cursor |
 | availability_set | request_id, available/unavailable, optional preferred_route, expires_at | expiring self-owned observation |

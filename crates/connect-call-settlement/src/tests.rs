@@ -517,3 +517,68 @@ fn a_stopped_original_does_not_say_that_the_call_is_over() {
         );
     }
 }
+
+fn own() -> OwnLeg {
+    OwnLeg {
+        ended_runtime: true,
+        uncertain: true,
+        sent_at: Some(1_000),
+        released: false,
+    }
+}
+
+fn over() -> OwnRequest {
+    OwnRequest {
+        authorized: true,
+        original_may_run: false,
+        names_other_server: false,
+        call_over: true,
+        without_ring_limit: true,
+        evidence: Attestation::new("cred_1", "Nobody is on this call any more").unwrap(),
+    }
+}
+
+#[test]
+fn an_own_leg_of_an_ended_runtime_is_released_once_ringing_must_be_over() {
+    let decided = release_own(&own(), RINGING_OVER, over()).unwrap();
+    assert_eq!(decided.at(), RINGING_OVER);
+    assert!(decided.without_ring_limit());
+    assert_eq!(
+        release_own(&own(), RINGING_OVER - 1, over()),
+        Err(OwnRefused::Call(Refused::TooEarly {
+            until: RINGING_OVER
+        }))
+    );
+}
+
+#[test]
+fn each_missing_fact_or_statement_keeps_an_own_leg_held() {
+    use OwnRefused::{Call, CallMayRun, NamesOtherServer};
+    let refused = |leg: fn(&mut OwnLeg), asked: fn(&mut OwnRequest), expected| {
+        let (mut l, mut r) = (own(), over());
+        leg(&mut l);
+        asked(&mut r);
+        assert_eq!(release_own(&l, u64::MAX, r), Err(expected));
+    };
+    refused(|_| {}, |r| r.authorized = false, Call(Refused::Forbidden));
+    refused(|l| l.ended_runtime = false, |_| {}, Call(Refused::NotLost));
+    refused(|l| l.uncertain = false, |_| {}, Call(Refused::NotLost));
+    refused(|l| l.sent_at = None, |_| {}, Call(Refused::NotLost));
+    refused(
+        |l| l.released = true,
+        |_| {},
+        Call(Refused::AlreadyReleased),
+    );
+    refused(
+        |_| {},
+        |r| r.original_may_run = true,
+        Call(Refused::OriginalMayRun),
+    );
+    refused(
+        |_| {},
+        |r| r.without_ring_limit = false,
+        Call(Refused::RingLimitMismatch),
+    );
+    refused(|_| {}, |r| r.names_other_server = true, NamesOtherServer);
+    refused(|_| {}, |r| r.call_over = false, CallMayRun);
+}

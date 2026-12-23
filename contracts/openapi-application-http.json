@@ -489,7 +489,7 @@
       },
       "Input_CopiedCallRelease": {
         "additionalProperties": false,
-        "description": "Ends the hold on a call that another copy of this installation accepted, in\na server opened from its backup. The call stays `uncertain`, nothing is sent,\nand this server never dials or ends the call because of it.",
+        "description": "Ends the hold on a call that another copy of this installation accepted, in\na server opened from its backup, or on a SIP leg that a crash of this server\nleft uncertain. The call stays `uncertain`, nothing is sent, and this server\nnever dials or ends the call because of it.",
         "properties": {
           "accepted_by_unknown": {
             "description": "The caller knows that the call does not say which server accepted it,\nand `original_stopped` speaks for every server that may have.",
@@ -502,11 +502,15 @@
             "type": "string"
           },
           "call_over": {
-            "description": "The call has ended, or its phone can no longer ring. A carrier can keep\na call up after the server stopped. Without this the release is\nrefused, also after a takeover.",
+            "description": "Nobody is on this call any more: it has ended, or it was never answered\nand its phone can no longer ring. A carrier can keep\na call up after the server stopped. Without this the release is\nrefused, also after a takeover.",
             "type": "boolean"
           },
           "original_stopped": {
-            "description": "The original server is stopped or no longer has the call. Without this\nthe release is refused, unless an operator recorded for this copy that\nit takes over from the original.",
+            "description": "The original server is stopped or no longer has the call. Without this\nthe release is refused, unless an operator recorded for this copy that\nit takes over from the original. Leave it out for a leg that this\nserver dialled itself.",
+            "type": "boolean"
+          },
+          "without_ring_limit": {
+            "description": "Only for a SIP leg that this server dialled itself, before a restart:\nthe caller knows that it was dialled without a ring limit.",
             "type": "boolean"
           }
         },
@@ -15393,7 +15397,7 @@
     "crates/connect-protocol/src/tasks/principal.rs": "15fd3964780deb097cbdb6ca8cce6410b9856e20a6e59a76594352a169a59548",
     "crates/connect-protocol/src/tasks/request.rs": "9def8ad3c4297b05fdfaab0824f2e077dc0d58840b7d09f01ae64323ddb82018",
     "crates/connect-protocol/src/tasks/validation.rs": "2e39602776e6da4850a94c4ea803b5ebdbdb8252377b791d48a35e871a053197",
-    "crates/connect-protocol/src/transitions.rs": "cb9044e025d24f5736bf7662495446c7ad2c40839812f82af9caca7078548b1b",
+    "crates/connect-protocol/src/transitions.rs": "e3f07439432df96b977c8f787d02e9502027766abc6d4bf6b9c2e786b45b474e",
     "crates/connect-protocol/src/user_delegation.rs": "208746e9ffac0bae03bdd6fa2177a9801d7dca273f56458c820e2e656e22b35a",
     "crates/connect-protocol/src/video_profile.rs": "d1b626fb37196a0c4eb974d7db12aa6c11031a94a51bddca478d388cd65c356c",
     "crates/connect-protocol/src/webrtc_ice_restart/offer/negotiated.rs": "cc07caa3e052cdd26056fe90bf968cf7618b07fa2ace343449b3714eb335e7e0",

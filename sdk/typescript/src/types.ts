@@ -47,18 +47,24 @@ export type {
     OwnershipState,
 } from "./contacts.js";
 import type { TaskCommand, TaskOutcome } from "./tasks.js";
-/** What a person states to end the hold on a call from a restored backup. */
+/** What a person states to end the hold on a call from a restored
+ * backup, or on a SIP leg of this server that a restart left uncertain. */
 export interface CopiedCallRelease {
     /** What the caller knows: 1 to 512 bytes, no control characters. */
     attestation: string;
-    /** The original server is stopped or no longer has the call. */
+    /** The original server is stopped or no longer has the call. False for a
+     * SIP leg that this server dialled itself. */
     original_stopped: boolean;
-    /** The call has ended or its phone can no longer ring. The carrier can keep
+    /** Nobody is on this call any more: it has ended, or it was never answered
+     * and its phone can no longer ring. The carrier can keep
      * it up after the server stopped, so a takeover does not replace this. */
     call_over: boolean;
     /** The call does not say which server accepted it, and
      * `original_stopped` speaks for every server that may have. */
     accepted_by_unknown?: boolean;
+    /** Only for a SIP leg that this server dialled itself, before a restart:
+     * it was dialled without a ring limit. */
+    without_ring_limit?: boolean;
 }
 export type Operation =
     | { op: "membership"; request: MembershipRequest }

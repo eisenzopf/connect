@@ -9,12 +9,14 @@
 //! address is an input, so a late or forged reply has nothing to pass in.
 mod copied;
 mod evidence;
+mod own;
 mod release;
 #[cfg(test)]
 mod tests;
 
 pub use copied::{release_copied, CopiedCall, CopyRefused, CopyRelease, CopyRequest};
 pub use evidence::{Attestation, InvalidAttestation};
+pub use own::{release_own, OwnLeg, OwnRefused, OwnRequest};
 pub use release::{release, Refused, Release, Request};
 
 use connect_orchestration::typed::connection_selection::{
