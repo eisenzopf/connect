@@ -301,16 +301,13 @@ fn select(
     Ok(moving)
 }
 
-/// Cancel what this member issued when a confirmed handoff, rather than a
+/// Cancel what a member issued when a confirmed handoff, rather than a
 /// membership command, ends their manager role. The movement's own append
-/// already committed, live and at restart.
-pub(super) fn withdraw(room: &Room, inviter: &str, revision: u64) -> Result<Vec<Invite>> {
+/// names these invitations and already committed, live and at restart.
+pub(super) fn withdraw(room: &Room, ids: &[String], revision: u64) -> Result<Vec<Invite>> {
     let mut cancelled = Vec::new();
-    for id in room.pending.values() {
+    for id in ids {
         let old = room.invites.get(id).ok_or_else(Error::storage)?;
-        if old.inviter != inviter {
-            continue;
-        }
         let mut invite = old.clone();
         invite.state = Status::Cancelled.name().into();
         let state = State {

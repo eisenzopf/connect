@@ -457,14 +457,30 @@ fn a_handoff_that_ends_a_manager_cancels_what_they_sent() {
     let f = Fixture::open();
     let id = f.invite(1, "by-bob");
     let state = |room: &Room| room.invites[&id].state.clone();
-    for (role, expected, pending) in [("manager", "pending", 1), ("observer", "cancelled", 0)] {
+    let named = vec![id.clone()];
+    for (role, cancelled, expected) in [
+        ("manager", vec![], Some("pending")),
+        ("observer", named.clone(), Some("cancelled")),
+        // A handoff journaled before this rule names none and changes none.
+        ("observer", vec![], Some("pending")),
+        ("manager", named.clone(), None),
+        ("observer", vec![id.clone(), id.clone()], None),
+        ("observer", vec!["another".into()], None),
+    ] {
         let mut grants = f.before();
         let members = &grants.rooms[&f.cid].members;
-        let mut rows = [0, 1].map(|who| members[&f.who[who]].clone());
-        rows[1].member.role = role.into();
-        roles::apply(&mut grants, &f.cid, f.revision() + 1, rows).unwrap();
+        let mut rows = [0, 1].map(|who| roles::Move {
+            row: members[&f.who[who]].clone(),
+            cancelled: vec![],
+        });
+        rows[1].row.member.role = role.into();
+        rows[1].cancelled = cancelled;
+        let applied = roles::apply(&mut grants, &f.cid, f.revision() + 1, rows);
+        assert_eq!(applied.is_ok(), expected.is_some());
         let room = &grants.rooms[&f.cid];
-        assert_eq!(state(room), expected);
-        assert_eq!(room.pending.len(), pending);
+        if let Some(expected) = expected {
+            assert_eq!(state(room), expected);
+            assert_eq!(room.pending.len(), usize::from(expected == "pending"));
+        }
     }
 }

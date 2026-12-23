@@ -9,8 +9,15 @@ pub(crate) struct RoleChange {
     writer: Arc<Durable>,
     cid: String,
     revision: u64,
-    rows: [Appearance; 2],
+    rows: [Move; 2],
     audience: Vec<Address>,
+}
+/// A member's new default role, and the open invitations its loss of the
+/// manager role cancels.
+#[derive(Clone)]
+pub(super) struct Move {
+    pub(super) row: Appearance,
+    pub(super) cancelled: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +28,10 @@ pub(super) struct Notice {
     movement: [u8; 32],
     pub(super) row: Appearance,
     pub(super) audience: Vec<Address>,
+    /// A notice from before invitations ended with the role names none. They
+    /// stayed open then, and a later join in the same journal relies on that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cancelled: Vec<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,14 +67,30 @@ pub(crate) fn prepare_roles(
     {
         return Err(Error::forbidden());
     }
-    old.member.role = "observer".into();
-    new.member.role.clone_from(&handoff.role);
+    let rows = {
+        let state = index.0.read().map_err(storage)?;
+        let room = state.rooms.get(cid).ok_or_else(Error::storage)?;
+        [(&mut old, "observer"), (&mut new, handoff.role.as_str())].map(|(row, role)| {
+            let cancelled = ends(room, &row.member, role);
+            #[cfg(test)]
+            let cancelled = if state.unnamed_cancellations {
+                Vec::new()
+            } else {
+                cancelled
+            };
+            row.member.role = role.into();
+            Move {
+                row: row.clone(),
+                cancelled,
+            }
+        })
+    };
     Ok(Some(RoleChange {
         index,
         writer,
         cid: cid.into(),
         revision,
-        rows: [old, new],
+        rows,
         audience: command::roster(c, cid)?,
     }))
 }
@@ -71,6 +98,19 @@ pub(crate) fn prepare_roles(
 /// manages whatever their role says.
 pub(super) fn stands_down(creator: Option<&String>, before: &MemberView, role: &str) -> bool {
     before.role == Role::MANAGER && role != Role::MANAGER && creator != Some(&before.identity_id)
+}
+/// The open invitations this role change cancels, in the order they were sent.
+fn ends(room: &Room, before: &MemberView, role: &str) -> Vec<String> {
+    let creator = room.parent.as_ref().and_then(|p| p.creator.as_ref());
+    if !stands_down(creator, before, role) {
+        return Vec::new();
+    }
+    let sent = |id: &&String| {
+        room.invites
+            .get(*id)
+            .is_some_and(|v| v.inviter == before.identity_id)
+    };
+    room.pending.values().filter(sent).cloned().collect()
 }
 impl Notice {
     fn fact(self, writer: &Durable, original: &Fact) -> Result<Fact> {
@@ -90,8 +130,8 @@ impl Notice {
         Ok(fact)
     }
 }
-pub(super) fn apply(state: &mut State, cid: &str, revision: u64, rows: [Appearance; 2]) -> Result<()> {
-    for row in &rows {
+pub(super) fn apply(state: &mut State, cid: &str, revision: u64, rows: [Move; 2]) -> Result<()> {
+    for Move { row, .. } in &rows {
         if row.member.conversation_id != cid {
             return Err(Error::storage());
         }
@@ -99,7 +139,7 @@ pub(super) fn apply(state: &mut State, cid: &str, revision: u64, rows: [Appearan
     }
     let room = state.rooms.entry(cid.into()).or_default();
     let mut withdrawn = Vec::new();
-    for row in rows {
+    for Move { row, cancelled } in rows {
         if let Some(old) = room.members.get(&row.member.identity_id) {
             if !old.member.active
                 || old.member.participant_id != row.member.participant_id
@@ -107,14 +147,14 @@ pub(super) fn apply(state: &mut State, cid: &str, revision: u64, rows: [Appearan
             {
                 return Err(Error::storage());
             }
-            let creator = room.parent.as_ref().and_then(|p| p.creator.as_ref());
-            if stands_down(creator, &old.member, &row.member.role) {
-                withdrawn.extend(invitation_rule::withdraw(
-                    room,
-                    &row.member.identity_id,
-                    revision,
-                )?);
+            if !cancelled.is_empty() {
+                if cancelled != ends(room, &old.member, &row.member.role) {
+                    return Err(Error::storage());
+                }
+                withdrawn.extend(invitation_rule::withdraw(room, &cancelled, revision)?);
             }
+        } else if !cancelled.is_empty() {
+            return Err(Error::storage());
         }
         room.members.insert(row.member.identity_id.clone(), row);
     }
@@ -129,7 +169,7 @@ impl RoleChange {
         self.rows
             .iter()
             .enumerate()
-            .map(|(ordinal, row)| {
+            .map(|(ordinal, Move { row, cancelled })| {
                 Notice {
                     cid: self.cid.clone(),
                     revision: self.revision,
@@ -137,6 +177,7 @@ impl RoleChange {
                     movement: Sha256::digest(&original.body).into(),
                     row: row.clone(),
                     audience: self.audience.clone(),
+                    cancelled: cancelled.clone(),
                 }
                 .fact(&self.writer, original)
             })
@@ -245,7 +286,12 @@ impl Replay {
             if n.audience != first.audience {
                 return Err(Error::storage());
             }
-            apply(state, &pending.cid, n.revision, [first.row, n.row])?;
+            let revision = n.revision;
+            let rows = [first, n].map(|n| Move {
+                row: n.row,
+                cancelled: n.cancelled,
+            });
+            apply(state, &pending.cid, revision, rows)?;
         } else {
             pending.first = Some(n);
             pending.next = pending.next.checked_add(1).ok_or_else(Error::storage)?;

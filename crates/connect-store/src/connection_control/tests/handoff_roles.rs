@@ -190,6 +190,98 @@ fn a_conversation_handoff_moves_the_manager_role_only_for_a_caller_who_manages()
             .expect(&label);
     }
 }
+/// Member 0 created the conversation, hosts the call and takes it over from a
+/// manager who has an invitation open.
+#[test]
+fn a_handoff_journal_opens_whether_or_not_it_names_the_invitations_it_cancelled() {
+    use connect_protocol::{membership::*, provisioning::IdentityKind};
+    for old in [false, true] {
+        let disposition = OutgoingDisposition::Observe;
+        let (f, sources, origin) = handoff_reads::fixture(disposition, [1, 2, 0], true);
+        let cid = f.cid.clone();
+        let run = |store: &Store, key: &str, id: &str, change| {
+            let expected_revision = {
+                let c = store.connection().unwrap();
+                crate::membership::provisioned_revision(&c, &cid).unwrap()
+            };
+            store.execute_membership(
+                key,
+                MembershipRequest {
+                    operation_id: id.into(),
+                    conversation_id: cid.clone(),
+                    expected_revision,
+                    change,
+                },
+            )
+        };
+        let state = |store: &Store, id: &str| {
+            let c = store.connection().unwrap();
+            crate::membership::journal::index(&c)
+                .unwrap()
+                .invitation_state_for_test(&cid, id)
+        };
+        let manager = MembershipAction::UpdateRole {
+            participant_id: f.pids[1].clone(),
+            role: "manager".into(),
+        };
+        run(&f.store, &f.admin, "manager", manager).unwrap();
+        let friend = f.store.create_identity("friend").unwrap().id;
+        let scope = Scope::collaboration(vec!["*".into()]);
+        let key = f
+            .store
+            .issue(&friend, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        let invite = MembershipAction::Invite {
+            identity_id: friend,
+            kind: IdentityKind::Human,
+            role: "manager".into(),
+            expires_at: crate::now() + 300,
+        };
+        let MembershipOutcome::Invitation { invitation, .. } =
+            run(&f.store, &f.keys[1], "invite", invite).unwrap()
+        else {
+            panic!("invitation")
+        };
+        let id = invitation.invitation_id;
+        f.republish_session();
+        if old {
+            let c = f.store.connection().unwrap();
+            crate::membership::journal::index(&c)
+                .unwrap()
+                .omit_cancellations_for_test();
+        }
+        let origin = change_scope(&f, &origin, RoleScope::Conversation);
+        let receipt = capture(&f, &sources, &origin, disposition);
+        // This host has no Session publisher, so the call's own roster stays
+        // unconfirmed after the journal append. The conversation is settled.
+        let unconfirmed = f.store.complete_native_handoff(&receipt).unwrap_err();
+        assert_eq!(unconfirmed.code, "storage-unavailable");
+        let expected = if old { "pending" } else { "cancelled" };
+        assert_eq!(state(&f.store, &id), expected);
+
+        // Open the same files as a restarted server would.
+        let copy = tempfile::tempdir().unwrap();
+        for file in std::fs::read_dir(f._dir.path()).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
+            }
+        }
+        let path = copy.path().join(f.store.path().file_name().unwrap());
+        let open = || Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let store = open();
+        assert_eq!(state(&store, &id), expected);
+        let join = MembershipAction::Join {
+            invitation_id: id.clone(),
+        };
+        assert_eq!(run(&store, &key, "join", join).is_ok(), old);
+        drop(store);
+        // The older build let the invited person join, and that still loads.
+        let expected = if old { "joined" } else { "cancelled" };
+        assert_eq!(state(&open(), &id), expected);
+    }
+}
 #[test]
 fn handoff_captured_projection_commits_scope_and_disposition_once_without_changing_other_sessions()
 {

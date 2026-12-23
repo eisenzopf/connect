@@ -52,6 +52,9 @@ fn storage<T>(_: T) -> Error {
 pub(crate) struct Index(RwLock<State>);
 #[derive(Default)]
 struct State {
+    /// Journal handoffs as builds did before notices named invitations.
+    #[cfg(test)]
+    unnamed_cancellations: bool,
     // Address order is also the high-water mark of a list cursor. Failed
     // reservations may leave a gap, but a published address is never reused.
     address_high: i64,
