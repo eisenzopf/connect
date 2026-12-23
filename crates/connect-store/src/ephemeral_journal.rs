@@ -229,6 +229,7 @@ impl Store {
                         sdp,
                         &originals,
                         self.authority.state_identity(),
+                        self.authority.provider_account_since(),
                     ),
                 )?;
                 let assistants =
@@ -237,6 +238,7 @@ impl Store {
                     "provider-voice",
                     crate::transitions::provider_sessions::journal::recover(&c, sdp),
                 )?;
+                voice.search_from(self.authority.provider_account_since().unwrap_or(0))?;
                 let releases = recovering(
                     "membership-releases",
                     crate::runtime_membership::releases::Index::recover(&c, sdp),

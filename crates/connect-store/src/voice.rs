@@ -419,7 +419,8 @@ impl Store {
                 phone_number_id: entry.phone,
                 since: entry.since,
                 scanned_until: entry.scanned,
-                scan_until: chrono::Utc::now().timestamp_millis() - 2000,
+                // The first search after a takeover starts at that moment.
+                scan_until: (chrono::Utc::now().timestamp_millis() - 2000).max(entry.scanned),
             });
         }
         Ok(result)

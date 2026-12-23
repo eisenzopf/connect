@@ -193,3 +193,89 @@ fn an_ordinary_reopen_still_takes_incoming_calls() {
         .is_ok());
     drop(dir);
 }
+
+/// The operator stops the copy, records the takeover and starts it again.
+fn taken_over(copy: Copy) -> Copy {
+    let path = copy.store.path().to_owned();
+    drop(copy);
+    let owner = InstallationOwnership::acquire(&path).unwrap();
+    assert!(Store::take_over_provider_account(&owner, &path).unwrap());
+    drop(owner);
+    Copy::open(&path)
+}
+fn read(copy: &Copy, state: &str, event: &str) {
+    let seen = copy
+        .begin(Action::Status)
+        .unwrap()
+        .unwrap()
+        .capture(Ok(receipt(&copy.origin, state, event, true)));
+    copy.store.record_provider_session_voice(&seen).unwrap();
+}
+#[test]
+fn after_a_takeover_each_end_of_the_original_call_needs_a_read_that_finds_it_live() {
+    let f = Fixture::new();
+    ringing(&f);
+    let copy = taken_over(Copy::restore(&f));
+    assert!(copy.store.takes_incoming_calls());
+    // The recorded state says ringing, but that is the original's old word.
+    let unread = |copy: &Copy| copy.begin(Action::End).err().unwrap().code;
+    assert_eq!(unread(&copy), crate::RESTORED_COPY);
+    // A failed read is no proof.
+    let failed = copy
+        .begin(Action::Status)
+        .unwrap()
+        .unwrap()
+        .capture(Err(connect_connector_api::Failure::Uncertain));
+    copy.store.record_provider_session_voice(&failed).unwrap();
+    assert_eq!(unread(&copy), crate::RESTORED_COPY);
+    read(&copy, "in-progress", "live-now");
+    assert!(copy.begin(Action::End).unwrap().is_some());
+    assert!(copy.begin(Action::End).unwrap().is_none(), "once only");
+}
+#[test]
+fn after_a_takeover_the_copy_still_never_dials_for_the_original() {
+    let f = Fixture::new();
+    f.origin();
+    let copy = taken_over(Copy::restore(&f));
+    assert_eq!(
+        copy.begin(Action::Start).unwrap_err().code,
+        crate::RESTORED_COPY
+    );
+}
+#[test]
+fn the_first_search_starts_at_the_takeover() {
+    let f = Fixture::incoming();
+    let w = f.worker();
+    let p = incoming_policy(&f, &w, "incoming");
+    incoming_import(&f, &w, &p, KNOWN, "in-progress");
+    let path = f._dir.path().join("copy.sqlite3");
+    f.store.backup(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let before = crate::now();
+    let copy = taken_over(Copy::open(&path));
+    let scan = |copy: &Copy| {
+        copy.store
+            .configure_provider_voice_ingress(&copy.worker, p.clone())
+            .unwrap();
+        copy.store
+            .begin_provider_voice_scan(&copy.worker, &p, &manifest())
+            .unwrap()
+    };
+    let first = scan(&copy);
+    let query = first.query().unwrap();
+    assert!(query.since >= before);
+    assert_eq!(query.scanned_until, query.since * 1000);
+    drop(first);
+    // The later start is saved with the first scan and replays.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let first = scan(&copy);
+    let until = first.query().unwrap().scan_until;
+    assert!(until > query.scanned_until);
+    copy.store
+        .record_provider_voice_scan(&first.capture(vec![]).unwrap())
+        .unwrap();
+    let path = copy.store.path().to_owned();
+    drop(copy);
+    let again = scan(&Copy::open(&path)).query().unwrap();
+    assert_eq!((again.since, again.scanned_until), (query.since, until));
+}

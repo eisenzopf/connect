@@ -152,6 +152,8 @@ struct Calls {
     effects: BTreeMap<String, (usize, usize)>,
     notices: BTreeMap<i64, ProviderSessionVoiceView>,
     times: BTreeMap<i64, i64>,
+    /// When a provider read last found a call live. Never durable.
+    live: BTreeMap<String, std::time::Instant>,
 }
 #[derive(Default)]
 pub(crate) struct Index(RwLock<Calls>);
@@ -318,6 +320,13 @@ fn fact(d: &Decision, body: Vec<u8>, deliveries: Vec<Delivery>) -> Result<Fact> 
         body,
         deliveries,
     })
+}
+impl Index {
+    /// After a takeover the search for incoming calls starts at that moment.
+    pub(crate) fn search_from(&self, since: i64) -> Result<()> {
+        self.0.write().map_err(err)?.routes.start_at(since);
+        Ok(())
+    }
 }
 impl Store {
     pub fn check_provider_effect(entry: &Entry) -> Result<()> {
@@ -736,6 +745,31 @@ pub(super) fn issue(
         call.control.clone(),
         quarantine,
     )))
+}
+/// Remember a read that found a call of another copy live, for one end of it
+/// after a takeover.
+pub(super) fn seen_live(c: &Connection, captured: &ProviderSessionVoiceCapture) -> Result<()> {
+    if matches!(
+        captured.action,
+        ProviderSessionVoiceAction::Start | ProviderSessionVoiceAction::End
+    ) || !matches!(
+        captured.observation.state,
+        State::Voice(VoiceState::Starting | VoiceState::Active)
+    ) {
+        return Ok(());
+    }
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let mut rows = index.0.write().map_err(err)?;
+    rows.live.insert(captured.origin.id.clone(), captured.began);
+    Ok(())
+}
+pub(super) fn take_live(c: &Connection, id: &str) -> Result<bool> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let mut rows = index.0.write().map_err(err)?;
+    Ok(rows
+        .live
+        .remove(id)
+        .is_some_and(|at| at.elapsed() < crate::LIVE_READ))
 }
 pub(super) fn observe(
     store: &Store,

@@ -292,7 +292,9 @@ pub use release_wait::{ReleaseScope, Scoped, StoreRelease, StoreReleaseWait};
 pub const SCHEMA_VERSION: u32 = 165;
 /// Why work that another copy of this state accepted is refused here.
 pub(crate) const RESTORED_COPY: &str = "restored-copy";
-
+/// After a takeover, how long a provider read that found a call of another copy
+/// live allows one end of it.
+pub(crate) const LIVE_READ: std::time::Duration = std::time::Duration::from_secs(10);
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's

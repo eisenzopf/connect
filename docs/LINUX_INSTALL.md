@@ -196,14 +196,41 @@ accepted, because the original may still be running it:
 
 At start the server logs how many unfinished calls and SIP legs another copy accepted.
 
-A restored copy shares the voice provider and SIP carrier accounts with the original,
-so it takes **no incoming calls**. It does not search the provider, does not register
-the SIP trunk and answers a SIP call with 503. Browser calls and messages work.
-`connect restore`, the server log and `connect health` say this (`restored-copy`).
+### Take over the incoming calls
 
-If the original server is gone for good, nobody can hang up its live calls through
-Connect: an end request to the copy is refused with `provider-uncertain`. End the call
-with the voice provider or the SIP carrier directly.
+A restored copy shares the voice provider and SIP carrier accounts with the original,
+so it takes **no incoming calls** until you say so. It does not search the provider,
+does not register the SIP trunk and answers a SIP call with 503. Browser calls and
+messages work. `connect restore`, the server log and `connect health` say this
+(`restored-copy`). If the original no longer runs, incoming calls are being missed.
+Also a restore on the same server after a crash needs the takeover, and so does an
+installation that was moved to another disk or got another file owner:
+
+```sh
+# On the original's server, if it still exists. After a reboot an enabled service
+# would take the same calls again.
+sudo systemctl disable --now connect.service
+
+# On the restored server, stopped.
+sudo -u connect /opt/connect/current/bin/connect provider-takeover \
+  --state /var/lib/connect/restored --original-is-stopped
+```
+
+Connect cannot check that the original is stopped. **Never start the original again**
+after a takeover: both would take the same calls. The command records the takeover in
+this copy only and a second run changes nothing. A backup restored later needs its own
+takeover.
+
+After the next start the copy takes calls that ring from the moment of the takeover.
+It can also hang up a call that the original accepted and the backup contains, each
+time only after the provider reports that this call is live. A provider call whose
+Session is no longer live is ended this way at start, as after any restart. The copy
+still never dials or sends what the original had queued. A SIP leg cannot be read, so it stays `uncertain`.
+
+Connect does not show calls that the original took or dialled after the backup. Look
+for live ones in the console of the voice provider or the SIP carrier and end them
+there. Without a takeover this is also the only way to end the original's calls: an
+end request to the copy is refused with `provider-uncertain`.
 
 To upgrade, stop and take a verified backup, then run the **new** package's
 installer without `--initialize`. It installs a new version and atomically selects

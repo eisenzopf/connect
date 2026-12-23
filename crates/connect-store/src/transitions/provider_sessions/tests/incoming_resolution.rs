@@ -109,7 +109,7 @@ fn explicit_selection_imports_one_original_observed_session_and_returns_owned_or
     assert_eq!(counts(&f), before);
 }
 #[test]
-fn a_restored_copy_refuses_to_pick_up_a_waiting_call() {
+fn a_restored_copy_refuses_to_pick_up_a_waiting_call_until_the_takeover() {
     let (f, w, contact) = setup();
     let first = incoming_policy(&f, &w, "first");
     let path = f._dir.path().join("copy.sqlite3");
@@ -137,6 +137,10 @@ fn a_restored_copy_refuses_to_pick_up_a_waiting_call() {
         asked
     };
     assert_eq!(pick_up().unwrap_err().code, "authority-unavailable");
+    let owner = InstallationOwnership::acquire(&path).unwrap();
+    assert!(Store::take_over_provider_account(&owner, &path).unwrap());
+    drop(owner);
+    pick_up().unwrap();
 }
 #[test]
 fn fresh_read_requires_the_original_resource_and_immutable_binding() {

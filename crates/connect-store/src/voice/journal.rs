@@ -255,12 +255,20 @@ struct Rows {
     // A process-local admission cannot survive restart. Its earlier durable
     // claim already prevents replay of an interrupted physical mutation.
     dispatched: HashMap<String, String>,
+    /// When a provider read last found a call live. One end of a call that
+    /// another copy accepted uses it up. Never durable.
+    live: HashMap<String, std::time::Instant>,
+    /// The end intent for which such a read was already requested.
+    asked: HashMap<String, String>,
     active: HashMap<String, usize>,
 }
 pub(crate) struct Index {
     pub(crate) installation: String,
     /// This installation copy, from the Store's authority manager.
     copy: String,
+    /// This copy took the provider account over, so it may also end the calls
+    /// that another copy accepted, right after a read that finds them live.
+    takes_over: bool,
     pub(crate) sip: Arc<crate::sip_legs::journal::Index>,
     rows: RwLock<Rows>,
     work: tokio::sync::Notify,
@@ -423,7 +431,8 @@ impl Rows {
                     || self.ingress.get(&i.route).is_some_and(|v| {
                         v.credential != i.credential
                             || v.phone != i.phone
-                            || v.since != i.since
+                            // Later only after a takeover.
+                            || v.since > i.since
                             || v.scope != i.scope
                             || v.scanned >= i.scanned
                     })
@@ -578,6 +587,7 @@ pub(crate) fn recover(
     vault: &crate::protected_sdp::Vault,
     originals: &Originals,
     copy: &str,
+    account_since: Option<i64>,
 ) -> Result<Arc<Index>> {
     let installation = c
         .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
@@ -624,9 +634,16 @@ pub(crate) fn recover(
             after = entry.seq;
         }
     }
+    // Calls that rang before this copy took the account are the original's.
+    let since = account_since.unwrap_or(0);
+    for ingress in rows.ingress.values_mut() {
+        ingress.since = ingress.since.max(since);
+        ingress.scanned = ingress.scanned.max(since.saturating_mul(1000));
+    }
     Ok(Arc::new(Index {
         installation,
         copy: copy.into(),
+        takes_over: account_since.is_some(),
         sip,
         rows: RwLock::new(rows),
         work: Default::default(),

@@ -165,3 +165,74 @@ fn every_canonical_backup_and_restore_is_another_copy_of_the_same_state() {
         .collect();
     assert_eq!(digests.len(), 1);
 }
+
+fn connect(args: &[&str]) -> (bool, String) {
+    let done = std::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = [done.stdout, done.stderr].concat();
+    (done.status.success(), String::from_utf8(text).unwrap())
+}
+#[test]
+fn the_operator_is_told_about_missed_calls_and_takes_over_once() {
+    use connect_protocol::Limits;
+    use connect_store::{InstallationOwnership, Store};
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).display().to_string();
+    canonical_init::initialize(
+        &dir.path().join("source"),
+        false,
+        "127.0.0.1:4744".parse().unwrap(),
+    )
+    .unwrap();
+    let source = dir.path().join("source");
+    canonical_recovery::backup(
+        &source.join("server.toml"),
+        &source.join("operator.toml"),
+        &dir.path().join("backup"),
+    )
+    .unwrap();
+    let takes = |name: &str| {
+        let database = dir.path().join(name).join("state.sqlite3");
+        Store::open(&database, Limits::default())
+            .unwrap()
+            .takes_incoming_calls()
+    };
+    let restore = |name: &str| {
+        let (done, said) = connect(&[
+            "restore",
+            "--backup",
+            &at("backup"),
+            "--directory",
+            &at(name),
+        ]);
+        assert!(done, "{said}");
+        assert!(said.contains("calls are being missed"), "{said}");
+        assert!(said.contains("connect provider-takeover --state"), "{said}");
+    };
+    restore("restored");
+    assert!(takes("source"));
+    assert!(!takes("restored"));
+    let state = at("restored");
+    let command = ["provider-takeover", "--state", state.as_str()];
+    let stated = [&command[..], &["--original-is-stopped"]].concat();
+    // Not without the operator's word, and not while the server runs.
+    let (done, said) = connect(&command);
+    assert!(!done && said.contains("--original-is-stopped"), "{said}");
+    let running =
+        InstallationOwnership::acquire(&dir.path().join("restored/state.sqlite3")).unwrap();
+    let (done, said) = connect(&stated);
+    assert!(!done && said.contains("Stop this server"), "{said}");
+    drop(running);
+    assert!(!takes("restored"));
+
+    let (done, said) = connect(&stated);
+    assert!(done && said.contains("never start the original"), "{said}");
+    assert!(takes("restored"));
+    let (done, said) = connect(&stated);
+    assert!(done && said.contains("Nothing changed"), "{said}");
+    // Another restore of the same backup needs its own takeover.
+    restore("restored-again");
+    assert!(!takes("restored-again"));
+}

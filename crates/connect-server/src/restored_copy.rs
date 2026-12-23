@@ -5,7 +5,7 @@ use connect_service::readiness::OperationalReadiness;
 use connect_store::Store;
 
 pub(crate) const REASON: &str = "restored-copy";
-pub(crate) const NOTICE: &str = "This restored copy takes NO incoming phone calls. If the original no longer runs, incoming calls are being missed.";
+pub(crate) const NOTICE: &str = "This restored copy takes NO incoming phone calls. If the original no longer runs, incoming calls are being missed. To take over: stop and disable the original's service for good, stop this server, then run: connect provider-takeover --state <directory> --original-is-stopped";
 
 /// Log and show that one way in for calls is closed. Browser calls and all
 /// other work go on.

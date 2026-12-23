@@ -274,6 +274,7 @@ impl ProviderSessionVoiceDispatch {
             ended_reason,
             observation,
             quarantine: self.quarantine,
+            began: self.began,
             _owner: self.owner,
             manager: self.manager,
             worker: self.worker,
@@ -324,7 +325,7 @@ impl Store {
         {
             let c = self.connection()?;
             exact(&c, origin)?;
-            if journal::get(&c, &origin.id)?.is_some_and(|call| call.foreign(self)) {
+            if let Some(call) = journal::get(&c, &origin.id)?.filter(|call| call.foreign(self)) {
                 match action {
                     ProviderSessionVoiceAction::Start => {
                         return Err(Error::new(
@@ -334,7 +335,21 @@ impl Store {
                     }
                     // Only reads can follow, exactly as after an end that an
                     // earlier run sent.
-                    ProviderSessionVoiceAction::End => return Ok(None),
+                    ProviderSessionVoiceAction::End if !self.takes_incoming_calls() => {
+                        return Ok(None)
+                    }
+                    // After a takeover, a fresh read must find it live first.
+                    ProviderSessionVoiceAction::End => {
+                        if call.closed() || call.started().1 {
+                            return Ok(None);
+                        }
+                        if !journal::take_live(&c, &origin.id)? {
+                            return Err(Error::new(
+                                crate::RESTORED_COPY,
+                                "Read this call of another copy before ending it",
+                            ));
+                        }
+                    }
                     _ => (),
                 }
             }
@@ -504,6 +519,7 @@ impl Store {
             quarantine,
             admission: DispatchAdmission::OriginalResource,
             expires,
+            began: std::time::Instant::now(),
             owner,
             manager: self.authority.clone(),
             worker: worker.clone(),
@@ -578,6 +594,9 @@ impl Store {
         }
         if let Some(call) = journal::get(&tx, &origin.id)? {
             journal::observe(self, tx, captured, &call)?;
+            if call.foreign(self) {
+                journal::seen_live(&c, captured)?;
+            }
             let view = Self::provider_session_voice_view_internal(&c, origin)?;
             if view.closed_at.is_some() {
                 self.retire_provider_release(

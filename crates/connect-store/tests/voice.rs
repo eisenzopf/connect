@@ -915,13 +915,28 @@ fn unknown_call(f: &Fixture, created_at: i64) -> connect_connector_api::InboundV
     receipt.verification = Verification::VerifiedCallback;
     receipt
 }
+fn taken_over(
+    copy: Store,
+    writer: std::sync::Arc<connect_durable::Durable>,
+) -> (Store, std::sync::Arc<connect_durable::Durable>) {
+    let path = copy.path().to_owned();
+    drop(writer);
+    drop(copy);
+    let owner = connect_store::InstallationOwnership::acquire(&path).unwrap();
+    assert!(Store::take_over_provider_account(&owner, &path).unwrap());
+    drop(owner);
+    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let writer = copy.telephone_fixture().unwrap();
+    copy.recover_voice_calls().unwrap();
+    (copy, writer)
+}
 #[test]
-fn a_restored_copy_refuses_an_unknown_incoming_call() {
+fn a_restored_copy_refuses_an_unknown_incoming_call_until_the_takeover() {
     let f = fixture();
     f.store
         .configure_voice_ingress(&f.operator, &f.route.id, &f.route.phone_number_id)
         .unwrap();
-    let (copy, _writer) = restored(&f, "copy.sqlite3");
+    let (copy, writer) = restored(&f, "copy.sqlite3");
     let now = chrono::Utc::now().timestamp();
     let notice = unknown_call(&f, now);
     assert_eq!(
@@ -938,4 +953,117 @@ fn a_restored_copy_refuses_an_unknown_incoming_call() {
     assert!(copy.claim_voice_job().unwrap().is_none());
     // The original takes it.
     assert!(f.store.import_voice_call(&f.route.id, &notice).unwrap());
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (copy, writer) = taken_over(copy, writer);
+    // That call rang before the takeover, so it stays the original's.
+    assert_eq!(
+        copy.import_voice_call(&f.route.id, &notice)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    let binding = copy.voice_ingresses().unwrap().remove(0);
+    assert!(binding.since > now);
+    assert_eq!(binding.scanned_until, binding.since * 1000);
+    assert!(binding.scan_until >= binding.scanned_until);
+    let later = unknown_call(&f, chrono::Utc::now().timestamp());
+    assert!(copy.import_voice_call(&f.route.id, &later).unwrap());
+    // The later start is saved with a scan and replays.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let binding = copy.voice_ingresses().unwrap().remove(0);
+    assert!(binding.scan_until > binding.scanned_until);
+    copy.complete_voice_scan(&binding).unwrap();
+    let path = copy.path().to_owned();
+    drop(writer);
+    drop(copy);
+    let copy = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _writer = copy.telephone_fixture().unwrap();
+    let again = copy.voice_ingresses().unwrap().remove(0);
+    assert_eq!(
+        (again.since, again.scanned_until),
+        (binding.since, binding.scan_until)
+    );
+}
+/// Run the claimed read through the transport boundary, as the worker does.
+fn read(copy: &Store, state: Option<&str>, event: &str) {
+    use connect_connector_api::{lifecycle::*, Failure, RemoteCall, VoiceReceipt};
+    let job = copy.claim_voice_job().unwrap().unwrap();
+    assert_eq!(job.action, VoiceAction::Poll);
+    let dispatch = copy.begin_voice_dispatch(&job).unwrap().unwrap();
+    let result = state.map_or(Err(Failure::Uncertain), |state| {
+        Ok(VoiceReceipt {
+            call: RemoteCall {
+                id: PROVIDER_CALL.into(),
+                state: state.into(),
+                control_url: None,
+                ended_reason: None,
+            },
+            observation: Observation {
+                mutation_id: job.call.id.clone(),
+                external_id: Some(PROVIDER_CALL.into()),
+                event_id: event.into(),
+                state: State::Voice(match state {
+                    "in-progress" => VoiceState::Active,
+                    _ => VoiceState::Ended,
+                }),
+                verification: Verification::Reconciliation,
+            },
+        })
+    });
+    copy.record_voice_dispatch(&dispatch.capture(result))
+        .unwrap();
+}
+#[test]
+fn after_a_takeover_each_end_of_the_original_call_needs_a_read_that_finds_it_live() {
+    let f = fixture();
+    let id = ready_call(&f).id;
+    let (live, live_writer) = restored(&f, "live.sqlite3");
+    let (gone, gone_writer) = restored(&f, "gone.sqlite3");
+    for (copy, writer, ended) in [(live, live_writer, false), (gone, gone_writer, true)] {
+        let (copy, _writer) = taken_over(copy, writer);
+        // The start-up read is older than the end request, so it is no proof.
+        read(&copy, Some("in-progress"), "start-up");
+        copy.execute(&f.key, &end(&f, &id, "end-in-copy")).unwrap();
+        read(&copy, Some("in-progress"), "seen-live");
+        let job = copy.claim_voice_job().unwrap().unwrap();
+        assert_eq!(job.action, VoiceAction::End);
+        // That end changed nothing. The read was used up.
+        copy.finish_voice_job(&job, "in-progress", Some(PROVIDER_CALL), None, None)
+            .unwrap();
+        copy.execute(&f.key, &end(&f, &id, "end-again")).unwrap();
+        if ended {
+            read(&copy, Some("ended"), "seen-ended");
+            assert!(copy.claim_voice_job().unwrap().is_none());
+            assert_eq!(copy.voice_evidence(&id).unwrap().0.state, "ended");
+        } else {
+            read(&copy, Some("in-progress"), "seen-live-again");
+            assert_eq!(
+                copy.claim_voice_job().unwrap().unwrap().action,
+                VoiceAction::End
+            );
+            assert!(copy.claim_voice_job().unwrap().is_none());
+        }
+    }
+}
+#[test]
+fn after_a_takeover_a_failed_read_ends_nothing_and_is_not_repeated() {
+    let f = fixture();
+    let id = ready_call(&f).id;
+    let (copy, writer) = restored(&f, "copy.sqlite3");
+    let (copy, _writer) = taken_over(copy, writer);
+    // Drop the start-up read without an answer.
+    copy.claim_voice_job().unwrap().unwrap();
+    copy.execute(&f.key, &end(&f, &id, "end-in-copy")).unwrap();
+    // The worker drops a failed read.
+    let job = copy.claim_voice_job().unwrap().unwrap();
+    assert_eq!(job.action, VoiceAction::Poll);
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    // The next reconciliation finds it live, and the waiting end goes out.
+    copy.request_voice_reconciliation(1).unwrap();
+    read(&copy, Some("in-progress"), "later");
+    assert_eq!(
+        copy.claim_voice_job().unwrap().unwrap().action,
+        VoiceAction::End
+    );
 }
