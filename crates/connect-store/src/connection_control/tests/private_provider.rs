@@ -2,6 +2,7 @@
 //! actual provider initialization or native audio behavior.
 use super::*;
 use crate::changed_rows::Changed as _;
+mod earlier_transcripts;
 mod media_snapshot;
 mod readers;
 use crate::{

@@ -21,7 +21,7 @@ struct Scope<'a> {
     delegate: Option<&'a Actor>,
     current: MemberView,
     listeners: Vec<MemberView>,
-    private: Option<&'a str>,
+    private: bool,
 }
 /// Only a person recalls their own private transcripts this way. An AI's own
 /// view is provider memory, which excludes them outside the consultation.
@@ -36,7 +36,7 @@ impl<'a> Scope<'a> {
         cid: &str,
         peer: Option<&'a str>,
         delegate: Option<&'a Actor>,
-        private: Option<&'a str>,
+        private: Option<&str>,
         audience: Option<&[(String, String, u64)]>,
     ) -> Result<Self> {
         let current = audience::member(c, &actor.identity_id, cid, true)?;
@@ -64,12 +64,15 @@ impl<'a> Scope<'a> {
             delegate,
             current,
             listeners,
-            private,
+            private: private.is_some(),
         })
     }
-    fn private_source(&self) -> PrivateSource<'a> {
-        self.private
-            .map_or(PrivateSource::Excluded, PrivateSource::Consultation)
+    fn private_source(&self) -> PrivateSource {
+        if self.private {
+            PrivateSource::Consultation
+        } else {
+            PrivateSource::Excluded
+        }
     }
     fn visible(&self, c: &Connection, kind: ContentKind, id: &str) -> Result<bool> {
         let cid = &self.current.conversation_id;
@@ -87,7 +90,8 @@ impl<'a> Scope<'a> {
             }
         }
         if !self.listeners.is_empty() && kind == ContentKind::Message {
-            return crate::messages::journal::exportable(c, cid, id, self.private);
+            let people = self.private.then_some(self.listeners.as_slice());
+            return crate::messages::journal::exportable(c, cid, id, people);
         }
         Ok(true)
     }

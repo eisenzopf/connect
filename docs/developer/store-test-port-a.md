@@ -187,20 +187,14 @@ Switching off the ready check of a source in the two places that read it did not
 make `native_dtmf_needs_its_named_*` fail in its unfinished-offer half. Another
 layer refuses the same source. Its permission half does fail.
 
-### Open product fault
+### An earlier private transcript in a later consultation
 
 `private_provider::a_fresh_private_context_recalls_authorized_private_history_*`
-still fails, at its real assertion. Its first refusal was a fixture fault: the
-test Session host refused to decode Session entries that it had committed
-itself. With that fixed, a later private consultation of the same two people
-does not receive the transcript of their earlier one.
-`private-provider-context.md` says that a matching private context can select
-earlier private sources when every original participant may read them.
-`context_messages` and `exportable` in `crates/connect-store/src/messages`
-select only the current consultation's own transcripts. In a scratch copy that
-also offered the earlier consultations' transcripts, the whole test passed,
-including its check that public memory still excludes them. The product code is
-unchanged.
+passes. Its first refusal was a fixture fault: the test Session host refused to
+decode Session entries that it had committed itself. After that, a later private
+consultation of the same two people did not receive the transcript of their
+earlier one. The owner decided that it may, on the condition written in
+`contracts/private-consultation.md`. The seventh part below lists the tests.
 
 ## Third part: roles on a live phone line
 

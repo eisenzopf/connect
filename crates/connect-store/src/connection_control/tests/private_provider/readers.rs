@@ -150,7 +150,7 @@ fn another_prepared(
     f.store
         .prepare_private_provider_context(read, &f.keys[0], endpoint)
 }
-fn narrowed(f: &Fixture, actor: usize, recipients: Vec<String>) -> String {
+pub(super) fn narrowed(f: &Fixture, actor: usize, recipients: Vec<String>) -> String {
     let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
     f.store
         .issue(
@@ -162,7 +162,7 @@ fn narrowed(f: &Fixture, actor: usize, recipients: Vec<String>) -> String {
         .id
 }
 /// Remove this participant and add the same person again at a later epoch.
-fn rejoin(f: &Fixture, index: usize) {
+pub(super) fn rejoin(f: &Fixture, index: usize) {
     let member = f.remove_member(index);
     let epoch = member.membership_epoch;
     if index == 2 {

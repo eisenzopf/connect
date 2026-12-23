@@ -24,11 +24,13 @@ pub(crate) fn selection(
 
 /// Which private transcripts one context may read beside the public messages.
 #[derive(Clone, Copy)]
-pub(crate) enum PrivateSource<'a> {
+pub(crate) enum PrivateSource {
     /// A provider or task view, or a reader that is not a person.
     Excluded,
-    /// The provider context of this one consultation.
-    Consultation(&'a str),
+    /// The provider context of a private consultation. The listeners are its
+    /// two people. It reads this consultation and every earlier one of exactly
+    /// these two, while each of them may still read it.
+    Consultation,
     /// A person reads what was addressed to their own current appearance.
     Own,
 }
@@ -41,7 +43,7 @@ pub(crate) fn context_messages(
     delegate: Option<&Actor>,
     owner: &MemberView,
     listeners: &[MemberView],
-    private: PrivateSource<'_>,
+    private: PrivateSource,
     first: i64,
     last: i64,
     limit: usize,
@@ -56,9 +58,13 @@ pub(crate) fn context_messages(
         .context(actor, delegate, owner, listeners, first, last, limit)?;
     let voice = match private {
         PrivateSource::Excluded => None,
-        PrivateSource::Consultation(id) => s.private_positions.get(id),
-        PrivateSource::Own if delegate.is_none() && listeners.is_empty() => Some(&s.own_private),
-        PrivateSource::Own => return Err(Error::forbidden()),
+        // An entry is addressed to its original two appearances only, so one
+        // that both listeners share names no third person.
+        PrivateSource::Consultation if listeners.len() == 2 => Some(&s.private_positions),
+        PrivateSource::Own if delegate.is_none() && listeners.is_empty() => {
+            Some(&s.private_positions)
+        }
+        PrivateSource::Consultation | PrivateSource::Own => return Err(Error::forbidden()),
     };
     if let Some(index) = voice {
         let (count, voice) =
@@ -78,7 +84,9 @@ pub(crate) fn context_messages(
             continue;
         };
         if source.cid()? != owner.conversation_id
-            || source.transcript.is_some()
+            || source.transcript.as_ref().is_some_and(|t| {
+                !(matches!(private, PrivateSource::Consultation) && t.same_people(listeners))
+            })
             || source.observation.is_some()
             || !source.recipients.iter().any(|a| a.matches(owner))
             || !actor.permits_recipient(&source.actor.identity)
