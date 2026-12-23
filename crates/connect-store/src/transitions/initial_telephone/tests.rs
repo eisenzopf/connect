@@ -8,6 +8,7 @@ mod gateways;
 mod late_cancel;
 mod packet_observers;
 mod signal;
+mod unknown_hold;
 struct Fixture {
     packet_scope: Option<crate::PacketObserverScope>,
     // The runtime test Session host; Session commands run there.
