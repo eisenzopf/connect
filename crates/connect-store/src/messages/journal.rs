@@ -953,6 +953,16 @@ pub(crate) fn exportable(
             .is_none_or(|t| people.is_some_and(|people| t.same_people(people))))
 }
 
+/// Whether this message is one line of a private consultation.
+pub(crate) fn private_transcript(c: &Connection, id: &str) -> Result<bool> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    Ok(state
+        .messages
+        .get(id)
+        .is_some_and(|(_, v)| v.transcript.is_some()))
+}
+
 pub(crate) fn lookup(c: &Connection, cid: &str, id: &str) -> Result<Option<(i64, Message)>> {
     let Some(index) = index(c) else {
         return Ok(None);

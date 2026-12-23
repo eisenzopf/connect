@@ -127,6 +127,12 @@ was already recorded stays as history.
 The caller on hold, a public provider view, a task and every other member see
 nothing of such a transcript: no item, no count and no watermark.
 
+An explicit history share shows the line to the person it was shared with, in
+their own context view. It does not change any other view. A task, an
+assistant's own view and every provider view that isn't the private one above
+still show no item, no count and no watermark, also when they act for someone
+the line was shared with. A `system` identity counts as an assistant here.
+
 ## Evidence boundary
 
 The qualification driver is `scripts/check-gate6-private-consult.py`. Its report
