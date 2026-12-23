@@ -44,6 +44,11 @@ restricted = ["rusqlite", "libsqlite3-sys", "sqlite", "sqlite3-sys", "libsql", "
 # connect.yaml -> Rust at build time. Self dev-dependency enables test features.
 dev = ["connect-orchestration"]
 
+[crate.connect-call-settlement]
+# Who may end what a telephone call lost in a restart still holds. A pure
+# decision over the generated chart: no storage, no SIP types.
+normal = ["connect-orchestration"]
+
 # ---- L1 core -----------------------------------------------------------------
 
 [crate.connect-session-runtime]
