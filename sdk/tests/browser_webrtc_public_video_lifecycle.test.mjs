@@ -108,8 +108,9 @@ async function scenario(run,options={}){
             return()=>eventListeners.delete(fn);
         },
         async requestReplacementContinuation(type,body,sentScope){requests.push({type,body:structuredClone(body),scope:structuredClone(sentScope)});
-            if(type==='operation.get'){statusCalls++;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
+            if(type==='operation.get'){statusCalls++;const lost=options.loseRead?.({bridgeFeeding,keyframes});if(lost)throw lost;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
             assert.equal(type,'connection.offer');const marker=body.replacement_preparation;
+            const refusal=options.refuseReady?.(marker.profile);if(refusal)throw refusal;
             if(marker.profile==='connect-replacement-preparation-v1')return[record('target','preparing')];
             if(marker.profile==='connect-replacement-media-v1'){
                 phaseName='negotiated-never-fed';return[envelope('connection.answer',{substrate:'websocket+webrtc',substrate_setup:{kind:'websocket+webrtc',sdp:sdp(true)},capabilities:{},
@@ -153,7 +154,7 @@ async function scenario(run,options={}){
                 for(const listener of [...eventListeners])listener(frame);
                 return payload;
             },
-            advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';for(const watch of watches)watch.notify();},unknown(){statusState='unknown';},
+            notice(){for(const watch of watches)watch.notify();},advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';for(const watch of watches)watch.notify();},unknown(){statusState='unknown';},
             phaseChange(fn){phaseChange=fn;},setPrivateFrames(value){privateFrames=value;},setPrivateBFrames(value){privateBFrames=value;},blockReceiver(){blockedStats=deferred();},releaseReceiver(){blockedStats?.resolve(receiverReport());blockedStats=undefined;},
             abort(){originalAbort.abort();},closeClient(){client.closed=true;for(const fn of [...closeListeners])fn();},
             canvas:{getContext(){return{drawImage(source){canvasDraws.push(source);}};}},
@@ -240,6 +241,54 @@ test('reserved public readiness replays identical frozen marker only after curre
     assert(f.requests.slice(f.requests.indexOf(sends[0])+1,f.requests.indexOf(sends[1])).some(row=>row.type==='operation.get'));
     f.commit();await f.begun.completed;
 },{public503:true,sameRevision:true}));
+
+const readinessProfiles={
+    private:'connect-replacement-ready-v1',
+    bridge:'connect-replacement-public-video-bridge-ready-v1',
+    public:'connect-replacement-public-video-ready-v1',
+};
+for(const [stage,profile] of Object.entries(readinessProfiles))
+    test(`a repeatedly refused ${stage} readiness replays once, then only after a notice`,()=>{
+        let refused=0;
+        return scenario(async f=>{
+            const sends=()=>f.requests.filter(row=>row.body.replacement_preparation?.profile===profile);
+            const settle=async()=>{for(let turn=0;turn<20;turn++)await tick();};
+            await f.begun.prepared;await f.publicElement();await f.privateInput();
+            if(stage!=='private'){
+                await f.privateSeen();const picture=await f.publicInput();
+                if(stage==='public'){await f.bridgeSeen();for(let i=0;i<3;i++)f.frame(picture);}
+            }
+            await settle();assert.equal(sends().length,2);
+            const count=f.requests.length;
+            f.advance(400);await new Promise(resolve=>setTimeout(resolve,200));await settle();
+            assert.equal(f.requests.length,count,'no timer may send or read again');
+            f.notice();await settle();assert.equal(sends().length,3);
+            assert.equal(refused,2);
+            for(const send of sends())assert.equal(canonicalJson(send.body),canonicalJson(sends()[0].body));
+            assert.equal(f.requests[f.requests.indexOf(sends()[2])-1].type,'operation.get');
+            f.abort();await assert.rejects(f.begun.completed);
+        },{bridge:true,refuseReady:value=>value===profile&&refused<2&&++refused
+            ?new ConnectError('refused','controlled refusal',{code:503,category:'storage',reason:'storage_unavailable'}):undefined});
+    });
+
+for(const [stage,profile] of Object.entries(readinessProfiles))
+    test(`one lost ${stage} readiness and one lost status read still replay without a notice`,()=>{
+        let refused=false,loseNext=false;
+        return scenario(async f=>{
+            const sends=()=>f.requests.filter(row=>row.body.replacement_preparation?.profile===profile);
+            await f.begun.prepared;await f.publicElement();await f.privateInput();
+            if(stage!=='private'){
+                await f.privateSeen();const picture=await f.publicInput();
+                if(stage==='public'){await f.bridgeSeen();for(let i=0;i<3;i++)f.frame(picture);}
+            }
+            for(let turn=0;turn<20;turn++)await tick();
+            assert.equal(sends().length,2);assert.equal(loseNext,false);
+            assert.equal(canonicalJson(sends()[0].body),canonicalJson(sends()[1].body));
+            f.abort();await assert.rejects(f.begun.completed);
+        },{bridge:true,
+            refuseReady:value=>value===profile&&!refused?(refused=loseNext=true,new ConnectError('timeout','controlled readiness loss')):undefined,
+            loseRead:()=>loseNext?(loseNext=false,new ConnectError('timeout','controlled status loss')):undefined});
+    });
 
 test('decoded-ready and uncertain original status recover by reads only without resubmitting a public marker',()=>scenario(async f=>{
     await f.privateInput();await f.privateSeen();await f.publicInput();await f.publicCaptured();await f.decodedObserved();f.unknown();f.advance(100);
