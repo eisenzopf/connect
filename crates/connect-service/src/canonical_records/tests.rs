@@ -717,17 +717,30 @@ async fn context_record_fixture(f: &Fixture) -> (Arc<crate::Service>, String) {
     assert_eq!(service.finalize_record_outcomes(1).await.unwrap().stored, 1);
     (service, uuid)
 }
+/// Repeat a call that the Store answered with its retryable refusal while the
+/// Session owner publishes the roster of a membership change.
+fn settled<T>(call: impl Fn() -> connect_protocol::Result<T>) -> connect_protocol::Result<T> {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match call() {
+            Err(e) if e.code == "authority-busy" && std::time::Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            answer => return answer,
+        }
+    }
+}
 fn context_view(f: &Fixture, credential: &str) -> connect_protocol::ContextView {
-    match f
-        .store
-        .execute(
+    match settled(|| {
+        f.store.execute(
             credential,
             &Operation::ContextView {
                 conversation_id: f.scope.conversation_id().to_string(),
                 limit: 100,
             },
         )
-        .unwrap()
+    })
+    .unwrap()
     {
         Outcome::ContextView(view) => view,
         _ => panic!("context view"),
@@ -983,21 +996,21 @@ fn context_membership(
     operation: &str,
     change: connect_protocol::membership::MembershipAction,
 ) -> connect_protocol::membership::MembershipOutcome {
-    f.store
-        .execute_membership(
+    settled(|| {
+        f.store.execute_membership(
             &f.credential,
             connect_protocol::membership::MembershipRequest {
                 operation_id: operation.into(),
                 conversation_id: f.scope.conversation_id().to_string(),
                 expected_revision: f
                     .store
-                    .membership_snapshot(&f.credential, f.scope.conversation_id().as_str())
-                    .unwrap()
+                    .membership_snapshot(&f.credential, f.scope.conversation_id().as_str())?
                     .revision,
-                change,
+                change: change.clone(),
             },
         )
-        .unwrap_or_else(|error| panic!("{operation}: {error:?}"))
+    })
+    .unwrap_or_else(|error| panic!("{operation}: {error:?}"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
