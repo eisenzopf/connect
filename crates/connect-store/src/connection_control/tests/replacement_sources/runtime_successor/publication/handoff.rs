@@ -206,3 +206,74 @@ async fn a_new_device_keeps_the_promoted_role_after_a_handoff_without_the_handof
         assert!(!incumbent.packet_epoch().current());
     }
 }
+
+/// The handoff left this person listening under `session.observation`. A new
+/// device needs that permission itself, and its refusal changes nothing.
+#[tokio::test]
+async fn an_outgoing_observer_moves_only_to_a_device_that_may_observe() {
+    for permitted in [false, true] {
+        let mut scope = listener();
+        assert!(scope.operations.iter().any(|s| s == "session.observation"));
+        if !permitted {
+            scope.operations.retain(|s| s != "session.observation");
+        }
+        let HandedOver {
+            mut scene,
+            sources,
+            offers,
+        } = HandedOver::new([0, 1, 2], scope).await;
+        let _watch = scene.f.store.start_media_authorization_watcher().unwrap();
+        let [observer, retained, promoted] = &sources[..] else {
+            unreachable!()
+        };
+        let heard =
+            [retained, promoted].map(|source| install(&scene.f.store, observer, source).unwrap());
+        if !permitted {
+            let store = &scene.f.store;
+            let refused = store.admit_runtime_peer(
+                &scene.request,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+                &scene.original,
+            );
+            assert!(matches!(refused, Err(e) if e.code == "forbidden"));
+            assert!(offers[0].current());
+            for (route, source) in heard.iter().zip([retained, promoted]) {
+                assert!(route.packet_epoch().current());
+                route.admit().unwrap();
+                install(store, observer, source).unwrap();
+                assert!(install(store, source, observer).is_err());
+            }
+            continue;
+        }
+        let draft = Move::accepted(&mut scene).await;
+        let _writer = draft.db.clone();
+        let candidate = draft.origin.clone();
+        let store = &scene.f.store;
+        let answer = draft.commit().await;
+        candidate.confirm_runtime_successor(answer).unwrap();
+        offers[0].retire();
+        assert!(heard.iter().all(|route| !route.packet_epoch().current()));
+        for source in [retained, promoted] {
+            install(store, &candidate, source).unwrap();
+            assert!(install(store, source, &candidate).is_err());
+        }
+    }
+}
+
+/// The host made this person an observer. No handoff did, so the new device
+/// needs only what every listening device needs.
+#[tokio::test]
+async fn an_ordinary_observer_moves_without_the_handoff_permission() {
+    let mut scope = listener();
+    scope.operations.retain(|s| s != "session.observation");
+    let mut scene = Scene::with_scope(scope);
+    scene.role("listen-only", &scene.original.participant, "observer");
+    let draft = Move::accepted(&mut scene).await;
+    let _writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    assert_eq!(origin.runtime_successor_current(), Some(true));
+    assert!(origin.capture_publication_direction().is_err());
+}
