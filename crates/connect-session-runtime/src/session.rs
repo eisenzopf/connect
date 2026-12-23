@@ -266,7 +266,7 @@ pub struct Session {
     pub(crate) roster: Option<Box<crate::membership::Owner>>,
     // Priority closures can race an in-flight journal result. Until the
     // ordered withdrawal turn runs, even a confirmed grant cannot reopen it.
-    pub(crate) closing_epochs: Option<Box<std::collections::BTreeMap<ParticipantId, u64>>>,
+    pub(crate) closing_epochs: Option<std::collections::BTreeMap<ParticipantId, u64>>,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     receipts: ReceiptIndex,
@@ -542,7 +542,7 @@ impl Session {
     fn apply_permit(&mut self, participant: &ParticipantId, permit: Option<Permit>) -> Vec<Effect> {
         let permit = permit.filter(|p| {
             self.closing_epochs
-                .as_deref()
+                .as_ref()
                 .and_then(|blocked| blocked.get(participant))
                 .is_none_or(|epoch| p.epoch > *epoch)
         });
