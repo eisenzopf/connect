@@ -190,6 +190,71 @@ pub const SUBJECT_TOPOLOGY_PROGRESS: i64 = 17;
 pub const SUBJECT_ICE: i64 = 18;
 pub const SUBJECT_ARTIFACT: i64 = 23;
 pub const SUBJECT_ARTIFACT_RANGE: i64 = 24;
+
+/// Whether a saved fact can take away content that a model was already given,
+/// such as a message or record in its context. Live audio to and from the model
+/// is rechecked around such a commit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GivenContent {
+    /// Adds something, or concerns no model context.
+    Kept,
+    /// Some facts of this kind can. Their own writer announces those.
+    Announced,
+    /// Always recheck. A kind that is not listed here is one of these.
+    MayBeLost,
+}
+
+pub fn given_content(subject_kind: i64) -> GivenContent {
+    use GivenContent::*;
+    match subject_kind {
+        // Sessions, their devices and their results.
+        7
+        | SUBJECT_LIFECYCLE
+        | SUBJECT_DECISION
+        | SUBJECT_EXPIRY
+        | SUBJECT_CODEC
+        | SUBJECT_MOVEMENT
+        | SUBJECT_DEVICE
+        | SUBJECT_RETENTION
+        | SUBJECT_SIGNAL
+        | SUBJECT_RECEIPT
+        | SUBJECT_TOPOLOGY_PROGRESS
+        | SUBJECT_ICE
+        | SUBJECT_DIRECTORY
+        | SUBJECT_INVITATION
+        | SUBJECT_NATIVE_ATTEMPT
+        | SUBJECT_PROTECTED_PARENT
+        | SUBJECT_NATIVE_CONTROL
+        | SUBJECT_NATIVE_COMMAND
+        | SUBJECT_CONNECTION_PREPARATION
+        | SUBJECT_RELEASE_CUSTODY
+        | SUBJECT_ASSISTANT_LIFECYCLE
+        | SUBJECT_NATIVE_DATA_WRITE
+        | SUBJECT_INCOMING_CONTACT
+        | SUBJECT_ROUTING
+        | SUBJECT_TELEPHONE => Kept,
+        // A message is never changed or removed. Tasks add to a context.
+        SUBJECT_MESSAGE
+        | SUBJECT_RECEIPT_STATE
+        | SUBJECT_WORK
+        | SUBJECT_TASK_EFFECT
+        | SUBJECT_PROVIDER_JOB
+        | SUBJECT_TASK_REPLY
+        | SUBJECT_TASK_GRANT
+        | SUBJECT_ARTIFACT_RANGE => Kept,
+        SUBJECT_ARTIFACT
+        | SUBJECT_MEMBERSHIP
+        | SUBJECT_ROLE_CHANGE
+        | SUBJECT_HISTORY_SOURCE
+        | SUBJECT_PROVISIONING
+        | SUBJECT_CREDENTIAL_GRANT
+        | SUBJECT_PRIVATE_CONSULTATION
+        | SUBJECT_PROVIDER_EFFECT => Announced,
+        // Redacted and deleted records, a new retention policy and a close.
+        _ => MayBeLost,
+    }
+}
+
 pub(crate) const PINNED_OPERATIONS: &str =
     "SELECT 1 FROM durable_journal_facts WHERE tenant_k=durable_operations.tenant_k
       AND subject_kind<>16 AND subject_kind=9 AND subject_k=durable_operations.op_k";

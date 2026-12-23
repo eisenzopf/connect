@@ -22,6 +22,7 @@ mod audio;
 pub(crate) use audio::AudioQueue;
 mod coordinator;
 pub use coordinator::{PrivateVapiCoordinator, PrivateVapiTarget};
+mod rights;
 mod transcripts;
 mod transport;
 use transport::*;

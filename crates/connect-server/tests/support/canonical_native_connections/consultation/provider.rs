@@ -35,6 +35,8 @@ mod public_context;
 mod restart_followup;
 #[path = "provider/return_cleanup.rs"]
 mod return_cleanup;
+#[path = "provider/storage_held.rs"]
+mod storage_held;
 #[cfg(unix)]
 #[path = "provider/write_custody.rs"]
 mod write_custody;
@@ -45,6 +47,7 @@ pub(super) async fn write_profile(test: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Case {
     Return,
+    StorageHeld,
     MissingAck,
     WrongAck,
     ContextRevoked,
@@ -1480,6 +1483,18 @@ pub(super) async fn case(
             observed.state,
             connect_protocol::transitions::OperationState::Completed
         );
+        if mode == Case::StorageHeld {
+            storage_held::verify(
+                &f,
+                &cid,
+                primary,
+                th,
+                primary_clock,
+                &mut seq,
+                &fixture.private_audio,
+            )
+            .await;
+        }
         // Drive the actual primary/provider audio before awaiting projection;
         // the pending coordinator still needs decoded input and original readers.
         if mode == Case::AutomaticAiCaller {
@@ -1835,7 +1850,10 @@ pub(super) async fn case(
             | Case::RecordListenerShareRevoked => {
                 assert!(shutdown.is_err())
             }
-            Case::Return | Case::RecordNoPermission | Case::RecordListenerDenied => {
+            Case::Return
+            | Case::StorageHeld
+            | Case::RecordNoPermission
+            | Case::RecordListenerDenied => {
                 // The completed return has retired this exact private native
                 // leg. Its worker may observe that loss before local shutdown.
                 if let Err(error) = shutdown {

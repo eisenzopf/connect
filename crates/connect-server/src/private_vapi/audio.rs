@@ -1,11 +1,15 @@
-//! Bounded PCMU buffering. Queue epochs carry no Read fence and cannot revive.
-use std::{collections::VecDeque, time::Duration};
+//! Bounded PCMU buffering. Each frame keeps the right it arrived under, and is
+//! discarded when that right ends.
+use connect_store::PrivateProviderMediaRoute;
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::time::Instant;
 const BYTES: usize = 160;
 const FRAMES: usize = 8;
 const MAX_AGE: Duration = Duration::from_millis(200);
 trait FrameEpoch: Clone {
     fn current(&self) -> bool;
+    /// It never becomes current again. Until then a pause keeps the frame.
+    fn ended(&self) -> bool;
     fn same(&self, other: &Self) -> bool;
 }
 // The existing assistant queue keeps its separate caller-owned authorization.
@@ -14,16 +18,22 @@ impl FrameEpoch for () {
     fn current(&self) -> bool {
         true
     }
+    fn ended(&self) -> bool {
+        false
+    }
     fn same(&self, _: &Self) -> bool {
         true
     }
 }
-impl FrameEpoch for connect_store::PrivateProviderMediaEpoch {
+impl FrameEpoch for Arc<PrivateProviderMediaRoute> {
     fn current(&self) -> bool {
-        self.current()
+        PrivateProviderMediaRoute::current(self)
+    }
+    fn ended(&self) -> bool {
+        PrivateProviderMediaRoute::ended(self)
     }
     fn same(&self, other: &Self) -> bool {
-        self.same_generation(other)
+        Arc::ptr_eq(self, other)
     }
 }
 struct Buffer<E: FrameEpoch> {
@@ -47,7 +57,7 @@ impl<E: FrameEpoch> Default for Buffer<E> {
 impl<E: FrameEpoch> Buffer<E> {
     fn expire(&mut self, now: Instant) {
         while self.frames.front().is_some_and(|(at, _, epoch)| {
-            !epoch.current() || now.saturating_duration_since(*at) > MAX_AGE
+            epoch.ended() || now.saturating_duration_since(*at) > MAX_AGE
         }) {
             self.frames.pop_front();
         }
@@ -57,7 +67,7 @@ impl<E: FrameEpoch> Buffer<E> {
             || self
                 .partial_epoch
                 .as_ref()
-                .is_some_and(|epoch| !epoch.current())
+                .is_some_and(|epoch| epoch.ended())
         {
             self.length = 0;
             self.partial_at = None;
@@ -101,8 +111,9 @@ impl<E: FrameEpoch> Buffer<E> {
     }
     fn frame(&mut self, now: Instant) -> Option<([u8; BYTES], E)> {
         self.expire(now);
+        // A pause lasts as long as one save. The age limit still applies.
         self.frames
-            .pop_front()
+            .pop_front_if(|(_, _, epoch)| epoch.current())
             .map(|(_, frame, epoch)| (frame, epoch))
     }
 }
@@ -122,24 +133,24 @@ impl AudioQueue {
             .unwrap_or([0xff; BYTES])
     }
 }
-/// Private provider output requires its original immutable publication epoch.
+/// Private provider output leaves only under the route it arrived on.
 #[derive(Default)]
 pub(crate) struct AuthorizedAudioQueue {
-    inner: Buffer<connect_store::PrivateProviderMediaEpoch>,
+    inner: Buffer<Arc<PrivateProviderMediaRoute>>,
 }
 impl AuthorizedAudioQueue {
     pub(crate) fn push(
         &mut self,
         bytes: &[u8],
         now: Instant,
-        epoch: connect_store::PrivateProviderMediaEpoch,
+        epoch: Arc<PrivateProviderMediaRoute>,
     ) {
         self.inner.push(bytes, now, epoch);
     }
     pub(crate) fn frame(
         &mut self,
         now: Instant,
-    ) -> Option<([u8; BYTES], connect_store::PrivateProviderMediaEpoch)> {
+    ) -> Option<([u8; BYTES], Arc<PrivateProviderMediaRoute>)> {
         self.inner.frame(now)
     }
 }
@@ -195,10 +206,14 @@ mod tests {
     struct TestEpoch {
         generation: u64,
         live: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
     impl FrameEpoch for TestEpoch {
+        fn ended(&self) -> bool {
+            !self.live.load(std::sync::atomic::Ordering::Acquire)
+        }
         fn current(&self) -> bool {
-            self.live.load(std::sync::atomic::Ordering::Acquire)
+            !self.ended() && !self.paused.load(std::sync::atomic::Ordering::Acquire)
         }
         fn same(&self, other: &Self) -> bool {
             self.generation == other.generation
@@ -214,10 +229,12 @@ mod tests {
         let old = TestEpoch {
             generation: 1,
             live: Arc::new(AtomicBool::new(true)),
+            paused: Arc::default(),
         };
         let next = TestEpoch {
             generation: 2,
             live: Arc::new(AtomicBool::new(true)),
+            paused: Arc::default(),
         };
         let mut q = Buffer::default();
         q.push(&[0x90; 240], now, old.clone());
@@ -239,16 +256,39 @@ mod tests {
         );
     }
     #[test]
+    fn a_short_pause_keeps_queued_audio_and_a_long_one_does_not() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        let now = Instant::now();
+        let route = TestEpoch {
+            generation: 1,
+            live: Arc::new(AtomicBool::new(true)),
+            paused: Arc::default(),
+        };
+        let mut q = Buffer::default();
+        q.push(&[0x90; BYTES * 2], now, route.clone());
+        route.paused.store(true, Ordering::Release);
+        assert!(q.frame(now).is_none());
+        q.push(&[0x10; BYTES], now, route.clone());
+        route.paused.store(false, Ordering::Release);
+        assert_eq!(q.frame(now).unwrap().0, [0x90; BYTES]);
+        assert!(q.frame(now + Duration::from_millis(201)).is_none());
+    }
+    #[test]
     fn live_foreign_generation_partials_are_not_combined_and_age_bound_is_preserved() {
         use std::sync::{atomic::AtomicBool, Arc};
         let now = Instant::now();
         let first = TestEpoch {
             generation: 1,
             live: Arc::new(AtomicBool::new(true)),
+            paused: Arc::default(),
         };
         let second = TestEpoch {
             generation: 2,
             live: Arc::new(AtomicBool::new(true)),
+            paused: Arc::default(),
         };
         let mut q = Buffer::default();
         q.push(&[1; 80], now, first);

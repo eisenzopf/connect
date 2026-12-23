@@ -11,13 +11,31 @@ pub(super) struct Facts {
     pub audience_json: String,
     pub endpoint: Value,
     pub expires_at: i64,
+    /// The physical members as they are now, after any device replacement.
+    pub(super) physical: Value,
     scopes: Vec<AuthorityScope>,
     selected_json: Option<String>,
+}
+/// How long the resolved facts may be used.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Horizon {
+    /// One bounded read under held authority.
+    Read,
+    /// Until a real deadline, because every change is announced.
+    Installed,
 }
 pub(super) fn resolve(
     store: &Store,
     c: &Connection,
     context: &PrivateProviderContext,
+) -> Result<Facts> {
+    resolve_for(store, c, context, Horizon::Read)
+}
+pub(super) fn resolve_for(
+    store: &Store,
+    c: &Connection,
+    context: &PrivateProviderContext,
+    horizon: Horizon,
 ) -> Result<Facts> {
     #[cfg(test)]
     resolve_probe::entered(context);
@@ -141,13 +159,12 @@ pub(super) fn resolve(
         {
             return Err(Error::forbidden());
         }
-        let active = crate::connection_control::private_consultation::active::validate(
-            store,
-            c,
-            origin.record_id(),
-            &selected,
-            &audience_json,
-        )?;
+        use crate::connection_control::private_consultation::active;
+        let validate = match horizon {
+            Horizon::Read => active::validate,
+            Horizon::Installed => active::validate_installed,
+        };
+        let active = validate(store, c, origin.record_id(), &selected, &audience_json)?;
         (active.expires_at, active.scopes, Some(selected))
     } else {
         let scopes = context.selection.scopes(store, c, false)?;
@@ -158,8 +175,25 @@ pub(super) fn resolve(
             None,
         )
     };
+    let physical = match (&selected_json, horizon) {
+        (Some(selected), Horizon::Installed) => {
+            crate::connection_control::private_consultation::replacement_lineage::resolve(
+                c,
+                origin.record_id(),
+                selected,
+                &primary,
+                store.runtime_epoch(),
+            )?
+            .selection
+        }
+        _ => snapshot,
+    };
+    let cutoff = match horizon {
+        Horizon::Read => crate::now() + 5,
+        Horizon::Installed => i64::MAX,
+    };
     let expires_at = source_expiry
-        .min(crate::now() + 5)
+        .min(cutoff)
         .min(actor.expires_at)
         .min(delegate.expires_at);
     Ok(Facts {
@@ -172,6 +206,7 @@ pub(super) fn resolve(
         audience_json,
         endpoint,
         expires_at,
+        physical,
         scopes: selected_scopes,
         selected_json,
     })

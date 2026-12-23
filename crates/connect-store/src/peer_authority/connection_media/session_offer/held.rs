@@ -47,6 +47,16 @@ impl HeldConnection {
     pub(crate) fn endpoint(&self) -> &str {
         &self.0.endpoint_id
     }
+    /// This connection and the role its member has, read without a lock.
+    pub(crate) fn lifetime(
+        &self,
+        grant: crate::runtime_membership::RoleGrant,
+    ) -> Result<SessionLifetime> {
+        Ok(SessionLifetime(
+            Some(Arc::downgrade(self.active()?)),
+            Some(grant),
+        ))
+    }
 }
 
 /// `None` means that the owner does not hold this connection, so it may still

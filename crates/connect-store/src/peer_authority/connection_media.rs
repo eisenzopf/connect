@@ -9,7 +9,9 @@ pub(crate) use established::handoff_cut::{
     HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts,
 };
 pub(crate) use established::CutRoutes;
-pub(crate) use established::{same_origin, EstablishedSipPeer};
+pub(crate) use established::{
+    attach_credential_keys, attach_physical_bindings, same_origin, EstablishedSipPeer,
+};
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,

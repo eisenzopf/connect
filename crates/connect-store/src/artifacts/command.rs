@@ -530,6 +530,11 @@ pub(crate) fn mutate(
             "Artifact receipt capacity reached",
         ));
     }
+    if matches!(d.action, Action::Delete) {
+        store
+            .authority_writer_boundary
+            .stage_given_content(&d.cid)?;
+    }
     let mut pending = store.uploads.pending.lock().map_err(io)?;
     if pending.is_some() {
         return Err(Error::storage());

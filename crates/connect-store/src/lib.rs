@@ -1,10 +1,10 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
@@ -192,8 +192,8 @@ mod provider_chat_context;
 mod provider_context;
 pub use private_provider::{
     PrivateProviderApplied, PrivateProviderAttempt, PrivateProviderContext, PrivateProviderCreated,
-    PrivateProviderExport, PrivateProviderMediaEpoch, PrivateProviderMediaLease,
-    PrivateProviderMediaRead, PrivateProviderMediaSnapshot, PrivateProviderRead,
+    PrivateProviderExport, PrivateProviderMediaRead, PrivateProviderMediaRoute,
+    PrivateProviderRead,
 };
 mod provider_dispatch;
 mod provider_reconciliation;

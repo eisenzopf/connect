@@ -822,6 +822,9 @@ impl Durable {
             )
         };
         let (seq, _) = append(tx, high, facts, mixed, ordinary, anchor)?;
+        if let Some(order) = &sequence.head()?.order {
+            order.note_lost(order::tag(tx), facts)?;
+        }
         tx.claim
             .set(Claim {
                 wake,
