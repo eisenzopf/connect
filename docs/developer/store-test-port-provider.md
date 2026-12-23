@@ -67,6 +67,7 @@ same binary passes.
 | `runtime_history_retention_prunes...` | Rows a task needs are not protected; the scan position is not saved; the cutoff is off by a second; a full page asks for no next sweep; the next sweep ignores the minimum age. |
 | `runtime_history_retention_reuses...` | The cutoff is off by a second. |
 | `retired_worker_keeps...` | Retiring the worker does not cancel `ended()`. |
+| `a_claimed_provider_request_keeps...` (`connect-service`) | The selection is rebuilt without its watermark, so the later end is read and the unchanged request is refused. |
 
 Not proved by a break: the last refusal in `status_custody...` (`unauthorized`
 after the revoke), and in `runtime_history_retention_reuses...` the refusal
