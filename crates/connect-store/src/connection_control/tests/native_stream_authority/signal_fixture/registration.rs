@@ -108,6 +108,107 @@ pub(in crate::connection_control::tests::native_stream_authority) fn signal_trio
     (room.f, source, [first, second, third])
 }
 
+/// One signed source whose signal right or readiness is missing. `ready`
+/// false stops after the durable readiness fact, before its publication.
+pub(in crate::connection_control::tests::native_stream_authority) fn withheld_source(
+    granted: bool,
+    ready: bool,
+) -> (Fixture, PeerAuthorityRequest, SessionOfferLease) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    if !granted {
+        room.f.drop_operation(&room.f.keys[0], "dtmf.send");
+    }
+    let ([request], [lease]) = registered_for(&room, [0], [room.request.clone()], ready);
+    (Arc::try_unwrap(room.f).ok().unwrap(), request, lease)
+}
+
+/// A signed source and a third person's signed listener, both held by the
+/// Session owner. The second person's telephone is not answered yet.
+pub(in crate::connection_control::tests::native_stream_authority) fn gateway_room() -> (
+    Arc<Fixture>,
+    PeerAuthorityRequest,
+    [SessionOfferLease; 2],
+    Request,
+    String,
+) {
+    let room = open_room(RoomKind::Gateway, EndpointTransport::Quic);
+    let third = room.f.enrolled_request(2, "signal-third");
+    let ([request, _], leases) = registered_for(&room, [0, 2], [room.request.clone(), third], true);
+    let endpoint = room.phone.expect("provisioned telephone");
+    (room.f, request, leases, room.invite, endpoint)
+}
+
+/// The same signed source and unanswered telephone, invited alone. The first
+/// returned function registers the source once the telephone has answered. The
+/// second lets the third person join through a later invitation of their own.
+pub(in crate::connection_control::tests::native_stream_authority) fn gateway_pair_room() -> (
+    Arc<Fixture>,
+    Request,
+    String,
+    impl FnOnce() -> (PeerAuthorityRequest, SessionOfferLease),
+    impl FnOnce(),
+) {
+    let mut room = open_room(RoomKind::GatewayPair, EndpointTransport::Quic);
+    let endpoint = room.phone.take().expect("provisioned telephone");
+    let (f, owner, invite) = (room.f.clone(), room.owner.clone(), room.invite.clone());
+    let join = move || {
+        let admission = f
+            .store
+            .admit_runtime_session(&f.keys[0], &invite, None)
+            .unwrap();
+        let mut roster = owner
+            .lock()
+            .unwrap()
+            .projection(&admission, crate::now())
+            .unwrap();
+        let third = admission
+            .directory()
+            .resolve(&f.pids[2])
+            .unwrap()
+            .member
+            .clone();
+        let phone = roster
+            .members
+            .iter()
+            .find(|m| m.invitation.is_some())
+            .unwrap();
+        let first = phone.invitation.as_ref().unwrap();
+        let mut later = invite.clone();
+        later.operation_id = "invite-third".into();
+        let Action::Invite { participants, .. } = &mut later.action else {
+            panic!("expected the first invitation")
+        };
+        *participants = vec![third.participant_id.clone()];
+        let own = RuntimeInvitation {
+            request: later,
+            gateway_digest: None,
+            issuer: first.issuer.clone(),
+            participant: first.participant.clone(),
+            epoch: first.epoch,
+            record_id: format!("opr_{}", uuid::Uuid::new_v4().simple()),
+            resources: vec![first.issuer.clone(), third.identity_id.clone()],
+            targets: vec![(third.participant_id.clone(), third.membership_epoch)],
+        };
+        roster.members.push(RuntimeRosterMember {
+            invitation: Some(Arc::new(own)),
+            role: third.role.clone(),
+            member: third,
+            state: "present".into(),
+            accepted: Some(json!({"audio":["opus"]})),
+        });
+        roster.session.topology_revision += 1;
+        roster.session.revision += 1;
+        drop(admission);
+        f.store.publish_runtime_roster(roster).unwrap();
+    };
+    let (f, invite) = (room.f.clone(), room.invite.clone());
+    let register = move || {
+        let ([request], [lease]) = registered_for(&room, [0], [room.request.clone()], true);
+        (request, lease)
+    };
+    (f, invite, endpoint, register, join)
+}
+
 fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
     let target = room.f.enrolled_request(1, "signal-recipient");
     let ([request, _], leases) = registered_all(room, [room.request.clone(), target]);
@@ -116,7 +217,16 @@ fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
 
 fn registered_all<const N: usize>(
     room: &Room,
+    requests: [PeerAuthorityRequest; N],
+) -> ([PeerAuthorityRequest; N], [SessionOfferLease; N]) {
+    registered_for(room, std::array::from_fn(|actor| actor), requests, true)
+}
+
+fn registered_for<const N: usize>(
+    room: &Room,
+    actors: [usize; N],
     mut requests: [PeerAuthorityRequest; N],
+    ready: bool,
 ) -> ([PeerAuthorityRequest; N], [SessionOfferLease; N]) {
     let f = &room.f;
     for request in &mut requests {
@@ -133,8 +243,17 @@ fn registered_all<const N: usize>(
         .enable_all()
         .build()
         .unwrap();
-    let leases =
-        std::array::from_fn(|actor| runtime.block_on(register(f, actor, &requests[actor])));
+    let writer = f.signal_writer.as_ref().unwrap();
+    let leases = std::array::from_fn(|i| {
+        let credential = &f.keys[actors[i]];
+        runtime.block_on(register_offer(
+            &f.store,
+            writer,
+            credential,
+            &requests[i],
+            ready,
+        ))
+    });
     (requests, leases)
 }
 

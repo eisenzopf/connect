@@ -38,6 +38,7 @@ use tokio::sync::{mpsc, Mutex, Notify};
 
 struct LocalCustody {
     current: AtomicBool,
+    ended: tokio_util::sync::CancellationToken,
     until: Instant,
 }
 impl Authority for LocalCustody {
@@ -46,6 +47,9 @@ impl Authority for LocalCustody {
     }
     fn deadline(&self) -> Instant {
         self.until
+    }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        self.ended.clone()
     }
 }
 #[derive(Clone, Copy)]
@@ -111,6 +115,7 @@ impl PcmuDevice for Device {
     }
     fn cancel(&self) {
         self.custody.current.store(false, Ordering::SeqCst);
+        self.custody.ended.cancel();
         self.adapter.cancel();
         self.cancelled.notify_one();
     }
@@ -460,6 +465,7 @@ async fn device(
     // Local synthetic-device custody does not grant any Conversation rights.
     let custody = Arc::new(LocalCustody {
         current: AtomicBool::new(true),
+        ended: Default::default(),
         until: Instant::now() + Duration::from_secs(10),
     });
     let permit = DispatchPermit::from_host(custody.clone());

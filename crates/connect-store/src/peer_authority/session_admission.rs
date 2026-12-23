@@ -216,7 +216,8 @@ impl Store {
             let (directory, guard) = self.hold_close_directory(conversation, wait)?;
             (directory, guard, None)
         } else {
-            self.session_inputs(conversation, command, wait)?
+            let credential = request.credentials.last().ok_or_else(Error::forbidden)?;
+            self.session_inputs(conversation, command, credential, wait)?
         };
         let context = Context {
             scope: Default::default(),

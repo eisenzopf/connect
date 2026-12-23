@@ -148,6 +148,9 @@ impl connect_connector_api::dispatch::Authority for FixtureGate {
     fn deadline(&self) -> std::time::Instant {
         std::time::Instant::now() + Duration::from_secs(5)
     }
+    fn ended(&self) -> tokio_util::sync::CancellationToken {
+        Default::default()
+    }
 }
 fn fixture_request(
     adapter: &connect_media_connector_template::Adapter,

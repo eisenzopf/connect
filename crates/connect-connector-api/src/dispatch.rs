@@ -7,12 +7,16 @@ use std::{
     },
     time::Instant,
 };
+use tokio_util::sync::CancellationToken;
 
 /// Implemented by the trusted host. Checks must not block or enter storage from
 /// an I/O poll. Current write fences and owned runtime/role custody live here.
 pub trait Authority: Send + Sync {
     fn current(&self) -> bool;
     fn deadline(&self) -> Instant;
+    /// Cancelled when this custody ends before its deadline. An adapter waits
+    /// on it instead of repeating `current` on a timer.
+    fn ended(&self) -> CancellationToken;
 }
 #[derive(Clone)]
 pub struct DispatchPermit(Arc<State>);
@@ -59,6 +63,10 @@ impl DispatchPermit {
     }
     pub fn deadline(&self) -> Instant {
         self.0.authority.deadline()
+    }
+    /// Cancelled when the host's custody ends before the deadline.
+    pub fn ended(&self) -> CancellationToken {
+        self.0.authority.ended()
     }
 }
 impl std::fmt::Debug for DispatchPermit {

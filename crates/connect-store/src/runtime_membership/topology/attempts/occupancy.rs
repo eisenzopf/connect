@@ -243,6 +243,66 @@ pub(crate) fn session_pair(
     }))
 }
 
+/// Whether the last completed handoff that seated `participant` on this line of
+/// devices left them observing. Being the retained party seats nobody.
+pub(crate) fn left_observing(
+    owner: &InstallationOwnership,
+    session: &str,
+    line: &[String],
+    participant: &str,
+) -> Result<bool> {
+    use connect_protocol::transitions::{OutgoingDisposition, TransitionIntent};
+    let runtime = owner.runtime_epoch();
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    if writer.prior_operations.prior_handoffs(runtime) {
+        return Err(Error::forbidden());
+    }
+    // Copy the cuts newest first, so no ledger lock spans the decisions.
+    let mut handoffs = Vec::new();
+    {
+        let ledger = ledger(owner)?;
+        let records = ledger.records.read().map_err(err)?;
+        let Some(session) = records.sessions.get(runtime).and_then(|s| s.get(session)) else {
+            return Ok(false);
+        };
+        if session.historical {
+            return Err(Error::forbidden());
+        }
+        let controls = ledger.controls.read().map_err(err)?;
+        let cuts: BTreeSet<_> = line
+            .iter()
+            .filter_map(|id| session.cuts.get(id))
+            .flatten()
+            .collect();
+        for (_, record) in cuts.into_iter().rev() {
+            let parent = controls.parent(record).ok_or_else(Error::storage)?;
+            handoffs.push((record.clone(), parent.admission));
+        }
+    }
+    for (record, admission) in handoffs {
+        if !super::super::completed::completed(owner, &record)? {
+            continue;
+        }
+        let mut request: Value = serde_json::from_str(&admission.intent).map_err(err)?;
+        let TransitionIntent::Handoff {
+            source_participant,
+            target_participant,
+            outgoing,
+            ..
+        } = serde_json::from_value(request["intent"].take()).map_err(err)?
+        else {
+            return Err(Error::storage());
+        };
+        if source_participant == participant {
+            return Ok(outgoing == OutgoingDisposition::Observe);
+        }
+        if target_participant == participant {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
 impl Audience {
     fn require_direction(&self, matches: impl Fn(bool, &Value) -> bool) -> Result<()> {
         let port = |target: bool| {

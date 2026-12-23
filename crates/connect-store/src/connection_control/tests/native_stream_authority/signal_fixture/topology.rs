@@ -79,6 +79,21 @@ fn stage(
         body,
         deliveries,
     };
+    // A movement without a public command is only a change notice.
+    use connect_protocol::events::JournalData;
+    let committed = CommittedControl {
+        body: fact.body.clone(),
+        issuer: change.issuer.clone(),
+        operation: change.control.as_ref().map(|c| c.operation.clone()),
+        data: if change.control.is_some() {
+            JournalData::SessionControl(session.clone())
+        } else {
+            JournalData::Changed {
+                resource_kind: Some("session".into()),
+                resource_id: Some(change.session.clone()),
+            }
+        },
+    };
     let finish = move |result: Result<Option<i64>>| {
         let Some(_) = result? else { return Ok(()) };
         let mut held = owners.0.lock().map_err(|_| Error::storage())?;
@@ -88,6 +103,7 @@ fn stage(
             .decide_for_test(&mut owner.routes, &request)
             .map_err(|_| Error::forbidden())?;
         unobserved(&answer)?;
+        owner.committed.push(committed);
         if let Some(h) = change.handoff.as_ref().filter(|h| h.leave) {
             owner.accepted.remove(&h.outgoing);
         }
