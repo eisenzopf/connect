@@ -195,16 +195,58 @@ started and before its result was recorded; a panic inside the switch; and a res
 the Store refused for good or that a stopping server could not record.
 
 *Proposal.* A person frees it with the request that already exists, `operation.reconcile`
-with `unresolved` and `release`, but only for a move of an **earlier runtime**. Its
-media, connections and offers ended with that process, and there is no phone that can
-still ring, so no time has to pass. `without_ring_limit` is refused, because there was
-no dial. The outcome stays `unknown`, the decision is the same journal entry, and the
-units come back once. For a server reopened inside one process this is safe too, since
-it frees journal room and no lock. A move of the running server is not released this
-way: its Session is held as well, and ends first.
+with `unresolved` and `release`, but only for a move of an **ended runtime**. Its media,
+connections and offers ended with that process, and there is no phone that can still
+ring, so no time has to pass. `without_ring_limit` is refused, because there was no
+dial. The outcome stays `unknown`, the decision is the same journal entry, and the units
+come back once.
 
-It needs a contract sentence, a chart row whose guard does not name a call, and in the
-journal entry a second form that names the move's own effect in place of a dial.
+*What proves that the runtime ended.* There is no waiting time, so this proof is the only
+protection. It does not rest on a comparison of times or numbers:
+
+1. One runtime at a time owns the installation. It holds an exclusive kernel lock on the
+   lock file, and its database writer lives under that lock
+   ([installation_ownership.rs](../../crates/connect-store/src/installation_ownership.rs)).
+   A second start is refused with `installation-busy` until the last user of the lock is
+   gone, also inside one process. So an old writer cannot record a result later.
+2. The moves that may be released are listed once, from the journal, during the start
+   and before the first request. This runtime has written none of them. A move that this
+   runtime begins never enters the list, whatever happens to it.
+3. As a second check, each effect row names the epoch of the runtime that wrote it, and
+   the release is refused if that is the current one. Epochs are only compared for being
+   equal. They start from the wall clock, so a smaller one can be the later one.
+
+What the lock does not prove is that a media task of the old Core has stopped when a
+server is reopened inside one process. That is harmless here, because this release gives
+back journal room and never a role, a route or a lock.
+
+*What frees the units while the old runtime is still alive.* Nothing a person can ask
+for, and this is on purpose, since the list above cannot hold such a move:
+
+| What happened in the running server | Until when the units stay |
+| --- | --- |
+| A panic inside the switch | The next start. The move is then on the list. |
+| The Store refused the result for good | The next start. The journal still shows the move as open, so the start closes it as `unknown` and lists it. |
+| A stopping server could not record the result | The next start, in the same way. |
+
+Until then the Session is held too, and it ends by the ordinary route. The cost is the
+few units of that one move, not the tenant's whole room. If running servers turn out to
+collect such moves, the answer is Core's own report of the ended switch (the token
+above) and not a person's word.
+
+*Proposed chart row.*
+
+| | |
+| --- | --- |
+| Row | `ORCH-OPERATION/custody-release-move` |
+| Event | `custody.release:move` |
+| From, to | `unknown` to `unknown`, custody held to released |
+| Guards | `correlated`, `currentAuthority`, `endedRuntime`, `noDial`, `attributedEvidence` |
+| `endedRuntime` | The start of this runtime found the move in the journal, and the move's effect names another runtime. |
+| `noDial` | No telephone dial is recorded for the move. A move with a dial takes the row for calls, with its ring limit. |
+
+It also needs a contract sentence, and in the journal entry a second form that names the
+move's own effect in place of a dial. No code is written for this section.
 
 ## What must change in the rules
 
@@ -264,4 +306,6 @@ journal entry a second form that names the move's own effect in place of a dial.
 Both validators read `334e9d61` or the version before it, and the adversarial one read
 `2a9926cb`, all without running anything. The independent one approved the approach at
 the earlier version. The adversarial one accepts kinds 1 and 2, and kind 3 as an
-approach with the token above. The section on browser moves is new and unread.
+approach with the token above. The section on browser moves is new and unread. Kinds 1
+and 2 are built since. `accepted_by_unknown` was added after both readings and needs
+their word.
