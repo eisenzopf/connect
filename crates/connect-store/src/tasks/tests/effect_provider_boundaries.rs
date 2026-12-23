@@ -93,18 +93,29 @@ fn permitted_task_context_is_bounded_source_backed_and_does_not_inherit_remote_h
         .iter()
         .all(|s| s.provenance.starts_with("conversation-journal:") && !s.source_id.is_empty()));
     assert!(sources[0].body.as_ref().unwrap().starts_with("Fact 0:"));
-    let (selection, watermark): (String, u64) = f
-        .store
-        .connection()
+    // The claim froze exactly this selection, and the reader sees its receipt.
+    let claimed = crate::messages::journal::providers::job(&f.store.connection().unwrap(), &job.id)
         .unwrap()
-        .query_row(
-            "SELECT selection_json,watermark FROM context_deliveries WHERE id=?1",
-            [format!("provider-job:{}", job.id)],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
         .unwrap();
-    assert_eq!(selection, raw);
-    assert!(watermark > 0);
+    assert_eq!(claimed.claim.unwrap().context, Some(raw));
+    let Outcome::ContextDeliveries(page) = f
+        .store
+        .execute(
+            &f.key.id,
+            &Operation::ContextDeliveries {
+                conversation_id: f.cid.clone(),
+                before: None,
+                limit: 100,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("context deliveries")
+    };
+    let id = format!("provider-job:{}", job.id);
+    let delivery = page.deliveries.iter().find(|d| d.id == id).unwrap();
+    assert_eq!(delivery.state, "pending");
+    assert!(delivery.watermark > 0);
 }
 
 #[test]
@@ -228,7 +239,7 @@ fn failure_after_reply_insertion_rolls_back_message_task_and_provider_completion
         .unwrap();
     let job = f.store.claim_provider_job().unwrap().unwrap();
     let c = f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER reject_completion BEFORE INSERT ON provider_context BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
+    c.execute_batch("CREATE TRIGGER reject_completion AFTER INSERT ON durable_journal_facts WHEN NEW.subject_kind=21 BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
     drop(c);
     let before = crate::Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
@@ -243,7 +254,7 @@ fn failure_after_reply_insertion_rolls_back_message_task_and_provider_completion
         before
     );
     assert_eq!(count(&f, "messages"), 1);
-    assert_eq!(count(&f, "task_replies"), 0);
+    assert_eq!(reply_events(&f, &task.id), Vec::new());
     f.store
         .connection()
         .unwrap()
@@ -253,7 +264,7 @@ fn failure_after_reply_insertion_rolls_back_message_task_and_provider_completion
         .finish_provider_job(&job, "completed", Some("answer"), Some("Answer"))
         .unwrap();
     assert_eq!(count(&f, "messages"), 2);
-    assert_eq!(count(&f, "task_replies"), 1);
+    assert_eq!(reply_events(&f, &task.id).len(), 1);
 }
 
 #[test]

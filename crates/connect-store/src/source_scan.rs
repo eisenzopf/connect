@@ -15,14 +15,42 @@ pub(crate) fn production(root: &Path) -> Vec<(PathBuf, String)> {
                 }
             } else if name.ends_with(".rs") && !name.contains("test") {
                 let source = std::fs::read_to_string(&path).unwrap();
-                let end = ["mod tests {", "\n#[test]\n"]
-                    .iter()
-                    .filter_map(|start| source.find(start))
-                    .min()
-                    .unwrap_or(source.len());
-                sources.push((path, source[..end].to_owned()));
+                sources.push((path, without_tests(&source)));
             }
         }
     }
     sources
+}
+
+/// The source without its `mod tests` blocks and single test functions. Code
+/// after them is kept. A block ends at the brace that closes its indentation.
+fn without_tests(source: &str) -> String {
+    let mut kept = String::with_capacity(source.len());
+    let mut close: Option<String> = None;
+    for line in source.lines() {
+        if let Some(end) = &close {
+            if line == end {
+                close = None;
+            }
+            continue;
+        }
+        let code = line.trim_start();
+        if code == "mod tests {" || code == "#[test]" {
+            close = Some(format!("{}}}", &line[..line.len() - code.len()]));
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    assert!(close.is_none(), "a test block never ends");
+    kept
+}
+
+#[test]
+fn code_after_a_test_block_is_still_read() {
+    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() {\n    }\n}\nfn c() {}\n#[test]\nfn d() {\n}\nfn e() {}\n";
+    assert_eq!(
+        without_tests(source),
+        "fn a() {}\n#[cfg(test)]\nfn c() {}\nfn e() {}\n"
+    );
 }
