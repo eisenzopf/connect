@@ -405,7 +405,7 @@ pub(crate) fn write_scopes(c: &Connection, identity: &str) -> Result<Vec<Authori
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use crate::Scope;
+    use crate::{authority_facts::retired_history, changed_rows::Changed as _, Scope};
     use connect_protocol::{provisioning::ProvisioningCommand, Limits};
     use std::{
         sync::{mpsc, Arc},
@@ -473,17 +473,28 @@ mod tests {
             }
         }
     }
-    fn change_bound_rows<'a>(
-        store: &'a Store,
-        user_id: &str,
-    ) -> crate::installation_ownership::ConnectionGuard<'a> {
-        let scopes = write_scopes(&store.connection().unwrap(), user_id).unwrap();
-        let held = store
-            .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(2)))
+    /// Every consent the mounted owner has written, as its journal keeps it.
+    fn consents(store: &Store) -> Vec<String> {
+        let c = store.connection().unwrap();
+        let mut q = c
+            .prepare(
+                "SELECT CAST(body AS TEXT) FROM main.durable_journal_facts
+                 WHERE instr(CAST(body AS TEXT),'\"consent\":{')>0 ORDER BY seq",
+            )
             .unwrap();
-        store.connection_with_authority(&held).unwrap()
+        let rows = q.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
     }
-
+    /// The old consent table never fills while an owner is mounted.
+    fn retired_consents(store: &Store) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM main.user_delegations", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
     #[cfg(feature = "test-support")]
     #[test]
     fn installed_consent_replays_only_with_a_still_sufficient_issuer_scope() {
@@ -548,9 +559,14 @@ mod tests {
             };
             let mut writer = (!cold).then(bind);
             let count = || {
-                f.store.connection().unwrap().query_row(
-                "SELECT (SELECT count(*) FROM credentials),(SELECT count(*) FROM user_delegations)",[],
-                |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap()
+                let retired = retired_consents(&f.store);
+                let c = f.store.connection().unwrap();
+                let owner = crate::operations::application::installed(&c).unwrap();
+                (
+                    retired,
+                    owner.credentials.count_for_test(),
+                    owner.credentials.delegation_count().unwrap(),
+                )
             };
             let before = count();
             let child = f
@@ -559,7 +575,9 @@ mod tests {
                 .unwrap()
                 .credential;
             if !cold {
-                assert_eq!(count(), before);
+                // One new credential and one consent, none in the old table.
+                let issued = (0, before.1 + 1, before.2 + 1);
+                assert_eq!(count(), issued);
                 let retried = f
                     .store
                     .issue_user_delegation(&f.issuer, f.request.clone())
@@ -567,7 +585,7 @@ mod tests {
                     .credential;
                 assert_eq!(retried.id, child.id);
                 assert!(retried.token == child.token);
-                assert_eq!(count(), before);
+                assert_eq!(count(), issued);
             }
             if cold {
                 writer = Some(bind());
@@ -648,27 +666,47 @@ mod tests {
             .user_authorization
             .is_none());
         assert!(!format!("{issued:?}").contains(&issued.credential.token));
-        let c = f.store.connection().unwrap();
-        let saved: String = c
-            .query_row(
-                "SELECT intent_json FROM user_delegations WHERE credential_id=?1",
-                [&actor.credential_id],
-                |r| r.get(0),
+        // One signed journal fact holds the consent, whatever was replayed.
+        assert_eq!(retired_consents(&f.store), 0);
+        let saved = consents(&f.store);
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].contains(&actor.credential_id));
+        assert!(saved[0].contains(&f.issuer));
+        assert!(!saved[0].contains(&issued.credential.token));
+
+        // Neither removing nor rewriting that fact yields an installation that
+        // serves the credential. An unchanged copy does.
+        let reopened = |name: &str, change: &dyn Fn(&Connection)| {
+            let copy = f._dir.path().join(name);
+            f.store.backup(&copy).unwrap();
+            change(&Connection::open(&copy).unwrap());
+            let store = Store::open_owned_for_test(&copy, Limits::default())?;
+            let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+            store.authenticate(&issued.credential.token)
+        };
+        assert_eq!(
+            reopened("unchanged.sqlite3", &|_| {}).unwrap().identity_id,
+            f.target
+        );
+        assert!(reopened("deleted.sqlite3", &|c| {
+            c.execute(
+                "DELETE FROM durable_journal_facts
+                 WHERE instr(CAST(body AS TEXT),'\"consent\":{')>0",
+                [],
             )
-            .unwrap();
-        assert!(!saved.contains(&issued.credential.token));
-        assert!(c
-            .execute(
-                "DELETE FROM user_delegations WHERE credential_id=?1",
-                [&actor.credential_id]
+            .changed();
+        })
+        .is_err());
+        assert!(reopened("rewritten.sqlite3", &|c| {
+            c.execute(
+                "UPDATE durable_journal_facts
+                 SET body=CAST(replace(CAST(body AS TEXT),'explicit-consent','other-consent!!!') AS BLOB)
+                 WHERE instr(CAST(body AS TEXT),'\"consent\":{')>0",
+                [],
             )
-            .is_err());
-        assert!(c
-            .execute(
-                "UPDATE user_delegations SET operation_id='other' WHERE credential_id=?1",
-                [&actor.credential_id]
-            )
-            .is_err());
+            .changed();
+        })
+        .is_err());
     }
     #[test]
     fn consent_refuses_scope_recipient_expiry_role_and_delegation_chain_escalation() {
@@ -719,82 +757,130 @@ mod tests {
                 .code,
             "request-conflict"
         );
-        let c = change_bound_rows(&f.store, &f.user);
-        c.execute(
-            "UPDATE main.identities SET kind='ai' WHERE id=?1",
-            [&f.user],
-        )
-        .unwrap();
-        drop(c);
-        assert!(f.store.authenticate(&issued.credential.token).is_err());
-        assert!(f.store.issue_user_delegation(&f.issuer, f.request).is_err());
+    }
+    /// No command changes a person into an assistant or moves them to another
+    /// tenant, but an earlier installation could have recorded either.
+    #[test]
+    fn imported_consent_needs_a_human_issuer_in_the_same_tenant() {
+        for change in ["unchanged", "ai", "tenant"] {
+            let f = Fixture::setup(false);
+            let issued = retired_history::import(|| {
+                let issued = f
+                    .store
+                    .issue_user_delegation(&f.issuer, f.request.clone())
+                    .unwrap();
+                // A person's change also reaches whoever holds their consent.
+                let scopes = [&f.user, &f.target].map(|id| {
+                    crate::AuthorityScope::identity(id, crate::AuthorityMode::Write).unwrap()
+                });
+                let writer = f.store.try_acquire_authority(&scopes).unwrap();
+                let c = f.store.connection_with_authority(&writer).unwrap();
+                match change {
+                    "ai" => {
+                        c.execute(
+                            "UPDATE main.identities SET kind='ai' WHERE id=?1",
+                            [&f.user],
+                        )
+                        .changed();
+                    }
+                    "tenant" => {
+                        c.execute("INSERT INTO tenants(id) VALUES('other')", [])
+                            .changed();
+                        c.execute(
+                            "UPDATE main.identities SET tenant_id='other' WHERE id=?1",
+                            [&f.user],
+                        )
+                        .changed();
+                    }
+                    _ => {}
+                }
+                issued
+            });
+            assert_eq!(retired_consents(&f.store), 1);
+            let _writer = crate::artifacts::bind_test_writer(
+                &f.store,
+                &[&f.admin.identity_id, &f.user, &f.target],
+            );
+            let read = f.store.authenticate(&issued.credential.token);
+            let metadata = f.store.credential_metadata(&issued.credential.id);
+            let mut next = f.request.clone();
+            next.operation_id = "next-consent".into();
+            let again = f.store.issue_user_delegation(&f.issuer, next);
+            // The issuer itself still signs in, so only the consent is refused.
+            f.store.revalidate(&f.issuer).unwrap();
+            if change == "unchanged" {
+                assert_eq!(read.unwrap().identity_id, f.target);
+                assert!(metadata.unwrap().user_authorization.is_some());
+                again.unwrap();
+            } else {
+                assert!(read.is_err(), "{change}");
+                assert!(metadata.is_err(), "{change}");
+                assert_eq!(again.unwrap_err().code, "forbidden", "{change}");
+            }
+        }
     }
     #[test]
     fn successor_scope_drift_revocation_expiry_and_tenant_changes_cannot_keep_consent_current() {
+        // The tenant case is imported_consent_needs_a_human_issuer_in_the_same_tenant.
         for change in [
+            "unchanged",
             "scope",
             "recipient",
             "expiry",
+            "issuer-scope",
             "issuer-expired",
-            "tenant",
             "revoked",
         ] {
             let f = Fixture::new();
-            let issued = f.store.issue_user_delegation(&f.issuer, f.request).unwrap();
-            let c = change_bound_rows(&f.store, &f.user);
+            let issued = f
+                .store
+                .issue_user_delegation(&f.issuer, f.request.clone())
+                .unwrap();
+            let child = &issued.credential.id;
+            let mut scope = f.store.revalidate(child).unwrap().scope;
             match change {
                 "scope" => {
-                    c.execute(
-                        "UPDATE main.credentials SET operations='[\"send\",\"admin\"]' WHERE id=?1",
-                        [&issued.credential.id],
-                    )
-                    .unwrap();
+                    scope.operations = vec!["admin".into(), "send".into()];
+                    f.store
+                        .observe_credential_for_test(&f.target, child, Some(scope), None);
                 }
                 "recipient" => {
-                    c.execute(
-                        "UPDATE main.credentials SET recipients='[\"extra-peer\"]' WHERE id=?1",
-                        [&issued.credential.id],
-                    )
-                    .unwrap();
+                    scope.recipients = vec!["extra-peer".into()];
+                    f.store
+                        .observe_credential_for_test(&f.target, child, Some(scope), None);
                 }
-                "expiry" => {
-                    c.execute(
-                        "UPDATE main.credentials SET expires_at=expires_at+1 WHERE id=?1",
-                        [&issued.credential.id],
-                    )
-                    .unwrap();
+                "expiry" => f.store.observe_credential_for_test(
+                    &f.target,
+                    child,
+                    None,
+                    Some(f.request.expires_at + 1),
+                ),
+                "issuer-scope" => {
+                    let mut scope = f.store.revalidate(&f.issuer).unwrap().scope;
+                    scope.operations.retain(|op| op != "history");
+                    f.store
+                        .observe_credential_for_test(&f.user, &f.issuer, Some(scope), None);
                 }
-                "issuer-expired" => {
-                    c.execute(
-                        "UPDATE main.credentials SET expires_at=?2 WHERE id=?1",
-                        params![f.issuer, crate::now() - 1],
-                    )
-                    .unwrap();
-                }
-                "tenant" => {
-                    c.execute("INSERT INTO tenants(id) VALUES('other')", [])
-                        .unwrap();
-                    c.execute(
-                        "UPDATE main.identities SET tenant_id='other' WHERE id=?1",
-                        [&f.user],
-                    )
-                    .unwrap();
-                }
-                _ => {
-                    c.execute(
-                        "UPDATE main.credentials SET revoked=1 WHERE id=?1",
-                        [&issued.credential.id],
-                    )
-                    .unwrap();
-                }
+                "issuer-expired" => f.store.observe_credential_for_test(
+                    &f.user,
+                    &f.issuer,
+                    None,
+                    Some(crate::now() - 1),
+                ),
+                "revoked" => f.store.revoke(&f.admin, child).unwrap(),
+                _ => f
+                    .store
+                    .observe_credential_for_test(&f.target, child, Some(scope), None),
             }
-            drop(c);
-            assert!(
-                f.store.authenticate(&issued.credential.token).is_err(),
+            let current = change == "unchanged";
+            assert_eq!(
+                f.store.authenticate(&issued.credential.token).is_ok(),
+                current,
                 "{change}"
             );
-            assert!(
-                f.store.credential_metadata(&issued.credential.id).is_err(),
+            assert_eq!(
+                f.store.credential_metadata(child).is_ok(),
+                current,
                 "{change}"
             );
         }
