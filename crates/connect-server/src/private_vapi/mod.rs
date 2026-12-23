@@ -24,6 +24,7 @@ mod coordinator;
 pub use coordinator::{PrivateVapiCoordinator, PrivateVapiTarget};
 mod transcripts;
 mod transport;
+use coordinator::Stop;
 use transport::*;
 pub(crate) use transport::{creation_response, socket_with_limit, terminate};
 
@@ -41,7 +42,7 @@ pub struct PrivateVapiProfile {
 /// The server must retain this owned job and drain it on shutdown. Dropping the
 /// handle cancels the job; its task retains captured receipts through cleanup.
 pub struct PrivateVapiBridge {
-    stop: CancellationToken,
+    stop: Stop,
     task: Option<JoinHandle<Result<()>>>,
     status: watch::Receiver<PrivateVapiStatus>,
 }
@@ -69,21 +70,14 @@ impl PrivateVapiBridge {
         profile: PrivateVapiProfile,
         secrets: ProviderSecrets,
     ) -> Result<Self> {
-        Self::start_with_stop(
-            service,
-            invocation,
-            profile,
-            secrets,
-            CancellationToken::new(),
-        )
-        .await
+        Self::start_with_stop(service, invocation, profile, secrets, Stop::default()).await
     }
     async fn start_with_stop(
         service: Arc<Service>,
         invocation: PrivateVapiInvocation,
         profile: PrivateVapiProfile,
         secrets: ProviderSecrets,
-        stop: CancellationToken,
+        stop: Stop,
     ) -> Result<Self> {
         profile.validate()?;
         if stop.is_cancelled() {
@@ -172,14 +166,16 @@ const RECORDING_BUDGET: Duration = Duration::from_secs(5);
 
 /// Observation retry never reacquires an IO permit or repeats a network write.
 /// Park on the exact holder, or on a commit when storage has no local holder.
+/// A stopping server keeps waiting within the budget, up to its own limit:
+/// nobody else can report what this owner captured.
 async fn record(
     store: &Arc<Store>,
     f: impl Fn(&Store) -> Result<()> + Send + Sync + 'static,
-    stop: &CancellationToken,
+    stop: &Stop,
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + RECORDING_BUDGET;
     let f = Arc::new(f);
-    crate::store_wait::settle(store, stop, Some(deadline), || {
+    coordinator::keep_recording(store, stop, Some(deadline), || {
         let work = f.clone();
         let s = store.clone();
         move || work(&s)
@@ -192,7 +188,7 @@ async fn run(
     profile: PrivateVapiProfile,
     secrets: ProviderSecrets,
     origin: connect_store::NativeConsultationOrigin,
-    stop: CancellationToken,
+    stop: Stop,
     status: &watch::Sender<PrivateVapiStatus>,
 ) -> Result<()> {
     let record_id = origin.record_id().to_owned();
@@ -320,12 +316,13 @@ async fn run(
         false
     };
     let recorded = if observed {
-        let captured = receipt.clone();
-        record(
-            &store,
-            move |s| s.record_private_provider_closed(&captured),
-            &stop,
-        )
+        // The provider has confirmed its end, and nothing else can report it
+        // later. The stop, which is often what ended the call, must not give
+        // up on a busy journal before the server's own limit.
+        coordinator::keep_recording(&store, &stop, None, || {
+            let (store, receipt) = (store.clone(), receipt.clone());
+            move || store.record_private_provider_closed(&receipt)
+        })
         .await
     } else {
         Ok(())
@@ -399,7 +396,7 @@ mod record_tests {
                         notify.notify_one();
                         result
                     },
-                    &CancellationToken::new(),
+                    &Stop::default(),
                 )
                 .await
             })
@@ -458,7 +455,7 @@ mod record_tests {
                     _ => Ok(()),
                 }
             },
-            &CancellationToken::new(),
+            &Stop::default(),
         )
         .await
         .unwrap();
@@ -472,7 +469,7 @@ mod record_tests {
         let (_dir, store) = store();
         let attempts = Arc::new(AtomicUsize::new(0));
         let count = attempts.clone();
-        let stop = CancellationToken::new();
+        let stop = Stop::default();
         let started = tokio::time::Instant::now();
         let error = tokio::time::timeout(
             RECORDING_BUDGET + Duration::from_secs(2),
@@ -512,14 +509,13 @@ mod record_tests {
                 count.fetch_add(1, Ordering::SeqCst);
                 Err(Error::forbidden())
             },
-            &CancellationToken::new(),
+            &Stop::default(),
         )
         .await
         .unwrap_err();
         assert_eq!(error.code, "forbidden");
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
-        let stop = CancellationToken::new();
-        stop.cancel();
+        let stop = Stop::requested_past_its_limit();
         let count = attempts.clone();
         let owned = original.clone();
         let error = record(
