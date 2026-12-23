@@ -68,6 +68,9 @@ pub use transitions::provider_sessions::{
     ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy, ProviderVoiceScan,
     ProviderVoiceScanCapture,
 };
+pub use transitions::consultation_owner::{
+    ConsultationCommand, ConsultationOwner, ConsultationRecord, ConsultationTurn,
+};
 pub use transitions::{
     CleanupSettlement, EvidenceSource, InitialTelephoneAnswerCapture,
     InitialTelephoneAnswerRecorded, InitialTelephoneAttempt, InitialTelephoneMediaOrigin,

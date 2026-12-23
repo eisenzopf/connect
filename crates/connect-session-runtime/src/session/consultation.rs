@@ -22,11 +22,35 @@ struct Party {
     /// The exact connection and its generation. The consultant has none until
     /// their private device or call has been prepared.
     device: Option<(ConnectionId, u64)>,
+    /// Their call, when this Session has no attachment for it.
+    call: Option<ConnectionId>,
 }
 
 impl Party {
     fn on(&self, connection: &ConnectionId) -> bool {
-        self.device.as_ref().is_some_and(|(c, _)| c == connection)
+        self.call.as_ref() == Some(connection)
+            || self.device.as_ref().is_some_and(|(c, _)| c == connection)
+    }
+}
+
+/// Where a person of a consultation is connected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Leg {
+    /// An attachment of this Session.
+    Attached(ConnectionId),
+    /// A telephone call. Some Sessions have no attachment for it. The Session
+    /// then holds the person and the call, but cannot see the call end.
+    Call {
+        connection: ConnectionId,
+        participant: ParticipantId,
+    },
+}
+
+impl Leg {
+    fn connection(&self) -> &ConnectionId {
+        match self {
+            Self::Attached(connection) | Self::Call { connection, .. } => connection,
+        }
     }
 }
 
@@ -35,8 +59,8 @@ impl Party {
 #[derive(Clone, Debug)]
 pub struct Consult {
     pub original: OriginalId,
-    pub remote: ConnectionId,
-    pub agent: ConnectionId,
+    pub remote: Leg,
+    pub agent: Leg,
     /// A person, because their device connects only after this was accepted.
     pub consultant: ParticipantId,
     pub revision: u64,
@@ -70,7 +94,7 @@ pub enum Report {
     ReservationAbsent,
     /// The consultant's muted device proved its tracks.
     Prepared {
-        device: ConnectionId,
+        leg: Leg,
         generation: u64,
     },
     Applied,
@@ -311,23 +335,27 @@ impl Consultation {
                 };
                 self.run(plain, event, refused(true))
             }
-            Report::Prepared { device, generation } => {
-                let ready = session.party(&device).filter(|p| {
+            Report::Prepared { leg, generation } => {
+                let device = leg.connection();
+                let ready = session.party(&leg).filter(|p| {
                     p.participant == self.consultant.participant
-                        && !session.busy.contains_key(&device)
-                        && session.edges_of(&device).is_empty()
+                        && !session.busy.contains_key(device)
+                        && session.edges_of(device).is_empty()
                 });
                 let guards = GuardValues {
                     event_binding_matches_fact_binding: ready
                         .as_ref()
-                        .is_some_and(|p| p.device == Some((device, generation))),
+                        .is_some_and(|p| p.device.as_ref().is_none_or(|(_, g)| *g == generation)),
                     fact_private_scope: ready.is_some() && self.unchanged(session),
                     event_now: Some(session.now),
                     fact_prepare_deadline: Some(self.deadline),
                     ..answer(true)
                 };
                 let done = self.run(plain, Event::ConsultPrepared, guards)?;
-                self.consultant.device = ready.and_then(|p| p.device);
+                if let Some(ready) = ready {
+                    self.consultant.device = ready.device;
+                    self.consultant.call = ready.call;
+                }
                 Ok(done)
             }
             Report::Applied => {
@@ -599,14 +627,16 @@ impl Consultations {
         if self.live.contains_key(&consult.original) {
             return Err(Refusal::OutOfState);
         }
-        let connections = [&consult.remote, &consult.agent];
-        let [Some(remote), Some(agent)] = connections.map(|c| session.party(c)) else {
+        let legs = [&consult.remote, &consult.agent];
+        let connections = legs.map(Leg::connection);
+        let [Some(remote), Some(agent)] = legs.map(|leg| session.party(leg)) else {
             return Err(Refusal::GuardRejected("privateScope"));
         };
         let consultant = Party {
             epoch: session.epoch(&consult.consultant),
             participant: consult.consultant,
             device: None,
+            call: None,
         };
         let distinct = remote.participant != agent.participant
             && remote.participant != consultant.participant
@@ -753,12 +783,27 @@ impl Session {
         std::mem::replace(&mut self.consultations, Consultations::without_losses())
     }
 
-    fn party(&self, connection: &ConnectionId) -> Option<Party> {
-        let a = self.attachments.get(connection)?;
+    fn party(&self, leg: &Leg) -> Option<Party> {
+        let connection = leg.connection();
+        let Some(a) = self.attachments.get(connection) else {
+            let Leg::Call { participant, .. } = leg else {
+                return None;
+            };
+            return Some(Party {
+                participant: participant.clone(),
+                epoch: self.epoch(participant),
+                device: None,
+                call: Some(connection.clone()),
+            });
+        };
+        if matches!(leg, Leg::Call { participant, .. } if *participant != a.participant) {
+            return None;
+        }
         let party = Party {
             participant: a.participant.clone(),
             epoch: self.epoch(&a.participant),
             device: Some((connection.clone(), a.generation)),
+            call: None,
         };
         (a.state == AttachmentState::Active && !self.gone(&party)).then_some(party)
     }
@@ -798,7 +843,7 @@ impl Session {
     /// Whether this person may still be on the call: also while nobody can
     /// tell whether their device move happened.
     fn reachable(&self, party: &Party) -> bool {
-        self.allowed(party) && (self.live(party) || self.moving(party))
+        party.call.is_some() || self.allowed(party) && (self.live(party) || self.moving(party))
     }
 
     /// A device move of this person that nothing has settled yet.

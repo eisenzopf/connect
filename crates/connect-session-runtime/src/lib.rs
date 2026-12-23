@@ -55,7 +55,7 @@ pub use moves::{
 pub use receipts::{Receipt, ReceiptState};
 pub use routes::{RouteTable, RouteView};
 pub use session::consultation::{
-    Commit as ConsultationHandoff, Consult, Report as ConsultationReport,
+    Commit as ConsultationHandoff, Consult, Leg as ConsultationLeg, Report as ConsultationReport,
     Request as ConsultationRequest,
 };
 pub use session::{

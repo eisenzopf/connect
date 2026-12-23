@@ -6,7 +6,10 @@ use crate::transitions::rows::Saved;
 use connect_durable::session_journal::SUBJECT_NATIVE_CONTROL;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::transitions::private_execution as private;
+use crate::transitions::{
+    consultation_owner::{self, Moment},
+    private_execution as private,
+};
 mod bridge;
 mod evidence;
 mod finished;
@@ -952,6 +955,7 @@ pub(crate) struct Pending {
     update: Update,
     fact: Fact,
     owner: Arc<InstallationOwnership>,
+    session: Option<consultation_owner::Decision>,
 }
 /// The consultation that a return or a handoff being admitted names.
 fn consultation(d: &Control) -> Result<Option<String>> {
@@ -1022,10 +1026,29 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
                 .stage_handoff_control(&p.record)?;
         }
     }
+    let moment = match (&signed.data.change, p.state) {
+        (Change::Admit(_), _) => Some(Moment::Admitted),
+        (Change::Settle { .. } | Change::Decision(_), OperationState::Cancelled) => {
+            Some(Moment::Ended { cancelled: true })
+        }
+        (Change::Settle { .. }, OperationState::Failed) => {
+            Some(Moment::Ended { cancelled: false })
+        }
+        // A target that may have been submitted keeps its own answer.
+        _ => None,
+    };
+    let session = moment
+        .map(|moment| {
+            let admission = &update.original.admission;
+            consultation_owner::Decision::of(c, &owner, p, admission, moment)
+        })
+        .transpose()?
+        .flatten();
     Ok(Pending {
         update,
         fact,
         owner,
+        session,
     })
 }
 pub(crate) fn admit(
@@ -1260,7 +1283,16 @@ impl Pending {
         {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(err)?;
+        if let Some(session) = &self.session {
+            session.decide()?;
+        }
+        if tx.commit().is_err() {
+            drop((controls, returning));
+            if let Some(session) = &self.session {
+                session.failed(present(store, &self.fact));
+            }
+            return Err(Error::storage());
+        }
         debit.committed();
         if let Some(receipt) = receipt {
             receipt.committed();
@@ -1275,8 +1307,35 @@ impl Pending {
             restore.publish();
         }
         controls.publish(self.update);
+        drop(controls);
+        if let Some(session) = &self.session {
+            session.kept();
+        }
         Ok(())
     }
+}
+
+/// Whether a failed commit left its entry in the journal after all.
+fn present(store: &Store, fact: &Fact) -> Result<bool> {
+    let Phase::Immediate { mutation_id, .. } = &fact.phase else {
+        return Err(Error::storage());
+    };
+    // The caller still holds the writer's own connection.
+    crate::database::Database::file(&store.path)
+        .reader(crate::authority_fences::DEFAULT_WAIT)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM durable_journal_facts
+             WHERE tenant_k=?1 AND actor_k=?2 AND subject_kind=?3 AND subject_k=?4 AND mutation_id=?5)",
+            params![
+                fact.tenant_k,
+                fact.actor_k,
+                fact.subject_kind,
+                fact.subject_k,
+                mutation_id
+            ],
+            |r| r.get(0),
+        )
+        .map_err(err)
 }
 
 impl Pending {

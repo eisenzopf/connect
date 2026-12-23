@@ -53,8 +53,8 @@ fn edge(source: &str, receiver: &str) -> Edge {
 fn consult(id: &str) -> Consult {
     Consult {
         original: o(id),
-        remote: c("r"),
-        agent: c("a"),
+        remote: Leg::Attached(c("r")),
+        agent: Leg::Attached(c("a")),
         consultant: p("consultant"),
         revision: 1,
         deadline: 100,
@@ -95,7 +95,7 @@ fn ready(s: &Session) -> Report {
 }
 fn on(s: &Session, device: &str) -> Report {
     Report::Prepared {
-        device: c(device),
+        leg: Leg::Attached(c(device)),
         generation: s.attachment(&c(device)).unwrap().generation,
     }
 }
@@ -216,8 +216,8 @@ fn yaml_181_a_consultation_needs_three_present_people_and_a_free_device() {
         ("finiteCapacity", change(|k| k.capacity = false)),
         ("privateScope", change(|k| k.consultant = p("customer"))),
         ("privateScope", change(|k| k.consultant = p("agent"))),
-        ("privateScope", change(|k| k.agent = c("nobody"))),
-        ("privateScope", change(|k| k.agent = c("r"))),
+        ("privateScope", change(|k| k.agent = Leg::Attached(c("nobody")))),
+        ("privateScope", change(|k| k.agent = Leg::Attached(c("r")))),
         ("privateScope", change(|k| k.deadline = 0)),
     ] {
         assert_eq!(refused(&s, wrong), guard);
@@ -314,7 +314,7 @@ fn yaml_68_the_switch_needs_the_same_people_in_time() {
     };
     let guard = Refusal::GuardRejected;
     let stale = Report::Prepared {
-        device: c("b"),
+        leg: Leg::Attached(c("b")),
         generation: 999,
     };
     assert_eq!(refused(|_| {}, Some(stale)), guard("currentBinding"));
@@ -1081,4 +1081,63 @@ fn a_confirmation_that_comes_too_late_starts_nothing() {
     s.permit(&p("consultant"), None);
     assert!(s.consultations_changed().is_empty());
     assert_eq!(s.consultation(&k), Some(At::Private));
+}
+
+fn phone(id: &str, participant: &str) -> Leg {
+    Leg::Call {
+        connection: c(id),
+        participant: p(participant),
+    }
+}
+
+/// Some Sessions have no attachment for a telephone call.
+#[test]
+fn a_caller_and_a_consultant_on_the_telephone_are_held_without_an_attachment() {
+    let mut session = session();
+    let mut book = Consultations::default();
+    let calls = |id| Consult {
+        remote: phone("pstn", "caller"),
+        ..consult(id)
+    };
+    book.begin(&session, calls("k")).unwrap();
+    let other = book.begin(&session, calls("second"));
+    assert_eq!(other, Err(Refusal::GuardRejected("privateScope")));
+    let mut send = |session: &Session, report| book.report(session, &o("k"), report);
+    send(&session, Report::Reserved).unwrap();
+    let stranger = Report::Prepared {
+        leg: phone("call", "agent"),
+        generation: 1,
+    };
+    assert!(send(&session, stranger).is_err());
+    let consultant = Report::Prepared {
+        leg: phone("call", "consultant"),
+        generation: 1,
+    };
+    send(&session, consultant).unwrap();
+    send(&session, Report::Applied).unwrap();
+    // The agent leaves: the caller is taken to be there, and is alone later.
+    session.detach_device(&c("a"));
+    let lost = send(&session, Report::Unknown).is_err();
+    assert!(lost);
+    assert_eq!(
+        book.changed(&session)[0].1.row.id,
+        "ORCH-CONSULT/party-gone"
+    );
+}
+
+/// An attachment is asked for where one exists, and a phone cannot name it for
+/// somebody else.
+#[test]
+fn a_call_with_an_attachment_uses_it() {
+    let session = session();
+    let mut book = Consultations::default();
+    let named = |participant| Consult {
+        remote: phone("r", participant),
+        ..consult("k")
+    };
+    let wrong = book.begin(&session, named("somebody"));
+    assert_eq!(wrong, Err(Refusal::GuardRejected("privateScope")));
+    let caller = session.attachment(&c("r")).unwrap().participant.clone();
+    book.begin(&session, named(caller.as_str())).unwrap();
+    assert!(book.get(&o("k")).unwrap().holds(&c("r")));
 }

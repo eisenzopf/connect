@@ -3,6 +3,7 @@
 //! authority. Only same-call absence retires a submitted provider claim.
 use super::*;
 use crate::runtime_membership::topology::attempts::control::{self as native_control, Parent};
+use crate::transitions::consultation_owner;
 use crate::{
     InitialTelephoneParent, InitialTelephonePolicy as Policy, InitialTelephoneSource as Source,
 };
@@ -1199,9 +1200,10 @@ pub(crate) fn commit_if(
         .ok_or_else(Error::storage)?;
     let at = crate::now();
     let fence = matches!(action, Action::Fence | Action::Cancel(_));
-    let (d, child) = {
+    let (d, child, ending) = {
         let s = index.0.read().map_err(err)?;
         let old = s.sip.children.get(id);
+        let going = old.is_some_and(|v| v.ready.is_none() && calling(v.state));
         let parent = s.call_basis(parent.as_ref(), id, &action)?;
         if !fence && parent.runtime != store.runtime_epoch() {
             return Err(Error::forbidden());
@@ -1216,6 +1218,10 @@ pub(crate) fn commit_if(
             notice: None,
         };
         let (next, progress, notice) = s.sip_step(&parent, &d)?;
+        let over = next
+            .as_ref()
+            .is_some_and(|v| v.ready.is_none() && !calling(v.state));
+        let ending = going && over;
         (
             Data {
                 progress,
@@ -1223,8 +1229,25 @@ pub(crate) fn commit_if(
                 ..d
             },
             next,
+            ending,
         )
     };
+    // The phone that was being called for a consultation will not join it.
+    let session = parent
+        .as_ref()
+        .filter(|_| ending)
+        .map(|p| {
+            let cancelled = matches!(d.action, Action::Cancel(_));
+            consultation_owner::Decision::of(
+                &tx,
+                &owner,
+                &p.progress,
+                &p.admission,
+                consultation_owner::Moment::Ended { cancelled },
+            )
+        })
+        .transpose()?
+        .flatten();
     let until = match &d.action {
         Action::Prepare(_)
         | Action::Allocate(_)
@@ -1313,11 +1336,18 @@ pub(crate) fn commit_if(
         index.insert(entry.connection.clone(), entry);
     }
     s.sip.publish(env.sip, child, env.seal);
+    drop(streams);
     drop(s);
+    if let Some(session) = session {
+        session.kept();
+    }
     if let Some(p) = retiring {
         store.retire_provider_release(&p.conversation, &p.session, format!("sip:{}", p.record))?;
     }
     Ok(())
+}
+fn calling(state: OperationState) -> bool {
+    matches!(state, OperationState::Accepted | OperationState::Preparing)
 }
 fn read<T>(c: &Connection, f: impl FnOnce(&Directory) -> Option<T>) -> Result<Option<T>> {
     let Some(owner) = crate::authority_facts::active_owner(c) else {

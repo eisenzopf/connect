@@ -13,6 +13,7 @@ pub use initial_telephone::{
     InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
     PrivateInitialTelephonePhase, PrivateInitialTelephoneRuntimeObservation,
 };
+pub(crate) mod consultation_owner;
 pub(crate) mod consultation_source;
 pub use consultation_source::{
     NativeConsultationOrigin, NativeConsultationTarget, RuntimeConsultationJoin,
