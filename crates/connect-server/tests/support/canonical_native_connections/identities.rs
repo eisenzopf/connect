@@ -184,18 +184,28 @@ pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::Ses
         .unwrap()
 }
 
-/// The receiver revision of a ready connection as its owner reports it now.
-pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
+/// A read that meets a change says to retry, and so does this one, for a while.
+fn snapshot_now(f: &Fixture) -> connect_protocol::events::SnapshotPage {
     let (credential, room) = reader(f);
-    let page = f
-        .server
-        .store
-        .conversation_snapshot(
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let read = f.server.store.conversation_snapshot(
             &credential,
             &room,
             serde_json::from_value(json!({})).unwrap(),
-        )
-        .unwrap();
+        );
+        match read {
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            read => return read.unwrap(),
+        }
+    }
+}
+
+/// The receiver revision of a ready connection as its owner reports it now.
+pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
+    let page = snapshot_now(f);
     page.items
         .into_iter()
         .find_map(|item| match item {
@@ -209,16 +219,7 @@ pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
 
 /// A participant's Session role as the Session's owner reports it now.
 pub(crate) fn session_role(f: &Fixture, participant: &str) -> String {
-    let (credential, room) = reader(f);
-    let page = f
-        .server
-        .store
-        .conversation_snapshot(
-            &credential,
-            &room,
-            serde_json::from_value(json!({})).unwrap(),
-        )
-        .unwrap();
+    let page = snapshot_now(f);
     page.items
         .into_iter()
         .find_map(|item| match item {
