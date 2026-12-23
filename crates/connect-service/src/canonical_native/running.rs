@@ -244,6 +244,7 @@ impl Running {
         &self,
         runtime: &Runtime,
         fact: Option<&connect_session_runtime::connection::ConnectionFact>,
+        command: Option<Instant>,
     ) -> Result<()> {
         self.lease.retire();
         if self.done.load(Ordering::Acquire) {
@@ -253,7 +254,7 @@ impl Running {
                     "Missing original Session retirement",
                 )
             })?;
-            return settlement::retire(runtime, &self.open, fact).await;
+            return settlement::retire(runtime, &self.open, fact, command).await;
         }
         let outcome = if self.stop.is_cancelled() {
             OfferOutcome::Cancelled
