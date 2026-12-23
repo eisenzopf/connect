@@ -1354,6 +1354,124 @@ async fn restart_while_ringing_does_not_redial_and_the_natives_rejoin() {
     host.finish().await;
 }
 
+/// An operator may not declare a transfer completed that the server never saw
+/// complete: not while the phone rings, and not after a restart closed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_cannot_declare_an_unfinished_transfer_completed() {
+    const OPERATIONS: &[&str] = &[
+        "connection.replace",
+        "operation.reconcile",
+        "operation.observe",
+    ];
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(false).await).await;
+    let call = establish_call(&host).await;
+    let transfer = start_transfer(&host, &call, &route, "declared-done").await;
+    route.phone.wait_for_call(Duration::from_secs(10)).await;
+    let mut operator = Controller::open(&host, OPERATIONS).await;
+    let ringing = operator.status(&transfer.command).await.unwrap();
+    assert!(!terminal(&state_of(&ringing)));
+    declare_completed(&mut operator, &transfer.command, "declare-ringing").await;
+    let still = operator.status(&transfer.command).await.unwrap();
+    assert!(!terminal(&state_of(&still)), "{}", state_of(&still));
+
+    host.restart().await;
+    let mut operator = Controller::open(&host, OPERATIONS).await;
+    let closed = operator.status(&transfer.command).await.unwrap();
+    assert!(matches!(state_of(&closed).as_str(), "failed" | "unknown"));
+    declare_completed(&mut operator, &transfer.command, "declare-closed").await;
+    let after = operator.status(&transfer.command).await.unwrap();
+    assert_eq!(state_of(&after), state_of(&closed));
+    assert_eq!(after.record_id, closed.record_id);
+    assert!(after.result.is_none());
+    assert_eq!(route.phone.calls(), 1);
+    close(call).await;
+    host.finish().await;
+}
+
+/// Ask to settle the transfer as completed; the server must refuse.
+async fn declare_completed(operator: &mut Controller, command: &TransitionCommand, id: &str) {
+    let reply = operator
+        .http
+        .request(
+            payload(
+                "operation.reconcile",
+                json!({
+                    "operation_id": command.operation_id,
+                    "outcome": "completed",
+                    "evidence_id": "operator-says-so",
+                }),
+            ),
+            CommandScope {
+                operation_id: Some(id.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let answer = &reply.frames.last().unwrap().original()["payload"];
+    observe(id, answer);
+    assert!(reply.ack().is_err(), "{answer}");
+}
+
+/// The confirmation digits stay in memory. After a completed transfer no file
+/// of the installation holds them, before or after the server stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_confirmation_digits_never_reach_the_disk() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let call = establish_call(&host).await;
+    let (transfer, _) = transfer_to_phone(&host, &call, &route, "digits-on-disk").await;
+    let digits = CONFIRMATION.concat();
+    let state = host.temp.path().join("state");
+    // Another process copies the running server's files: opening them here
+    // would release the server's own database locks when they close.
+    let running = host.temp.path().join("running");
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&state, &running])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    host.stop().await;
+    for files in [&running, &state] {
+        assert_eq!(
+            files_with(files, "digits-on-disk", &digits),
+            (true, vec![]),
+            "{}",
+            files.display()
+        );
+    }
+    drop(transfer);
+    close(call).await;
+}
+
+/// Whether any file below `root` names the operation, and which files hold the
+/// quoted digits, plain or inside an escaped JSON string.
+fn files_with(root: &std::path::Path, operation: &str, digits: &str) -> (bool, Vec<String>) {
+    let (mut named, mut found, mut folders) = (false, Vec::new(), vec![root.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            // The Store keeps a pipe there, which has nothing to read.
+            if !path.is_file() {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            named |= text.contains(operation);
+            if text.contains(&format!("\"{digits}\"")) || text.contains(&format!("{digits}\\\"")) {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    (named, found)
+}
+
 /// The server restarts after a completed transfer: the phone call cannot
 /// survive (live state ends), the transfer stays completed, nothing redials
 /// and the native parties rejoin and talk.
