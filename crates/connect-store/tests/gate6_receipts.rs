@@ -235,7 +235,10 @@ fn two_receipt_hints_fit_together_or_leave_no_partial_acknowledgement() {
             assert_eq!(reports.len(), 0);
         } else {
             assert!(matches!(result, Ok(Outcome::ReceiptAcknowledged(_))));
-            assert_eq!(recipients, [&f.ids[1], &f.ids[0]]);
+            // The fact sorts its members by Participant ID, which is random.
+            assert_eq!(recipients.len(), 2);
+            assert!(recipients.contains(&f.ids[1].as_str()));
+            assert!(recipients.contains(&f.ids[0].as_str()));
             assert_eq!(reports.len(), 1);
             assert_eq!(reports[0].1, 2);
         }
