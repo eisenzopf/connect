@@ -64,7 +64,8 @@ impl Store {
 
     /// The begin gave no attempt back, so Core cannot have been entered. The
     /// journal, read under the writer, says whether that begin was saved. Its
-    /// answer cannot change later: the lease was used up.
+    /// answer cannot change later: the lease was used up. Once an attempt was
+    /// handed out this is refused, also when that attempt is gone.
     pub(crate) fn settle_private_switch_never_entered(&self, proof: Proof<'_>) -> Result<bool> {
         let held = self.private_recording_authority(&proof)?;
         let mut c = self.connection_with_authority(&held)?;
@@ -77,7 +78,9 @@ impl Store {
         if row.record.state.terminal() || row.record.state == OperationState::Unknown {
             return Ok(false);
         }
-        if attempts::reporter::present(&tx, proof.record)? {
+        if attempt.handed_out.load(Ordering::Acquire)
+            || attempts::reporter::present(&tx, proof.record)?
+        {
             return Err(Error::forbidden());
         }
         if attempt.started {
