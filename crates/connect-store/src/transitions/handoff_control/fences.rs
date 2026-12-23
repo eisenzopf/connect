@@ -6,7 +6,15 @@ use std::collections::HashMap;
 
 const MAX: u64 = 9_007_199_254_740_991;
 type Key = (String, String, String);
-type Claim = (String, u64, String);
+
+/// The latest holder of one resource. `released` marks a claim that was given
+/// back while its operation stays `unknown`.
+struct Claim {
+    record: String,
+    generation: u64,
+    state: String,
+    released: bool,
+}
 
 struct Floor {
     generation: u64,
@@ -80,11 +88,11 @@ impl InitialFences {
         let Some(floor) = self.0.get(key) else {
             return advance(current, returning);
         };
-        if let Some((_, generation, _)) = &current {
-            if *generation > floor.generation {
+        if let Some(claim) = &current {
+            if claim.generation > floor.generation {
                 return advance(current, returning);
             }
-            if *generation == floor.generation {
+            if claim.generation == floor.generation {
                 return Err(Error::storage());
             }
         }
@@ -115,13 +123,13 @@ fn increment(generation: u64) -> Result<u64> {
 }
 
 fn advance(previous: Option<Claim>, returning: Option<&str>) -> Result<u64> {
-    let Some((record, generation, state)) = previous else {
+    let Some(claim) = previous else {
         return Ok(1);
     };
-    if !released(&state) && returning != Some(record.as_str()) {
+    if !claim.released && !released(&claim.state) && returning != Some(claim.record.as_str()) {
         return Err(conflict());
     }
-    increment(generation)
+    increment(claim.generation)
 }
 
 pub(crate) fn footprint<'a>(
@@ -168,7 +176,12 @@ pub(in crate::transitions) fn reservations(
         &r.conversation_id,
         &r.intent,
     ) {
-        let current = native_control::reservation(c, tenant, kind, id)?;
+        let current = native_control::reservation(c, tenant, kind, id)?.map(|held| Claim {
+            record: held.record,
+            generation: held.generation,
+            state: held.state.as_str().into(),
+            released: held.released,
+        });
         let generation = if let Some(binding) = installed {
             if binding.movement_fences.0.is_empty() {
                 advance(current, returning)?
@@ -186,10 +199,18 @@ pub(in crate::transitions) fn reservations(
                 "SELECT r.operation_record_id,r.fencing_generation,COALESCE(connect_topology_state_v1(o.record_id),o.state)
                  FROM operation_resources r JOIN operations o ON o.record_id=r.operation_record_id
                  WHERE r.tenant_id=?1 AND r.resource_kind=?2 AND r.resource_id=?3",
-                params![tenant,kind,id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+                params![tenant,kind,id], |r|Ok(Claim {
+                    record: r.get(0)?,
+                    generation: r.get(1)?,
+                    state: r.get(2)?,
+                    released: false,
+                }),
             )?;
             advance(
-                historical.into_iter().chain(current).max_by_key(|x| x.1),
+                historical
+                    .into_iter()
+                    .chain(current)
+                    .max_by_key(|x| x.generation),
                 returning,
             )?
         };
@@ -220,7 +241,14 @@ mod tests {
         assert_eq!(floors.next(&c, &key, None, None).unwrap(), 8);
         let new = ("other".into(), "session".into(), "s".into());
         assert_eq!(floors.next(&c, &new, None, None).unwrap(), 1);
-        let latest = |state: &str| Some(("private".into(), 8, state.to_owned()));
+        let latest = |state: &str| {
+            Some(Claim {
+                record: "private".into(),
+                generation: 8,
+                state: state.into(),
+                released: false,
+            })
+        };
         for state in ["preparing", "committing", "unknown"] {
             assert!(floors.next(&c, &key, latest(state), None).is_err());
             assert!(floors.next(&c, &key, latest(state), Some("other")).is_err());
@@ -232,6 +260,12 @@ mod tests {
             9
         );
         assert_eq!(floors.next(&c, &key, latest("completed"), None).unwrap(), 9);
+        // A claim that was given back lets the next one follow it.
+        let given_back = Claim {
+            released: true,
+            ..latest("unknown").unwrap()
+        };
+        assert_eq!(floors.next(&c, &key, Some(given_back), None).unwrap(), 9);
         assert!(increment(MAX).is_err());
     }
 
