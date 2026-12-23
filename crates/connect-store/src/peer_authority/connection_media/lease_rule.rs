@@ -2,9 +2,12 @@
 //! Connection. The Session registry owns the state: a Connection is bound
 //! while it is registered. Each caller applies the one change its row allows
 //! under the lock of that Session.
-use connect_orchestration::typed::{
-    binding_lease::{step, BindingLease, Event, GuardValues, State},
-    Refusal,
+use connect_orchestration::{
+    typed::{
+        binding_lease::{step, BindingLease, Event, GuardValues, State},
+        Refusal,
+    },
+    Effect,
 };
 use connect_protocol::{Error, Result};
 
@@ -21,6 +24,28 @@ fn seconds(at: i64) -> Option<u64> {
     at.try_into().ok()
 }
 
+/// What the chart asks for beside the new state, and who does it.
+///
+/// - `ArmLeaseTimer`: the signer's deadline is part of its credential witness.
+///   Every read of the Connection checks it. A consumer that has to wake at
+///   the deadline arms its own wait (`RuntimeCredentialWitness::deadline`).
+/// - `FenceBindingHolders`: the same witness refuses every holder from the
+///   moment of the revocation or the deadline. The registry then withdraws the
+///   readers of the Session when it removes the Connection.
+/// - `NotifyMembershipFact`: the registry's `SessionInput` change, sent after
+///   the removal. It goes out for every cause, not only for a revocation.
+fn effects(event: Event) -> &'static [Effect] {
+    match event {
+        Event::BindingBind | Event::BindingRefresh => &[Effect::ExecutorArmLeaseTimer],
+        Event::BindingRevoke => &[
+            Effect::AuthorityFenceBindingHolders,
+            Effect::NotifyMembershipFact,
+        ],
+        Event::BindingLeaseExpiry => &[Effect::AuthorityFenceBindingHolders],
+        _ => &[],
+    }
+}
+
 fn decide(bound: bool, event: Event, guards: &GuardValues) -> std::result::Result<(), Refusal> {
     let lease = |bound| {
         if bound {
@@ -32,10 +57,10 @@ fn decide(bound: bool, event: Event, guards: &GuardValues) -> std::result::Resul
     let state = State {
         binding_lease: lease(bound),
     };
-    let (next, _) = step(state, event, guards)?;
-    // The caller applies a fixed change. Refuse a row that leads elsewhere.
+    let (next, row) = step(state, event, guards)?;
+    // The caller applies a fixed change. Refuse a row that asks for another.
     let holds = matches!(event, Event::BindingBind | Event::BindingRefresh);
-    if next.binding_lease != lease(holds) {
+    if next.binding_lease != lease(holds) || row.effects != effects(event) {
         return Err(Refusal::OutOfState);
     }
     Ok(())
@@ -71,7 +96,8 @@ pub(super) fn refresh(bound: bool, epoch: u64, next: Credential, now: i64) -> Re
 }
 
 /// Whether the caller's Connection is the one registered and may leave.
-/// A lost signer ends it by revocation or expiry, anything else by release.
+/// The state of its signer selects the row: a revocation, an expiry or a
+/// release. The removal is the same for all three and keeps no cause.
 /// `signer` is the one registered now, so a deadline an earlier signer left
 /// behind cannot expire the Connection.
 pub(super) fn end(bound: bool, exact: bool, signer: Option<Credential>, now: i64) -> bool {
