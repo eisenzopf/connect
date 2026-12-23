@@ -381,6 +381,14 @@ impl SessionOfferLease {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn settle_elsewhere_for_test(&self, others: &[String]) {
+        let owner = self.origin.owner.upgrade().unwrap();
+        let cid = self.origin.conversation_id();
+        let offers = &owner.session_offers;
+        offers.settle_elsewhere_for_test(cid, others, &self.active);
+    }
+
     fn announced(&self) {
         if let Some(owner) = self.origin.owner.upgrade() {
             let cid = self.origin.conversation_id();
