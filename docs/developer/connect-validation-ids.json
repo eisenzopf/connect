@@ -13787,7 +13787,8 @@
     "crates/connect-durable/src/session_journal.rs#Reads<'_>::session_mutation_absent",
     "crates/connect-service/src/canonical_capability_delivery.rs#Runtime::publish_capability",
     "crates/connect-service/src/canonical_capability_delivery.rs#Policy::acquire_body",
-    "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs#Subject<'a>::resident_grant"
+    "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs#Subject<'a>::resident_grant",
+    "crates/connect-orchestration/src/typed/signal.rs#select"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

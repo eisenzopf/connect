@@ -5018,6 +5018,19 @@
    ]
   }
  },
+ "crates/connect-orchestration/src/typed/signal.rs": {
+  "sha256": "b6e1144761da5c0fd83edb443d2dece4618b4fe4726aeed8c7ca187a6ec3f008",
+  "sites": {
+   "27": [
+    [
+     27,
+     50,
+     "select"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-protocol/examples/application_http_schema.rs": {
   "sha256": "8d75682cc96f62ee45f3caec605cdce7e97db3e1b819102a1bdf974e05d946ab",
   "sites": {
@@ -12499,20 +12512,12 @@
   }
  },
  "crates/connect-session-runtime/src/connection/signal.rs": {
-  "sha256": "b840192c955f7a39e90e0f17bebd3ff7902e0cf3b25dca4aefdbb994bedc48c4",
+  "sha256": "965fe564b901360e7322440ccb225e0d71c537128661d9718fa6cac1b02e0c5a",
   "sites": {
-   "30": [
+   "11": [
     [
-     30,
-     53,
-     "select"
-    ],
-    []
-   ],
-   "59": [
-    [
-     59,
-     73,
+     11,
+     17,
      "RuntimeModel::signal"
     ],
     []
@@ -19957,22 +19962,22 @@
   }
  },
  "crates/connect-store/src/transitions/received_dtmf.rs": {
-  "sha256": "94df0fcf1de578016f59a8a514304badee3ab323f2f1b53bc4580e5427d60a2a",
+  "sha256": "83bc746e1e6ad1c04b5b322c08fe7db2ff91705a82b5fb2ae2fcdbee0f96626b",
   "sites": {
-   "146": [
+   "143": [
     [
-     134,
-     147,
+     131,
+     144,
      "projection_scopes"
     ],
     [
      "AuthorityScope::merged"
     ]
    ],
-   "420": [
+   "417": [
     [
-     420,
-     432,
+     417,
+     429,
      "Store::prepare_received_dtmf"
     ],
     []

@@ -64,6 +64,8 @@ TEST_MOVES = {
         'crates/connect-server/tests/behaviour/telephone.rs',
     'Regression/crates/connect-session-runtime/src/handoff/tests.rs#linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once':
         'crates/connect-session-runtime/tests/transfer_traces.rs',
+    'Regression/crates/connect-session-runtime/src/connection/signal.rs#signal_rows_require_the_exact_live_binding_and_named_scope':
+        'crates/connect-orchestration/src/typed/signal.rs',
 }
 
 

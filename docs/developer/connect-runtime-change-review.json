@@ -1513,7 +1513,7 @@
           "dtmf_contention_closes_the_registration_gap_without_retrying_storage_failure"
         ],
         [
-          "crates/connect-session-runtime/src/connection/signal.rs",
+          "crates/connect-orchestration/src/typed/signal.rs",
           "signal_rows_require_the_exact_live_binding_and_named_scope"
         ],
         [
