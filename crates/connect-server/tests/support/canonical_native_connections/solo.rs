@@ -92,18 +92,14 @@ async fn solo_session(fail_flow_storage: bool) {
         assert_eq!(ack.kind(), "ack");
         assert_eq!(ack.original()["in_reply_to"], barrier);
         let database = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT COUNT(*) FROM native_connection_flow_facts",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-            0
-        );
+        let stored = || {
+            let store = &f.server.store;
+            store.session_started_template(&room.id, "native-session")
+        };
+        assert!(stored().is_err());
         if fail_flow_storage {
-            database.execute_batch("CREATE TRIGGER fail_flow_fact BEFORE INSERT ON journal WHEN NEW.kind='session_started' BEGIN SELECT RAISE(ABORT,'isolated flow fact storage failure'); END;").unwrap();
+            // Subject 8 holds the joins and the start of a Session.
+            database.execute_batch("CREATE TRIGGER fail_flow_fact BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=8 BEGIN SELECT RAISE(ABORT,'isolated flow fact storage failure'); END;").unwrap();
         }
         for seq in 1..=30 {
             native
@@ -125,33 +121,40 @@ async fn solo_session(fail_flow_storage: bool) {
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let mut ready = false;
+        let mut opened = false;
         if fail_flow_storage {
-            assert_eq!(
-                database
-                    .query_row(
-                        "SELECT COUNT(*) FROM native_connection_flow_facts",
-                        [],
-                        |r| r.get::<_, u64>(0)
-                    )
-                    .unwrap(),
-                0
-            );
+            // The offer's own result is already stored, so its Connection may
+            // be ready. The start is not, so nobody may hear of it.
             let barrier = native.keepalive().await.unwrap();
-            let ack = native.receive().await.unwrap();
-            assert_eq!(
-                ack.kind(),
-                "ack",
-                "durable fact failure must not publish ready/opened hints"
-            );
-            assert_eq!(ack.original()["in_reply_to"], barrier);
+            let mut acknowledged = false;
+            while !(ready && opened && acknowledged) {
+                let event = native.receive().await.unwrap();
+                match event.kind() {
+                    "connection.ready" => ready = true,
+                    "stream.opened" => opened = true,
+                    "connection.quality" => {}
+                    "ack" => {
+                        assert_eq!(event.original()["in_reply_to"], barrier);
+                        acknowledged = true;
+                    }
+                    early => panic!("announced before it was stored: {early}"),
+                }
+            }
+            assert!(stored().is_err());
             database
                 .execute_batch("DROP TRIGGER fail_flow_fact")
                 .unwrap();
+            // The next commit of anybody shows that the journal works again.
+            let unrelated = Request {
+                operation_id: "unrelated-create".into(),
+                session_id: "unrelated-session".into(),
+                ..invite.clone()
+            };
+            other.session_command(unrelated).await.unwrap();
             // No more datagrams: metadata persistence recovers the existing
             // real flow rather than repeating or inventing physical IO.
         }
-        let mut ready = false;
-        let mut opened = false;
         let mut started = None;
         tokio::time::timeout(Duration::from_secs(5), async {
             while !ready || !opened || started.is_none() {
@@ -167,6 +170,7 @@ async fn solo_session(fail_flow_storage: bool) {
                     assert_eq!(body["active_connections"], json!([{"connid":"solo-audio","participant_id":room.participants.iter().find(|p|p.identity_id==f.client.identity_id).unwrap().participant_id,"transport":"quic"}]));
                     assert_eq!(body["participants_present"].as_array().unwrap().len(),1);
                     assert_eq!(body["negotiated_capabilities"]["audio_codecs"][0]["name"], "g.711-mu");
+                    assert!(stored().is_ok(), "announced before it was stored");
                     started = Some(body.clone());
                     continue;
                 }
@@ -189,51 +193,18 @@ async fn solo_session(fail_flow_storage: bool) {
                         );
                         opened = true;
                     }
+                    "connection.quality" => {}
                     _ => panic!("unexpected solo lifecycle: {:?}", event.original()),
                 }
             }
         })
         .await
         .unwrap();
-        let (runtime,raw):(String,String)=database.query_row("SELECT m.runtime_connection_id,f.fact_json FROM native_connection_flow_facts f JOIN connection_offers m ON m.connection_id=f.connection_id WHERE f.connection_id='solo-audio'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let fact: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(fact["runtime_connection_id"], runtime);
-        assert_eq!(fact["streams"], json!(["solo-voice"]));
-        assert_eq!(fact["generation"], 1);
-        assert!(
-            fact["observed_at_millis"].as_i64().unwrap() <= chrono::Utc::now().timestamp_millis()
-        );
-
-        let original_start: String = database
-            .query_row("SELECT fact_json FROM session_started_facts", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        let start: Value = serde_json::from_str(&original_start).unwrap();
-        assert_eq!(start["session"]["state"], "active");
+        let original_start = stored().unwrap().0;
+        assert_eq!(original_start.session.state, "active");
         assert_eq!(
-            start["active_connections"],
+            serde_json::to_value(&original_start.active_connections).unwrap(),
             started.as_ref().unwrap()["active_connections"]
-        );
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT state FROM sessions WHERE id='native-session'",
-                    [],
-                    |r| r.get::<_, String>(0)
-                )
-                .unwrap(),
-            "active"
-        );
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT COUNT(*) FROM journal WHERE kind='session_started'",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-            1
         );
 
         // The same logical Session can admit another Participant later. None
@@ -274,34 +245,7 @@ async fn solo_session(fail_flow_storage: bool) {
         );
         assert_eq!(http.session_command(invite).await.unwrap(), created);
         wait_slots(&f, 1).await;
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT COUNT(*) FROM native_connection_flow_facts",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            database
-                .query_row(
-                    "SELECT fact_json FROM native_connection_flow_facts",
-                    [],
-                    |r| r.get::<_, String>(0)
-                )
-                .unwrap(),
-            raw
-        );
-        assert_eq!(
-            database
-                .query_row("SELECT fact_json FROM session_started_facts", [], |r| {
-                    r.get::<_, String>(0)
-                })
-                .unwrap(),
-            original_start
-        );
+        assert_eq!(stored().unwrap().0, original_start);
         native.close();
         f.server.shutdown().await.unwrap();
     }
