@@ -2,6 +2,7 @@
 use super::*;
 use crate::provider_dispatch::tests::Fixture;
 use connect_connector_api::{
+    lifecycle::{Apply, MessageReceipt, MessageState, Observation, State, Verification},
     manifest::{ConnectorOperation, Manifest},
     TELNYX, VAPI,
 };
@@ -244,4 +245,37 @@ fn another_connector_contract_neither_grants_nor_selects_a_status_check() {
         );
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     }
+}
+#[test]
+fn a_status_answer_must_name_the_recorded_provider_reference() {
+    let (f, job) = fixture();
+    let answer = |event: &str, external: Option<&str>, state| MessageReceipt {
+        observation: Observation {
+            mutation_id: job.id.clone(),
+            external_id: external.map(str::to_owned),
+            event_id: event.into(),
+            state: State::Message(state),
+            verification: Verification::Reconciliation,
+        },
+        reply: None,
+        reply_sources: vec![],
+    };
+    let apply = |receipt| f.store.apply_connector_receipt("vapi", &receipt);
+    apply(answer("found", Some("sent"), MessageState::Delivered)).unwrap();
+    assert_eq!(f.state(&job.id), "delivered");
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    for state in [MessageState::Failed, MessageState::Uncertain] {
+        assert_eq!(
+            apply(answer("unnamed", None, state)).unwrap_err().code,
+            "conflict"
+        );
+    }
+    assert_eq!(f.state(&job.id), "delivered");
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    // The same provider may still correct its own recorded effect.
+    assert_eq!(
+        apply(answer("corrected", Some("sent"), MessageState::Failed)).unwrap(),
+        Apply::Applied
+    );
+    assert_eq!(f.state(&job.id), "failed");
 }
