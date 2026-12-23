@@ -271,3 +271,48 @@ two original connections.
 | The private restriction is read back | Fails |
 | A return needs the same process | Fails |
 | A current consultation needs the same process | Passes: other checks also refuse it |
+
+## Seventh part: device moves and an earlier private transcript
+
+### Device moves
+
+| Test | What changed |
+| --- | --- |
+| `selected_audio_requires_the_current_moved_receiver_*` | It reads the fixture's own tenant and retained identity. No check changed. |
+| `an_installed_origin_tracks_session_endpoint_key_*` | The Session command changes the role, not a row edit. No check changed. |
+| `replacement_after_settled_handoff_carries_*` | All connections are signed Session offers. The old staged cut no longer exists. The same three directions are refused before the move is committed and granted after it. The new device never hears the observer, before or after. |
+| `a_new_device_keeps_the_promoted_role_*` | Replaces `settled_handoff_replacement_denies_missing_inherited_role_before_cut`. The owner decided that a later device needs no `session.handoff`. |
+| `an_outgoing_observer_moves_only_to_a_device_that_may_observe` | New. The device without `session.observation` was accepted before the check was added. |
+| `an_ordinary_observer_moves_without_the_handoff_permission` | New control. |
+| `a_moved_device_can_hang_up_after_the_other_person_is_removed_and_readmitted` | New server test. A running owner publishes the membership again, and the moved device can then end its own connection. |
+
+The observer check applies while the person is an observer and the last
+completed handoff that seated them on this line of devices left them observing.
+A person who became a speaker again and was then made an observer by a role
+command still counts, because no later handoff seated them. A telephone target
+makes no signed device offer, so this check does not cover it.
+
+| Check switched off or changed, in a scratch copy | Result |
+| --- | --- |
+| A new device also needs `session.handoff` | `a_new_device_keeps_*` fails |
+| `connection.offer` is not required | `a_new_device_keeps_*` fails |
+| `stream.subscribe` is not required | `a_new_device_keeps_*` fails |
+| `session.observation` is not required | `an_outgoing_observer_*` fails |
+| Every observer needs `session.observation` | `an_ordinary_observer_*` fails |
+| An observer may publish | `an_ordinary_observer_*` fails |
+| The directions of the completed handoff are ignored | `replacement_after_settled_handoff_*` and `an_outgoing_observer_*` fail |
+
+### An earlier private transcript
+
+`private_provider::earlier_transcripts` holds the tests. A second consultation
+of the same two people reads the line. The caller on hold, the assistant's own
+view, another member, public provider memory and a task have identical views
+before and after the line is recorded.
+
+| Check switched off, in a scratch copy | Result |
+| --- | --- |
+| The new pair must be the original people | `another_person_*` fails |
+| Each person must still be able to read the line | `a_person_who_rejoined_*` fails at selection |
+| Both credentials must reach both people | `a_context_credential_*` fails |
+| Stored provider memory is checked again on use | `a_person_who_rejoined_*` fails after the share is withdrawn |
+| Public and task views exclude private lines | All five tests fail |
