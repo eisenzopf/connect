@@ -286,3 +286,18 @@ original and its outcome before removing access to any answer. Preserve the
 original ID and digest after restart. Identical retries return gone, while
 changed intent conflicts. Account for payloads in the proof. Retirement
 removes access to the answer and does not claim physical erasure.
+
+### A committed change that cannot be shown
+
+A Session change can commit while the live roster that shows it never reaches
+its readers. Before the answer, end every presence that the new roster would
+have ended or narrowed. Grant nothing that only the new roster would have
+given. Everybody else keeps established audio. Without a roster to compare,
+or when the Session itself has ended, everybody in the Session loses presence.
+
+When nobody can say whether the change committed, treat it as committed for
+taking a right away and as not committed for giving one. No later roster
+restores a presence ended in this way. That person returns only through a fresh
+Conversation membership, or after a restart has recovered the Session from the
+journal. Ordinary contention cannot lead here: a busy writer refuses the change
+before it commits, and that refusal is a proven rollback.

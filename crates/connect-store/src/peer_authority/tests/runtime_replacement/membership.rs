@@ -775,6 +775,98 @@ fn a_lost_roster_ends_only_what_it_would_have_narrowed() {
     assert!(present(&f, &original, &other).current());
 }
 
+/// A handoff for the whole Conversation can leave the role in the Session as
+/// it was. Whoever loses only the Conversation role loses all the same.
+#[test]
+fn a_lost_change_of_only_the_conversation_role_ends_that_persons_grants() {
+    for projected in [true, false] {
+        let (f, original) = setup();
+        let other = other(&f, &original);
+        let gone = present(&f, &original, &original.participant);
+        let stays = present(&f, &original, &other);
+        let mut next = roster(&f, &original, 2);
+        let member = actor_member(&mut next, &original);
+        assert_ne!(member.member.role, "observer");
+        member.member.role = "observer".into();
+        f.store
+            .lose_runtime_roster(&original.session, Some(next), projected)
+            .unwrap();
+        assert!(!gone.current() && gone.terminal());
+        assert!(absent(&f, &original, &original.participant));
+        assert!(stays.current());
+    }
+}
+
+/// What was prepared under the old roster ends with it: the open sockets of
+/// the person who lost, and every command, wait and move for the old group.
+#[test]
+fn a_lost_change_ends_the_sockets_and_work_prepared_under_the_old_roster() {
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let index = &owner.memberships;
+    let people = f
+        .store
+        .membership_snapshot(&f.user, &original.conversation)
+        .unwrap()
+        .participants;
+    for member in &people {
+        index
+            .bind_socket(
+                &original.session,
+                &format!("socket-{}", member.participant_id),
+                member,
+                #[cfg(feature = "test-support")]
+                "subject",
+            )
+            .unwrap();
+    }
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let control = |ending| {
+        index
+            .connection_control(
+                &actor,
+                crate::runtime_membership::ConnectionScope {
+                    tenant: &original.tenant,
+                    conversation: &original.conversation,
+                    session: &original.session,
+                    participant: &original.participant,
+                    epoch: original.epoch,
+                    subjects: std::slice::from_ref(&original.retained_owner),
+                    epochs: None,
+                },
+                ending,
+            )
+            .unwrap()
+    };
+    let (lifetime, settling) = index
+        .projection_lifetime(&original.session)
+        .unwrap()
+        .unwrap();
+    assert!(!settling);
+    let prepared = [
+        control(true),
+        control(false),
+        index.permit_status(&actor, &original).unwrap().unwrap(),
+        lifetime,
+    ];
+    assert!(prepared.iter().all(Generation::current));
+    let mut next = roster(&f, &original, 2);
+    actor_member(&mut next, &original).state = "left".into();
+    f.store
+        .lose_runtime_roster(&original.session, Some(next), true)
+        .unwrap();
+    for (i, grant) in prepared.iter().enumerate() {
+        assert!(!grant.current(), "grant {i} outlived the roster");
+    }
+    for member in &people {
+        let socket = format!("socket-{}", member.participant_id);
+        assert_eq!(
+            index.unbind_socket(&socket).unwrap().is_some(),
+            member.participant_id != original.participant,
+        );
+    }
+}
+
 /// Nobody can say if the change was saved. It counts as saved for taking a
 /// right away. A later projection of the old role does not give it back.
 #[test]

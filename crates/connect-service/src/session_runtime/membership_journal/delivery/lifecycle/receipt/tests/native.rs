@@ -644,6 +644,29 @@ async fn warm_session_metadata_pages_see_committed_loss_and_terminal_facts() {
     assert_eq!(w.views.session("call").unwrap().state, "ended");
 }
 
+/// The end is saved, but the roster that shows it is lost. Nobody may go on
+/// talking in a call that is over.
+#[tokio::test]
+async fn a_lost_automatic_end_silences_everybody_and_a_shown_one_nobody() {
+    for lost in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = writer(&tmp.path().join("lost-end.sqlite"));
+        let d = room();
+        accepted(&w, &d, 2).await;
+        if lost {
+            w.host = Arc::new(host::Host::without_store());
+        }
+        let end = terminal(&w, &d, AT + 1000);
+        let answer = append(&w, &d, end, AT + 1000).await;
+        assert_eq!(answer.is_err(), lost);
+        assert_eq!(page(&w, 0, 8).await.len(), 1, "the end is saved either way");
+        assert_eq!(
+            w.host.silenced.load(MemoryOrder::Acquire),
+            usize::from(lost)
+        );
+    }
+}
+
 #[tokio::test]
 async fn session_activation_can_publish_observed_join_before_start_without_reviving_terminal_session(
 ) {

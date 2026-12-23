@@ -109,6 +109,17 @@ impl Loss {
     }
 }
 
+#[cfg(test)]
+impl Host {
+    /// Every roster this host publishes is lost.
+    pub(super) fn without_store() -> Self {
+        Self {
+            store: Some(Weak::new()),
+            ..Self::default()
+        }
+    }
+}
+
 impl Host {
     /// A role receipt advances only the bindings captured before its append.
     pub(super) fn role_update(
