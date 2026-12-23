@@ -13764,7 +13764,7 @@
           "handoff_leave_accepts_only_its_own_single_generation_retirement"
         ],
         [
-          "crates/connect-session-runtime/src/handoff/tests.rs",
+          "crates/connect-session-runtime/tests/transfer_traces.rs",
           "linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once"
         ],
         [

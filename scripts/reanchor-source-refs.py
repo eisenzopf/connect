@@ -19,10 +19,11 @@ INPUTS = [DOC + name for name in (
     'connect-action-expectations.json', 'connect-contract-gaps.json', 'connect-journal-checkpoints.json',
     'connect-journal-validation-plan.md', 'connect-runtime-contract-audit.json', 'connect-runtime-edits.json',
     'connect-sdk-routes.json', 'connect-top-down-validation.md', 'connect-transaction-review.json',
-    'connect-uctp-conformance-audit.json', 'connect-durable-schema.md', 'session-runtime-transactions.html',
+    'connect-uctp-conformance-audit.json', 'connect-durable-schema.md',
+    'session-runtime-transactions.html',
 )] + ['scripts/' + name for name in (
     'check-contract-master.py', 'check-runtime-contract-audit.py', 'check-runtime-edit-plan.py',
-    'check-runtime-writer-inventory.py', 'runtime-edit-plan-template.html')]
+    'check-runtime-writer-inventory.py', 'check-top-down-validation.py', 'runtime-edit-plan-template.html')]
 PATH = r'(?:crates|sdk|contracts|orchestration|scripts)/[\w./-]+\.\w+'
 INLINE = re.compile(rf'(?P<path>{PATH})(?P<sep>:|#L)(?P<line>\d+)')
 # check-contract-master.py names a few sources as PREFIX+'file.rs:12'.

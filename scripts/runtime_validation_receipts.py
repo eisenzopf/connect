@@ -62,6 +62,8 @@ TEST_MOVES = {
         'crates/connect-server/tests/behaviour/replacement_stop.rs',
     'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut':
         'crates/connect-server/tests/behaviour/telephone.rs',
+    'Regression/crates/connect-session-runtime/src/handoff/tests.rs#linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once':
+        'crates/connect-session-runtime/tests/transfer_traces.rs',
 }
 
 

@@ -250,8 +250,14 @@ def check_contact_ownership(data, chart, audit):
     selected = {rule["id"] for rule in chart["transitions"] if "Contact.pairing" in rule["from"]}
     check(selected == ids and data.get("ruleFlows") == dict.fromkeys(ids, "admin"),
           "Each contact transition must select TX-026")
+    contract = source("contracts/connect-operations.md")
+    lines = []
+    for heading in ("**Ownership.**", "**One atomic append.**"):
+        found = [n for n, text in enumerate(contract, 1) if text.startswith(heading)]
+        check(len(found) == 1, f"Expected one {heading} paragraph in connect-operations.md")
+        lines += found
     for key, row in audit["transactions"].items():
-        for line in (179, 186):
+        for line in lines:
             check(f"contracts/connect-operations.md:{line}" in row["refs"],
                   "Missing C009-009 journal ownership link for " + key)
 
