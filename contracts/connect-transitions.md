@@ -370,3 +370,8 @@ Two handoffs that may follow are still refused. They end as `failed` with
 `forbidden` before anything is submitted: any handoff by an agent who
 received the call through a consulted handoff, and a handoff that ends a
 consultation while an observer from an earlier direct handoff is still connected.
+
+An accepted consultation that is refused before its private audience is
+submitted ends as `failed` with a problem code. Missing the short scheduling
+interval gives `preflight-timeout`. An attempt that may have been submitted stays
+`unknown`, and an original whose private Connection is not ready stays `accepted`.

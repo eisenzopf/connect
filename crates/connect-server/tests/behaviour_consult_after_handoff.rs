@@ -275,3 +275,49 @@ cases! {
     ask_return_and_ask_again_after_a_consulted_handoff: AfterAsking;
     ask_return_and_ask_again_after_the_consulting_agent_left: AfterAskingAndLeft;
 }
+
+/// The asked person may not listen, so no private part can start. The agent
+/// learns that at once and stays in the public call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consultation_that_cannot_start_ends_as_failed_with_a_reason() {
+    logs();
+    let mut call = replace_support::call().await;
+    let floor = Floor::new(&mut call).await;
+    let mut deaf = floor
+        .agent_who_may(&mut call, "deaf", 221, &["session.handoff"])
+        .await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let (caller, agent) = (AtomicU8::new(BEFORE), AtomicU8::new(FIRST_AGENT));
+    let (at_caller, at_agent) = (listen(&call.retained), listen(&call.old));
+    let story = async {
+        heard_at_least(&at_agent, BEFORE, 50, SOON, "agent 1 before it").await;
+        heard_at_least(&at_caller, FIRST_AGENT, 50, SOON, "the caller before it").await;
+        let asked = Instant::now();
+        let _ = consult(&call, floor.first(), &mut deaf, "consult").await;
+        let ended = outcome(&call, floor.first(), "consult", &["failed", "completed"]).await;
+        eprintln!(
+            "ended {} ms after the request: {ended}",
+            asked.elapsed().as_millis()
+        );
+        assert_eq!(ended["state"], "failed", "{ended}");
+        assert_eq!(ended["problem"]["code"], "forbidden", "{ended}");
+        let after = Instant::now();
+        heard_after(&at_agent, BEFORE, after, "agent 1 after the refusal").await;
+        heard_after(
+            &at_caller,
+            FIRST_AGENT,
+            after,
+            "the caller after the refusal",
+        )
+        .await;
+    };
+    tokio::select! {
+        () = story => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    }
+    let _ = deaf.client.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
