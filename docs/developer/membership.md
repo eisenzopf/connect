@@ -49,7 +49,8 @@ force after a restart. The owner chose this rule on December 13, 2026.
 An invitation names one live identity in the same tenant and records its kind,
 role, inviter and expiration. The lifetime is positive and at most seven days.
 Only its target can join or decline; its sender, a manager or
-an administrator can cancel it. Leaving/removing its inviter cancels pending invitations. Expired
+an administrator can cancel it. Leaving/removing its inviter cancels pending invitations,
+and so does ending their `manager` role, unless they are the creator. Expired
 invitations cannot admit a participant. Readmission retains the Participant ID
 and increments its epoch. Participant capacity applies to invited joins and trusted
 administrator provisioning. Conversation role updates preserve Session role

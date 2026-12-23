@@ -1,5 +1,5 @@
 use super::super::{
-    decode, index, member_rule::restore, membership_recovery, room, Entry, Envelope, Phase,
+    decode, index, member_rule::restore, membership_recovery, roles, room, Entry, Envelope, Phase,
 };
 use super::*;
 use crate::{append_budget::measure, Scope, Store};
@@ -390,4 +390,81 @@ fn a_lapsed_invitation_expires_through_its_row_when_replaced() {
             env.decision.delta.invites[0].expires = live
         })
         .is_err());
+}
+
+#[test]
+fn a_demoted_manager_takes_their_invitations_with_them() {
+    let f = Fixture::open();
+    let participant = |who: usize| {
+        let c = f.store.connection().unwrap();
+        crate::audience::member(&c, &f.who[who], &f.cid, true)
+            .unwrap()
+            .participant_id
+    };
+    let role = |who: usize, role: &str| MembershipAction::UpdateRole {
+        participant_id: participant(who),
+        role: role.into(),
+    };
+    // The creator manages whatever their role says.
+    f.apply(0, "label", role(0, "manager"));
+    let kept = f.invite(0, "kept");
+    f.apply(0, "relabel", role(0, "participant"));
+    assert_eq!(f.state(&kept), "pending");
+    f.apply(
+        0,
+        "cancel",
+        MembershipAction::CancelInvitation {
+            invitation_id: kept,
+        },
+    );
+
+    let old = f.invite(1, "by-bob");
+    f.apply(0, "same-role", role(1, "manager"));
+    assert_eq!(f.state(&old), "pending");
+    let before = f.before();
+    f.apply(0, "demote", role(1, "participant"));
+    assert_eq!(f.state(&old), "cancelled");
+    f.replay("demote", &before, |_| ()).unwrap();
+    let join = f.request("late", MembershipAction::Join { invitation_id: old });
+    assert!(f.store.execute_membership(&f.keys[2], join).is_err());
+
+    // A demotion journaled before this rule named no invitation. It loads.
+    f.replay("demote", &before, |env| env.decision.delta.invites.clear())
+        .unwrap();
+    // A change that leaves Bob a manager cannot cancel anything.
+    assert!(f
+        .replay("demote", &before, |env| {
+            let MembershipAction::UpdateRole { role, .. } = &mut env.decision.request.change else {
+                panic!("role")
+            };
+            *role = "manager".into();
+            let member = &mut env.decision.delta.member.as_mut().unwrap().member;
+            member.role = "manager".into();
+            let Ok(MembershipOutcome::Participant { participant, .. }) = &mut env.decision.result
+            else {
+                panic!("participant")
+            };
+            participant.role = "manager".into();
+        })
+        .is_err());
+    let expected = f.revision();
+    let f = f.reopen();
+    assert_eq!(f.revision(), expected);
+}
+
+#[test]
+fn a_handoff_that_ends_a_manager_cancels_what_they_sent() {
+    let f = Fixture::open();
+    let id = f.invite(1, "by-bob");
+    let state = |room: &Room| room.invites[&id].state.clone();
+    for (role, expected, pending) in [("manager", "pending", 1), ("observer", "cancelled", 0)] {
+        let mut grants = f.before();
+        let members = &grants.rooms[&f.cid].members;
+        let mut rows = [0, 1].map(|who| members[&f.who[who]].clone());
+        rows[1].member.role = role.into();
+        roles::apply(&mut grants, &f.cid, f.revision() + 1, rows).unwrap();
+        let room = &grants.rooms[&f.cid];
+        assert_eq!(state(room), expected);
+        assert_eq!(room.pending.len(), pending);
+    }
 }

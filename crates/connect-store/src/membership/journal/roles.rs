@@ -2,6 +2,7 @@
 //! Both notices are in the same ordered append and share its frozen audience.
 use super::*;
 use crate::ConfirmedHandoff;
+use connect_session_runtime::membership::Role;
 
 pub(crate) struct RoleChange {
     index: Arc<Index>,
@@ -66,6 +67,11 @@ pub(crate) fn prepare_roles(
         audience: command::roster(c, cid)?,
     }))
 }
+/// Whether this role change ends the member's right to manage. The creator
+/// manages whatever their role says.
+pub(super) fn stands_down(creator: Option<&String>, before: &MemberView, role: &str) -> bool {
+    before.role == Role::MANAGER && role != Role::MANAGER && creator != Some(&before.identity_id)
+}
 impl Notice {
     fn fact(self, writer: &Durable, original: &Fact) -> Result<Fact> {
         let bytes = serde_json::to_vec(&("role-default/v1", &self)).map_err(storage)?;
@@ -84,7 +90,7 @@ impl Notice {
         Ok(fact)
     }
 }
-fn apply(state: &mut State, cid: &str, rows: [Appearance; 2]) -> Result<()> {
+pub(super) fn apply(state: &mut State, cid: &str, revision: u64, rows: [Appearance; 2]) -> Result<()> {
     for row in &rows {
         if row.member.conversation_id != cid {
             return Err(Error::storage());
@@ -92,6 +98,7 @@ fn apply(state: &mut State, cid: &str, rows: [Appearance; 2]) -> Result<()> {
         state.bind_participant(&row.member)?;
     }
     let room = state.rooms.entry(cid.into()).or_default();
+    let mut withdrawn = Vec::new();
     for row in rows {
         if let Some(old) = room.members.get(&row.member.identity_id) {
             if !old.member.active
@@ -100,10 +107,21 @@ fn apply(state: &mut State, cid: &str, rows: [Appearance; 2]) -> Result<()> {
             {
                 return Err(Error::storage());
             }
+            let creator = room.parent.as_ref().and_then(|p| p.creator.as_ref());
+            if stands_down(creator, &old.member, &row.member.role) {
+                withdrawn.extend(invitation_rule::withdraw(
+                    room,
+                    &row.member.identity_id,
+                    revision,
+                )?);
+            }
         }
         room.members.insert(row.member.identity_id.clone(), row);
     }
     room.advances = room.advances.checked_add(1).ok_or_else(Error::storage)?;
+    for invite in withdrawn {
+        state.install_invite(cid, invite)?;
+    }
     Ok(())
 }
 impl RoleChange {
@@ -126,7 +144,7 @@ impl RoleChange {
     }
     pub(crate) fn commit(self) -> Result<()> {
         let mut state = self.index.0.write().map_err(storage)?;
-        apply(&mut state, &self.cid, self.rows)
+        apply(&mut state, &self.cid, self.revision, self.rows)
     }
 }
 #[derive(Default)]
@@ -227,7 +245,7 @@ impl Replay {
             if n.audience != first.audience {
                 return Err(Error::storage());
             }
-            apply(state, &pending.cid, [first.row, n.row])?;
+            apply(state, &pending.cid, n.revision, [first.row, n.row])?;
         } else {
             pending.first = Some(n);
             pending.next = pending.next.checked_add(1).ok_or_else(Error::storage)?;

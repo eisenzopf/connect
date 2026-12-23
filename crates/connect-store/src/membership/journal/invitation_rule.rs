@@ -4,8 +4,8 @@
 //! changes only on an applied fact are checked before the append and settled
 //! by the correlated commit.
 use super::{
-    conflict, member_rule::Facts, storage, Decision, Invite, MembershipAction, MembershipOutcome,
-    Room, State as Grants,
+    conflict, member_rule::Facts, roles::stands_down, storage, Decision, Invite, MembershipAction,
+    MembershipOutcome, Room, State as Grants,
 };
 use connect_orchestration::{
     typed::{
@@ -65,7 +65,8 @@ impl Move {
 
 /// Check the decision against its own request and result, and name the row
 /// for each invitation it changes. Adding a member cancels that identity's
-/// pending invitation, and a departure cancels those the member issued.
+/// pending invitation. A departure cancels those the member issued, and so does
+/// losing the manager role.
 pub(super) fn route(d: &Decision) -> Result<Vec<Move>> {
     let Ok(outcome) = &d.result else {
         return if d.delta.invites.is_empty() {
@@ -132,6 +133,7 @@ pub(super) fn route(d: &Decision) -> Result<Vec<Move>> {
         }
         MembershipAction::Add { .. }
         | MembershipAction::Remove { .. }
+        | MembershipAction::UpdateRole { .. }
         | MembershipAction::Leave {} => vec![Move::Cancel; changed.len()],
         _ if changed.is_empty() => Vec::new(),
         _ => return Err(Error::storage()),
@@ -159,6 +161,21 @@ fn owed<'a>(room: &'a Room, d: &'a Decision) -> Result<Option<Vec<&'a str>>> {
         }
         MembershipAction::Remove { .. } | MembershipAction::Leave {} => {
             let m = &d.delta.member.as_ref().ok_or_else(Error::storage)?.member;
+            Box::new(move |v| v.inviter == m.identity_id)
+        }
+        // A journal from before this rule can hold a manager's demotion that
+        // names no invitation. It still loads.
+        MembershipAction::UpdateRole { .. } if d.delta.invites.is_empty() => return Ok(None),
+        MembershipAction::UpdateRole { role, .. } => {
+            let m = &d.delta.member.as_ref().ok_or_else(Error::storage)?.member;
+            let old = room
+                .members
+                .get(&m.identity_id)
+                .ok_or_else(Error::storage)?;
+            let creator = room.parent.as_ref().and_then(|p| p.creator.as_ref());
+            if !stands_down(creator, &old.member, role) {
+                return Err(conflict());
+            }
             Box::new(move |v| v.inviter == m.identity_id)
         }
         _ => return Ok(None),
@@ -282,6 +299,35 @@ fn select(
         return Err(Error::storage());
     }
     Ok(moving)
+}
+
+/// Cancel what this member issued when a confirmed handoff, rather than a
+/// membership command, ends their manager role. The movement's own append
+/// already committed, live and at restart.
+pub(super) fn withdraw(room: &Room, inviter: &str, revision: u64) -> Result<Vec<Invite>> {
+    let mut cancelled = Vec::new();
+    for id in room.pending.values() {
+        let old = room.invites.get(id).ok_or_else(Error::storage)?;
+        if old.inviter != inviter {
+            continue;
+        }
+        let mut invite = old.clone();
+        invite.state = Status::Cancelled.name().into();
+        let state = State {
+            participant_invitation: Status::parse(&old.state).ok_or_else(Error::storage)?,
+            ..Default::default()
+        };
+        let facts = Facts {
+            revision,
+            current: true,
+            reserved: true,
+            now: old.created,
+        };
+        let same = original(old, &invite);
+        select(Move::Cancel, state, &invite, same, false, revision, facts)?.commit(true, 1)?;
+        cancelled.push(invite);
+    }
+    Ok(cancelled)
 }
 
 /// Take each invitation through its request row against the preceding room.

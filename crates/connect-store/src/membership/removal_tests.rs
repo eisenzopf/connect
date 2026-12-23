@@ -211,19 +211,18 @@ fn only_the_creator_managers_and_administrators_change_roles_add_and_invite() {
 #[test]
 fn an_invitation_is_cancelled_by_a_manager_or_by_the_person_who_sent_it() {
     let f = Fixture::new();
-    let send = |id: &str| {
-        let MembershipOutcome::Invitation { invitation, .. } = f
-            .run(
-                MANAGER,
-                id,
-                MembershipAction::Invite {
-                    identity_id: f.store.create_identity(id).unwrap().id,
-                    kind: IdentityKind::Human,
-                    role: "participant".into(),
-                    expires_at: now() + 300,
-                },
-            )
-            .unwrap()
+    let send = |key: &str, id: &str| {
+        let request = f.request(
+            id,
+            MembershipAction::Invite {
+                identity_id: f.store.create_identity(id).unwrap().id,
+                kind: IdentityKind::Human,
+                role: "participant".into(),
+                expires_at: now() + 300,
+            },
+        );
+        let MembershipOutcome::Invitation { invitation, .. } =
+            f.store.execute_membership(key, request).unwrap()
         else {
             panic!("invitation")
         };
@@ -238,18 +237,50 @@ fn an_invitation_is_cancelled_by_a_manager_or_by_the_person_who_sent_it() {
             },
         )
     };
-    let (first, second) = (send("first"), send("second"));
+    let first = send(&f.keys[MANAGER], "first");
     let refused = cancel(MEMBER, "member", &first).unwrap_err();
     assert_eq!(refused.code, "forbidden");
     cancel(CREATOR, "creator", &first).unwrap();
-    f.run(
-        CREATOR,
-        "demote",
-        MembershipAction::UpdateRole {
-            participant_id: f.participant(MANAGER),
-            role: "participant".into(),
+    // An ordinary member who invited as an administrator can withdraw it with
+    // an ordinary credential. Another ordinary member can't.
+    let elevated = f
+        .store
+        .issue(&f.who[MEMBER], Scope::operator(), now() + 600)
+        .unwrap()
+        .id;
+    let second = send(&elevated, "second");
+    let refused = cancel(GUEST, "guest", &second).unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    cancel(MEMBER, "own", &second).unwrap();
+}
+
+#[test]
+fn a_demoted_manager_cannot_return_through_an_invitation_they_sent() {
+    let f = Fixture::new();
+    let friend = f.store.create_identity("friend").unwrap().id;
+    let scope = Scope::collaboration(vec!["*".into()]);
+    let key = f.store.issue(&friend, scope, now() + 600).unwrap().id;
+    let invite = MembershipAction::Invite {
+        identity_id: friend,
+        kind: IdentityKind::Human,
+        role: "manager".into(),
+        expires_at: now() + 300,
+    };
+    let MembershipOutcome::Invitation { invitation, .. } =
+        f.run(MANAGER, "invite", invite).unwrap()
+    else {
+        panic!("invitation")
+    };
+    let demote = MembershipAction::UpdateRole {
+        participant_id: f.participant(MANAGER),
+        role: "participant".into(),
+    };
+    f.run(CREATOR, "demote", demote).unwrap();
+    let join = f.request(
+        "join",
+        MembershipAction::Join {
+            invitation_id: invitation.invitation_id,
         },
-    )
-    .unwrap();
-    cancel(MANAGER, "own", &second).unwrap();
+    );
+    assert!(f.store.execute_membership(&key, join).is_err());
 }
