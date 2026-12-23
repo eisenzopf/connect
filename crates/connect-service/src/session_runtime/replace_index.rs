@@ -107,6 +107,14 @@ impl Index {
         Some((original, entry))
     }
 
+    /// Whether this is the public name of a move's new connection. A finished
+    /// or cancelled move keeps its name for as long as it is retained here.
+    fn reserves(&self, connection: &str) -> bool {
+        connection
+            .strip_prefix("replacement_")
+            .is_some_and(|record| self.by_record.contains_key(record))
+    }
+
     pub(super) fn remember(&mut self, original: &OriginalId, limit: usize) {
         let Some(entry) = self.originals.get(original) else {
             return;
@@ -155,6 +163,13 @@ impl Index {
 }
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Only a move's own target may be offered under its reserved name. The
+    /// name carries the operation's record ID, a keyed permutation which no
+    /// client can compute before the move is accepted.
+    pub(crate) fn reserves_connection(&self, connection: &str) -> bool {
+        self.carriers.lock().reserves(connection)
+    }
+
     /// Resolve only a live target. The record ID is a selector, never proof
     /// of the signing participant, device, credential or Session.
     pub(crate) fn find_record(

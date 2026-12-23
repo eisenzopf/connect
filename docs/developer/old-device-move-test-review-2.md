@@ -7,8 +7,8 @@ is deleted. Every covering test must pass on the head that deletes anything.
 The 77 covers that existed before this branch passed at 69386a82c, and the new
 ones passed when they were added, except as said under Hold.
 
-- **Hold (2):** no test checks the rule on the new path, or its cover is still open.
-- **Delete (166):** covered elsewhere, or only about retired locks, rows or waits.
+- **Hold (1):** no test checks the rule on the new path, or its cover is still open.
+- **Delete (167):** covered elsewhere, or only about retired locks, rows or waits.
 - **Already removed (21) or moved (1):** by c828b1f22 and 41b714f35, not compared again here.
 - **Not read (13):** the C_PRIV tests in `commit/private_successor.rs`; the builder has them.
 
@@ -20,10 +20,6 @@ Groups are those of the first part.
 ### `commit/scene_unary/runtime_parity.rs`
 
 - the_owner_cut_touches_exactly_the_store_replacement_audience [C_MEDIA]: who a cut affects when a third person is in the call: waits for N2
-
-### `custody.rs`
-
-- replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel [C_ONCE]: an ordinary offer may not take the name replacement_<record> reserved by a move. The new test an_ordinary_connection_cannot_take_the_name_reserved_for_a_move fails: the server accepts the offer. After a cancel is not tested
 
 ## Delete
 
@@ -143,6 +139,7 @@ Groups are those of the first part.
 - replacement_preparation_current_policy_loss_prevents_begin_and_capture_is_not_execution [C_REVOKE]: an_admission_refused_before_the_begin_records_nothing; the_controllers_credential_is_revoked_at_each_step
 - replacement_preparation_refuses_forged_ticket_fields_and_ready_claims [C_TARGET]: target_requires_the_signed_device_bound_endpoint; b4_readiness
 - replacement_reservation_is_exact_idempotent_and_does_not_allocate_or_claim_readiness [C_ONCE]: one_move_is_one_admission_one_attempt; retry_with_the_same_operation_is_one_replace_and_another_intent_conflicts
+- replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel [C_ONCE]: an_ordinary_connection_cannot_take_the_name_reserved_for_a_move; an_ordinary_connection_cannot_take_the_name_of_a_cancelled_move
 - replacement_restart_fences_unstarted_started_and_captured_preparation_without_reexecution [C_RESTART]: a_restart_closes_unfinished_replaces; restart_after_issue
 - replacement_status_recovery_releases_original_read_before_exact_writer [D1]: SQL waits, rows or counts of the retired path
 - replacement_telephone_reservation_requires_explicit_valid_configured_digits_without_dialing [C_MEDIA]: a_phone_route_needs_one_to_sixteen_dialable_confirmation_digits
