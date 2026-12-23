@@ -2907,11 +2907,15 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
     );
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(source_config.clone()).await.unwrap();
-    let cid = session_with_media(
+    let formats = json!({"audio":["g.711-mu"],"video":["vp8"]});
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "voice",
-        json!({"audio":["g.711-mu"],"video":["vp8"]}),
+        formats.clone(),
+        formats,
     )
     .await;
     let target_audio=negotiate_av(&mut target,&cid,"upgrade-target-audio-offer","upgrade-target-audio",json!([{"id":"upgrade-monitor-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
@@ -3384,7 +3388,16 @@ async fn native_screen_case(refusal: u8, participant_selector: bool) {
     } else {
         caps.clone()
     };
-    let cid = session_with_acceptance(&f, &mut target, "voice", caps, accepted).await;
+    let cid = session_with_peer(
+        &f,
+        &mut target,
+        Some(&mut source),
+        "native",
+        "voice",
+        caps,
+        accepted,
+    )
+    .await;
     let target_audio=negotiate_av(&mut target,&cid,"screen-target-audio-offer","screen-target-audio",json!([{"id":"screen-monitor-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
     let source_audio=negotiate_av(&mut source,&cid,"screen-source-audio-offer","screen-source-audio",json!([{"id":"screen-source-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
     wait_native_operation(&f, &f.client.credential, &cid, "screen-target-audio-offer").await;
@@ -3568,11 +3581,15 @@ async fn production_native_reliable_data_capability_cannot_grant_an_unknown_prot
     );
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(source_config.clone()).await.unwrap();
-    let cid = session_with_media(
+    let formats = json!({"audio":["g.711-mu"],"data":["reliable-ordered"]});
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "voice",
-        json!({"audio":["g.711-mu"],"data":["reliable-ordered"]}),
+        formats.clone(),
+        formats,
     )
     .await;
     let target_audio=negotiate_av(&mut target,&cid,"data-target-audio-offer","data-target-audio",json!([{"id":"data-monitor-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
