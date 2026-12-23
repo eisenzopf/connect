@@ -1936,6 +1936,19 @@ fn committed_conversation_closure_is_original_immutable_and_scoped_for_each_reci
             panic!()
         };
         assert_eq!(fact.conversation_id, f.cid);
+        assert_eq!(events[0].source.correlation_id, f.cid);
+        assert_eq!(
+            f.events(n, cursor, 100)
+                .events
+                .iter()
+                .map(|e| (&e.event_id, &e.source.correlation_id))
+                .collect::<Vec<_>>(),
+            page.events
+                .iter()
+                .map(|e| (&e.event_id, &e.source.correlation_id))
+                .collect::<Vec<_>>(),
+            "a second read names the same facts"
+        );
         assert_eq!(fact.reason_code, 0);
         assert_eq!(fact.reason, "idle timeout");
         assert_eq!(Some(fact.closed_at), closed.closed_at);

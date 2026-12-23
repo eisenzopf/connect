@@ -187,7 +187,10 @@ async fn session_facts_keep_their_versions_source_and_private_operation_names_ac
             assert_eq!(event.revision, *revision);
             assert_eq!(event.session_id.as_deref(), Some("solo"));
             assert_eq!(event.source.kind, "connect-session-lifecycle");
-            assert_eq!(event.source.correlation_id, event.event_id);
+            assert_eq!(
+                Some(event.source.correlation_id.as_str()),
+                event.session_id.as_deref()
+            );
         }
         assert!(facts.windows(2).all(|p| p[0].1 < p[1].1));
     }
