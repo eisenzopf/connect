@@ -52,10 +52,7 @@ async fn successful_confirmation_cannot_be_relabelled_by_a_caller() {
     let guard = f.store.runtime_journal_unit().unwrap();
     let row = db
         .write_retained(move |tx| {
-            let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(DETAILS)))?;
-            tx.settle_effect(effect, d::Settlement::Confirmed, None)?;
-            tx.append_transition_journal(&audience.connection_events(&ids, &row, None).unwrap())?;
-            Ok(row)
+            issuer::settle(tx, &ids, &audience, &handle, effect, Some(DETAILS))
         })
         .await
         .unwrap()

@@ -9,10 +9,7 @@ async fn restart_after_commit_without_a_release_never_reconstitutes_a_live_offer
     let row = db
         .write_retained(move |tx| {
             let body = br#"{"streams":["audio"],"stream_revision":5,"participant_revision":2}"#;
-            tx.settle_effect(effect, d::Settlement::Confirmed, None)?;
-            let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(body)))?;
-            let entries = audience.connection_events(&ids, &row, None).unwrap();
-            tx.append_transition_journal(&entries)?;
+            let row = issuer::settle(tx, &ids, &audience, &handle, effect, Some(body))?;
             Ok((row, guard))
         })
         .await
@@ -23,12 +20,10 @@ async fn restart_after_commit_without_a_release_never_reconstitutes_a_live_offer
     lease.publish_ready(&row.0).unwrap();
     assert_eq!(observed(&f, &f.keys[1])[0].state, "ready");
     let count = f.count("journal");
-    let path = f.store.path().to_owned();
     let previous = f.store.runtime_epoch().to_owned();
     drop(lease);
-    Arc::try_unwrap(db).ok().unwrap().close();
-    drop(f.store);
-    f.store = crate::Store::open_owned_for_test(&path, crate::Limits::default()).unwrap();
+    drop(db);
+    f = f.reopened();
     assert_ne!(f.store.runtime_epoch(), previous);
     let db = issuer::writer(&f);
     for key in &f.keys {
@@ -48,5 +43,5 @@ async fn restart_after_commit_without_a_release_never_reconstitutes_a_live_offer
         .is_empty());
     assert_eq!(f.count("journal"), count);
     assert_eq!(f.count("connections"), 0);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }

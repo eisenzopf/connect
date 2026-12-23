@@ -47,6 +47,50 @@ fn prepared(f: &Fixture, seconds: i64) -> (PeerAuthorityRequest, PeerAuthorityGu
         .unwrap();
     (request, proof)
 }
+/// The same for WebRTC, whose original a later signed request may admit
+/// again. An ordinary QUIC name already belongs to the Session owner.
+fn prepared_again(f: &mut Fixture, seconds: i64) -> (PeerAuthorityRequest, PeerAuthorityGuard) {
+    web_rtc_endpoint(f);
+    let mut request = f.native_request(seconds);
+    as_web_rtc(&mut request);
+    let proof = f.admit(&request);
+    (request, proof)
+}
+/// Its accept, which prepares the original once and replays it after that.
+fn accept(f: &Fixture, proof: &PeerAuthorityGuard) -> connect_protocol::Result<OperationRecord> {
+    f.store
+        .prepare_native_offer_with_peer(&f.keys[0], proof, Some(EndpointTransport::Webrtc))
+}
+/// What each member may read of retired connections after their cursor.
+fn retired_facts(f: &Fixture, after: &[String]) -> usize {
+    let query = |after: &String| connect_protocol::events::EventQuery {
+        after: Some(after.clone()),
+        limit: Some(100),
+        ..Default::default()
+    };
+    f.keys
+        .iter()
+        .zip(after)
+        .flat_map(|(key, after)| {
+            f.store
+                .conversation_events(key, &f.cid, query(after))
+                .unwrap()
+                .events
+        })
+        .filter(|event| event.kind == "connection_retired")
+        .count()
+}
+fn cursors(f: &Fixture) -> Vec<String> {
+    f.keys
+        .iter()
+        .map(|key| {
+            f.store
+                .conversation_events(key, &f.cid, Default::default())
+                .unwrap()
+                .cursor
+        })
+        .collect()
+}
 fn status(f: &Fixture) -> OperationRecord {
     f.store
         .execute_operation_action(
@@ -70,6 +114,7 @@ fn native_cleanup_bounded_metadata_wait_preserves_original_custody() {
     }
     for mode in ["release", "cancel", "expire"] {
         let f = Fixture::new();
+        let anchors = cursors(&f);
         let (_, proof) = prepared(&f, 600);
         f.store
             .accept_native_offer_with_peer(&f.keys[0], &proof)
@@ -133,25 +178,14 @@ fn native_cleanup_bounded_metadata_wait_preserves_original_custody() {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT state,generation FROM connections WHERE id=?1",
+                "SELECT state,generation FROM current_native_connections WHERE id=?1",
                 [lease.connection_id()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
         if mode == "release" {
             assert_eq!(state, ("retired".into(), lease.generation() + 1));
-            let count = || {
-                f.store
-                    .connection()
-                    .unwrap()
-                    .query_row(
-                        "SELECT COUNT(*) FROM journal WHERE kind='connection_retired'",
-                        [],
-                        |r| r.get::<_, u64>(0),
-                    )
-                    .unwrap()
-            };
-            let before = count();
+            let before = retired_facts(&f, &anchors);
             f.store
                 .settle_native_offer_cleanup_with_wait(
                     &lease,
@@ -160,8 +194,8 @@ fn native_cleanup_bounded_metadata_wait_preserves_original_custody() {
                 )
                 .unwrap();
             // One immutable retirement fanout; replaying custody adds no event.
-            assert!(before > 0);
-            assert_eq!(count(), before);
+            assert_eq!(before, f.keys.len());
+            assert_eq!(retired_facts(&f, &anchors), before);
         } else {
             assert_ne!(state.0, "retired");
             assert_eq!(state.1, lease.generation());
@@ -212,7 +246,7 @@ fn native_effect_correlations_preserve_owner_scoped_offer_and_stream_operation_i
             .is_some());
     }
     let c = f.store.connection().unwrap();
-    let count: u64 = c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE e.provider IN ('native-media','native-stream') AND e.correlation_key=o.record_id AND o.operation_id IN ('shared-offer-id','shared-stream-id')", [], |r|r.get(0)).unwrap();
+    let count: u64 = c.query_row("SELECT COUNT(*) FROM current_native_effects e JOIN current_native_operations o ON o.record_id=e.operation_record_id WHERE e.provider IN ('native-media','native-stream') AND e.correlation_key=o.record_id AND o.operation_id IN ('shared-offer-id','shared-stream-id')", [], |r|r.get(0)).unwrap();
     assert_eq!(count, 4);
 }
 #[test]
@@ -290,17 +324,18 @@ fn native_wire_acceptance_is_separate_from_private_completion_and_can_be_read_un
         .is_none());
     assert_eq!(status(&f).state, OperationState::Preparing);
     let c = f.store.connection().unwrap();
-    let private: String = c
+    // The private preparation is not an operation of its own.
+    let operations: u64 = c
         .query_row(
-            "SELECT state FROM operations WHERE command_type='connection.prepare'",
+            "SELECT COUNT(*) FROM current_native_operations WHERE connection_id='connection-native'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(private, "completed");
-    let not_ready:bool=c.query_row("SELECT readiness_json IS NULL AND observed_runtime_id IS NULL AND state='preparing' FROM connections WHERE id='connection-native'",[],|r|r.get(0)).unwrap();
+    assert_eq!(operations, 1);
+    let not_ready:bool=c.query_row("SELECT readiness_json IS NULL AND observed_runtime_id IS NULL AND state='preparing' FROM current_native_connections WHERE id='connection-native'",[],|r|r.get(0)).unwrap();
     assert!(not_ready);
-    assert_eq!(f.count_unlocked(&c, "native_offer_operations"), 1);
+    assert_eq!(f.count_unlocked(&c, "current_native_admissions"), 1);
 }
 impl Fixture {
     fn count_unlocked(&self, c: &Connection, table: &str) -> u64 {
@@ -310,35 +345,21 @@ impl Fixture {
 }
 #[test]
 fn native_wire_replay_conflict_and_binding_proof_cannot_start_or_replace_an_attempt() {
-    let f = Fixture::new();
-    let (request, proof) = prepared(&f, 600);
-    f.store
-        .accept_native_offer_with_peer(&f.keys[0], &proof)
-        .unwrap();
+    let mut f = Fixture::new();
+    let (request, proof) = prepared_again(&mut f, 600);
+    accept(&f, &proof).unwrap();
     let mut changed = request.clone();
     let crate::PeerCommand::NativeConnectionOffer(ref mut wire) = changed.command else {
         panic!()
     };
     wire.offer["extension"] = json!("changed");
     let other = f.admit(&changed);
-    assert_eq!(
-        f.store
-            .accept_native_offer_with_peer(&f.keys[0], &other)
-            .unwrap_err()
-            .code,
-        "conflict"
-    );
+    assert_eq!(accept(&f, &other).unwrap_err().code, "conflict");
     drop(other);
     let mut binding = request;
     binding.command = crate::PeerCommand::Binding;
     let binding = f.admit(&binding);
-    assert_eq!(
-        f.store
-            .accept_native_offer_with_peer(&f.keys[0], &binding)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
+    assert_eq!(accept(&f, &binding).unwrap_err().code, "forbidden");
     assert_eq!(
         f.store
             .begin_native_offer_with_peer(&f.keys[0], &binding)
@@ -347,7 +368,7 @@ fn native_wire_replay_conflict_and_binding_proof_cannot_start_or_replace_an_atte
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("native_offer_operations"), 1);
+    assert_eq!(f.count("current_native_admissions"), 1);
     assert_eq!(status(&f).state, OperationState::Accepted);
 }
 #[test]
@@ -363,10 +384,8 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
             .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
-        let (request, proof) = prepared(&f, 600);
-        f.store
-            .accept_native_offer_with_peer(&f.keys[0], &proof)
-            .unwrap();
+        let (request, proof) = prepared_again(&mut f, 600);
+        accept(&f, &proof).unwrap();
         let _lease = if started {
             Some(
                 f.store
@@ -414,7 +433,7 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
         let c = f.store.connection().unwrap();
         let (state, generation): (String, u64) = c
             .query_row(
-                "SELECT state,generation FROM connections WHERE id='connection-native'",
+                "SELECT state,generation FROM current_native_connections WHERE id='connection-native'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -431,13 +450,10 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
 }
 #[test]
 fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_allocating_media() {
-    let f = Fixture::new();
-    let (request, mut proof) = prepared(&f, 600);
+    let mut f = Fixture::new();
+    let (request, mut proof) = prepared_again(&mut f, 600);
     proof.limit_expiry(crate::now() + 3).unwrap();
-    let original = f
-        .store
-        .accept_native_offer_with_peer(&f.keys[0], &proof)
-        .unwrap();
+    let original = accept(&f, &proof).unwrap();
     drop(proof);
     let mut status_request = request.clone();
     let action = OperationAction::Get {
@@ -485,10 +501,7 @@ fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_all
     assert_eq!(failed.state, OperationState::Failed);
     assert_eq!(status(&f).revision, failed.revision);
     let fresh = f.admit(&request);
-    let replay = f
-        .store
-        .accept_native_offer_with_peer(&f.keys[0], &fresh)
-        .unwrap();
+    let replay = accept(&f, &fresh).unwrap();
     assert_eq!(replay.expires_at, original.expires_at);
     assert_eq!(replay.state, OperationState::Failed);
     assert!(f
@@ -496,49 +509,33 @@ fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_all
         .begin_native_offer_with_peer(&f.keys[0], &fresh)
         .unwrap()
         .is_none());
-    assert_eq!(f.count("native_offer_operations"), 1);
+    assert_eq!(f.count("current_native_admissions"), 1);
 }
 #[test]
 fn native_wire_restart_after_attempt_marks_unknown_and_never_issues_another_attempt() {
-    let f = Fixture::new();
-    let (request, proof) = prepared(&f, 600);
-    f.store
-        .accept_native_offer_with_peer(&f.keys[0], &proof)
-        .unwrap();
+    let mut f = Fixture::new();
+    let (request, proof) = prepared_again(&mut f, 600);
+    accept(&f, &proof).unwrap();
     let (lease, _) = f
         .store
         .begin_native_offer_with_peer(&f.keys[0], &proof)
         .unwrap()
         .unwrap();
     let journal_before = f.count("journal");
-    let limits = Limits {
-        journal_events: journal_before + 12,
-        ..Limits::default()
-    };
     let before = f.store.runtime_epoch().to_owned();
-    let path = f.store.path().to_owned();
     let credential = f.keys[0].clone();
     drop(proof);
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let store = Store::open_owned_for_test(&path, limits).unwrap();
+    let mut f = f.reopened();
+    f.store.limits.journal_events = journal_before + 12;
+    let store = &f.store;
     assert_ne!(store.runtime_epoch(), before);
     assert_eq!(store.recover_native_offers(32).unwrap(), 1);
     assert_eq!(store.recover_native_offers(32).unwrap(), 0);
-    assert_eq!(
-        store
-            .connection()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get::<_, u64>(0))
-            .unwrap(),
-        journal_before + 1
-    );
+    assert_eq!(f.count("journal"), journal_before + 1);
     let proof = store
         .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
         .unwrap();
-    let replay = store
-        .accept_native_offer_with_peer(&credential, &proof)
-        .unwrap();
+    let replay = accept(&f, &proof).unwrap();
     assert_eq!(replay.state, OperationState::Unknown);
     assert!(replay.result.is_none());
     assert_eq!(replay.effects.len(), 1);
@@ -553,13 +550,14 @@ fn native_wire_restart_after_attempt_marks_unknown_and_never_issues_another_atte
         .unwrap()
         .is_none());
     let c = store.connection().unwrap();
-    let mapping:String=c.query_row("SELECT runtime_connection_id FROM connection_offers WHERE connection_id='connection-native'",[],|r|r.get(0)).unwrap();
+    let mapping:String=c.query_row("SELECT runtime_connection_id FROM current_native_offers WHERE connection_id='connection-native'",[],|r|r.get(0)).unwrap();
     assert_eq!(mapping, lease.runtime_connection_id());
 
     assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM native_offer_operations", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
+        c.query_row("SELECT COUNT(*) FROM current_native_admissions", [], |r| {
+            r.get::<_, u64>(0)
+        })
+        .unwrap(),
         1
     );
     drop(c);
@@ -570,17 +568,14 @@ fn native_wire_restart_after_attempt_marks_unknown_and_never_issues_another_atte
             .code,
         "forbidden"
     );
-    drop(proof);
-    drop(store);
-    drop(_dir);
 }
 
 #[test]
 fn native_wire_accept_and_begin_storage_failures_roll_back_before_issuing_an_attempt() {
     let f = Fixture::new();
     let (_, proof) = prepared(&f, 600);
-    let operations = f.count("operations");
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_native_accept_failure BEFORE INSERT ON native_offer_operations BEGIN SELECT RAISE(ABORT,'controlled accept outage'); END;").unwrap();
+    let operations = f.count("current_native_operations");
+    f.fail_native_facts();
     assert_eq!(
         f.store
             .accept_native_offer_with_peer(&f.keys[0], &proof)
@@ -588,18 +583,14 @@ fn native_wire_accept_and_begin_storage_failures_roll_back_before_issuing_an_att
             .code,
         "storage-unavailable"
     );
-    assert_eq!(f.count("native_offer_operations"), 0);
-    assert_eq!(f.count("operations"), operations);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fixture_native_accept_failure")
-        .unwrap();
+    assert_eq!(f.count("current_native_admissions"), 0);
+    assert_eq!(f.count("current_native_operations"), operations);
+    f.restore_native_facts();
     let original = f
         .store
         .accept_native_offer_with_peer(&f.keys[0], &proof)
         .unwrap();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_native_begin_failure BEFORE INSERT ON journal WHEN NEW.kind='operation_updated' AND EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=NEW.operation_record_id) BEGIN SELECT RAISE(ABORT,'controlled begin outage'); END;").unwrap();
+    f.fail_native_facts();
     assert_eq!(
         f.store
             .begin_native_offer_with_peer(&f.keys[0], &proof)
@@ -609,23 +600,19 @@ fn native_wire_accept_and_begin_storage_failures_roll_back_before_issuing_an_att
         "storage-unavailable"
     );
     assert_eq!(status(&f).state, OperationState::Accepted);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_effects"), 0);
     let started: bool = f
         .store
         .connection()
         .unwrap()
         .query_row(
-            "SELECT effect_started FROM native_offer_operations WHERE operation_record_id=?1",
+            "SELECT effect_started FROM current_native_admissions WHERE operation_record_id=?1",
             [&original.record_id],
             |r| r.get(0),
         )
         .unwrap();
     assert!(!started);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fixture_native_begin_failure")
-        .unwrap();
+    f.restore_native_facts();
     let (lease, running) = f
         .store
         .begin_native_offer_with_peer(&f.keys[0], &proof)
@@ -641,11 +628,9 @@ fn native_wire_accept_and_begin_storage_failures_roll_back_before_issuing_an_att
 }
 #[test]
 fn native_wire_concurrent_claims_issue_one_attempt_and_one_stable_effect() {
-    let f = Fixture::new();
-    let (request, first) = prepared(&f, 600);
-    f.store
-        .accept_native_offer_with_peer(&f.keys[0], &first)
-        .unwrap();
+    let mut f = Fixture::new();
+    let (request, first) = prepared_again(&mut f, 600);
+    accept(&f, &first).unwrap();
     let second = f.admit(&request);
     let claims = std::thread::scope(|scope| {
         let store = &f.store;
@@ -655,8 +640,8 @@ fn native_wire_concurrent_claims_issue_one_attempt_and_one_stable_effect() {
         vec![a.join().unwrap().unwrap(), b.join().unwrap().unwrap()]
     });
     assert_eq!(claims.iter().filter(|v| v.is_some()).count(), 1);
-    assert_eq!(f.count("operation_effects"), 1);
-    assert_eq!(f.count("connections"), 1);
+    assert_eq!(f.count("current_native_effects"), 1);
+    assert_eq!(f.count("current_native_connections"), 1);
     assert_eq!(status(&f).state, OperationState::Preparing);
 }
 
@@ -664,13 +649,16 @@ fn extra_endpoint(f: &Fixture) -> String {
     extra_endpoint_for_transport(f, EndpointTransport::Quic)
 }
 pub(super) fn extra_endpoint_for_transport(f: &Fixture, transport: EndpointTransport) -> String {
+    extra_endpoint_named(f, transport, "extra")
+}
+fn extra_endpoint_named(f: &Fixture, transport: EndpointTransport, name: &str) -> String {
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .store
         .execute_provisioning(
             &f.admin,
             ProvisioningCommand::Endpoint {
-                operation_id: format!("extra-{}-endpoint", transport.as_str()),
+                operation_id: format!("{name}-{}-endpoint", transport.as_str()),
                 identity_id: identity,
                 device: DeviceSpec {
                     id: "device-0".into(),
@@ -680,7 +668,10 @@ pub(super) fn extra_endpoint_for_transport(f: &Fixture, transport: EndpointTrans
                 address: if transport == EndpointTransport::Quic {
                     "quic://localhost:4451".into()
                 } else {
-                    "https://localhost:4451/connect".into()
+                    format!(
+                        "https://localhost:4451/{}",
+                        if name == "extra" { "connect" } else { name }
+                    )
                 },
                 transport,
                 capabilities: vec!["audio".into()],
@@ -718,7 +709,7 @@ fn native_endpoint_selection_refuses_missing_and_ambiguous_profiles_without_crea
                     ProvisioningCommand::RevokeEndpoint {
                         operation_id: "revoke-native-endpoint".into(),
                         endpoint_id: f.endpoints[0].clone(),
-                        expected_revision: 0,
+                        expected_revision: 1,
                     },
                 )
                 .unwrap();
@@ -735,57 +726,37 @@ fn native_endpoint_selection_refuses_missing_and_ambiguous_profiles_without_crea
                 .code,
             if ambiguous { "conflict" } else { "not-ready" }
         );
-        assert_eq!(f.count("connections"), 0);
-        assert_eq!(f.count("native_offer_operations"), 0);
+        assert_eq!(f.count("current_native_connections"), 0);
+        assert_eq!(f.count("current_native_admissions"), 0);
     }
 }
 #[test]
 fn native_endpoint_replay_preserves_saved_selection_instead_of_switching_to_another_profile() {
-    let f = Fixture::new();
-    let request = f.native_request(600);
-    let extra = extra_endpoint(&f);
-    let proof = f.admit(&request);
-    assert_eq!(
+    let mut f = Fixture::new();
+    let (request, proof) = prepared_again(&mut f, 600);
+    let select = |proof: &PeerAuthorityGuard| {
         f.store
-            .select_native_endpoint_with_peer(
-                &f.keys[0],
-                &proof,
-                connect_protocol::provisioning::EndpointTransport::Quic
-            )
-            .unwrap(),
-        f.endpoints[0]
-    );
-    f.store
-        .prepare_connection_with_peer(
-            &f.keys[0],
-            f.request(0, "native").intent,
-            f.endpoints[0].clone(),
-            &proof,
-        )
-        .unwrap();
+            .select_native_endpoint_with_peer(&f.keys[0], proof, EndpointTransport::Webrtc)
+    };
+    let saved = select(&proof).unwrap();
+    let original = accept(&f, &proof).unwrap();
     drop(proof);
+    let extra = extra_endpoint_named(&f, EndpointTransport::Webrtc, "second");
     f.store
         .execute_provisioning(
             &f.admin,
             ProvisioningCommand::VerifyEndpoint {
-                operation_id: "verify-extra".into(),
-                endpoint_id: extra,
+                operation_id: "verify-second".into(),
+                endpoint_id: extra.clone(),
                 expected_revision: 0,
                 evidence_ref: "controlled-fixture".into(),
             },
         )
         .unwrap();
     let proof = f.admit(&request);
-    assert_eq!(
-        f.store
-            .select_native_endpoint_with_peer(
-                &f.keys[0],
-                &proof,
-                connect_protocol::provisioning::EndpointTransport::Quic
-            )
-            .unwrap(),
-        f.endpoints[0]
-    );
+    assert_ne!(saved, extra);
+    assert_eq!(select(&proof).unwrap(), saved);
+    assert_eq!(accept(&f, &proof).unwrap(), original);
 }
 
 fn cancellable() -> Fixture {
@@ -810,22 +781,13 @@ fn cancel_action(id: &str) -> OperationAction {
 #[test]
 fn native_dormant_retirement_fanout_and_decision_are_atomic_and_replay_exactly() {
     let f = cancellable();
-    let anchors = f
-        .keys
-        .iter()
-        .map(|key| {
-            f.store
-                .conversation_events(key, &f.cid, Default::default())
-                .unwrap()
-                .cursor
-        })
-        .collect::<Vec<_>>();
+    let anchors = cursors(&f);
     let (_, proof) = prepared(&f, 600);
     f.store
         .accept_native_offer_with_peer(&f.keys[0], &proof)
         .unwrap();
     drop(proof);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_retirement_outage BEFORE INSERT ON journal WHEN NEW.kind='connection_retired' BEGIN SELECT RAISE(ABORT,'controlled retirement outage'); END;").unwrap();
+    f.fail_native_facts();
     assert_eq!(
         f.store
             .execute_operation_action(&f.keys[0], cancel_action("cancel-atomic"))
@@ -839,17 +801,13 @@ fn native_dormant_retirement_fanout_and_decision_are_atomic_and_replay_exactly()
         .connection()
         .unwrap()
         .query_row(
-            "SELECT state,generation FROM connections WHERE id='connection-native'",
+            "SELECT state,generation FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
     assert_eq!(unchanged, ("preparing".into(), 1));
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fixture_retirement_outage")
-        .unwrap();
+    f.restore_native_facts();
     let decision = f
         .store
         .execute_operation_action(&f.keys[0], cancel_action("cancel-atomic"))
@@ -861,18 +819,7 @@ fn native_dormant_retirement_fanout_and_decision_are_atomic_and_replay_exactly()
         decision
     );
     assert_eq!(status(&f).state, OperationState::Cancelled);
-    assert_eq!(f.count("operation_effects"), 0);
-    let facts: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM journal WHERE kind='connection_retired'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(facts, 4);
+    assert_eq!(f.count("current_native_effects"), 0);
     for (actor, key) in f.keys.iter().enumerate() {
         let page = f
             .store
@@ -908,7 +855,7 @@ fn native_dormant_retirement_fanout_and_decision_are_atomic_and_replay_exactly()
             (value.generation, value.revision, value.state.as_str()),
             (2, 1, "retired")
         );
-        assert_eq!(event.source.kind, "connect-native-pre-effect-retirement");
+        assert_eq!(event.source.kind, "connect-native-runtime");
         assert_eq!(
             event.operation_id.as_deref(),
             if actor == 0 {
@@ -1031,15 +978,8 @@ fn native_cleanup_preserves_successor_generation_and_rolls_back_old_attempt_meta
             })
         }
     }
-    // Controlled projection races qualify the Store compare-and-swap only.
-    // They are not candidate adoption or evidence of a physically ready route.
-    for (generation, observed, state) in [
-        (2, None, "preparing"),
-        (17, None, "preparing"),
-        (1, Some("foreign-runtime"), "preparing"),
-        (2, None, "retiring"),
-        (2, None, "interrupted"),
-    ] {
+    // An observation of any other physical attempt changes nothing.
+    {
         let f = Fixture::new();
         let (_, proof) = prepared(&f, 600);
         f.store
@@ -1051,32 +991,32 @@ fn native_cleanup_preserves_successor_generation_and_rolls_back_old_attempt_meta
             .unwrap()
             .unwrap();
         drop(proof);
-        f.change_fixture()
-            .execute(
-                "UPDATE connections SET generation=?2,observed_runtime_id=?3,state=?4 WHERE id=?1",
-                params![lease.connection_id(), generation, observed, state],
-            )
-            .unwrap();
         let snapshot = || {
             f.store.connection().unwrap().query_row(
-                "SELECT o.state,o.revision,e.state,c.state,c.generation,c.revision,c.observed_runtime_id,(SELECT COUNT(*) FROM journal) FROM operations o JOIN native_offer_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id JOIN connections c ON c.id=o.connection_id WHERE o.record_id=?1",
+                "SELECT o.state,o.revision,e.state,c.state,c.generation,c.revision FROM current_native_operations o JOIN current_native_admissions n ON n.operation_record_id=o.record_id JOIN current_native_effects e ON e.id=n.effect_id JOIN current_native_connections c ON c.id=o.connection_id WHERE o.record_id=?1",
                 [lease.record_id()],
-                |r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,u64>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,u64>(7)?)),
+                |r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,u64>(5)?)),
             ).unwrap()
         };
-        let before = snapshot();
-        let absent = Absent {
-            runtime: lease.runtime_connection_id().into(),
-            generation: lease.generation(),
-        };
-        assert_eq!(
-            f.store
-                .settle_native_offer_cleanup(&lease, &absent)
-                .unwrap_err()
-                .code,
-            "forbidden"
-        );
-        assert_eq!(snapshot(), before);
+        let before = (snapshot(), f.count("journal"));
+        for (runtime, generation) in [
+            (lease.runtime_connection_id(), lease.generation() + 1),
+            (lease.runtime_connection_id(), lease.generation() + 16),
+            ("foreign-runtime", lease.generation()),
+        ] {
+            let other = Absent {
+                runtime: runtime.into(),
+                generation,
+            };
+            assert_eq!(
+                f.store
+                    .settle_native_offer_cleanup(&lease, &other)
+                    .unwrap_err()
+                    .code,
+                "forbidden"
+            );
+            assert_eq!((snapshot(), f.count("journal")), before);
+        }
     }
     // A separate original slot can settle without rewinding any generation.
     let f = Fixture::new();
@@ -1099,7 +1039,7 @@ fn native_cleanup_preserves_successor_generation_and_rolls_back_old_attempt_meta
         .unwrap();
     let snapshot = || {
         f.store.connection().unwrap().query_row(
-        "SELECT o.state,e.state,c.state,c.generation,(SELECT COUNT(*) FROM journal) FROM operations o JOIN native_offer_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id JOIN connections c ON c.id=o.connection_id WHERE o.record_id=?1",
+        "SELECT o.state,e.state,c.state,c.generation,(SELECT COUNT(*) FROM journal) FROM current_native_operations o JOIN current_native_admissions n ON n.operation_record_id=o.record_id JOIN current_native_effects e ON e.id=n.effect_id JOIN current_native_connections c ON c.id=o.connection_id WHERE o.record_id=?1",
         [lease.record_id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,u64>(4)?)),
     ).unwrap()
     };
@@ -1109,7 +1049,7 @@ fn native_cleanup_preserves_successor_generation_and_rolls_back_old_attempt_meta
         .connection()
         .unwrap()
         .query_row(
-            "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
+            "SELECT json_extract(problem_json,'$.code') FROM current_native_operations WHERE record_id=?1",
             [lease.record_id()],
             |r| r.get(0),
         )
@@ -1182,14 +1122,15 @@ fn native_cleanup_finishes_original_route_after_actual_session_retirement() {
             .unwrap();
         let projection = || {
             f.store.connection().unwrap().query_row(
-            "SELECT state,generation,observed_runtime_id,readiness_json,(SELECT COUNT(*) FROM journal) FROM connections WHERE id=?1",
+            "SELECT state,generation,observed_runtime_id,readiness_json,(SELECT COUNT(*) FROM journal) FROM current_native_connections WHERE id=?1",
             [lease.connection_id()],
             |r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,u64>(4)?)),
         ).unwrap()
         };
         let retiring = projection();
-        assert_eq!(retiring.0, "retiring");
-        assert_eq!(retiring.1, lease.generation() + 1);
+        // The physical attempt stays in custody until its cleanup settles.
+        assert_eq!(retiring.0, "preparing");
+        assert_eq!(retiring.1, lease.generation());
         assert_eq!((&retiring.2, &retiring.3), (&None, &None));
         let absent = Absent {
             runtime: lease.runtime_connection_id().into(),
@@ -1200,7 +1141,7 @@ fn native_cleanup_finishes_original_route_after_actual_session_retirement() {
             .unwrap();
         let after = projection();
         assert_eq!(after.0, "retired");
-        assert_eq!(after.1, lease.generation() + 2);
+        assert_eq!(after.1, lease.generation() + 1);
         f.store
             .settle_native_offer_cleanup(&lease, &absent)
             .unwrap();
@@ -1254,11 +1195,9 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
             .unwrap(),
         0
     );
-    let path = f.store.path().to_owned();
     drop(proof);
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let f = f.reopened();
+    let store = &f.store;
     assert_eq!(
         store
             .settle_native_offer_cleanup(&lease, &OldLease)
@@ -1268,7 +1207,7 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
     );
     let snapshot = || {
         let c = store.connection().unwrap();
-        c.query_row("SELECT o.state,c.state,e.state,(SELECT COUNT(*) FROM journal),o.problem_json FROM operations o JOIN native_offer_operations n ON n.operation_record_id=o.record_id JOIN connections c ON c.id=o.connection_id JOIN operation_effects e ON e.id=n.effect_id WHERE o.record_id=?1",[lease.record_id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,Option<String>>(4)?))).unwrap()
+        c.query_row("SELECT o.state,c.state,e.state,(SELECT COUNT(*) FROM journal),o.problem_json FROM current_native_operations o JOIN current_native_admissions n ON n.operation_record_id=o.record_id JOIN current_native_connections c ON c.id=o.connection_id JOIN current_native_effects e ON e.id=n.effect_id WHERE o.record_id=?1",[lease.record_id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,Option<String>>(4)?))).unwrap()
     };
     struct ChangesAtCommit(std::sync::atomic::AtomicUsize);
     impl NativeOfferRecoveryObservation for ChangesAtCommit {
@@ -1298,16 +1237,12 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
         .recover_native_offer_cleanup(&Observation { wrong: true })
         .is_err());
     assert_eq!(snapshot(), before);
-    store.connection().unwrap().execute_batch("CREATE TRIGGER reject_native_cleanup_fact BEFORE INSERT ON journal WHEN NEW.kind='connection_retired' BEGIN SELECT RAISE(ABORT,'injected cleanup journal failure'); END;").unwrap();
+    f.fail_native_facts();
     assert!(store
         .recover_native_offer_cleanup(&Observation { wrong: false })
         .is_err());
     assert_eq!(snapshot(), before);
-    store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER reject_native_cleanup_fact;")
-        .unwrap();
+    f.restore_native_facts();
     assert_eq!(
         store
             .recover_native_offer_cleanup(&Observation { wrong: false })
@@ -1320,7 +1255,7 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
         .connection()
         .unwrap()
         .query_row(
-            "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
+            "SELECT json_extract(problem_json,'$.code') FROM current_native_operations WHERE record_id=?1",
             [lease.record_id()],
             |r| r.get(0),
         )
@@ -1375,16 +1310,14 @@ fn a_cancelled_offer_after_restart_is_never_relabelled_interrupted() {
     f.store
         .execute_operation_action(&f.keys[0], cancel_action("cancel-while-negotiating"))
         .unwrap();
-    let path = f.store.path().to_owned();
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let f = f.reopened();
+    let store = &f.store;
     assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(), 1);
     let result: (String, Option<String>, String) = store
         .connection()
         .unwrap()
         .query_row(
-            "SELECT state,problem_json,record_id FROM operations WHERE record_id=?1",
+            "SELECT state,problem_json,record_id FROM current_native_operations WHERE record_id=?1",
             [lease.record_id()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -1417,7 +1350,7 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("connections"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
     drop(proof);
     f.store
         .execute_provisioning(
@@ -1458,7 +1391,7 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
             .code,
         "unsupported-media-profile"
     );
-    assert_eq!(f.count("connections"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
     assert_eq!(
         f.store
             .prepare_native_offer_with_peer(&f.keys[0], &proof, Some(EndpointTransport::Quic))
@@ -1466,7 +1399,7 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
             .code,
         "unsupported-media-profile"
     );
-    assert_eq!(f.count("connections"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
     let record = f
         .store
         .prepare_native_offer_with_peer(&f.keys[0], &proof, Some(EndpointTransport::Webtransport))
@@ -1505,9 +1438,9 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
             .unwrap(),
         record
     );
-    assert_eq!(f.count("connections"), 1);
-    assert_eq!(f.count("native_offer_operations"), 1);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_connections"), 1);
+    assert_eq!(f.count("current_native_admissions"), 1);
+    assert_eq!(f.count("current_native_effects"), 0);
     drop(proof);
     f.store
         .execute_provisioning(
@@ -1519,24 +1452,13 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
             },
         )
         .unwrap();
-    let proof = f.admit(&request);
-    assert_eq!(
-        f.store
-            .project_connection_with_peer(&f.keys[0], &proof)
-            .err()
-            .unwrap()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(
-        f.store
-            .select_native_endpoint_with_peer(&f.keys[0], &proof, EndpointTransport::Webtransport)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(f.count("connections"), 1);
-    assert_eq!(f.count("operation_effects"), 0);
+    // The accepted name stays reserved; no later request can take it over.
+    let again = f
+        .store
+        .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)));
+    assert_eq!(again.err().unwrap().code, "conflict");
+    assert_eq!(f.count("current_native_connections"), 1);
+    assert_eq!(f.count("current_native_effects"), 0);
 }
 
 pub(super) fn web_rtc_request(f: &Fixture) -> PeerAuthorityRequest {
@@ -1594,7 +1516,7 @@ fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_report
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("connections"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
     drop(proof);
     verify_web_rtc(&f, &endpoint);
     let proof = f.admit(&request);
@@ -1615,7 +1537,7 @@ fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_report
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("connections"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
     let original = f
         .store
         .prepare_native_offer_with_peer(&f.keys[0], &proof, Some(EndpointTransport::Webrtc))
@@ -1638,9 +1560,9 @@ fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_report
             .unwrap(),
         original
     );
-    assert_eq!(f.count("connections"), 1);
-    assert_eq!(f.count("native_offer_operations"), 1);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_connections"), 1);
+    assert_eq!(f.count("current_native_admissions"), 1);
+    assert_eq!(f.count("current_native_effects"), 0);
 }
 #[test]
 fn web_rtc_original_sdp_replay_cannot_select_new_intent_or_revoked_endpoint() {
@@ -1724,8 +1646,8 @@ fn web_rtc_original_sdp_replay_cannot_select_new_intent_or_revoked_endpoint() {
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("connections"), 1);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_connections"), 1);
+    assert_eq!(f.count("current_native_effects"), 0);
 }
 #[test]
 fn direct_preparation_cannot_pair_a_native_offer_with_a_verified_web_rtc_endpoint() {
@@ -1744,6 +1666,6 @@ fn direct_preparation_cannot_pair_a_native_offer_with_a_verified_web_rtc_endpoin
             .code,
         "forbidden"
     );
-    assert_eq!(f.count("connections"), 0);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("current_native_connections"), 0);
+    assert_eq!(f.count("current_native_effects"), 0);
 }

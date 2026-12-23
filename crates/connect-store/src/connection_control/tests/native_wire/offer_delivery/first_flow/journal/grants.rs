@@ -73,17 +73,19 @@ async fn genuine_joins_and_start_keep_the_existing_signed_catalog_authority() {
     assert_ne!(before.state, "active");
     for (i, sender) in [1, 2, 0, 3].into_iter().enumerate() {
         flow(&f, &leases[sender]).unwrap();
-        let active = i == 3;
-        assert_eq!(f.count("session_participant_facts"), (i + 1) as u64);
-        assert_eq!(f.count("session_started_facts"), u64::from(active));
         assert!(read.current(), "media authority lost on join {i}");
         assert!(held.current(), "signed grant lost on join {i}");
-        let fresh = plan.local_update_read(&f.store, &held).unwrap();
-        let view = &fresh.target().session.session;
-        assert!(view.revision > before.revision);
-        assert_eq!(view.state == "active", active);
-        assert_eq!(view.topology_revision, before.topology_revision);
     }
+    // Only the last observed flow lets the Session owner publish the start.
+    f._session_host
+        .as_ref()
+        .unwrap()
+        .engage(&f.store, &f.keys[0], &f.cid, "session");
+    assert!(held.current(), "signed grant lost on start");
+    let fresh = plan.local_update_read(&f.store, &held).unwrap();
+    let view = &fresh.target().session.session;
+    assert_eq!(view.state, "active");
+    assert_eq!(view.topology_revision, before.topology_revision);
 }
 
 #[tokio::test]

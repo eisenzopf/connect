@@ -47,7 +47,7 @@ fn signed_plan_uses_the_actual_admission_without_a_preparation_transaction() {
 }
 
 #[test]
-fn capabilities_follow_commit_rollback_removal_addition_and_replacement() {
+fn capabilities_follow_the_owners_removal_addition_and_replacement() {
     let f = Fixture::new();
     f.store.load_runtime_memberships().unwrap();
     let request = f.native_request_for(1, 600, "codec");
@@ -67,39 +67,24 @@ fn capabilities_follow_commit_rollback_removal_addition_and_replacement() {
             .prepare_offer(&actor, &tenant, intent, &pid, epoch)
     };
     let first = prepare().unwrap();
-    let change = |sql: &str, commit: bool| {
-        let mut unit = f.change_fixture();
-        let tx = unit.transaction().unwrap();
-        assert_eq!(tx.execute(sql, params![pid, epoch]).unwrap(), 1);
-        if commit {
-            tx.commit().unwrap();
-        } else {
-            tx.rollback().unwrap();
-        }
+    // The Session owner holds what each participant accepted. Its publication
+    // is the only change a later offer may see.
+    let publish = |accepted| {
+        let host = f._session_host.as_ref().unwrap();
+        host.publish_accepted(&f.keys[0], &f.cid, "session", &pid, accepted)
     };
-    let remove="DELETE FROM session_presence_capabilities WHERE session_id='session' AND participant_id=?1 AND membership_epoch=?2";
-    change(remove, false);
     assert!(first.generation.current());
-    change(remove, true);
+    publish(None);
     assert!(!first.generation.current());
     assert!(prepare().is_err());
-    change(
-        r#"INSERT INTO session_presence_capabilities VALUES('session',?1,?2,'{"audio":["opus"]}')"#,
-        true,
-    );
+    publish(Some(json!({"audio":["opus"]})));
     let restored = prepare().unwrap();
     assert_eq!(*restored.accepted, json!({"audio":["opus"]}));
-    change(
-        r#"UPDATE session_presence_capabilities SET capabilities_json='{"audio":["opus","pcma"]}' WHERE session_id='session' AND participant_id=?1 AND membership_epoch=?2"#,
-        true,
-    );
+    publish(Some(json!({"audio":["opus","pcma"]})));
     let extended = prepare().unwrap();
     assert!(!restored.generation.current());
     assert_eq!(*extended.accepted, json!({"audio":["opus","pcma"]}));
-    change(
-        r#"INSERT OR REPLACE INTO session_presence_capabilities VALUES('session',?1,?2,'{"audio":["pcmu"]}')"#,
-        true,
-    );
+    publish(Some(json!({"audio":["pcmu"]})));
     assert_eq!(*prepare().unwrap().accepted, json!({"audio":["pcmu"]}));
     assert!(!extended.generation.current());
 }
