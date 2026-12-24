@@ -4242,7 +4242,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-sip-session-refresh-end.patch",
-      "sha256": "d60e9adcc2c276991e643e528a7fd8256a616f43bb4f260152574118c54b23a6",
+      "sha256": "1bfdb9307f580ad3a77f3bd90b69cc400ddbf274735e031460d1a3e70d36d8cd",
       "source": "End a phone call for a session refresh only when the other side says that it is gone, is silent twice, or the agreed interval ends (RFC 4028 section 10). Repeat a refused refresh instead of hanging up. A deadline that wakes late after a standstill of the process ends nothing."
     },
     {
