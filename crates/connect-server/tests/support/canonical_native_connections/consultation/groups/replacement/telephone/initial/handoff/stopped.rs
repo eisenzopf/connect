@@ -104,7 +104,7 @@ async fn hang_up(phone: &PeerSip) {
 }
 
 /// The connection of one person or of the phone, as the server records it.
-fn connection_ended(f: &Fixture, connection: &str) -> bool {
+pub(super) fn connection_ended(f: &Fixture, connection: &str) -> bool {
     live_row(
         f,
         "SELECT NOT EXISTS(SELECT 1 FROM current_native_connections

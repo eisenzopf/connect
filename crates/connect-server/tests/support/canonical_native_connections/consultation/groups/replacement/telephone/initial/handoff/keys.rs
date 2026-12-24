@@ -137,6 +137,7 @@ pub(super) async fn reaches_the_phone(
     // "Busy" says that nothing was sent and that asking again is right.
     let mut sent;
     let mut tries = 0;
+    let asked = tokio::time::Instant::now();
     loop {
         sent = peer
             .client
@@ -155,14 +156,14 @@ pub(super) async fn reaches_the_phone(
             .await;
         tries += 1;
         let busy = matches!(&sent, Err(error) if format!("{error:?}").contains("authority-busy"));
-        if !busy || tries == 5 {
+        if !busy || asked.elapsed() > Duration::from_secs(5) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let until = tokio::time::Instant::now() + Duration::from_secs(1);
     // Shown only when a test fails.
-    println!("key {digit}: {sent:?}");
+    println!("key {digit}: {sent:?}, try {tries}, {:?}", asked.elapsed());
     while !arrived() && tokio::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

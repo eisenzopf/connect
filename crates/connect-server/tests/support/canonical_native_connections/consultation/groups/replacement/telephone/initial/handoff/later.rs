@@ -8,6 +8,8 @@ pub(in super::super) enum Later {
     PassesItOnAndListens,
     PassesItOnAndLeaves,
     AsksAColleague,
+    RenewsTheLogin,
+    ConnectsAgain,
 }
 
 pub(super) fn case(signal: &str) -> Option<Later> {
@@ -15,6 +17,8 @@ pub(super) fn case(signal: &str) -> Option<Later> {
         "later-passes-on-and-listens" => Later::PassesItOnAndListens,
         "later-passes-on-and-leaves" => Later::PassesItOnAndLeaves,
         "later-asks-a-colleague" => Later::AsksAColleague,
+        "later-renews-the-login" => Later::RenewsTheLogin,
+        "later-connects-again" => Later::ConnectsAgain,
         _ => return None,
     })
 }
@@ -31,6 +35,14 @@ async fn production_new_agent_of_a_phone_caller_passes_the_call_on_and_leaves() 
 async fn production_new_agent_of_a_phone_caller_keeps_the_call_when_a_private_talk_is_refused() {
     run("later-asks-a-colleague").await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_new_agent_of_a_phone_caller_keeps_the_call_when_a_new_login_is_refused() {
+    run("later-renews-the-login").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_new_agent_of_a_phone_caller_is_refused_on_another_connection() {
+    run("later-connects-again").await;
+}
 
 const COLLEAGUE: usize = 2;
 
@@ -42,7 +54,8 @@ async fn heard(phone: &PeerSip, peers: &mut [Peer], also: [&[usize]; 3]) -> (Vec
     let by = phone_speaks(phone, peers).await;
     let mut of = Vec::new();
     for (who, also) in also.into_iter().enumerate() {
-        of.push(peers[who].live && person_speaks(phone, peers, who, also, "later").await > 0);
+        let speaks = peers[who].live && peers[who].handle != 0;
+        of.push(speaks && person_speaks(phone, peers, who, also, "later").await > 0);
     }
     (by.iter().map(|n| *n > 10).collect(), of)
 }
@@ -53,6 +66,7 @@ pub(super) async fn exercise(
     peers: &mut Vec<Peer>,
     mut colleague: Peer,
     phone_connection: &str,
+    phone_participant: &str,
     cid: &str,
     later: Later,
 ) {
@@ -139,5 +153,74 @@ pub(super) async fn exercise(
                 ["57", "57", ""]
             );
         }
+        Later::RenewsTheLogin => {
+            // A device that was prepared for a handoff can't do this yet, also
+            // beside a caller on a device. The old login and the call go on.
+            assert!(!renews_the_login(f, &mut peers[TAKES]).await);
+            assert_eq!(
+                heard(phone, peers, [&[], &[GIVES], &[]]).await,
+                (vec![true, true, false], vec![false, true, false]),
+                "a refused login change disturbs the call"
+            );
+            assert_eq!(
+                keys::pressed(phone, peers, cid, &[GIVES, TAKES]).await,
+                ["57", "57", ""]
+            );
+        }
+        Later::ConnectsAgain => {
+            let config = peers[TAKES].config.clone().unwrap();
+            peers[TAKES].client.close();
+            peers[TAKES].live = false;
+            let ended = until(|| stopped::connection_ended(f, &peers[TAKES].id));
+            ended.await;
+            peers[TAKES].client = CanonicalClient::open(config).await.unwrap();
+            peers[TAKES].id = format!("{}-again", peers[TAKES].id);
+            // Not yet: what the handoff gave belongs to its connections.
+            hears_the_phone_anew(f, &mut peers[TAKES], cid, phone_participant, false).await;
+            assert_eq!(
+                heard(phone, peers, [&[], &[], &[]]).await,
+                (vec![true, false, false], vec![false; 3]),
+                "a refused subscription let sound through"
+            );
+        }
     }
+}
+
+/// Offer sound on a new connection and ask to hear the phone.
+async fn hears_the_phone_anew(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str, may: bool) {
+    let credential = peer.config.as_ref().unwrap().credential.clone();
+    let id = peer.id.clone();
+    peer.handle = offer_public_audio(f, &mut peer.client, cid, &id, &credential).await;
+    peer.live = true;
+    assert_eq!(asks_for_the_phone(f, peer, cid, phone).await, may);
+}
+
+/// The same person and device go on with a new credential, and the old one ends.
+async fn renews_the_login(f: &Fixture, peer: &mut Peer) -> bool {
+    let config = peer.config.as_mut().unwrap();
+    let old = f.server.store.authenticate(&config.credential).unwrap();
+    let next = f
+        .server
+        .store
+        .issue(
+            &old.identity_id,
+            old.scope.clone(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    crate::canonical_native_connections::dtmf::bind_fixture_successor(
+        f,
+        config,
+        &next.id,
+        "the-new-agent-renews",
+    );
+    let refreshed = peer.client.refresh_credential(next.token.clone()).await;
+    if let Err(error) = refreshed {
+        assert!(format!("{error:?}").contains("forbidden"), "{error:?}");
+        return false;
+    }
+    let admin = f.server.store.authenticate(&f.admin).unwrap();
+    f.server.store.revoke(&admin, &old.credential_id).unwrap();
+    config.credential = next.token;
+    true
 }

@@ -615,6 +615,7 @@ pub(super) async fn exercise(
             &mut peers,
             others.pop().unwrap(),
             &phone,
+            phone_participant,
             cid,
             later,
         )
