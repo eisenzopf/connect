@@ -32,6 +32,8 @@ async fn changed(
     assert_eq!(streams.len(), 1);
     assert_eq!(streams[0].binding.stream_id, "rtc-audio-0");
     assert_eq!(streams[0].binding.stream_generation, 1);
+    // The engine raises this for every gate it applies, also for a mute that
+    // was muted already. One step is therefore one attempt.
     assert_eq!(controller.revision(), revision + 1);
     (request, result)
 }

@@ -68,7 +68,7 @@ fn record(f: &Fixture, operation: String) -> connect_protocol::transitions::Oper
 /// The process is killed with SIGKILL, so no shutdown or drop settles
 /// anything, and its successor is killed as soon as it has settled them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_killed_server_settles_its_webrtc_offers_once_across_two_kills() {
+async fn a_killed_server_settles_its_webrtc_offers_once_and_a_kill_after_that_changes_nothing() {
     let mut f = configured("EdDSA", 16, None).await;
     provision(&f).await;
     let cid = solo_with(&f, "opus").await;
