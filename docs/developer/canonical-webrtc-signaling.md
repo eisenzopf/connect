@@ -238,6 +238,13 @@ Two answers differ from the earlier browser path, and match native applications:
 The recorded attempt of a browser command is no longer listed under `effects`
 of its operation.
 
+A browser cannot yet renew its credential during a call: `auth.refresh` is
+refused with 403 and leaves the call as it was. When the credential expires, that
+person's connection ends; the other people's connections stay.
+The owner accepted this on December 24, 2026 until the migration is finished; see
+[the exception](../../contracts/connect-uctp.md#credential-renewal-during-a-browser-call).
+Give a browser a credential that outlasts the longest expected call.
+
 Temporary metadata contention grants no IO. RTC setup and answer observations
 wait for fresh read admission within the original preparation/observation deadline,
 and stop on physical retirement. Only reads are retried: SDP creation, peer

@@ -146,6 +146,29 @@ Replay-store unavailability is 503 `replay_protection_unavailable`; exhausted
 peer-lifetime capacity is 429 `replay_capacity_exhausted`. The physical peer
 retains consumed envelope IDs across refresh and step-up without eviction.
 
+### Credential renewal during a browser call
+
+`auth.refresh` renews the credential of a physical peer and rebinds its media.
+The owner approved one exception on December 24, 2026: until the migration to the
+Session runtime is finished, a browser peer (`websocket+webrtc`) cannot renew its
+credential during a call.
+
+- The request is refused with 403. The call, the present credential and later
+  commands stay as they were.
+- When the present credential expires, the person's own connection ends as
+  [terminal authentication retirement](#terminal-authentication-retirement)
+  describes. The other people's connections stay. The browser then needs a new
+  credential and a new connection.
+- The check covers the whole server: a browser peer that is not in a call is
+  refused as well while anybody on that server has a media connection. It can
+  open a new peer with the new credential instead.
+- QUIC and WebTransport peers renew as before.
+
+An application must therefore give a browser a credential that lasts at least as
+long as the longest expected call. The exception covers WIRE-007 and TX-024 for
+this transport only, permits no work under an expired credential, and ends when
+the browser adapter can rebind a running call.
+
 A failed matching step-up completes the original mutation with 403
 `assurance_not_established` and its response with 401 `step_up_failed`, each
 correlated to its own envelope and the original logical operation scope.
