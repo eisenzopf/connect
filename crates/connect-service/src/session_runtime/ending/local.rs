@@ -67,8 +67,8 @@ impl Service {
             })
         })
         .await
-        .map_err(|_| Error::storage())??;
-        let received = match input {
+        .map_err(|_| Error::storage())?;
+        let received = match runtime.ask_after_refused_end(input)? {
             Input::Replay(end) => end,
             Input::Fresh(grant) => {
                 let job = Dispatch {

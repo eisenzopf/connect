@@ -58,6 +58,8 @@ impl HandoffFinalCurrent for Current<'_> {
     ) -> rvoip_core::staged_streams::ControlResult<
         Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
     > {
+        #[cfg(feature = "test-support")]
+        self.i.policy.switch_faults.inside()?;
         if self
             .candidate_lifetime
             .is_none_or(|candidate| !candidate.peer_ended())

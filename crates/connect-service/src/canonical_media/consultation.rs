@@ -65,6 +65,16 @@ impl AudienceRead {
 }
 use rvoip_core::staged_streams::audience::AudioAudiencePlan;
 
+/// Core publishes video inside an audience change only for a device replacement,
+/// and that is the one step there that can fail after the change has begun. A
+/// plan without one therefore changed nothing whenever Core returns an error.
+pub(crate) fn changes_nothing_on_error(plan: &AudioAudiencePlan) -> connect_protocol::Result<()> {
+    if plan.replacement_request().is_some() {
+        return Err(connect_protocol::Error::forbidden());
+    }
+    Ok(())
+}
+
 pub(crate) struct AudienceInvocation {
     pub policy: Arc<Policy>,
     pub plan: AudioAudiencePlan,
