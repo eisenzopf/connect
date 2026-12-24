@@ -16,6 +16,11 @@ pub struct PendingInvitation {
 }
 
 impl PendingInvitation {
+    /// The Session revision that issued this invitation.
+    pub fn issued_revision(&self) -> u64 {
+        self.source.revision
+    }
+
     pub(super) fn matches(
         &self,
         participant: &ParticipantId,
