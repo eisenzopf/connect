@@ -211,3 +211,52 @@ fn mounted_substituted_admission_and_decision_refuse_without_sql() {
         assert!(authority::local_result(c, &actor, &link).is_err_and(|e| e.code == "forbidden"));
     });
 }
+
+/// A consultation whose private audience never opens has no worker and no
+/// effect. Nobody ends it before its own day is over. After that the first
+/// reader finds it failed, and nothing was ever sent for it.
+#[test]
+fn an_accepted_consultation_that_never_opens_stays_accepted_for_a_day_and_then_fails() {
+    use connect_protocol::transitions::MAX_OPERATION_TTL;
+    let f = Fixture::new();
+    let start = crate::now();
+    let clock = crate::test_clock::Clock::at(start);
+    let operator = f.store.revalidate(&f.keys[0]).unwrap();
+    let long = f
+        .store
+        .issue(
+            &operator.identity_id,
+            Scope::operator(),
+            start + MAX_OPERATION_TTL + 60,
+        )
+        .unwrap()
+        .id;
+    let mut request = f.request("never-opens");
+    request.connection_id = Some("conn-alice".into());
+    request.expires_at = start + MAX_OPERATION_TTL;
+    let first = f.store.admit_transition(&long, request).unwrap();
+    assert_eq!(first.state, OperationState::Accepted);
+    let read = || {
+        f.store
+            .execute_operation_action(
+                &long,
+                OperationAction::Get {
+                    operation_id: "never-opens".into(),
+                },
+            )
+            .unwrap()
+    };
+    clock.set(start + MAX_OPERATION_TTL - 1);
+    f.store.recover_transition_work(100).unwrap();
+    let last = read();
+    assert_eq!(
+        (last.state, last.revision),
+        (OperationState::Accepted, first.revision)
+    );
+    clock.set(start + MAX_OPERATION_TTL);
+    let ended = read();
+    assert_eq!(ended.record_id, first.record_id);
+    assert_eq!(ended.state, OperationState::Failed);
+    assert!(ended.effects.is_empty());
+    assert_eq!(read(), ended);
+}

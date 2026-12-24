@@ -1,5 +1,6 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
+mod consultant;
 #[cfg(test)]
 mod movement_wait_tests;
 #[cfg(test)]
@@ -13,7 +14,7 @@ use crate::{
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
 use connect_store::ConsultationMediaOrigin;
 use rvoip_core::{
-    ids::SessionId,
+    ids::{ConnectionId, SessionId},
     staged_streams::{
         audio_subscriptions::AudioSubscription,
         consultation::{PrivateConsultationHandle, PrivateConsultationRequest},
@@ -424,36 +425,37 @@ impl Runtime {
                 return Err(error);
             }
         };
-        let private_seal = if read.private_selection_is_native() {
-            let seal = retry_metadata(&self.media.store, &self.stop, || {
-                std::future::ready(if read.current() {
-                    self.media
-                        .store
-                        .seal_native_private_consultation(&attempt, &read)
-                } else {
-                    Err(Error::forbidden())
-                })
+        let seal = retry_metadata(&self.media.store, &self.stop, || {
+            std::future::ready(if read.current() {
+                self.media
+                    .store
+                    .seal_native_private_consultation(&attempt, &read)
+            } else {
+                Err(Error::forbidden())
             })
-            .await;
-            match seal {
-                Ok(seal) => Some(seal),
-                Err(error) => {
-                    tracing::debug!(target: "connect_service::canonical_consultation",
+        })
+        .await;
+        let private_seal = match seal {
+            Ok(seal) => seal,
+            Err(error) => {
+                tracing::debug!(target: "connect_service::canonical_consultation",
                         original = %record, phase = "store-private-seal", reason = %error.code,
                         elapsed_ms = preparing.elapsed().as_millis() as u64,
                         current = read.current(),
                         remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
                         "Started private consultation could not confirm its audience");
-                    drop(read);
-                    let store = self.media.store.clone();
-                    store_call(move || store.native_consultation_uncertain(attempt)).await?;
-                    return Err(error);
-                }
+                drop(read);
+                let store = self.media.store.clone();
+                store_call(move || store.native_consultation_uncertain(attempt)).await?;
+                return Err(error);
             }
-        } else {
-            None
         };
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+        // A telephone consultant holds no credential that can be revoked.
+        let consultant = read
+            .native_candidate()
+            .map(|origin| ConnectionId::from_string(origin.runtime_connection_id()))
+            .and_then(|id| self.media.entry(&id).ok());
         let invocation = AudienceInvocation {
             policy: self.media.clone(),
             plan: plan.audience().clone(),
@@ -541,6 +543,9 @@ impl Runtime {
             applied.confirmation_carried = !carry_failed;
         }
         drop(invocation);
+        if let Some(consultant) = consultant {
+            self.watch_consultant(consultant, credential, record);
+        }
         self.settle_consultation(origin.record_id()).await
     }
     async fn settle_consultation(&self, record: &str) -> Result<()> {

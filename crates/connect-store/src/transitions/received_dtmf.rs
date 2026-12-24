@@ -5,12 +5,9 @@ use crate::{
     AuthorityScope, NativeDtmfRecipient, NativeMediaOrigin, SipNativeSignalRead, SipSignalOrigin,
     TelephoneSignalDirection::FromTelephone,
 };
+use connect_orchestration::typed::signal::{self, SignalEffect, SignalFacts, SignalIntent};
 use connect_protocol::{
     native_dtmf::SubmissionDisposition as Disposition, received_dtmf::SourceObservation,
-};
-use connect_session_runtime::{
-    connection::{SignalEffect, SignalFacts, SignalIntent},
-    RuntimeModel,
 };
 use std::collections::BTreeSet;
 struct Source {
@@ -338,7 +335,7 @@ pub(super) fn cancel(
         if row.record.revision >= 9_007_199_254_740_990 {
             return Err(conflict());
         }
-        c.execute("UPDATE operations SET cancel_requested=1,revision=revision+1,updated_at=?2 WHERE record_id=?1 AND cancel_requested=0",params![row.record.record_id,crate::now()]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(c, crate::operations::Prior::cancelled(false), "UPDATE operations SET cancel_requested=1,revision=revision+1,updated_at=?2 WHERE record_id=?1 AND cancel_requested=0",params![row.record.record_id,crate::now()])?;
         rows::event_linked(
             c,
             &row.record.record_id,
@@ -508,7 +505,7 @@ impl Store {
             signal_scope: read.current() && actor.permits("dtmf.send"),
         };
         if !matches!(
-            RuntimeModel::compiled().signal(SignalIntent::Observation, guard),
+            signal::decide(SignalIntent::Observation, guard),
             Ok(SignalEffect::Attributed)
         ) {
             return Err(Error::forbidden());

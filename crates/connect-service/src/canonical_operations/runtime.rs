@@ -168,7 +168,7 @@ impl Service {
     }
 }
 
-fn authorize_offer(
+pub(super) fn authorize_offer(
     caller: &Caller,
     claim: &PeerOperationClaim,
     permitted: &str,

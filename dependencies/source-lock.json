@@ -4244,6 +4244,12 @@
       "path": "patches/rvoip/connect-webrtc-first-media-flow.patch",
       "sha256": "e00c81050decc2e934a132d7d163d88b7ddcbe5c44c81f516b4fdf1c32565120",
       "source": "Observe the first real packets a WebRTC connection's activated ports carried in each negotiated direction, so its owner can record public flow. SDP, transport state and peer reports never count."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-invite-expires.patch",
+      "sha256": "08a288e0d8ad11e97501f07148329681a5ad043c8346284c78b4b9021517199f",
+      "source": "Let the submission policy state how long an initial INVITE may ring. Write the time still left as one Expires header before signing, on the first request and on each authenticated or session-timer retry."
     }
   ]
 }

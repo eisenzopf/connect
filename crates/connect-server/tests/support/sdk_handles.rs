@@ -10,7 +10,7 @@ mod events;
 #[path = "sdk_handles/invitations.rs"]
 mod invitations;
 #[path = "sdk_handles/journal.rs"]
-mod journal;
+pub(crate) mod journal;
 #[path = "sdk_handles/media.rs"]
 mod media;
 #[path = "sdk_handles/media_checks.rs"]

@@ -9,6 +9,7 @@ mod session;
 mod sip_peer;
 use crate::media_authorization::established::{Key, Route};
 use connect_protocol::provisioning::EndpointTransport;
+pub(crate) use private_consultation::same_origin;
 pub use private_consultation::NativePrivateConsultationSeal;
 pub(super) use private_consultation::PreparedPrivateAudio;
 pub(crate) use replacement_cut::CutRoutes;

@@ -22,6 +22,7 @@ pub struct NativeConsultationReturnLease {
 }
 pub struct NativeConsultationReturnAttempt {
     lease: Arc<NativeConsultationReturnLease>,
+    reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 pub struct NativeConsultationReturnApplied {
     owner: Weak<crate::InstallationOwnership>,
@@ -32,6 +33,7 @@ pub struct NativeConsultationReturnApplied {
     hash: String,
     observation: String,
     metadata: connect_protocol::native_audience::AudienceMetadata,
+    _reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 impl std::fmt::Debug for NativeConsultationReturnLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -138,6 +140,7 @@ impl NativeConsultationReturnAttempt {
             hash: self.lease.hash.clone(),
             observation: encoded,
             metadata,
+            _reporter: self.reporter,
         })
     }
 }
@@ -708,12 +711,19 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
+        let reporter = crate::runtime_membership::topology::attempts::reporter::take(
+            &self.require_runtime_owner()?,
+            lease.record_id(),
+        )?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
-        Ok(Some((NativeConsultationReturnAttempt { lease }, read)))
+        Ok(Some((
+            NativeConsultationReturnAttempt { lease, reporter },
+            read,
+        )))
     }
     /// An engine error after attempt admission is uncertainty, never permission
     /// to call Core again. The caller drops its bounded IO readers first.

@@ -1,4 +1,4 @@
-%% Model SHA-256 c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de
+%% Model SHA-256 d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -318,6 +318,8 @@ flowchart TD
     r9s6 -->|"ORCH-OPERATION/offer-reserve-refused-expiring"| r9s4
     r9s0 -->|"ORCH-SIGNAL/quality-applied"| r9s2
     r9s0 -->|"ORCH-SIGNAL/quality-refused"| r9s4
+    r9s5 -->|"ORCH-OPERATION/abort-applied"| r9s2
+    r9s6 -->|"ORCH-OPERATION/abort-applied"| r9s2
   end
   subgraph r10["Operation.notice"]
     start10((Start))

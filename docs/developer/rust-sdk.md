@@ -321,6 +321,10 @@ requires an authorized recovery read within the same deadline. The caller's
 `policy_ref` and other extensions keep their original values, including explicit
 nulls and array order. Typed absent optionals are omitted from the wire.
 
+A Conversation role change also lasts beyond this call. The host refuses it as
+`forbidden` unless the caller is the Conversation's creator, a member with the
+`manager` role or an administrator. Anyone else uses `HandoffRole::Session`.
+
 `HandoffResult` records the retained/admitted/retired topology and, when captured,
 the native role change. Participant authority revision, Session topology and
 Conversation revision remain separate observations. `cleanup: pending` does not

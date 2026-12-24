@@ -13,6 +13,8 @@ mod membership;
 #[cfg(feature = "test-support")]
 #[path = "initial/native_cut.rs"]
 mod native_cut;
+#[path = "initial/original_receiver.rs"]
+mod original_receiver;
 #[path = "initial/private_candidate.rs"]
 mod private_candidate;
 #[path = "initial/received.rs"]
@@ -433,6 +435,35 @@ async fn initial_selected_signal_case(
         .unwrap()
         .participant_id
         .clone();
+    let mut participants = vec![match reference_kind {
+        "uri" => target_reference.clone(),
+        "identity" => f.peer.identity_id.clone(),
+        _ => target.clone(),
+    }];
+    // Everyone who may hear the phone is named by the invitation that dials it.
+    let mut receiver = if signal == Some("received-private") {
+        let receiver = original_receiver::add(
+            &f,
+            &mut client,
+            &room.id,
+            room.revision,
+            "received-private-candidate",
+            |identity| {
+                party_with_scope(
+                    &f,
+                    identity,
+                    152,
+                    vec!["audio".into()],
+                    received::privacy::signal_scope(),
+                )
+            },
+        )
+        .await;
+        participants.push(receiver.participant.clone());
+        Some(receiver)
+    } else {
+        None
+    };
     let request = connect_protocol::session_control::Request {
         operation_id: "public-initial-invite".into(),
         conversation_id: room.id.clone(),
@@ -440,11 +471,7 @@ async fn initial_selected_signal_case(
         by_participant: Some(caller),
         expected_revision: None,
         action: connect_protocol::session_control::Action::Invite {
-            participants: vec![match reference_kind {
-                "uri" => target_reference.clone(),
-                "identity" => f.peer.identity_id.clone(),
-                _ => target.clone(),
-            }],
+            participants,
             medium: "voice".into(),
             intent: "call".into(),
             capabilities: json!({"audio":["g.711-mu"]}),
@@ -469,6 +496,9 @@ async fn initial_selected_signal_case(
             .unwrap()
     } else {
         let signed = signed_invite(&mut client, &request).await;
+        if let Some(receiver) = receiver.as_mut() {
+            original_receiver::invited(receiver, &request, &signed.record).await;
+        }
         caller_requests.push(signed.request);
         signed.receipt
     };
@@ -525,7 +555,7 @@ async fn initial_selected_signal_case(
     assert_eq!(connected.epoch, appearance.membership_epoch);
     let replay = signed_invite(&mut client, &request).await;
     assert_eq!(replay.receipt, receipt);
-    caller_requests.push(replay.request);
+    caller_requests.push(replay.request.clone());
     acceptance_relay(
         &mut client,
         &request,
@@ -534,6 +564,9 @@ async fn initial_selected_signal_case(
         caller_requests,
     )
     .await;
+    if let Some(receiver) = receiver.as_mut() {
+        original_receiver::accept(&f, &mut client, receiver, &request, replay.request).await;
+    }
     assert_eq!(peer.unique(), 1);
     assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
     if signal == Some("received-outcome-restart") {
@@ -746,15 +779,24 @@ async fn initial_selected_signal_case(
         assert_eq!(peer.unique(), 1);
     }
     if signal == Some("received-primary") {
-        received::private_primary::exercise(f, peer, native, &room.id, algorithm).await;
+        received::private_primary::exercise(f, &admission, peer, native, &room.id, algorithm).await;
         return;
     }
     if signal == Some("received-retained") {
-        received::retained::exercise(f, peer, native, &room.id, algorithm).await;
+        received::retained::exercise(f, &admission, peer, native, &room.id, algorithm).await;
         return;
     }
     if signal == Some("received-private") {
-        received::privacy::exercise(f, peer, native, &room.id, algorithm).await;
+        received::privacy::exercise(
+            f,
+            &admission,
+            peer,
+            native,
+            receiver.unwrap(),
+            &room.id,
+            algorithm,
+        )
+        .await;
         return;
     }
     if signal == Some("received-outcome-restart") {

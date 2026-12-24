@@ -374,6 +374,7 @@ impl Store {
             self.connector(&r.connector)?.conversational,
             self,
         )?;
+        let context = context.map(|exported| exported.json);
         // Remote memory is not authority. A changed membership/sharing revision,
         // identity, membership epoch or credential ceiling starts fresh memory.
         let policy = crate::provider_chat_context::authority_policy(self, &tx, &credential, &r)?;

@@ -561,8 +561,8 @@ impl Store {
         snapshots::publish(self, pending)?;
         Ok(result)
     }
-    /// Keep at least 30 days on the persistent profile. The existing
-    /// journal DELETE trigger advances the cursor floor in the same transaction.
+    /// Keep at least 30 days on the persistent profile. The cursor
+    /// floor advances once, in the same transaction.
     pub fn prune_conversation_journal(&self, before: i64, maximum: u32) -> Result<u32> {
         if before > crate::now() - 30 * 86400 || maximum == 0 || maximum > 1000 {
             return Err(invalid());
@@ -578,7 +578,7 @@ impl Store {
         let (rows, permit) = self
             .authority_writer_boundary
             .capture_journal_retention(self, &tx, cutoff, limit)?;
-        let mut count = 0;
+        let (mut count, mut highest) = (0, 0);
         {
             let mut delete = tx
                 .prepare_cached("DELETE FROM journal WHERE sequence=?1")
@@ -586,11 +586,12 @@ impl Store {
             for sequence in rows {
                 let deleted = delete.execute([sequence]).map_err(|_| Error::storage())?;
                 if deleted != 0 {
-                    order::pruned(&tx, sequence)?;
+                    highest = highest.max(sequence);
                 }
                 count += deleted;
             }
         }
+        order::pruned(&tx, count, highest)?;
         drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
         Ok(count as u32)

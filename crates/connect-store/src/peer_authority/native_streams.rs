@@ -425,6 +425,28 @@ fn dtmf_scene_scopes(
         .map(|id| AuthorityScope::identity(id, AuthorityMode::Read))
         .collect::<Result<Vec<_>>>()?;
     scopes.extend(store.telephone_scene_scopes(c, &intent.conversation_id, &intent.session_id)?);
+    // A member may have moved to a telephone inside the running Session. The
+    // account behind it is named by that member's verified endpoint.
+    if let Some(owner) = crate::operations::application::installed(c) {
+        let limit = store.limits().connections;
+        let mut accounts = std::collections::BTreeSet::new();
+        for id in &ids {
+            for endpoint in owner.resources.participant_endpoints(id, limit)? {
+                if endpoint.verified() && endpoint.transport.as_str() == "telephone" {
+                    accounts.insert(endpoint.route_owner);
+                }
+            }
+        }
+        if accounts.len() > limit {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "DTMF scene exceeds its bounded profile",
+            ));
+        }
+        for id in &accounts {
+            scopes.push(AuthorityScope::identity(id, AuthorityMode::Read)?);
+        }
+    }
     AuthorityScope::merged(&scopes)
 }
 impl Store {

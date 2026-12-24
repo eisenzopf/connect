@@ -449,6 +449,16 @@ fn project(
     }))
 }
 
+/// What contracts/gate6-event-writers.json names for each fact. The event
+/// already carries every one of these IDs, so this reveals nothing more.
+fn correlation<'a>(data: &JournalData, cid: &'a str, sid: &'a str, event: &'a str) -> &'a str {
+    match data {
+        JournalData::ConversationClosed(_) => cid,
+        JournalData::SessionParticipantJoined(_) | JournalData::SessionParticipantLeft(_) => event,
+        _ => sid,
+    }
+}
+
 /// Every journal entry that `context_event` shows this reader, oldest first.
 #[cfg(test)]
 pub(crate) fn history_for_test(
@@ -472,14 +482,4 @@ pub(crate) fn history_for_test(
         shown.extend(context_event(c, actor, &member, row)?);
     }
     Ok(shown)
-}
-
-/// What contracts/gate6-event-writers.json names for each fact. The event
-/// already carries every one of these IDs, so this reveals nothing more.
-fn correlation<'a>(data: &JournalData, cid: &'a str, sid: &'a str, event: &'a str) -> &'a str {
-    match data {
-        JournalData::ConversationClosed(_) => cid,
-        JournalData::SessionParticipantJoined(_) | JournalData::SessionParticipantLeft(_) => event,
-        _ => sid,
-    }
 }

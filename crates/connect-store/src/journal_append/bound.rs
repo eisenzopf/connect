@@ -1,6 +1,6 @@
 //! Runtime operations and Connection deliveries already carry the exact
 //! recipient, epoch, provenance and revision. Bind those facts directly.
-//! The same append guard, BEFORE trigger and RETURNING checks still apply.
+//! The same row checks, append guard and RETURNING checks still apply.
 use super::*;
 use rusqlite::{params_from_iter, ToSql};
 
@@ -40,13 +40,13 @@ pub(super) fn statement(rows: usize) -> Result<String> {
 }
 
 const ROWS: &str = "
- WITH v(id,recipient,conversation_id,kind,member,epoch,revision,source,data) AS (VALUES ";
+ WITH v(id,recipient,conversation_id,kind,member,epoch,revision,source,data) AS MATERIALIZED (VALUES ";
 const SELECTED: &str = concat!(
-    ")
- SELECT id,",
-    parents!(),
-    ",kind,NULL,NULL,NULL,NULL,NULL,member,epoch,CAST(strftime('%s','now') AS INTEGER),revision,source,data
- FROM v WHERE true"
+    "),
+ ",
+    row_columns!(),
+    " AS (SELECT 0,id,recipient,conversation_id,kind,NULL,NULL,NULL,NULL,NULL,member,epoch,CAST(strftime('%s','now') AS INTEGER),revision,source,data FROM v)",
+    checked_rows!()
 );
 const ROWS_OVERHEAD: usize = ROWS.len() + SELECTED.len() + SKIP_PRESENT.len() + RETURNING.len();
 
@@ -59,14 +59,13 @@ pub(super) fn append(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usize> {
         let (destination, _) = APPEND_SQL.split_once('\n').ok_or_else(Error::storage)?;
         let sql = format!(
             "{destination}
-             WITH v AS (SELECT key,value->>'id' AS id,value->>'recipient' AS recipient,
-                    value->>'conversation_id' AS conversation_id,value FROM json_each(?1))
-             SELECT id,{},value->>'kind',
+             WITH {} AS MATERIALIZED (SELECT key,value->>'id',value->>'recipient',value->>'conversation_id',value->>'kind',
                     NULL, NULL, NULL, NULL, NULL, value->>'recipient_participant_id',
                     value->>'recipient_epoch', CAST(strftime('%s','now') AS INTEGER),
                     value->>'resource_revision', value->>'source_json', value->>'data_json'
-             FROM v WHERE true ORDER BY key{SKIP_PRESENT}{RETURNING}",
-            parents!()
+             FROM json_each(?1)){} ORDER BY position{SKIP_PRESENT}{RETURNING}",
+            row_columns!(),
+            checked_rows!()
         );
         let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
         let envelope = serde_json::to_string(rows).map_err(|_| Error::storage())?;

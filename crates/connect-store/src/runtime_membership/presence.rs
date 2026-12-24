@@ -225,6 +225,12 @@ impl Index {
         .unwrap()
         .unwrap()
     }
+
+    /// The Session role as installed now, also while the room is ahead of it.
+    pub(crate) fn installed_role_for_test(&self, sid: &str, pid: &str) -> String {
+        let directory = self.0.get().unwrap().directory.read().unwrap();
+        directory.sessions[sid].original[pid].session_role.clone()
+    }
 }
 
 impl Session {

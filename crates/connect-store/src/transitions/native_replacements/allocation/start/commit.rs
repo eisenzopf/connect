@@ -1081,11 +1081,12 @@ impl Store {
         )?;
         tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,observation_json) VALUES(?1,?2,'native-replacement-commit',?1,'none','unknown',1,1,?3)",params![a.effect,p.record,a.expected]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id,started) VALUES(?1,'commit',?2,?3,1)",params![p.record,a.attempt,a.effect]).map_err(|_|Error::storage())?;
-        tx.execute(
+        crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(OperationState::Preparing),
             "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='preparing'",
             [&p.record],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         workers::invalidate(&tx, &p.record)?;
         native_handoffs::touch(&tx, &p.record, self)?;
         let record = rows::by_record(&tx, &p.record)?.record;
@@ -1616,11 +1617,7 @@ impl Store {
             .map_err(|_| Error::storage())?;
         // Never touch the retained peer. Old cleanup may already have recorded
         // this exact retirement while the captured result awaited projection.
-        tx.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1 AND retired=0",
-            [source],
-        )
-        .map_err(|_| Error::storage())?;
+        crate::operations::budget::retire_lifetimes(&tx, "connection_id=?1", [source])?;
         tx.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND generation=?2 AND state!='retired'",params![source,saved["source_generation"].as_u64().ok_or_else(invalid)?]).map_err(|_| Error::storage())?;
         // The physical effect already happened under its original revision
         // fence. Later metadata mutations cannot erase it or cause replay.
@@ -1662,28 +1659,21 @@ impl Store {
         }
         // One update completes the operation, releases its worker and
         // touches its revision; its event follows the lifecycle check below.
-        let completed = tx
-            .execute(
-                "UPDATE operations SET state='completed',result_json=?2,lease_owner=NULL,lease_expires_at=NULL,worker_runtime=NULL,worker_generation=MIN(worker_generation+1,9007199254740991),revision=revision+1,updated_at=?3 WHERE record_id=?1 AND revision<9007199254740990",
+        let completed = crate::operations::update_operation(&tx, crate::operations::Prior::state(row.record.state), "UPDATE operations SET state='completed',result_json=?2,lease_owner=NULL,lease_expires_at=NULL,worker_runtime=NULL,worker_generation=MIN(worker_generation+1,9007199254740991),revision=revision+1,updated_at=?3 WHERE record_id=?1 AND revision<9007199254740990",
                 params![p.record, result.to_string(), recorded_at],
-            )
-        .map_err(|_error| {
-            #[cfg(feature = "test-support")]
-            if let rusqlite::Error::SqliteFailure(code, _) = &_error {
-                tracing::debug!(
-                    target: "connect_store::replacement_terminal_sql",
-                    operation_record = p.record.as_str(),
-                    sqlite_extended_code = code.extended_code,
-                    "Original replacement completion UPDATE failed"
-                );
-            }
-            Error::storage()
-        })?;
+            )?;
         if completed != 1 {
             return Err(conflict());
         }
         tx.execute("INSERT INTO native_replacement_lifetimes(operation_record_id,credential_id,key_id,device_id,endpoint_id,participant_id,membership_epoch,generation,resources_json,source_expires_at,attempt_runtime,attempt_id,effect_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![p.record,descriptor["credential_id"].as_str().ok_or_else(invalid)?,descriptor["key_id"].as_str().ok_or_else(invalid)?,target.device_id,target.connection.endpoint_id,target.connection.participant_id,target.connection.membership_epoch,target.connection.generation,p.facts.resources,p.facts.source_expires_at,p.runtime,p.attempt,p.effect]).map_err(|_| Error::storage())?;
-        tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation,retired) VALUES(?1,?2,?3,?4,?5)",params![p.record,target.connection.connection_id,p.runtime,target.connection.generation,stopped]).map_err(|_| Error::storage())?;
+        crate::operations::budget::open_lifetime(
+            &tx,
+            &p.record,
+            &target.connection.connection_id,
+            &p.runtime,
+            target.connection.generation,
+            stopped,
+        )?;
         if !stopped {
             if let Some(lineage) = &p.facts.private_successor {
                 // New rows remain invisible under this full writer until the

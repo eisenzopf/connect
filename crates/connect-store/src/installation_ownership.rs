@@ -952,7 +952,11 @@ impl Store {
         if let Some(owner) = &owner {
             self.ensure_authority_projection(&connection, owner)?;
         }
-        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
+        let facts = crate::authority_facts::Interval::writer(
+            &connection,
+            owner.as_ref(),
+            &self.authority_writer_boundary,
+        );
         Ok(ConnectionGuard {
             _facts: facts,
             writer,
@@ -997,7 +1001,11 @@ impl Store {
         if let Some(owner) = &owner {
             self.ensure_authority_projection(&connection, owner)?;
         }
-        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
+        let facts = crate::authority_facts::Interval::writer(
+            &connection,
+            owner.as_ref(),
+            &self.authority_writer_boundary,
+        );
         Ok(ConnectionGuard {
             _facts: facts,
             writer,

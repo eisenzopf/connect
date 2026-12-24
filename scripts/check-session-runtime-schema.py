@@ -372,9 +372,13 @@ def verify():
             db.create_function(name, 2, no_live_authority)
         transform = installed_declarations(lib, parents)
         for name in migrations:
-            db.executescript(transform(name, (STORE / 'migrations' / name).read_text()))
+            if name < base[1]:
+                db.executescript(transform(name, (STORE / 'migrations' / name).read_text()))
         db.execute(view[1])
         db.executescript((STORE / 'migrations' / base[1]).read_text())
+        for name in migrations:
+            if name > base[1]:
+                db.executescript((STORE / 'migrations' / name).read_text())
         db.executescript((STORE / 'src/runtime_sql_indexes/indexes.sql').read_text())
         if any(r[3] == 'creator_identity' for r in db.execute('PRAGMA foreign_key_list(conversations)')):
             raise ValueError('Conversation creation still requires the ordinary identity table')

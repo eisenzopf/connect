@@ -104,6 +104,11 @@ holds at most 256 event references; notification pressure never blocks media or
 the journal. Queue loss requires a detectable gap, resync or disconnect. Apply
 revocation immediately and check each queued delivery against current access.
 
+An event's `source.kind` names the part of the server that recorded it. It is
+informational. New values can appear at any time, so a client must accept a value
+it does not know and must not decide anything by it. Event `kind` and its typed
+`data` carry the meaning.
+
 ## Transient observations
 
 `session.observation` has a typed kind: transcript, speech or action-request.

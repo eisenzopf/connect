@@ -1443,7 +1443,7 @@ impl MediaPolicy for Policy {
         }
         Ok(matches!(
             invocation.read,
-            consultation::AudienceRead::Consult(_, Some(_))
+            consultation::AudienceRead::Consult(..)
         ))
     }
 
