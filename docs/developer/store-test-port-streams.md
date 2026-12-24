@@ -191,7 +191,7 @@ tests then failed, and passed again with the check in place.
 | | Limit of five attempts | `stolen_challenge_without_device_key_...`, `installed_bad_claims_exhaust_...` |
 | | Proof of the device key | The same two |
 | `peer_authority` | Proof expiry | `peer_proof_expiry_can_only_narrow_...`, `conversation_create_source_expiring_...` |
-| `authority_fences` | A write proof covers the exact scope | `held_write_proof_reuses_exact_scope_...`, `membership_and_provisioning_reuse_...`, `session_commands_do_not_wait_...`, `sip_claim_preparation_...` |
+| `authority_fences` | A write proof covers the exact scope | `held_write_proof_reuses_exact_scope_...`, `membership_and_provisioning_reuse_...`, `sip_claim_preparation_...` |
 | `audience` | Only an original member is in a Session's audience | `audience_answers_for_all_kinds_...`, `audience_rechecks_history_...` |
 | `user_delegation` | The issuer must allow the consent | `consent_refuses_...`, `imported_consent_...`, `installed_consent_replays_...`, `successor_scope_drift_...` |
 | `sessions::presence_tests` | Only active members are listed | `an_invitation_without_its_original_member_...`, `four_party_presence_...` |
@@ -205,6 +205,11 @@ tests then failed, and passed again with the check in place.
 | | A lost connection wakes the owner | `flow_facts::reconnect_wakes::seed_and_later_loss_...` |
 | | Another person's epoch, a new participant's identity, the format-by-format answer, the order of media | One each of the three tests on the old rule, and the order test |
 | | The connection's own offer, its direction, the recorded result, a lost change, a late answer | `negotiated_media` (both tests) and `an_audio_only_connection_gains_no_video_...` |
+
+`session_commands_do_not_wait_...` is no longer listed for the write proof. It
+failed about half the time with every check in place: ending an accepted call
+keeps no lock on its issuer, so the revocation it waited for was already through.
+It now checks for that action that the revocation ends the admission in use.
 
 These checks could be taken away without a failure, because another check refuses
 the same case: the issuer, state and current-binding checks of an enrollment, the
