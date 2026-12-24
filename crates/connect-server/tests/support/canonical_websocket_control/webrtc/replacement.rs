@@ -59,6 +59,12 @@ pub(super) async fn signed_original_status(target: &mut Peer, cid: &str, operati
     let mut status = None;
     for _ in 0..128 {
         let frame = target.read().await;
+        // The server also tells this browser about the change on its own.
+        if frame.original()["in_reply_to"].is_null() {
+            assert_eq!(frame.kind(), "operation.updated", "{:?}", frame.original());
+            assert_eq!(frame.original()["payload"]["operation_id"], operation);
+            continue;
+        }
         assert_eq!(frame.original()["in_reply_to"], id);
         assert_eq!(frame.original()["cid"], cid);
         assert_eq!(frame.original()["sid"], "http3-media-session");

@@ -33,6 +33,7 @@ async fn target_av(f: &Fixture, may_end: bool) -> (CanonicalClientConfig, String
         for name in [
             "connection.end",
             "connection.update",
+            "stream.unsubscribe",
             "capability.advertise",
         ] {
             if !scope.operations.iter().any(|known| known == name) {
@@ -197,7 +198,11 @@ async fn decode_original_public_video(
                 let status =
                     super::super::replacement::signed_original_status(target, cid, operation).await;
                 assert_eq!(status["record_id"], record);
-                assert_eq!(status["state"], "preparing");
+                // The cut is recorded beside the media, so either is right.
+                assert!(
+                    matches!(status["state"].as_str(), Some("preparing" | "committing")),
+                    "{status}"
+                );
                 match serde_json::from_value::<Phase>(status["webrtc_public_video_phase"].clone())
                     .unwrap()
                 {

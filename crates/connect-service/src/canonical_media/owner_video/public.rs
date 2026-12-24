@@ -3,7 +3,7 @@
 //! No Session guard or Store reader crosses any physical wait.
 use super::{ready::Receipt, NativeMove, Video};
 use crate::{
-    canonical_media::owner_continuation::Invocation,
+    canonical_media::{owner_continuation::Invocation, Connection},
     session_runtime::replace_participant_control::HeldPhase,
 };
 use connect_protocol::{Error, Result};
@@ -162,6 +162,10 @@ impl Video {
         {
             return Err(Error::forbidden());
         }
+        let source = runtime
+            .media
+            .entry(&scopes[0].source().connection)
+            .map_err(|_| Error::forbidden())?;
         self.public
             .cut
             .set(Cut {
@@ -174,8 +178,8 @@ impl Video {
             .map_err(|_| Error::forbidden())?;
         // The anchor and guarded writer are now fixed. This publishes
         // only the challenge. No decoder proof is inferred from it.
-        invoke(root, warm.start()).await?;
-        invoke(root, warm.request_initial_picture()).await?;
+        invoke(root, &source, warm.start()).await?;
+        invoke(root, &source, warm.request_initial_picture()).await?;
         root.current()?;
         // A bridge reader needs both the cut and the first complete frame.
         // The latter may already be recorded or may need the recovery picture.
@@ -208,7 +212,7 @@ impl Video {
                 }
                 _=tokio::time::sleep_until(recovery.unwrap_or(root.deadline)),if recovery.is_some()=>{
                     recovery=None;
-                    invoke(root,warm.request_recovery_picture()).await?;
+                    invoke(root, &source, warm.request_recovery_picture()).await?;
                 }
             }
         }
@@ -226,7 +230,7 @@ impl Video {
             }
             root.wait_release(&cancel, excluded).await?;
         }
-        invoke(root, warm.request_final_picture()).await?;
+        invoke(root, &source, warm.request_final_picture()).await?;
         scopes[0]
             .wait_final_keyframe_submission()
             .await
@@ -240,12 +244,23 @@ impl Video {
 
 /// Only a linear original token and an observed metadata release can
 /// authorize re-entry. A fresh invocation cannot replace the first one.
+///
+/// Core asks for the picture under the source's own ordinary publication. The
+/// source's setup leaves that publication out while the Store is busy, and
+/// its established packets never need it, so it is made current here first.
 async fn invoke<'a>(
     root: &NativeMove,
+    source: &Arc<Connection>,
     action: std::pin::Pin<
         Box<dyn std::future::Future<Output = ControlResult<Attempt<'a>>> + Send + 'a>,
     >,
 ) -> Result<()> {
+    let runtime = root.current()?;
+    let store = &runtime.media.store;
+    crate::canonical_consultation::retry_metadata(store, &root.cancel, || async {
+        source.prepare_own_route(store)
+    })
+    .await?;
     let (mut result, mut excluded) = metadata_release::recording_async(action).await;
     loop {
         match result.map_err(|_| Error::forbidden())? {
