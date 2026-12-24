@@ -84,7 +84,7 @@ impl Call {
     /// Someone else joins the conversation, but not the call.
     async fn add(&self, name: &str) {
         let (store, cid) = (&self.world.store, &self.world.conversation);
-        let person = store.create_identity(name).unwrap().id;
+        let person = store.create_identity(&format!("later-{name}")).unwrap().id;
         let end = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             let revision = store.membership_snapshot(&self.world.key, cid);
