@@ -35,7 +35,7 @@ pub(super) async fn acknowledge(
     content: &str,
     provider_ref: &str,
     mut capture: Option<&mut crate::agent_observations::Capture>,
-    truncated: &mut bool,
+    truncated: &AtomicBool,
     ended: &mut bool,
     stop: &CancellationToken,
 ) -> Result<String> {
@@ -48,7 +48,13 @@ pub(super) async fn acknowledge(
                 if let Some(capture) = capture.as_deref_mut() {
                     capture.observe(&decoded);
                 }
-                if let Some(body) = repeated(&text, content, truncated)? {
+                let mut cut = false;
+                let body = repeated(&text, content, &mut cut)?;
+                // The wait can end at any time, so say this at once.
+                if cut {
+                    truncated.store(true, Ordering::Release);
+                }
+                if let Some(body) = body {
                     return Ok(body);
                 }
                 if decoded.is_terminal() {
@@ -129,7 +135,7 @@ pub(super) async fn deliver(
         }
     };
     let proof = proof.ok_or_else(Error::storage)?;
-    let mut truncated = false;
+    let truncated = AtomicBool::new(false);
     let delivered = current_io(&selected, async {
         *ws = Some(socket_with_limit(url, secret, 512 * 1024).await?);
         if stop.is_cancelled() || !selected.current() {
@@ -147,7 +153,7 @@ pub(super) async fn deliver(
             &content,
             created.provider_ref(),
             None,
-            &mut truncated,
+            &truncated,
             ended,
             stop,
         )
@@ -168,7 +174,7 @@ pub(super) async fn deliver(
             Ok(applied)
         }
         Err(error) => {
-            if truncated {
+            if truncated.load(Ordering::Acquire) {
                 let rejected = Arc::new(proof.rejected(AssistantContextFailure::Truncated));
                 retry(|| {
                     let s = service.store.clone();

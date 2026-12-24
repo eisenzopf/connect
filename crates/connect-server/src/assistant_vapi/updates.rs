@@ -324,21 +324,17 @@ pub(super) async fn exchange(
                 .send(message)
                 .await
                 .map_err(|_| problem_error("provider-context-unconfirmed"))?;
-            let mut truncated = false;
             let mut end = false;
             let body = initialization::acknowledge(
                 socket,
                 &sending.content,
                 applied.provider_ref(),
                 capture.as_mut(),
-                &mut truncated,
+                &sending.truncated,
                 &mut end,
                 stop,
             )
             .await;
-            if truncated {
-                sending.truncated.store(true, Ordering::Release);
-            }
             if end {
                 terminal.store(true, Ordering::Release);
             }
