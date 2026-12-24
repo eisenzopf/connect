@@ -69,6 +69,11 @@ impl NativeMediaOrigin {
             .stream_revision
             .compare_exchange(before, after, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
+        drop(control);
+        if after != before {
+            // A first audio already observed on this revision can now record.
+            active.revision_changed.notify(usize::MAX);
+        }
         Ok(())
     }
 

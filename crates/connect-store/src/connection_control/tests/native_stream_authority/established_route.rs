@@ -552,6 +552,38 @@ fn a_first_real_audio_is_recorded_across_changes_that_end_nobody() {
     }
 }
 
+/// When someone else moves to another device, this person's streams move on
+/// one revision. A first audio waiting for that revision is recorded again.
+#[test]
+fn another_persons_device_move_wakes_a_waiting_first_audio() {
+    use std::{future::Future, pin::Pin};
+    fn woken(wait: Pin<&mut impl Future<Output = ()>>) -> bool {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        wait.poll(&mut cx).is_ready()
+    }
+    let (_f, _, leases, _call) = signal_fixture::signal_pair_roster();
+    let origin = leases[0].origin();
+    let before = origin.retained_stream_revision_for_test().unwrap();
+    let waiting = || Box::pin(origin.flow_recording_changes().unwrap());
+
+    let mut unchanged = waiting();
+    origin.observe_replacement_receiver(before, before).unwrap();
+    assert!(origin
+        .observe_replacement_receiver(before + 1, before + 2)
+        .is_err());
+    assert!(!woken(unchanged.as_mut()));
+
+    let mut moved = waiting();
+    origin
+        .observe_replacement_receiver(before, before + 1)
+        .unwrap();
+    assert_eq!(
+        origin.retained_stream_revision_for_test().unwrap(),
+        before + 1
+    );
+    assert!(woken(moved.as_mut()));
+}
+
 #[test]
 fn a_change_that_takes_nothing_away_keeps_every_route() {
     for change in [
