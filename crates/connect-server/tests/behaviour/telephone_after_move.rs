@@ -44,7 +44,11 @@ async fn call_with_consultant(host: &mut Host) -> (Call, Consulted) {
     let mut call = negotiate_call_for(host, &[], &sender_may).await;
     activate_call(&mut call).await;
     let participant = join_without_media(host, &mut call, &identity).await;
-    let (config, endpoint) = host.device(&identity, "consulted", &["stream.subscribe"]);
+    let (config, endpoint) = host.device(
+        &identity,
+        "consulted",
+        &["stream.subscribe", "dtmf.receive", "connection.end"],
+    );
     let client = CanonicalClient::open(config.clone()).await.unwrap();
     let person = Consulted {
         participant,

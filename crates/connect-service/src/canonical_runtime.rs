@@ -113,7 +113,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) busy_handoff_cuts: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(feature = "test-support")]
-    pub(crate) tone_gate: std::sync::Mutex<Option<Arc<crate::canonical_native_dtmf::gate::ToneGate>>>,
+    pub(crate) tone_gate:
+        std::sync::Mutex<Option<Arc<crate::canonical_native_dtmf::gate::ToneGate>>>,
     #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
