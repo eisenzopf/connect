@@ -334,10 +334,11 @@ steps, and `canonical_consultation/ending.rs` runs them:
 
 1. The Store takes the consultant's private connection its rights and admits no
    later one. The server closes that connection, its private phone or browser route
-   and the private assistant's loop. This may take 10 seconds.
+   and the private assistant's loop. This may take 10 seconds. A phone leaves Core's
+   audio at once (`detach_session_connection`). Its BYE goes on beside the call, because
+   an unreachable phone takes up to 11 seconds, and nobody waits for that.
 2. Core restores the original programmes of everyone who is still connected. This may
-   take 15 seconds, because an unreachable phone leaves Core up to 11 seconds after it
-   was hung up. A changed scene is planned again. The server waits for changes and
+   take 15 seconds. A changed scene is planned again. The server waits for changes and
    never asks on a timer.
 3. The journal records the end. The restored audio doesn't wait for it.
 

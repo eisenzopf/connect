@@ -19,8 +19,8 @@ use tokio::time::Instant;
 /// How long the private device may take to be gone. Its audio stops at once.
 /// The rest is the time that a network connection needs to close.
 const SHUT_OFF: Duration = Duration::from_secs(10);
-/// How long giving the call back may take. An unreachable phone leaves Core up
-/// to eleven seconds after it was hung up.
+/// How long giving the call back may take, with every wait for another change to
+/// one of the connections. It waits for no phone to confirm its BYE.
 const GIVE_BACK: Duration = Duration::from_secs(15);
 
 fn unconfirmed(step: &str) -> Error {
@@ -120,9 +120,10 @@ impl Runtime {
 
     /// Take the consulted person's private device off the consultation, for
     /// good. This returns only after the core and the private browser route have
-    /// dropped it, a private phone is refused every packet, and the private
-    /// assistant's loop can carry nothing more. A device that comes later is refused by the Store. This also
-    /// serves a consultation that never switched.
+    /// dropped it, a private phone has left Core's audio and is refused every
+    /// packet, and the private assistant's loop can carry nothing more. A device
+    /// that comes later is refused by the Store. This also serves a consultation
+    /// that never switched.
     pub(crate) async fn shut_off_consulted(&self, record: &str) -> Result<()> {
         // In memory and first: from here on no read for this device succeeds.
         let port = self.media.store.withdraw_consulted_connection(record)?;
@@ -130,15 +131,19 @@ impl Runtime {
         if let Some(id) = &port {
             self.media.close_private_audio(id);
         }
-        // Cancelled, a phone is refused every further packet at once. Its BYE
-        // takes as long as the other side needs, so nothing waits for it here:
-        // the next step gives no call back while Core still connects the phone.
+        // Cancelled, a phone is refused every further packet at once, and it
+        // leaves Core's audio here. Its BYE goes on in the call's own worker for
+        // as long as the other side needs. Nothing waits for that.
         if let Some(host) = self
             .initial_telephone_host
             .get()
             .and_then(crate::back_reference::BackRef::upgrade)
         {
-            host.end_private(record);
+            if let Some(phone) = port.as_ref().filter(|_| host.end_private(record)) {
+                if let Some(session) = self.consultation_scene(record)? {
+                    self.core.detach_session_connection(&session, phone);
+                }
+            }
         }
         let assistant = async {
             match self.consultation_initializer.get() {
@@ -181,6 +186,16 @@ impl Runtime {
         Ok(())
     }
 
+    /// The Core Session whose audio this consultation split, once it did.
+    fn consultation_scene(&self, record: &str) -> Result<Option<SessionId>> {
+        let audiences = self
+            .consultation_audiences
+            .lock()
+            .map_err(|_| Error::storage())?;
+        let audience = audiences.get(record);
+        Ok(audience.map(|audience| SessionId::from_string(audience.session.clone())))
+    }
+
     /// Give the call back to everyone who is still connected. An answer is
     /// `Ok` once Core has done it, or when there is nobody left to connect.
     pub(crate) async fn end_hold(self: &Arc<Self>, record: &str) -> Result<()> {
@@ -189,17 +204,10 @@ impl Runtime {
         let mut changes = MovementWait::new(&self.media.store);
         loop {
             changes.arm()?;
-            let session = {
-                let audiences = self
-                    .consultation_audiences
-                    .lock()
-                    .map_err(|_| Error::storage())?;
-                match audiences.get(record) {
-                    Some(audience) => SessionId::from_string(audience.session.clone()),
-                    // The Session has ended with everything in it, or Core's
-                    // answer to the switch could not be kept.
-                    None => return Err(unconfirmed("Nothing is left to give back")),
-                }
+            // The Session has ended with everything in it, or Core's answer to
+            // the switch could not be kept.
+            let Some(session) = self.consultation_scene(record)? else {
+                return Err(unconfirmed("Nothing is left to give back"));
             };
             let Ok(clock) = self.core.staged_media_selection_clock(&session) else {
                 if self.core.session(&session).is_none() {

@@ -4250,6 +4250,12 @@
       "path": "patches/rvoip/connect-audience-member-change-release.patch",
       "sha256": "ddd2056a954ebbec0b2d9cf9de87b4a269f0c41856d034f2dc2207daf4a1607e",
       "source": "Report an audience switch that meets another change to a member's connection as busy, with the release of that member's permit as the event to wait for. Nothing has changed at that point, so the same plan may be tried again. Adds a test-only hold of one member's permit."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-detach-session-connection.patch",
+      "sha256": "cf75f6f48710543ec35b99cbba5fcbac73bcdc1fe3e5cac95fa368ef315a2d69",
+      "source": "Let the application take one connection out of its Session's audio at once, before the adapter has closed it. An unreachable phone needs seconds to confirm its BYE, and no plan over the remaining connections may wait for that. The application still ends the connection."
     }
   ]
 }
