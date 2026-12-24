@@ -4238,6 +4238,24 @@
       "path": "patches/rvoip/connect-installed-publication-release.patch",
       "sha256": "8f4273b7695ab0578fc4f028c391bb8fbdc6461fa82b14576a6a9124833693bc",
       "source": "Record exact installed publication refusals for Core control and retirement, UCTP and WebRTC activation. Wait only on real contention, preserving terminal cancellation, generation and authority checks."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-end.patch",
+      "sha256": "d60e9adcc2c276991e643e528a7fd8256a616f43bb4f260152574118c54b23a6",
+      "source": "End a phone call for a session refresh only when the other side says that it is gone, is silent twice, or the agreed interval ends (RFC 4028 section 10). Repeat a refused refresh instead of hanging up. A deadline that wakes late after a standstill of the process ends nothing."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-headers.patch",
+      "sha256": "959b4712a3a5ef38dca76eee3b2316bd4a64eb7f206378641f5fe463b3864dd2",
+      "source": "Send Session-Expires once in a session refresh by re-INVITE. A caller that also offers session timers added it twice, so the request was refused before it left."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-timer-refresher.patch",
+      "sha256": "9a95d10ec6769e822ac2618807932be78209b291fba213ff6aef1690753407b0",
+      "source": "Run no session timer when the caller offered none and the 2xx names no refresher (RFC 4028 section 9)."
     }
   ]
 }
