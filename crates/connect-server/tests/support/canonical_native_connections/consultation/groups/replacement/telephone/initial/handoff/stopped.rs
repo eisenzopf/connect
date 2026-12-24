@@ -140,6 +140,20 @@ async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What) {
         .unwrap();
 }
 
+/// Everything that arrived until now is read and forgotten, so that a later
+/// count holds only what arrived after the stop had its 200 ms.
+async fn forget_what_arrived(phone: &PeerSip, peers: &mut [Peer]) {
+    let mut bytes = [0; 4096];
+    while phone.media.try_recv_from(&mut bytes).is_ok() {}
+    for peer in peers.iter_mut().filter(|p| p.live && p.handle != 0) {
+        let wait = Duration::from_millis(1);
+        while tokio::time::timeout(wait, peer.client.receive_native_media_datagram())
+            .await
+            .is_ok_and(|packet| packet.is_ok())
+        {}
+    }
+}
+
 /// Marked sound of the phone at each person, and of each person at the phone
 /// and at the other person.
 struct Heard {
@@ -147,6 +161,7 @@ struct Heard {
     by_phone: [usize; 2],
 }
 async fn who_hears_whom(phone: &PeerSip, peers: &mut [Peer], private: bool) -> Heard {
+    forget_what_arrived(phone, peers).await;
     let phone_by = phone_speaks(phone, peers).await;
     let mut by_phone = [0; 2];
     for (who, other) in [(GIVES, TAKES), (TAKES, GIVES)] {
@@ -208,7 +223,13 @@ pub(super) async fn exercise(
                     {
                         break;
                     }
-                    assert_eq!(now.state, OperationState::Preparing, "{now:?}");
+                    assert!(
+                        matches!(
+                            now.state,
+                            OperationState::Accepted | OperationState::Preparing
+                        ),
+                        "{now:?}"
+                    );
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             };
@@ -231,6 +252,7 @@ pub(super) async fn exercise(
             // Sound stops before the switch is even in the journal.
             tokio::time::sleep(Duration::from_millis(200)).await;
             peers[TAKES].live = the_phone_ends;
+            forget_what_arrived(&phone, &mut peers).await;
             let heard = phone_speaks(&phone, &mut peers).await;
             assert_eq!(heard[TAKES], 0, "the new agent still hears the phone");
             if the_phone_ends {

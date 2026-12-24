@@ -187,11 +187,19 @@ pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::Ses
 /// A read that meets a change says to retry, and so does this one, for a while.
 fn snapshot_now(f: &Fixture) -> connect_protocol::events::SnapshotPage {
     let (credential, room) = reader(f);
+    snapshot_for(f, &credential, &room)
+}
+
+fn snapshot_for(
+    f: &Fixture,
+    credential: &str,
+    room: &str,
+) -> connect_protocol::events::SnapshotPage {
     let until = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         let read = f.server.store.conversation_snapshot(
-            &credential,
-            &room,
+            credential,
+            room,
             serde_json::from_value(json!({})).unwrap(),
         );
         match read {
@@ -205,7 +213,17 @@ fn snapshot_now(f: &Fixture) -> connect_protocol::events::SnapshotPage {
 
 /// The receiver revision of a ready connection as its owner reports it now.
 pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
-    let page = snapshot_now(f);
+    stream_revision_in(snapshot_now(f), id)
+}
+
+/// The same, as the person whose connection it is reads it.
+pub(crate) fn own_stream_revision(f: &Fixture, token: &str, id: &str) -> u64 {
+    let (_, room) = reader(f);
+    let credential = f.server.store.authenticate(token).unwrap().credential_id;
+    stream_revision_in(snapshot_for(f, &credential, &room), id)
+}
+
+fn stream_revision_in(page: connect_protocol::events::SnapshotPage, id: &str) -> u64 {
     page.items
         .into_iter()
         .find_map(|item| match item {
