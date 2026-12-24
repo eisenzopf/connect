@@ -61,8 +61,10 @@ pub(crate) fn session_runtime(
 }
 
 /// A confirmed membership change withdraws the Session roster until its owner
-/// publishes the next one. Only a reader that roster can still admit is told
-/// to retry. A removed member, or one with no grant, is refused as before.
+/// publishes the next one, and reads of it answer busy until then. Only a
+/// reader that roster can still admit is told to retry. A removed member, or
+/// one with no grant, is refused as before. So is everybody, by the roster
+/// itself, once no owner is left to publish.
 fn session_source(
     c: &Connection,
     cid: &str,
@@ -71,25 +73,26 @@ fn session_source(
 ) -> Result<Option<(String, bool)>> {
     let owner = session_runtime(c)?;
     let rosters = &owner.memberships;
-    let refusal = match rosters.session_access(cid, sid, reader.map(|(identity, _)| identity)) {
-        Err(e) if e.code == "forbidden" => e,
+    let busy = match rosters.session_access(cid, sid, reader.map(|(identity, _)| identity)) {
+        Err(e) if e.code == "authority-busy" => e,
         answer => return answer,
     };
-    let pending = match reader {
-        None => rosters.named(cid, sid, None)?,
-        Some((identity, history)) => {
-            let current = member(c, identity, cid, true)?;
-            rosters.named(cid, sid, Some(&current))?
-                || (history
-                    && session_history(c, identity, cid, sid)?
-                    && rosters.named(cid, sid, None)?)
-        }
+    let current = match reader {
+        Some((identity, _)) => Some(member(c, identity, cid, true)?),
+        None => None,
     };
-    Err(if pending {
-        Error::new("authority-busy", "Session membership is changing")
-    } else {
-        refusal
-    })
+    if rosters.named(cid, sid, current.as_ref())? != Some(false) {
+        return Err(busy);
+    }
+    match reader {
+        Some((identity, true))
+            if rosters.named(cid, sid, None)? == Some(true)
+                && session_history(c, identity, cid, sid)? =>
+        {
+            Err(busy)
+        }
+        _ => Err(Error::forbidden()),
+    }
 }
 
 /// The Session's tenant, for a caller whose role was already admitted.
@@ -97,10 +100,9 @@ pub(crate) fn session_tenant(c: &Connection, cid: &str, sid: &str) -> Result<Opt
     let owner = session_runtime(c)?;
     let rosters = &owner.memberships;
     match rosters.session_tenant(cid, sid) {
-        Err(e) if e.code == "forbidden" && rosters.named(cid, sid, None)? => Err(Error::new(
-            "authority-busy",
-            "Session membership is changing",
-        )),
+        Err(e) if e.code == "authority-busy" && rosters.named(cid, sid, None)? == Some(false) => {
+            Err(Error::forbidden())
+        }
         answer => answer,
     }
 }
@@ -383,19 +385,7 @@ pub(crate) fn visible(
     }
     if kind == ContentKind::Session {
         let reader = Some((actor.identity_id.as_str(), true));
-        let access = match session_source(c, conversation, id, reader) {
-            // The next roster is still being published. A committed removal
-            // is already final and does not wait for it.
-            Err(busy) if busy.code == "authority-busy" => {
-                return match member(c, &actor.identity_id, conversation, true) {
-                    Err(e) if e.code == "forbidden" => Ok(false),
-                    Err(e) => Err(e),
-                    Ok(_) => Err(busy),
-                };
-            }
-            access => access?,
-        };
-        let Some((owner, original)) = access else {
+        let Some((owner, original)) = session_source(c, conversation, id, reader)? else {
             return Ok(false);
         };
         return Ok(actor.permits_recipient(&owner)
