@@ -770,6 +770,9 @@ impl Runtime {
             Ok(done) => done,
         };
         *stage = HandoffStage::Settlement;
+        // Declared first, so dropped last: the revision this handoff holds is
+        // given back before its Session is told to end.
+        let half;
         let mut held_record = None;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::NotApplied { attempt, error } => {
@@ -791,10 +794,16 @@ impl Runtime {
                 }
                 return Err(error);
             }
-            managed_final::Outcome::Uncertain { attempt, error } => {
+            managed_final::Outcome::Uncertain {
+                attempt,
+                error,
+                half,
+            } => {
                 if let Some(shadow) = &owner_shadow {
                     shadow.settle_uncertain();
                 }
+                // If Core was entered, nobody can say who hears whom.
+                drop(half);
                 let attempt = Arc::new(attempt);
                 result_capacity.remember_unknown(attempt.clone())?;
                 tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Same started Handoff attempt remains uncertain; no planning retry");
@@ -808,7 +817,9 @@ impl Runtime {
                 handle,
                 observed,
                 cleanup,
+                half: published,
             } => {
+                half = published;
                 if let Some(shadow) = &owner_shadow {
                     if let Some(transfer) = outcome.media.participant_handoff.as_ref().filter(|t| {
                         t.session == sid
@@ -886,6 +897,7 @@ impl Runtime {
             )
             .await?;
         let settled = self.settle_handoff(receipt, result_capacity).await;
+        half.answered();
         settled?;
         if let Some(held) = held_record {
             held.committed();

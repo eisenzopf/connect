@@ -155,6 +155,39 @@ impl Switch {
         self == Self::Unchanged && !begin_unknown && retired
     }
 }
+/// Ends the Session when this handoff stops after Core was entered and before
+/// anybody knows and has saved what it changed. That covers a worker that
+/// panics. A stopping server ends all its Sessions anyway.
+pub(super) struct HalfSwitched {
+    runtime: Arc<Runtime>,
+    session: String,
+    switch: Switch,
+}
+impl HalfSwitched {
+    fn new(runtime: &Arc<Runtime>, session: &SessionId) -> Self {
+        Self {
+            runtime: runtime.clone(),
+            session: session.as_str().to_owned(),
+            switch: Switch::Unchanged,
+        }
+    }
+    /// The answer of Core reached the Store, or was refused by it for good.
+    pub(super) fn answered(mut self) {
+        self.switch = Switch::Unchanged;
+    }
+}
+impl Drop for HalfSwitched {
+    fn drop(&mut self) {
+        if self.switch == Switch::Unchanged || self.runtime.stop.is_cancelled() {
+            return;
+        }
+        tracing::error!(target: "connect_service::canonical_handoff", session = self.session,
+            switch = ?self.switch, "A handoff stopped half way, so its Session ends");
+        if let Ok(writer) = self.runtime.membership_writer() {
+            writer.delivery.interrupt(&self.session);
+        }
+    }
+}
 pub(super) enum Outcome {
     /// Nobody's audio, role or connection changed.
     NotApplied {
@@ -164,6 +197,7 @@ pub(super) enum Outcome {
     Uncertain {
         attempt: connect_store::NativeHandoffAttempt,
         error: Error,
+        half: HalfSwitched,
     },
     Published {
         attempt: connect_store::NativeHandoffAttempt,
@@ -171,6 +205,7 @@ pub(super) enum Outcome {
         handle: AudioHandoffHandle,
         observed: ObservationCustody,
         cleanup: Result<()>,
+        half: HalfSwitched,
     },
 }
 enum Turn {
@@ -370,7 +405,7 @@ impl Runtime {
         let mut post = PostCustody::new(self, lease.attempt_binding())?;
         let mut prepared = Some(cut);
         let mut after_unpublished = false;
-        let mut switch = Switch::Unchanged;
+        let mut half = HalfSwitched::new(self, sid);
         let mut attempt: Option<connect_store::NativeHandoffAttempt> = None;
         let mut timing = CutTiming {
             entered: tokio::time::Instant::now(),
@@ -655,7 +690,7 @@ impl Runtime {
                     )?;
                     let mut commit = || {
                         pilot_mark("physical_enter");
-                        switch = Switch::Entered;
+                        half.switch = Switch::Entered;
                         // Hold the real Session model through this one attempt.
                         // Core itself then reports the contention.
                         #[cfg(feature = "test-support")]
@@ -705,7 +740,7 @@ impl Runtime {
                     };
                     let result = match physical {
                         ManagedCutAttempt::StillUnpublished(same) => {
-                            switch = Switch::Unchanged;
+                            half.switch = Switch::Unchanged;
                             Turn::Still(same)
                         }
                         ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
@@ -740,7 +775,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
-                            switch = Switch::Unchanged;
+                            half.switch = Switch::Unchanged;
                             core_failure = Some(("refused", obligation.failure_boundary(), error));
                             post.install(obligation);
                             Turn::Terminal(Error::forbidden())
@@ -749,7 +784,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
-                            switch = Switch::Possible;
+                            half.switch = Switch::Possible;
                             core_failure =
                                 Some(("effect-possible", obligation.failure_boundary(), error));
                             post.install(obligation);
@@ -815,6 +850,7 @@ impl Runtime {
                         handle,
                         observed,
                         cleanup,
+                        half,
                     });
                 }
                 result => {
@@ -854,10 +890,17 @@ impl Runtime {
                     };
                     timing.report(&attempt, phase, &error, core_failure, cleanup_confirmed);
                     return Ok(
-                        if switch.proves_no_effect(begin_unknown, cleanup_confirmed) {
+                        if half
+                            .switch
+                            .proves_no_effect(begin_unknown, cleanup_confirmed)
+                        {
                             Outcome::NotApplied { attempt, error }
                         } else {
-                            Outcome::Uncertain { attempt, error }
+                            Outcome::Uncertain {
+                                attempt,
+                                error,
+                                half,
+                            }
                         },
                     );
                 }
@@ -881,10 +924,17 @@ impl Runtime {
                     cleanup_confirmed,
                 );
                 return Ok(
-                    if switch.proves_no_effect(begin_unknown, cleanup_confirmed) {
+                    if half
+                        .switch
+                        .proves_no_effect(begin_unknown, cleanup_confirmed)
+                    {
                         Outcome::NotApplied { attempt, error }
                     } else {
-                        Outcome::Uncertain { attempt, error }
+                        Outcome::Uncertain {
+                            attempt,
+                            error,
+                            half,
+                        }
                     },
                 );
             }

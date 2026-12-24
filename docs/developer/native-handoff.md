@@ -133,8 +133,15 @@ attempt unknown, and cannot borrow predecessor tokens.
 
 A published handoff that waits to be saved keeps the next Session revision, so
 `session.end` answers `conflict` until it is saved. That refusal asks the Store
-again. If the worker ends without a result, the revision is given back and the
-Session can be ended while the handoff stays unproven.
+again.
+
+If the switch began and the server can't learn or save what Core did, because the
+worker died or Core could not say, nobody knows who hears whom. The server then
+ends the Session itself: it stops all its media at once and records the end with
+the reason `handoff-interrupted` and no participant as its author. The handoff
+stays `unknown`. A handoff that only waits for a busy Store does not end the call.
+Consultations and returns that stop this way keep their reservation, and
+`session.end` works for them.
 
 The trusted native runtime may turn an actual paired Core media/participant
 observation into `NativeHandoffApplied`. Attribution must match the original

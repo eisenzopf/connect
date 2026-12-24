@@ -103,5 +103,6 @@ back delivery is an ordinary `pending` job, no longer `blocked`.
 
 `behaviour_private_consultation::private_switch_faults` makes the media engine
 refuse a switch, stop inside it, or lose its answer, on a running server with
-three people who speak. The faults exist only with `test-support`. A stopping
+three people who speak. A handoff that stops half way ends the call; a consultation
+or a return that does so leaves the call to be ended by its people. The faults exist only with `test-support`. A stopping
 server still reports the one result it could not save.
