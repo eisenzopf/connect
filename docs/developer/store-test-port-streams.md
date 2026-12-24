@@ -64,13 +64,30 @@ A person now sends only what their connection's own offer names in that
 direction. They receive what it names, and what a later server offer added once
 they signed its answer (`established/negotiated.rs`,
 `session_offer/control_slot/answered.rs`). The rule is in
-`native-established-media.md`.
+`native-established-media.md`. The server reads its permissions once for a
+subscription, before the answer arrives. The signed answer is therefore looked
+up on the live connection when the route is installed.
 
 | Case | Test |
 | --- | --- |
 | Video from the start; the connection offers none, send only, receive only or both; receive-only audio | `negotiated_media::a_call_with_video_gives_each_connection_only_what_it_offered` |
 | Video added by a real upgrade | `established_route::an_audio_only_connection_gains_no_video_from_an_upgrade` |
-| A later video offer: before the answer, after it, recorded, unsubscribed, in the wrong direction, answered late, and lost | `negotiated_media::a_later_offer_lets_its_person_receive_from_their_signed_answer` |
+| A later video offer: before the answer, after it with permissions read before it, recorded, unsubscribed, in the wrong direction, answered late, and lost | `negotiated_media::a_later_offer_lets_its_person_receive_from_their_signed_answer` |
+
+On a running server (`gate6_canonical_runtime` and `gate6_canonical_webtransport`,
+built with the limit):
+
+- Native apps receive a camera and a screen once they have signed the answer, and
+  a device move keeps video both ways. The first version of the limit refused the
+  camera here, because it used permissions read before the answer.
+- WebRTC peers decode each other's Opus and VP8 both ways, with subscribing and
+  muting (three tests, run with generated 64x64 VP8 frames). These peers are the
+  Rust WebRTC client. Chrome itself was not run.
+- Phones and private consultations: of 224 tests, 69 passed without the limit. With
+  it 68 of those passed, and the last, a failed DTMF delivery, passes and fails
+  either way when repeated.
+- Of 46 further browser tests, 12 fail with the limit switched off as well as on.
+  Four more failed once and passed when repeated with it on.
 
 ## Decisions
 
