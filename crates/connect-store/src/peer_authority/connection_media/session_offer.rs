@@ -24,6 +24,7 @@ pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revis
 mod private_scope;
 pub(super) use private_scope::{attach_private_keys, require_private_scope};
 mod selection;
+pub(crate) use selection::appearance;
 mod selector;
 mod signed;
 mod wake;

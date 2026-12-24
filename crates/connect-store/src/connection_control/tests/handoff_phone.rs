@@ -13,7 +13,7 @@ const GIVES: usize = 0;
 const PHONE: usize = 1;
 const TAKES: usize = 2;
 
-/// An agent, a caller on a phone and the person who takes the call. Person 3
+/// An agent, a caller on a phone and the AI that takes the call. Person 3
 /// accepted the call too and has no connection.
 struct Call {
     f: Fixture,
@@ -24,7 +24,13 @@ struct Call {
     route: String,
 }
 
-fn endpoint(f: &Fixture, actor: usize, name: &str, address: &str) -> String {
+fn endpoint(
+    f: &Fixture,
+    actor: usize,
+    name: &str,
+    address: &str,
+    transport: EndpointTransport,
+) -> String {
     let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .store
@@ -38,7 +44,7 @@ fn endpoint(f: &Fixture, actor: usize, name: &str, address: &str) -> String {
                     kind: "telephone".into(),
                     platform: "isolated-store-fixture".into(),
                 },
-                transport: EndpointTransport::Telephone,
+                transport,
                 address: address.into(),
                 capabilities: vec!["audio".into()],
                 secret_ref: Some("signal-trunk".into()),
@@ -63,7 +69,7 @@ fn call() -> Call {
         vec!["audio".into(), "video".into()],
         [
             IdentityKind::External,
-            IdentityKind::Human,
+            IdentityKind::Ai,
             IdentityKind::System,
         ],
         None,
@@ -76,6 +82,9 @@ fn call() -> Call {
         let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope.operations.push("stream.subscribe".into());
+        scope
+            .operations
+            .extend(["dtmf.send".into(), "dtmf.receive".into()]);
         if actor != PHONE {
             scope.operations.push("session.handoff".into());
         }
@@ -87,7 +96,13 @@ fn call() -> Call {
     }
     let gives = consultation_reads::ready(&f, GIVES);
     let takes = consultation_reads::ready(&f, TAKES);
-    let number = endpoint(&f, PHONE, "caller-phone", "+15555550111");
+    let number = endpoint(
+        &f,
+        PHONE,
+        "caller-phone",
+        "+15555550111",
+        EndpointTransport::Telephone,
+    );
     let host = f.store.revalidate(&f.admin).unwrap().identity_id;
     let route = f
         .store
@@ -250,6 +265,40 @@ impl Call {
             .unwrap();
         let c = store.connection_with_authority(&writer).unwrap();
         crate::identity::direct::Directory::restrict_for_test(&c, credential, false);
+    }
+    /// How many people the AI on the call writes for.
+    fn written_for(&self, provider: &str) -> usize {
+        self.f
+            .store
+            .try_native_assistant_context_read(&self.takes, &self.f.keys[TAKES], provider)
+            .unwrap()
+            .audience()
+            .len()
+    }
+    /// Who may read what is written down of this connection after a handoff.
+    fn readers(&self, runtime: &str) -> Option<std::collections::BTreeSet<String>> {
+        let c = self.f.store.connection().unwrap();
+        crate::connection_control::handoff_preparation::handed_audience(&c, "session", runtime)
+            .unwrap()
+            .map(|people| people.into_iter().map(|(person, _)| person).collect())
+    }
+    /// Whether this device gets the phone's keys, and whether it may send it any.
+    fn keys(&self, device: &Arc<NativeMediaOrigin>) -> [bool; 2] {
+        use crate::InitialTelephoneSignalDirection::{FromTelephone, ToTelephone};
+        [FromTelephone, ToTelephone].map(|direction| {
+            let read = self.f.store.try_initial_telephone_native_signal_read(
+                self.phone.clone(),
+                device.clone(),
+                direction,
+            );
+            match read {
+                Ok(read) => read.current(),
+                Err(error) => {
+                    assert_eq!(error.code, "forbidden");
+                    false
+                }
+            }
+        })
     }
     fn allow(&self, actor: usize, without: &str) {
         let key = &self.f.keys[actor];
@@ -439,6 +488,9 @@ fn phone_handoff_completes_from_its_own_record() {
         let call = call();
         let origin = call.handoff(disposition);
         let lease = call.prepare(&origin, disposition);
+        assert_eq!(call.keys(&call.gives), [true, true], "its agent so far");
+        let provider = endpoint(&call.f, TAKES, "ai", "ai", EndpointTransport::VapiVoice);
+        assert_eq!(call.written_for(&provider), 4, "everyone hears the AI");
         let (attempt, read) = call.begin(lease);
         drop(read);
         if disposition == OutgoingDisposition::Leave {
@@ -446,6 +498,7 @@ fn phone_handoff_completes_from_its_own_record() {
         }
         let [old, remote, new] = call.ids();
         let leaves = disposition == OutgoingDisposition::Leave;
+        assert_eq!(call.readers(new), None, "nobody was handed over yet");
         let observed = json!({"operation_id":origin.record_id(),"audience_revision":1,
             "receiver_revisions":{old:2,remote:2,new:2},"restored":false,
             "departed_connections":[],"participant_replacement":null,
@@ -482,20 +535,26 @@ fn phone_handoff_completes_from_its_own_record() {
             result["admitted_connection_ids"],
             json!([call.takes.connection_id()])
         );
-        // An AI that takes the call writes down what the caller says. Those of
-        // this handoff may read it, and nobody else in the call.
-        let c = call.f.store.connection().unwrap();
-        let readers: std::collections::BTreeSet<_> =
-            crate::runtime_membership::topology::attempts::receivers::current(&c, "session", new)
-                .unwrap()
-                .into_iter()
-                .map(|(participant, _)| participant)
-                .collect();
-        assert_eq!(
-            readers,
-            [GIVES, PHONE, TAKES]
-                .map(|actor| call.f.pids[actor].clone())
-                .into()
-        );
+        // An AI writes down what it hears, the one that takes the call and the
+        // one that stays to listen. Those of this handoff may read it, and
+        // nobody else in the call.
+        for heard in [old, remote, new] {
+            assert_eq!(
+                call.readers(heard),
+                Some(
+                    [GIVES, PHONE, TAKES]
+                        .map(|actor| call.f.pids[actor].clone())
+                        .into()
+                )
+            );
+        }
+        // An agent who left reads nothing new, but keeps what was already written.
+        let still_here = if leaves { 2 } else { 3 };
+        assert_eq!(call.written_for(&provider), still_here);
+        // Keys go the way the sound goes.
+        assert_eq!(call.keys(&call.takes), [true, true]);
+        if !leaves {
+            assert_eq!(call.keys(&call.gives), [true, false]);
+        }
     }
 }

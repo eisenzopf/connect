@@ -178,6 +178,7 @@ impl Store {
             &native,
             view,
             direction,
+            true,
         )?;
         if !phone.current()
             || !native_read.current()

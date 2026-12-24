@@ -99,7 +99,9 @@ IO and independent current authorization. Prior unselected Observers receive
 empty programmes and gain no access to the later audience or its physical
 metadata. The same applies to anyone else who heard the retained remote, on a
 device or by phone, and isn't named in the handoff. Completed operation replay
-cannot restore an earlier audience. An
+cannot restore an earlier audience. A phone that a handoff retained can't be put
+on hold for a private consultation yet: that is refused as `forbidden`, and the
+call goes on. An
 unrelated audience commit can invalidate a closed target's old IO proof; its
 bounded owner can obtain fresh actual output through the same guarded writer.
 

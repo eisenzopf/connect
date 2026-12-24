@@ -283,6 +283,7 @@ impl Store {
     /// A key goes the way the sound goes. After a handoff that kept this phone,
     /// its record decides: an agent who stays to listen gets the keys of the
     /// phone and sends none, and the device prepared to take over does both.
+    /// Before one, `invited` says whether the device's owner may hear the phone.
     pub(crate) fn require_sip_native_signal(
         &self,
         c: &Connection,
@@ -290,6 +291,7 @@ impl Store {
         native: &NativeMediaOrigin,
         view: &crate::PeerConnectionProjection,
         direction: TelephoneSignalDirection,
+        invited: bool,
     ) -> Result<()> {
         let private = view.private_consultation.as_deref();
         let allowed = match crate::peer_authority::handed_phone_pair(self, c, native, phone)? {
@@ -299,7 +301,7 @@ impl Store {
             },
             None => {
                 self.require_sip_native_pair_context(c, phone, native, private)?;
-                !view.handoff_preparation
+                invited && !view.handoff_preparation
             }
         };
         if allowed {
