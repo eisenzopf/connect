@@ -221,6 +221,7 @@ impl Consultation {
 
     /// Whether this consultation still holds `connection`. An abandoned one
     /// holds nobody: only its late reservation is still to be answered.
+    #[cfg(test)]
     pub(crate) fn holds(&self, connection: &ConnectionId) -> bool {
         self.holding() && self.parties().iter().any(|p| p.on(connection))
     }
