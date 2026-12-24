@@ -61,6 +61,9 @@ mod operational;
 mod operations;
 pub mod session_signal;
 mod transitions;
+pub use transitions::consultation_owner::{
+    ConsultationCommand, ConsultationOwner, ConsultationRecord, ConsultationTurn,
+};
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
@@ -70,15 +73,16 @@ pub use transitions::provider_sessions::{
     ProviderVoiceScanCapture,
 };
 pub use transitions::{
-    CleanupSettlement, EvidenceSource, InitialTelephoneAnswerCapture,
-    InitialTelephoneAnswerRecorded, InitialTelephoneAttempt, InitialTelephoneMediaOrigin,
-    InitialTelephoneMediaRead, InitialTelephoneNativeRead, InitialTelephoneNativeSignalRead,
-    InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephonePolicy, InitialTelephoneRead,
-    InitialTelephoneReadyObservation, InitialTelephoneRuntimeObservation,
-    InitialTelephoneSignalDirection, InitialTelephoneSignalRead, InitialTelephoneSignaling,
-    InitialTelephoneSource, InstalledTelephone, InstalledTelephoneOrigin,
-    NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
-    NativeConsultationOrigin, NativeConsultationPreparation, NativeConsultationReturnApplied,
+    CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
+    InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
+    InitialTelephoneMediaOrigin, InitialTelephoneMediaRead, InitialTelephoneNativeRead,
+    InitialTelephoneNativeSignalRead, InitialTelephoneOrigin, InitialTelephoneParent,
+    InitialTelephonePolicy, InitialTelephoneRead, InitialTelephoneReadyObservation,
+    InitialTelephoneRuntimeObservation, InitialTelephoneSignalDirection,
+    InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
+    InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
+    NativeConsultationAttempt, NativeConsultationLease, NativeConsultationOrigin,
+    NativeConsultationPreparation, NativeConsultationReturnApplied,
     NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
     NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,

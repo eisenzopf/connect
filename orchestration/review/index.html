@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f</code></p>
-<p>21 regions, 226 input events, 266 transitions and 89 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722</code></p>
+<p>21 regions, 245 input events, 287 transitions and 89 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -421,6 +421,141 @@
 <dt>Effects in declaration order</dt><dd>authority.fenceCandidate, journal.settleOriginal, notify.remoteAlone</dd>
 <dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
 <dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/reservation-refused</h3><dl>
+<dt>Input</dt><dd>consult.reserve-refused</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {reserving}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/anyone-gone-reserving</h3><dl>
+<dt>Input</dt><dd>consult.party-gone:before-switch</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {reserving}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, anyoneGone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = abandoned</dd>
+<dt>Effects in declaration order</dt><dd>journal.settleOriginal</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/anyone-gone-preparing</h3><dl>
+<dt>Input</dt><dd>consult.party-gone:before-switch</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {preparing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, anyoneGone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/applied-parties-present</h3><dl>
+<dt>Input</dt><dd>consult.applied:parties-present</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {publishing, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, partiesPresent</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = private</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordConsult</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/applied-party-gone</h3><dl>
+<dt>Input</dt><dd>consult.applied:party-gone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {publishing, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, partyGone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = closing</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordConsult, authority.fenceCandidate, adapter.discardCandidate</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/party-gone</h3><dl>
+<dt>Input</dt><dd>consult.party-gone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {private}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, partyGone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = closing</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/handoff-unpublished-parties-present</h3><dl>
+<dt>Input</dt><dd>consult.handoff-unpublished:parties-present</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {committing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied, partiesPresent</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = private</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/handoff-unpublished-party-gone</h3><dl>
+<dt>Input</dt><dd>consult.handoff-unpublished:party-gone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {committing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied, partyGone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = closing</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/remote-fenced-closing</h3><dl>
+<dt>Input</dt><dd>consult.remote-fenced</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {closing, lifting}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceConnection</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/candidate-isolated</h3><dl>
+<dt>Input</dt><dd>consult.candidate-isolated</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {closing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = lifting</dd>
+<dt>Effects in declaration order</dt><dd>core.restoreExactGraph</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/hold-ended</h3><dl>
+<dt>Input</dt><dd>consult.hold-ended</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {lifting}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, notRemoteAlone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordConsultEnded</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/hold-ended-remote-alone</h3><dl>
+<dt>Input</dt><dd>consult.hold-ended:remote-alone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {lifting}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, remoteAlone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordConsultEnded, notify.remoteAlone</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/isolation-failed</h3><dl>
+<dt>Input</dt><dd>consult.candidate-isolation-failed</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {closing}; Session.engagement ∈ {negotiating, active, grace}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceSession, executor.joinSession</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/hold-end-failed</h3><dl>
+<dt>Input</dt><dd>consult.hold-end-failed</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {lifting}; Session.engagement ∈ {negotiating, active, grace}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceSession, executor.joinSession</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/move-settled-remote-alone</h3><dl>
+<dt>Input</dt><dd>consult.move-settled:remote-alone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {public}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, holdEndedHere, remoteAlone</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>notify.remoteAlone</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
 </dl></article>
 </details>
 <details><summary>ORCH-CREATE</summary>
@@ -2132,6 +2267,60 @@
 <dt>Atomic assignments</dt><dd>Session.consultation = private</dd>
 <dt>Effects in declaration order</dt><dd>journal.settleOriginal</dd>
 <dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/private-consultation.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/refused-parties-present</h3><dl>
+<dt>Input</dt><dd>return.refused:parties-present</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied, partiesPresent</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = private</dd>
+<dt>Effects in declaration order</dt><dd>journal.settleOriginal</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/refused-party-gone</h3><dl>
+<dt>Input</dt><dd>return.refused:party-gone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied, partyGone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = closing</dd>
+<dt>Effects in declaration order</dt><dd>journal.settleOriginal, authority.fenceCandidate, adapter.discardCandidate</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/restored-with-agent</h3><dl>
+<dt>Input</dt><dd>return.applied:with-agent</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, consultantPresent, notRemoteAlone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>adapter.joinPrivateCandidate, journal.recordReturn</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/restored-with-agent-consultant-gone</h3><dl>
+<dt>Input</dt><dd>return.applied:with-agent-consultant-gone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, consultantGone, notRemoteAlone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate, journal.recordReturn</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/restored-remote-alone</h3><dl>
+<dt>Input</dt><dd>return.applied:remote-alone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, consultantPresent, remoteAlone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>adapter.joinPrivateCandidate, journal.recordReturn, notify.remoteAlone</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/restored-remote-alone-consultant-gone</h3><dl>
+<dt>Input</dt><dd>return.applied:remote-alone-consultant-gone</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, consultantGone, remoteAlone</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate, journal.recordReturn, notify.remoteAlone</dd>
+<dt>Contracts</dt><dd>contracts/private-consultation.md, contracts/connection-handoff.md, contracts/connect-transitions.md</dd>
 <dt>Proof</dt><dd>COS-T02</dd>
 </dl></article>
 </details>

@@ -229,8 +229,19 @@ impl Store {
         sources: &[SipAudienceOrigin],
         native_ids: impl IntoIterator<Item = String>,
     ) -> Result<(Vec<AuthorityScope>, i64)> {
-        self.sip_audience_facts_with_closure(c, conversation, session, sources, native_ids, None)
+        self.sip_audience_facts_with_closure(
+            c,
+            conversation,
+            session,
+            sources,
+            native_ids,
+            None,
+            false,
+        )
     }
+    /// `leaving`: a call that Core no longer connects may be missing from
+    /// `sources` although its end isn't recorded yet.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sip_audience_facts_with_closure(
         &self,
         c: &Connection,
@@ -239,6 +250,7 @@ impl Store {
         sources: &[SipAudienceOrigin],
         native_ids: impl IntoIterator<Item = String>,
         candidate: Option<&str>,
+        leaving: bool,
     ) -> Result<(Vec<AuthorityScope>, i64)> {
         let store = self;
         let mut ids = native_ids.into_iter().collect::<BTreeSet<_>>();
@@ -272,7 +284,7 @@ impl Store {
             Some(ports) => ports,
             None => historical_roster(c, conversation, session, store.runtime_epoch())?,
         };
-        if actual != expected {
+        if actual != expected && !(leaving && actual.is_subset(&expected)) {
             return Err(Error::new(
                 "authority-unavailable",
                 "SIP audience source set changed",

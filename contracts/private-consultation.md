@@ -41,6 +41,11 @@ the same quarantine checks as native private preparation. No native
 The preparation's `is_private_audio` value is metadata, not authority. Failure,
 cancel or drop leaves cleanup with the original outbound supervisor.
 
+Within one Session a person is in at most one open private consultation, as the
+one who asks, the one who is asked or the retained remote on hold, and whatever
+devices they use. A second request that names one of these people is refused
+before anything is recorded or prepared, until the first consultation is over.
+
 ## Switch the intended bridge
 
 `plan_private_consultation` names the primary, retained remote, consulting
@@ -89,6 +94,68 @@ uncertain; it must not make that Context public. Remove the consulting Connectio
 through the existing owned lifecycle after cleanup. External cleanup is a
 separate outcome and is never represented as a successful rollback of external
 side effects. Business approval, prompts and Context content stay in the host.
+
+## When someone is gone
+
+This section says what the server must do. `orchestration/connect.yaml` holds
+the rules (ORCH-CONSULT and ORCH-RETURN).
+
+A person is **gone** when their authority was revoked, or when the end of their
+current Connection is confirmed and no device move protects them. A move protects
+a person until its own deadline, and not when its result is unknown. The server
+reads this from the present state, never from the report that raised the question.
+`disconnected`, a repair, missing audio, an ICE restart, a network change under the
+same native Connection, a refreshed credential and a finished device move are not
+an end. For a telephone the end is the BYE or the confirmed retirement of that
+call. One person has no reconnect time; the reconnect grace belongs to the Session.
+
+Before the private audience is switched, the consultation ends if any of the three
+people is gone. After the switch it ends if the agent or the consultant is gone. A
+remote who is gone does not end the private talk.
+
+The server ends it itself, in this order:
+
+1. It withdraws the consulting Connection's permission, closes its receiver, mutes
+   its source and removes every route. No consultation, return or handoff is
+   accepted from here on.
+2. It confirms that this exact Connection can neither hear nor speak in Connect.
+   Sound already queued for that device has been delivered or dropped, so none of
+   the restored call can reach it.
+3. It restores the surviving original programmes. This is a second switch and is never
+   combined with step 1. If something else changed the call at that moment, the server
+   plans the restore again.
+4. Once the media core has confirmed the restore, the remote is off hold and the
+   consultation is over. The server records the end. The audio does not wait for the disk.
+
+A BYE, a peer's close and a provider's cleanup are recorded with their own original
+effects. They may stay uncertain and hold nobody. The server ends the Session if step 2
+can't be confirmed or has no answer by its own deadline, and if step 3 is refused for good,
+has no answer by its own deadline or its result is unknown. A restore with nobody left
+to connect is applied and not refused. A failed attempt never leaves the remote on hold.
+
+Step 1 covers every route of that device: the media core's, a private route of a phone
+or a browser, and the loop of a private assistant. If an unknown move of the consultant
+succeeds later, the new device is refused.
+
+The agent did not end this talk and may be in the middle of a sentence. The server
+hands the agent's client a [notice](connect-operations.md#operation-notices) that it is
+back with the remote before it asks the media core for step 3. Neither the restored call
+nor anybody's audio waits until the client has read it.
+
+Nobody's credential is needed, because these steps only take rights away. They are
+not an operation of the person who started the consultation, so nobody can cancel,
+repeat or block them. Everyone who is about to hear something again is checked for
+the permission they have now.
+
+Each answer from the media core belongs to one request and is used once. A confirmation of
+the restore can't stand in for the one of step 2, and a second confirmation of step 2 asks
+for nothing. A report about a person belongs to the consultation as a whole, so a
+revocation counts in every step.
+
+If the agent is gone when the hold ends and the remote is still there, the server
+tells the application that the remote is alone. It asks once more when a device move
+that was running at that moment is settled. What the application then does with the
+remote is its own choice.
 
 ## Retain native resource confirmation
 

@@ -6,7 +6,10 @@ use crate::transitions::rows::Saved;
 use connect_durable::session_journal::SUBJECT_NATIVE_CONTROL;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::transitions::private_execution as private;
+use crate::transitions::{
+    consultation_owner::{self, Moment},
+    private_execution as private,
+};
 mod bridge;
 mod evidence;
 mod finished;
@@ -396,13 +399,14 @@ impl Original {
 impl State {
     #[cfg(test)]
     fn prepare(&self, data: &Control, attempt: Option<&Attempt>) -> Result<Update> {
-        self.prepare_step(data, attempt, None)
+        self.prepare_step(data, attempt, None, None)
     }
     fn prepare_step(
         &self,
         data: &Control,
         attempt: Option<&Attempt>,
         private: Option<private::Physical>,
+        standing: Option<private::standing::Floor>,
     ) -> Result<Update> {
         if (attempt.is_some() && data.progress.command != "session.handoff")
             || (private.is_some() && data.progress.command == "session.handoff")
@@ -492,7 +496,7 @@ impl State {
                     return Err(Error::storage());
                 }
                 crate::transitions::handoff_control::select_admission(
-                    &request, a, &p.issuer, data.at,
+                    &request, a, &p.issuer, data.at, standing,
                 )?;
                 for (kind, key, generation) in &a.resources {
                     if *generation == 0
@@ -770,6 +774,7 @@ impl State {
             d,
             attempts.get(&p.record).map(Arc::as_ref),
             private.physical(&p.record),
+            None,
         )?;
         if change.added {
             private.restore_parent(c, &change.original.parent(), entry.seq)?;
@@ -1041,18 +1046,37 @@ pub(crate) struct Pending {
     update: Update,
     fact: Fact,
     owner: Arc<InstallationOwnership>,
+    session: Option<consultation_owner::Decision>,
 }
+/// The consultation that a return or a handoff being admitted names.
+fn consultation(d: &Control) -> Result<Option<String>> {
+    let Change::Admit(a) = &d.change else {
+        return Ok(None);
+    };
+    let intent: serde_json::Value = serde_json::from_str(&a.intent).map_err(err)?;
+    let named = match d.progress.command.as_str() {
+        "session.consult.return" => &intent["intent"]["consultation_record_id"],
+        "session.handoff" => &intent["payload_extensions"]["consultation_record_id"],
+        _ => return Ok(None),
+    };
+    Ok(named.as_str().filter(|id| !id.is_empty()).map(Into::into))
+}
+
 fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
     let owner = store.require_runtime_owner()?;
     let ledger = ledger(&owner)?;
     let prior = get(c, &d.progress.record)?;
     let physical = private::physical(c, &d.progress.record)?;
-    let update =
-        ledger
-            .controls
-            .read()
-            .map_err(err)?
-            .prepare_step(&d, prior.as_deref(), physical)?;
+    let standing = consultation(&d)?
+        .map(|id| private::standing::recorded(c, &id))
+        .transpose()?
+        .flatten();
+    let update = ledger.controls.read().map_err(err)?.prepare_step(
+        &d,
+        prior.as_deref(),
+        physical,
+        standing,
+    )?;
     let signed = Signed {
         seal: d.sign(&ledger.signer)?,
         data: d,
@@ -1093,10 +1117,27 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
                 .stage_handoff_control(&p.record)?;
         }
     }
+    let moment = match (&signed.data.change, p.state) {
+        (Change::Admit(_), _) => Some(Moment::Admitted),
+        (Change::Settle { .. } | Change::Decision(_), OperationState::Cancelled) => {
+            Some(Moment::Ended { cancelled: true })
+        }
+        (Change::Settle { .. }, OperationState::Failed) => Some(Moment::Ended { cancelled: false }),
+        // A target that may have been submitted keeps its own answer.
+        _ => None,
+    };
+    let session = moment
+        .map(|moment| {
+            let admission = &update.original.admission;
+            consultation_owner::Decision::of(c, &owner, p, admission, moment)
+        })
+        .transpose()?
+        .flatten();
     Ok(Pending {
         update,
         fact,
         owner,
+        session,
     })
 }
 pub(crate) fn admit(
@@ -1380,7 +1421,16 @@ impl Pending {
         {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(err)?;
+        if let Some(session) = &self.session {
+            session.decide()?;
+        }
+        if tx.commit().is_err() {
+            drop((controls, returning));
+            if let Some(session) = &self.session {
+                session.failed(present(store, &self.fact));
+            }
+            return Err(Error::storage());
+        }
         debit.committed();
         if let Some(receipt) = receipt {
             receipt.committed();
@@ -1395,8 +1445,35 @@ impl Pending {
             restore.publish();
         }
         controls.publish(self.update);
+        drop(controls);
+        if let Some(session) = &self.session {
+            session.kept();
+        }
         Ok(())
     }
+}
+
+/// Whether a failed commit left its entry in the journal after all.
+fn present(store: &Store, fact: &Fact) -> Result<bool> {
+    let Phase::Immediate { mutation_id, .. } = &fact.phase else {
+        return Err(Error::storage());
+    };
+    // The caller still holds the writer's own connection.
+    crate::database::Database::file(&store.path)
+        .reader(crate::authority_fences::DEFAULT_WAIT)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM durable_journal_facts
+             WHERE tenant_k=?1 AND actor_k=?2 AND subject_kind=?3 AND subject_k=?4 AND mutation_id=?5)",
+            params![
+                fact.tenant_k,
+                fact.actor_k,
+                fact.subject_kind,
+                fact.subject_k,
+                mutation_id
+            ],
+            |r| r.get(0),
+        )
+        .map_err(err)
 }
 
 impl Pending {
@@ -1501,6 +1578,33 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn a_handoff_from_an_ended_consultation_is_refused_before_it_is_saved() {
+        use private::standing::Floor;
+        let mut d = admission();
+        let Change::Admit(a) = &mut d.change else {
+            unreachable!()
+        };
+        let mut value: serde_json::Value = serde_json::from_str(&a.intent).unwrap();
+        value["payload_extensions"] = serde_json::json!({"consultation_record_id":"opr_consult"});
+        (d.progress.original_digest, a.intent) = crate::transitions::digest(&value).unwrap();
+        let state = State::default();
+        let from = |standing| state.prepare_step(&d, None, None, standing).is_ok();
+        assert_eq!(consultation(&d).unwrap().as_deref(), Some("opr_consult"));
+        assert!(from(Some(Floor::Private)));
+        for ended in [
+            Floor::Public,
+            Floor::Reserving,
+            Floor::Preparing,
+            Floor::Publishing,
+            Floor::Uncertain,
+            Floor::Restoring,
+        ] {
+            assert!(!from(Some(ended)), "{ended:?}");
+        }
+        // An entry that is already in the journal always opens again.
+        assert!(from(None));
+    }
     fn cancel(d: &mut Control) {
         let (digest, intent) =
             crate::transitions::digest(&serde_json::json!({"target_operation_id":"a"})).unwrap();
@@ -1573,11 +1677,11 @@ mod tests {
             provider_only: false,
             unchanged: false,
         });
-        assert!(state.prepare_step(&d, None, observed).is_err());
+        assert!(state.prepare_step(&d, None, observed, None).is_err());
         d.progress.previous = 3;
         d.progress.revision = 4;
         assert!(
-            state.prepare_step(&d, None, observed).is_err(),
+            state.prepare_step(&d, None, observed, None).is_err(),
             "private submission cannot be labelled unsent"
         );
         d.progress.state = OperationState::Unknown;
@@ -1585,7 +1689,7 @@ mod tests {
             unreachable!()
         };
         decision.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
-        let update = state.prepare_step(&d, None, observed).unwrap();
+        let update = state.prepare_step(&d, None, observed, None).unwrap();
         assert!(!update.released && update.abort_original);
         state.publish(update);
         assert!(state.open.contains("opr_a"));

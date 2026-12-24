@@ -4280,6 +4280,12 @@
       "path": "patches/rvoip/connect-sip-session-timer-refresher.patch",
       "sha256": "9a95d10ec6769e822ac2618807932be78209b291fba213ff6aef1690753407b0",
       "source": "Run no session timer when the caller offered none and the 2xx names no refresher (RFC 4028 section 9)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-audience-member-change-release.patch",
+      "sha256": "ddd2056a954ebbec0b2d9cf9de87b4a269f0c41856d034f2dc2207daf4a1607e",
+      "source": "Report an audience switch that meets another change to a member's connection as busy, with the release of that member's permit as the event to wait for. Nothing has changed at that point, so the same plan may be tried again. Adds a test-only hold of one member's permit."
     }
   ]
 }

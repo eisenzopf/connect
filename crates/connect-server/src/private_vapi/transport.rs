@@ -490,6 +490,7 @@ struct MediaCounts {
     provider_marked: u64,
     paused: u64,
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn forward(
     store: &Arc<Store>,
     context: &PrivateProviderContext,
@@ -497,6 +498,7 @@ pub(super) async fn forward(
     native: &mut PrivateNativeAudio,
     ws: &mut Socket,
     stop: &CancellationToken,
+    audible: DropGuard,
     capture: &mut Option<crate::agent_observations::Capture>,
 ) -> Result<MediaEnd> {
     let mut audio = super::audio::AudioQueue::default();
@@ -568,6 +570,8 @@ pub(super) async fn forward(
     // End the audio rights before the historical cleanup.
     drop(audio);
     drop(rights);
+    // Nothing is relayed any more. The archive below waits for the disk.
+    drop(audible);
     let archived = archive.finish(stop).await;
     match result {
         Err(e) => Err(e),

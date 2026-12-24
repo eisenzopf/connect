@@ -9,6 +9,7 @@ mod offers;
 pub use offers::Negotiation;
 mod appearance;
 mod authority;
+pub(crate) mod consultation;
 mod cut;
 #[cfg(test)]
 mod gate_tests;
@@ -31,7 +32,8 @@ use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use connect_orchestration::{
     typed::{
         connection_selection::{
-            ConnectionSelection as Selection, Event, GuardValues, SessionConsultation, State,
+            step as chart_step, ConnectionSelection as Selection, Event, GuardValues,
+            SessionConsultation, State,
         },
         Refusal, Step,
     },
@@ -170,6 +172,14 @@ pub enum Effect {
         route_generation: u64,
         participants: BTreeSet<ParticipantId>,
     },
+    /// Media first: what one row of a private consultation asks for. The
+    /// answer to a shut-off or a restore carries `request`.
+    Consultation {
+        original: OriginalId,
+        row: &'static str,
+        effects: &'static [Command],
+        request: Option<consultation::Request>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,6 +279,7 @@ pub struct Session {
     pub(crate) closing_epochs: Option<std::collections::BTreeMap<ParticipantId, u64>>,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
+    consultations: consultation::Consultations,
     receipts: ReceiptIndex,
     work: SessionWork,
     scheduled: Vec<DeadlineChange>,
@@ -335,6 +346,7 @@ impl Session {
             closing_epochs: None,
             moves: HashMap::new(),
             busy: HashMap::new(),
+            consultations: consultation::Consultations::default(),
             receipts: ReceiptIndex::new(receipt_capacity),
             work: SessionWork::default(),
             scheduled: Vec::new(),

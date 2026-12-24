@@ -37,6 +37,15 @@ struct Group {
 fn revision(f: &Fixture) -> u64 {
     session_now(f).topology_revision
 }
+/// Where the live Session has a consultation. `None` once it is over.
+#[cfg(feature = "test-support")]
+fn live_state(f: &Fixture, record: &str) -> Option<&'static str> {
+    f.server
+        .service
+        .live_consultation_for_test("native-session", record)
+        .unwrap()
+        .map(|(at, _)| at)
+}
 fn stream_revision(f: &Fixture, id: &str) -> u64 {
     connection_stream_revision(f, id)
 }
@@ -834,6 +843,51 @@ mod credential_refresh;
 #[path = "groups/lost_roster.rs"]
 mod lost_roster;
 
+/// Agent B asks the person who talks privately with A, and then A's caller on
+/// hold. Neither may be asked, on whatever device, and nothing is recorded.
+#[cfg(feature = "test-support")]
+async fn nobody_is_asked_twice(f: &Fixture, peers: &[Peer], open: &Group) {
+    let mut grant = Scope::collaboration(vec!["*".into()]);
+    grant.operations.push("session.consult".into());
+    let expires = chrono::Utc::now().timestamp() + 600;
+    let key = f
+        .server
+        .store
+        .issue(&peers[PB].identity, grant, expires)
+        .unwrap();
+    let mut config = canonical_http_config(f);
+    config.credential = key.token.clone();
+    let mut asker = CanonicalHttpClient::open(config).await.unwrap();
+    for (person, name) in [(CA, "asked-in-a-talk"), (RA, "asked-on-hold")] {
+        let mut command = open.command.clone();
+        command.operation_id = name.into();
+        command.connection_id = Some(peers[PB].id.clone());
+        command.expected_revision = revision(f);
+        command.intent = TransitionIntent::Consult {
+            retained_connid: peers[RB].id.clone(),
+            private_participants: vec![
+                peers[PB].participant.clone(),
+                peers[person].participant.clone(),
+            ],
+            hold_treatment: HoldTreatment::Silence,
+        };
+        let refused = asker.transition(command).await.unwrap_err();
+        assert!(
+            matches!(refused, connect_client::ClientError::Application(ref e)
+                if e.code == "forbidden"),
+            "{name}: {refused:?}"
+        );
+        let recorded = f.server.store.execute_operation_action(
+            &key.id,
+            OperationAction::Get {
+                operation_id: name.into(),
+            },
+        );
+        assert!(recorded.is_err(), "{name} was recorded");
+    }
+    assert_eq!(live_state(f, &open.record), Some("private"));
+}
+
 /// The two devices of the original call, in the order `RA`, `PA`.
 async fn original_pair(
     f: &Fixture,
@@ -956,6 +1010,11 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         ).unwrap()
     }).unwrap();
     assert_eq!(n, 0);
+    #[cfg(feature = "test-support")]
+    {
+        assert_eq!(live_state(&f, &a.record), Some("private"));
+        nobody_is_asked_twice(&f, &peers, &a).await;
+    }
     let b = begin(&f, &mut peers, &cid, "disjoint-consult-b", PB, RB, CB).await;
     for (source, target, name) in [
         (PA, CA, "both-a"),
@@ -969,6 +1028,9 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
     #[cfg(feature = "test-support")]
     {
         assert_eq!(installed_private_endpoints(&f), 4);
+        for group in [&a, &b] {
+            assert_eq!(live_state(&f, &group.record), Some("private"));
+        }
         with_private_writer_and_sql_held(&f, &cid, async {
             // Cross the legacy five-second Reader horizon while the real
             // matching Writer and SQL are still held. No media clock restart.
@@ -1052,7 +1114,11 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
     }
     restore(&f, &mut peers, &cid, &a).await;
     #[cfg(feature = "test-support")]
-    assert_eq!(installed_private_endpoints(&f), 2);
+    {
+        assert_eq!(installed_private_endpoints(&f), 2);
+        assert_eq!(live_state(&f, &a.record), None);
+        assert_eq!(live_state(&f, &b.record), Some("private"));
+    }
     for (source, target, name) in [
         (PA, RA, "return-a-public"),
         (RA, PA, "return-a-public-reverse"),
@@ -1090,13 +1156,22 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         .expect("revoked private physical connection remained readable");
         peers[CB].live = false;
         wait_slots(&f, 4).await;
-        probe(
-            &mut peers,
-            PB,
-            &[],
-            "revoked-private-primary-cannot-fall-through",
-        )
-        .await;
+        // The server ends a consultation without its consultant itself. Its
+        // own original pair hears each other again, and nobody else does.
+        #[cfg(feature = "test-support")]
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while installed_private_endpoints(&f) != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the consultation outlived its consultant");
+        for (source, receiver, name) in [
+            (PB, RB, "revoked-private-primary-returns-to-its-own-remote"),
+            (RB, PB, "revoked-private-remote-returns-to-its-own-primary"),
+        ] {
+            probe(&mut peers, source, &[receiver], name).await;
+        }
         probe(&mut peers, PA, &[RA], "revoked-private-disjoint-public").await;
         probe(
             &mut peers,

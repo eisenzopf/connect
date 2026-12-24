@@ -13,18 +13,38 @@ pub(super) struct Observation<'a> {
     observed: Value,
 }
 impl<'a> Observation<'a> {
-    pub(super) fn parse(attempt: &'a Attempt, text: &str) -> Result<Self> {
-        let reservation = attempt.plan.as_ref().ok_or_else(Error::storage)?;
-        let plan = json(&reservation.plan)?;
-        let selection = json(&reservation.selection)?;
-        let observed = json(text)?;
+    /// What Core did to each receiver, if this change says so. The server's
+    /// own end restores the call by its own plan, not the consultation's.
+    pub(super) fn of(attempt: &'a Attempt, change: &Change) -> Result<Option<Self>> {
+        match change {
+            Change::Applied(observation) => {
+                let own = attempt.plan.as_ref().ok_or_else(Error::storage)?;
+                let returning = attempt.origin.restore;
+                Self::parse(attempt, returning, &own.plan, &own.selection, observation).map(Some)
+            }
+            Change::Ended(end) => {
+                Self::parse(attempt, true, &end.plan, &end.selection, &end.observation).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn parse(
+        attempt: &'a Attempt,
+        returning: bool,
+        plan: &str,
+        selection: &str,
+        observation: &str,
+    ) -> Result<Self> {
+        let plan = json(plan)?;
+        let selection = json(selection)?;
+        let observed = json(observation)?;
         if observed["operation_id"] != plan["operation_id"]
             || observed["receiver_revisions"].as_object().is_none()
             || plan["expected_receiver_revisions"].as_object().is_none()
         {
             return Err(Error::storage());
         }
-        let returning = attempt.origin.restore;
         let selected = if returning {
             selection.as_array().ok_or_else(Error::storage)?.clone()
         } else {

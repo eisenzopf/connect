@@ -270,14 +270,14 @@ fn return_refusal_preserves_the_private_leg_and_stale_cuts_cannot_publish() {
     );
     blocked(
         &pending.state,
-        "return.refused",
+        "return.refused:parties-present",
         "definitelyNotApplied",
         Outcome::GuardRejected("notApplied"),
     );
-    let denied = decide(&pending.state, "return.refused", "");
+    let denied = decide(&pending.state, "return.refused:parties-present", "");
     assert_eq!(denied.state, private);
     assert_eq!(denied.effects, [Effect::JournalSettleOriginal]);
-    let restored = decide(&pending.state, "return.applied", "");
+    let restored = decide(&pending.state, "return.applied:with-agent", "");
     assert_eq!(
         restored.effects,
         [
@@ -339,7 +339,11 @@ fn durable_linked_handoff_retains_the_private_leg_until_a_proven_cut() {
         declined.state.get("Connection.selection"),
         Some("incumbent")
     );
-    let release = decide(&declined.state, "consult.handoff-unpublished", "");
+    let release = decide(
+        &declined.state,
+        "consult.handoff-unpublished:parties-present",
+        "",
+    );
     assert_eq!(release.state, private);
     blocked(
         &candidate.state,

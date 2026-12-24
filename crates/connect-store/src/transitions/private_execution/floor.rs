@@ -20,12 +20,20 @@ impl State {
             .attempt(record)
             .filter(|a| a.plan.is_some())?
             .submitted();
-        let returned = self
-            .returning
-            .get(record)
-            .and_then(|id| self.attempt(id))
-            .is_some_and(|r| r.applied.is_some());
-        (!returned).then_some(started)
+        (!self.returned(record)).then_some(started)
+    }
+    /// Whether the server itself restored the call of this consultation.
+    pub(super) fn ended(&self, record: &str) -> bool {
+        self.attempt(record).is_some_and(|a| a.ended.is_some())
+    }
+    /// Whether the call is restored, by someone's return or by the server.
+    pub(super) fn returned(&self, record: &str) -> bool {
+        self.ended(record)
+            || self
+                .returning
+                .get(record)
+                .and_then(|id| self.attempt(id))
+                .is_some_and(|r| r.applied.is_some())
     }
 }
 
@@ -80,11 +88,7 @@ pub(crate) fn partner(
                 || candidate.epoch != source.membership_epoch()
                 || candidate.offer.is_none()
                 || candidate.sip_policy.is_some()
-                || state
-                    .returning
-                    .get(record)
-                    .and_then(|id| state.attempt(id))
-                    .is_some_and(|a| a.applied.is_some())
+                || state.returned(record)
                 || state.providers.get(record).is_some_and(|p| p.unavailable())
             {
                 return Err(Error::forbidden());
@@ -291,6 +295,24 @@ pub(crate) fn returned_after(c: &Connection, remote: &str, handoff: &str) -> Res
         }
     }
     Ok(false)
+}
+
+/// What Core reported when the server itself restored the call of this
+/// consultation. `None` while its private audience stands.
+pub(crate) fn server_end(c: &Connection, record: &str) -> Result<Option<String>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let state = writer.private_executions.0.read().map_err(err)?;
+    let a = state
+        .records
+        .get(record)
+        .filter(|a| !a.origin.restore && a.applied.is_some())
+        .ok_or_else(Error::forbidden)?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(a.ended.as_ref().map(|end| end.observation.clone()))
 }
 
 pub(crate) fn content(c: &Connection, id: &str) -> Result<Option<Floor>> {

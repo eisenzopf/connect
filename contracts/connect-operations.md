@@ -190,6 +190,22 @@ expiry and request deadlines. On expiry perform only a permitted final read
 or return uncertainty. No periodic status reads or retry ticks. A local wait
 timeout never cancels a durable operation.
 
+**The agent is back with the remote.** When a private consultation loses somebody,
+the server gives the call back and nobody asked for it. The agent's own clients then
+get one more kind of `operation.updated` without `in_reply_to`. It names the original
+consult operation, carries its `record_id`, and adds this object to the payload.
+
+- `consultation.state` is `returning`.
+- `consultation.connection_id` is the agent's connection that hears the remote again.
+- `consultation.remote_continuing` says whether the remote is still connected.
+
+It settles nothing: the consult operation keeps its state and revision, and no waiter
+wakes. Show it to the person at once, because the remote may hear their next word.
+Only the agent's own identity gets it, and only with `session.consult` or a permission
+to read the Session. Nobody else learns of the private consultation. It may arrive
+again when the remote has come or gone since. A client that did not get it learns the
+same from the Session's streams and from the consult operation.
+
 **A refused journal write.** The server keeps the original and its selected
 result when the installation writer refuses to record a settled offer or end.
 

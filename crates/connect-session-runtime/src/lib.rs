@@ -31,6 +31,13 @@ mod routes;
 mod session;
 mod slab;
 
+/// The generated chart's names for the state and the effects of a private
+/// consultation, for the owner that carries them out.
+pub use connect_orchestration::{
+    typed::{connection_selection::SessionConsultation, Refusal as RowRefusal},
+    Effect as Command,
+};
+
 /// The lifecycle input to a move comes from the Session owner.
 pub use connect_orchestration::typed::connection_selection::SessionEngagement;
 #[cfg(any(test, feature = "test-support"))]
@@ -47,6 +54,10 @@ pub use moves::{
 };
 pub use receipts::{Receipt, ReceiptState};
 pub use routes::{RouteTable, RouteView};
+pub use session::consultation::{
+    Commit as ConsultationHandoff, Consult, Leg as ConsultationLeg, Report as ConsultationReport,
+    Request as ConsultationRequest,
+};
 pub use session::{
     AdmitOutcome, Attachment, AttachmentState, DirectedEdgeWitness, Direction, Edge, Effect, Floor,
     MoveError, Negotiation, Permit, ProjectionEpoch, Session, SessionWork, TrackKey, Withdrawal,

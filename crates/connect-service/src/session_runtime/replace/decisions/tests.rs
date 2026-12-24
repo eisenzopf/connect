@@ -313,6 +313,7 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
         Arc::new(membership_journal::Catalog::load(&db).await.unwrap()),
         Default::default(),
         Default::default(),
+        Default::default(),
     );
     let caller = Caller {
         tenant: saved.tenant.clone(),

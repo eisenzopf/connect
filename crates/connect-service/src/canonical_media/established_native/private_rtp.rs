@@ -1057,6 +1057,17 @@ impl Policy {
         self.remove_private_groups(id, |_| true);
     }
 
+    /// Stop the private audio of a port whose consultation is ending, before
+    /// its connection is closed. A packet already being handled sees this too.
+    pub(crate) fn close_private_audio(&self, id: &ConnectionId) {
+        if let Some(groups) = self.private_rtp.snapshot().get(id) {
+            for member in groups.iter().filter_map(|group| group.members.get(id)) {
+                member.retired.store(true, Ordering::Release);
+            }
+        }
+        self.remove_private_groups(id, |_| true);
+    }
+
     fn remove_private_groups(&self, id: &ConnectionId, matches: impl Fn(&Physical) -> bool) {
         let groups = self.private_rtp.snapshot();
         if let Some(removed) = groups.get(id) {

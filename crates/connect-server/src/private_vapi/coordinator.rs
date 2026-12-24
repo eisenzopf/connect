@@ -21,11 +21,13 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(10);
 const LAST_RECORDING: Duration = Duration::from_secs(9);
 
 /// The request to stop, and when it was made. Every job of one server counts
-/// its last recordings from that same moment.
+/// its last recordings from that same moment. One consultation can be stopped
+/// before, and that doesn't start the time of the others.
 #[derive(Clone, Default)]
 pub(super) struct Stop {
     token: CancellationToken,
     at: Arc<OnceLock<tokio::time::Instant>>,
+    alone: Arc<OnceLock<tokio::time::Instant>>,
 }
 impl Stop {
     fn request(&self) {
@@ -36,12 +38,23 @@ impl Stop {
         Self {
             token: self.token.child_token(),
             at: self.at.clone(),
+            alone: Arc::default(),
         }
+    }
+    /// Stop this consultation only.
+    fn alone(&self) {
+        self.alone.get_or_init(tokio::time::Instant::now);
+        self.token.cancel();
     }
     /// The end of the last recordings after a stop.
     async fn limit(&self) {
         self.token.cancelled().await;
-        let at = *self.at.get_or_init(tokio::time::Instant::now);
+        let at = match (self.alone.get(), self.at.get()) {
+            (Some(alone), Some(server)) => *alone.min(server),
+            (None, Some(server)) => *server,
+            // The server's own time is set before it cancels, never here.
+            (_, None) => *self.alone.get_or_init(tokio::time::Instant::now),
+        };
         tokio::time::sleep_until(at + LAST_RECORDING).await;
     }
     #[cfg(test)]
@@ -64,6 +77,8 @@ struct Job {
     ready: watch::Receiver<Option<Result<()>>>,
     state: watch::Receiver<PrivateVapiStatus>,
     task: JoinHandle<()>,
+    stop: Stop,
+    silent: CancellationToken,
 }
 pub struct PrivateVapiCoordinator {
     service: Weak<Service>,
@@ -173,8 +188,8 @@ impl Drop for PrivateVapiCoordinator {
 }
 /// Save an outcome that nobody else will report. A Store that is busy or full
 /// is asked again when a holder releases it or a write succeeds, up to the
-/// deadline or else for as long as the server runs. A stopping server allows it what is left of the drain; a
-/// restart then finishes the original as unknown.
+/// deadline or else for as long as the server runs. A stopping server allows it
+/// what is left of the drain; a restart then finishes the original as unknown.
 pub(super) async fn keep_recording<T, W>(
     store: &Arc<Store>,
     stop: &Stop,
@@ -265,6 +280,8 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                 let (tx, rx) = watch::channel(None);
                 let (state, state_rx) = watch::channel(PrivateVapiStatus::Preparing);
                 let stop = self.stop.child();
+                let silent = CancellationToken::new();
+                let (cancel, audio) = (stop.clone(), silent.clone().drop_guard());
                 let secrets = self.secrets.clone();
                 let stopping = self.stop.clone();
                 let task = tokio::spawn(async move {
@@ -284,6 +301,7 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                         profile.profile.clone(),
                         secrets,
                         stop,
+                        audio,
                     )
                     .await
                     {
@@ -336,6 +354,8 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                         ready: rx.clone(),
                         state: state_rx,
                         task,
+                        stop: cancel,
+                        silent,
                     },
                 );
                 self.registered.notify_waiters();
@@ -348,6 +368,18 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
             }
             tokio::select! {_=self.stop.cancelled()=>return Err(problem("cancelled")),value=ready.changed()=>{value.map_err(|_|Error::storage())?;}}
         }
+    }
+    async fn silence(&self, record_id: &str) -> Result<()> {
+        let silent = {
+            let jobs = self.jobs.lock().map_err(|_| Error::storage())?;
+            let Some(job) = jobs.get(record_id) else {
+                return Ok(());
+            };
+            job.stop.alone();
+            job.silent.clone()
+        };
+        silent.cancelled().await;
+        Ok(())
     }
     fn cancel(&self) {
         self.stop.request();
@@ -462,5 +494,43 @@ mod tests {
         assert_eq!(result.unwrap_err().code, "storage-unavailable");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         const { assert!(LAST_RECORDING.as_secs() < DRAIN_BUDGET.as_secs()) };
+    }
+
+    #[tokio::test]
+    async fn one_consultation_that_ended_long_ago_takes_no_time_from_another() {
+        let (_dir, store) = store();
+        let progress = crate::store_wait::progress_for_test(&store);
+        let server = Stop::default();
+        let (ended, dropped, other) = (server.child(), server.child(), server.child());
+        let long_ago = tokio::time::Instant::now() - LAST_RECORDING;
+        ended.alone.set(long_ago).unwrap();
+        ended.alone();
+        // Its own last recordings are over, and nothing else has stopped.
+        tokio::time::timeout(Duration::from_secs(1), ended.limit())
+            .await
+            .unwrap();
+        // Dropping a bridge cancels without saying when.
+        dropped.cancel();
+        let early = tokio::time::timeout(Duration::from_millis(20), dropped.limit());
+        assert!(early.await.is_err());
+        assert!(!server.is_cancelled() && !other.is_cancelled());
+        assert!(server.at.get().is_none());
+
+        // The server stops now. The other one still has its full time.
+        server.request();
+        let (works, calls) = (Arc::default(), Arc::default());
+        let mut prepare = failing(&works, &calls);
+        let waiter = {
+            let store = store.clone();
+            tokio::spawn(async move { keep_recording(&store, &other, None, &mut prepare).await })
+        };
+        called(&calls, 1).await;
+        progress.committed();
+        called(&calls, 2).await;
+        works.store(1, Ordering::SeqCst);
+        progress.committed();
+        let saved = tokio::time::timeout(Duration::from_secs(5), waiter).await;
+        assert!(saved.unwrap().unwrap().unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 }

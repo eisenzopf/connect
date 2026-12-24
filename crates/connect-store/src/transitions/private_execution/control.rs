@@ -520,6 +520,15 @@ pub(crate) fn hydrate(
 
 pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
     let p = &parent.progress;
+    if matches!(e.change, Change::Ended(_)) {
+        // The consultation's own operation may be long completed or unknown.
+        // The end changes neither its state nor its revision.
+        if p.command != "session.consult" || origin_for(parent) != e.origin || e.progress.is_some()
+        {
+            return Err(Error::storage());
+        }
+        return dispatch(parent, e, previous);
+    }
     let prior = parent.revision + previous.map_or(0, |a| a.events.len() as u64);
     if !matches!(
         p.command.as_str(),
@@ -597,10 +606,15 @@ pub(super) fn origin(parent: &Parent) -> Origin {
 /// label, or uncertainty observation may grant a second publication.
 fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
     use crate::transitions::handoff_control::chart::select;
-    use connect_orchestration::typed::connection_selection::{
-        Event, GuardValues, SessionConsultation as Floor,
-    };
+    use connect_orchestration::typed::connection_selection::{Event, GuardValues};
+    let from = standing::attempt(previous);
+    // The journal records what happened to the audio. Whether somebody was
+    // gone by then is for the live Session, which chose the row that
+    // followed. All rows of one answer record the same.
     let mut grant = GuardValues {
+        fact_parties_present: true,
+        fact_consultant_present: true,
+        fact_not_remote_alone: true,
         event_custody_matches_fact_custody: origin_for(parent) == e.origin,
         event_now: Some(e.at.try_into().map_err(err)?),
         ..GuardValues::default()
@@ -609,7 +623,7 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
         Change::Prepare { .. } => {
             grant.event_applied_witness = parent.revision > 0 && previous.is_none();
             select(
-                Floor::Reserving,
+                from,
                 Event::ConsultReserved,
                 grant,
                 &["adapter.preparePrivateLeg"],
@@ -626,7 +640,7 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
                 a.origin == e.origin && !a.started && a.runtime == parent.admission.runtime
             });
             select(
-                Floor::Preparing,
+                from,
                 Event::ConsultPrepared,
                 grant,
                 &["core.publishPrivateGraph"],
@@ -635,14 +649,14 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
         Change::Uncertain => {
             if e.origin.restore {
                 select(
-                    Floor::Restoring,
+                    from,
                     Event::ReturnUnknown,
                     grant,
                     &["executor.reconcileOriginalCut"],
                 )?;
             } else {
                 select(
-                    Floor::Publishing,
+                    from,
                     Event::ConsultUnknown,
                     grant,
                     &["executor.reconcileOriginalCut"],
@@ -656,7 +670,7 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
             let (state, event, effect) = if e.origin.restore {
                 (
                     Floor::Restoring,
-                    Event::ReturnRefused,
+                    Event::ReturnRefusedPartiesPresent,
                     "journal.settleOriginal",
                 )
             } else {
@@ -674,24 +688,33 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
                 && json(v)?.is_object();
             if e.origin.restore {
                 select(
-                    Floor::Restoring,
-                    Event::ReturnApplied,
+                    from,
+                    Event::ReturnAppliedWithAgent,
                     grant,
                     &["adapter.joinPrivateCandidate", "journal.recordReturn"],
                 )?;
             } else {
-                let state = if previous.is_some_and(|a| a.uncertain) {
-                    Floor::Uncertain
-                } else {
-                    Floor::Publishing
-                };
                 select(
-                    state,
-                    Event::ConsultApplied,
+                    from,
+                    Event::ConsultAppliedPartiesPresent,
                     grant,
                     &["journal.recordConsult"],
                 )?;
             }
+        }
+        Change::Ended(end) => {
+            // Shutting the device off is never recorded, so the hold is ended
+            // from the state in which Core restores the call.
+            if from != standing::Floor::Private {
+                return Err(Error::storage());
+            }
+            grant.event_applied_witness = json(&end.observation)?.is_object();
+            select(
+                standing::Floor::Lifting,
+                Event::ConsultHoldEnded,
+                grant,
+                &["journal.recordConsultEnded"],
+            )?;
         }
         _ => (),
     }

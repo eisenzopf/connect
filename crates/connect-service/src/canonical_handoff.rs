@@ -844,6 +844,14 @@ impl Runtime {
                     }
                     held_record = Some(shadow.hold_for_record(record.as_str()));
                 }
+                if let Some(consultation) = &context.consultation_record_id {
+                    let id = crate::canonical_consultation::live::original(&record)?;
+                    self.tell_session(
+                        &command.session_id,
+                        consultation,
+                        connect_session_runtime::ConsultationReport::HandoffPublished(id),
+                    );
+                }
                 (attempt, outcome, handle, observed, cleanup)
             }
         };

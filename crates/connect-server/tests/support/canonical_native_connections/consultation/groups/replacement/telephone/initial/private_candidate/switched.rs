@@ -1,6 +1,6 @@
 //! Actual original SIP candidate, its distinct public sibling and fresh return.
 use super::super::super::received::privacy::{settled, settled_with_tail, signal};
-use super::super::super::received::{send_info, send_rfc};
+use super::super::super::received::{send_bye, send_info, send_rfc};
 use super::*;
 use rvoip_uctp::v2::Scope as WireScope;
 #[path = "return_tail.rs"]
@@ -119,6 +119,18 @@ pub(super) async fn exercise(
     if let Ending::CallerRefreshed { listens } = ending {
         let media = (private_media.unwrap(), public_media.unwrap());
         refreshed(f, peer, clients, media, listens).await;
+        return;
+    }
+    if ending == Ending::PhoneHangsUp {
+        gone_from_the_telephone(
+            f,
+            peer,
+            clients,
+            &phone,
+            private_media.unwrap(),
+            public_media,
+        )
+        .await;
         return;
     }
 
@@ -683,4 +695,58 @@ async fn refreshed(
         .lock()
         .unwrap()
         .contains(&rvoip_sip_core::prelude::Method::Bye));
+}
+
+/// The person hangs up the private call and keeps their public one. The server
+/// ends the consultation itself: everybody hears everybody again.
+async fn gone_from_the_telephone(
+    f: &Fixture,
+    peer: &PeerSip,
+    clients: &mut Vec<Peer>,
+    phone: &str,
+    private_media: std::net::SocketAddr,
+    public_media: Option<std::net::SocketAddr>,
+) {
+    send_bye(peer).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(30);
+    #[cfg(feature = "test-support")]
+    while installed_private_endpoints(f) != 0 {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the consultation outlived the private call"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut heard = vec![0; clients.len()];
+    while heard.iter().any(|count| *count == 0) {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the call was not given back: {heard:?}"
+        );
+        *peer.media_target.lock().unwrap() = public_media;
+        heard = marked(peer, clients).await;
+    }
+    // These two browsers never subscribed to each other. The telephone hears
+    // both again, on its public call and on no other.
+    for (source, name) in [
+        (0, "remote-after-private-hang-up"),
+        (1, "primary-after-private-hang-up"),
+    ] {
+        drain_audio(peer).await;
+        let (_, calls) = tokio::join!(
+            probe(clients, source, &[], name),
+            audio_by_call(peer, private_media, public_media.unwrap())
+        );
+        assert!(calls[1] > 10, "{name}: {calls:?}");
+        assert_eq!(calls[0], 0, "{name}: the private call still hears");
+    }
+    let gone = LiveCalls::new(f)
+        .query_row(
+            "SELECT state='retired' FROM current_native_connections WHERE id=?1",
+            [phone],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(gone, "the private call is still held");
+    assert_eq!(peer.unique(), 2, "somebody was called again");
 }

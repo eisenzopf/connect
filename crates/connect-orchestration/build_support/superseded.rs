@@ -82,9 +82,10 @@ pub fn validate(
     Ok(list.rows.into_iter().map(|row| row.id).collect())
 }
 
-/// The December 14 correction also retires one V3 selector. These exact
-/// reviewed inputs may remain in the historical tables but no caller of the
-/// service interpreter or typed steps may dispatch them.
+/// The December 14 correction also retires one V3 selector. The rules for a
+/// person who is gone from a private consultation retire ten V3 rows and two
+/// V2 rows. These exact reviewed inputs may remain in the historical tables
+/// but no caller of the service interpreter or typed steps may dispatch them.
 pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String>, String> {
     let list: List = serde_json::from_slice(list).map_err(|e| e.to_string())?;
     let reviewed = [
@@ -93,12 +94,40 @@ pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String
         "ORCH-INVITE/first",
         "ORCH-INVITE/additional",
         "ORCH-SESSION-START/open-solo",
+        "ORCH-CONSULT/connection-ended-reserving",
+        "ORCH-CONSULT/party-fenced-reserving",
+        "ORCH-CONSULT/connection-ended-preparing",
+        "ORCH-CONSULT/party-fenced-preparing",
+        "ORCH-CONSULT/handoff-unpublished",
+        "ORCH-CONSULT/handoff-unpublished-consultant-fenced",
+        "ORCH-CONSULT/handoff-unpublished-agent-fenced",
+        "ORCH-CONSULT/consultant-fenced",
+        "ORCH-CONSULT/agent-fenced",
+        "ORCH-RETURN/refused",
+        "ORCH-CONSULT/consult.applied",
+        "ORCH-RETURN/restored",
+    ];
+    let replacements = [
+        "ORCH-INVITE/solo",
+        "ORCH-CONSULT/anyone-gone-preparing",
+        "ORCH-CONSULT/anyone-gone-reserving",
+        "ORCH-CONSULT/applied-parties-present",
+        "ORCH-CONSULT/applied-party-gone",
+        "ORCH-CONSULT/handoff-unpublished-parties-present",
+        "ORCH-CONSULT/handoff-unpublished-party-gone",
+        "ORCH-CONSULT/party-gone",
+        "ORCH-RETURN/refused-parties-present",
+        "ORCH-RETURN/refused-party-gone",
+        "ORCH-RETURN/restored-remote-alone",
+        "ORCH-RETURN/restored-remote-alone-consultant-gone",
+        "ORCH-RETURN/restored-with-agent",
+        "ORCH-RETURN/restored-with-agent-consultant-gone",
     ];
     if list.history_only != reviewed
         || !reviewed.iter().all(|id| active.contains(*id))
-        || !active.contains("ORCH-INVITE/solo")
+        || !replacements.iter().all(|id| active.contains(*id))
     {
-        return Err("unreviewed historical close or invitation selectors".into());
+        return Err("unreviewed historical selectors".into());
     }
     Ok(list.history_only)
 }

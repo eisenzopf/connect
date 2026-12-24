@@ -52,6 +52,12 @@ async fn production_private_sip_candidate_refresh_without_listening_silences_bot
     exercise_admission("EdDSA", true, ending, false).await;
 }
 
+/// Nobody asks for the call back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_hanging_up_gives_the_call_back() {
+    exercise_admission("EdDSA", true, Ending::PhoneHangsUp, false).await;
+}
+
 /// What ends the private pair once its audio is established.
 #[derive(Clone, Copy, PartialEq)]
 enum Ending {
@@ -64,6 +70,7 @@ enum Ending {
     CallerRefreshed {
         listens: bool,
     },
+    PhoneHangsUp,
 }
 
 async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> {

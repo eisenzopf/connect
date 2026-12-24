@@ -7,6 +7,7 @@
 use super::durable_sink::DurableSink;
 use super::replace::{ReplaceCarriers, ReplaceMedia};
 use super::{Carriers, DurableOutcome, ShadowCarriers};
+use crate::canonical_consultation::live::{Decided, LiveConsultations};
 use connect_session_runtime::{CutPlan, Effect, OriginalId, SlotRef};
 use std::sync::Arc;
 
@@ -23,6 +24,8 @@ pub(crate) fn original_of(effect: &Effect) -> Option<&OriginalId> {
         | Effect::ArmDrain { original, .. }
         | Effect::RetireReceiver { original, .. } => Some(original),
         Effect::Reconcile { attempt } => Some(&attempt.original),
+        // The Session's own consultation, which no move carrier owns.
+        Effect::Consultation { .. } => None,
         Effect::FenceSenders { .. } | Effect::FenceRoutes { .. } | Effect::Hint { .. } => None,
     }
 }
@@ -30,6 +33,7 @@ pub(crate) fn original_of(effect: &Effect) -> Option<&OriginalId> {
 pub(crate) struct RoutedCarriers<S: DurableSink, M: ReplaceMedia> {
     pub(crate) replace: Arc<ReplaceCarriers<S, M>>,
     pub(crate) shadow: Arc<ShadowCarriers>,
+    pub(crate) consultations: LiveConsultations,
 }
 
 impl<S: DurableSink, M: ReplaceMedia> RoutedCarriers<S, M> {
@@ -48,6 +52,21 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for RoutedCarriers<S, M> {
     }
 
     fn media(&self, slot: SlotRef, effect: Effect) {
+        if let Effect::Consultation {
+            original,
+            row,
+            effects,
+            request,
+        } = &effect
+        {
+            return self.consultations.carry(Decided {
+                slot,
+                original,
+                row,
+                effects,
+                request: *request,
+            });
+        }
         match self.routed(&effect) {
             Some(true) => self.replace.media(slot, effect),
             Some(false) => self.shadow.media(slot, effect),

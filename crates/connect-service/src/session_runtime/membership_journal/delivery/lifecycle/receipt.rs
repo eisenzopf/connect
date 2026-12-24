@@ -717,25 +717,36 @@ impl Replay {
                 }
                 JournalData::SessionEnded(v) => {
                     if v.ended_at != fact.occurred_ms / 1000
-                        || v.reason != "reconnect-grace-expired"
+                        || !matches!(
+                            v.reason.as_str(),
+                            "reconnect-grace-expired" | FAILED_CONSULTATION
+                        )
                         || v.by_participant.is_some()
                     {
                         return Err(Refusal::Conflict);
                     }
-                    scratch
-                        .turn(slot, 0, |s| s.recover_public_loss(None))
-                        .map_err(|_| Refusal::Unavailable)??;
-                    let timer = scratch
-                        .read_membership(slot, |m| m.grace_timer().cloned())?
-                        .ok_or(Refusal::Conflict)?;
-                    let id = OriginalId::new("reconnect-grace-expired")
-                        .map_err(|_| Refusal::WrongScope)?;
-                    scratch
-                        .turn(slot, timer.at, |s| {
-                            s.expire_member_grace(&timer, false)?;
-                            s.member_grace_joined(&timer, &id)
-                        })
-                        .map_err(|_| Refusal::Unavailable)??;
+                    let id = OriginalId::new(&v.reason).map_err(|_| Refusal::WrongScope)?;
+                    if v.reason == FAILED_CONSULTATION {
+                        scratch
+                            .turn(slot, 0, |s| {
+                                s.fail_member_session()?;
+                                s.member_failure_joined(&id)
+                            })
+                            .map_err(|_| Refusal::Unavailable)??;
+                    } else {
+                        scratch
+                            .turn(slot, 0, |s| s.recover_public_loss(None))
+                            .map_err(|_| Refusal::Unavailable)??;
+                        let timer = scratch
+                            .read_membership(slot, |m| m.grace_timer().cloned())?
+                            .ok_or(Refusal::Conflict)?;
+                        scratch
+                            .turn(slot, timer.at, |s| {
+                                s.expire_member_grace(&timer, false)?;
+                                s.member_grace_joined(&timer, &id)
+                            })
+                            .map_err(|_| Refusal::Unavailable)??;
+                    }
                     views.project_lifecycle(
                         sid,
                         base,

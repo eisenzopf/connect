@@ -1902,6 +1902,23 @@ async fn consultation_holding_a_phone_party_is_admitted_without_disturbing_the_p
         replay.record_id, original.record_id,
         "same-ID replay returns the original"
     );
+    // The request names only the call. Who is on it, the server knows itself.
+    #[cfg(feature = "test-support")]
+    {
+        let live = |record: &str| {
+            let service = &host.server().service;
+            service.live_consultation_for_test(SESSION, record).unwrap()
+        };
+        let (at, people) = live(original.record_id.as_ref().unwrap().as_str()).unwrap();
+        assert_eq!(at, "preparing");
+        let phone_person = &call.owner_participant;
+        let expected = [
+            phone_person,
+            &call.remote_participant,
+            &participant.participant_id,
+        ];
+        assert_eq!(people.each_ref(), expected);
+    }
 
     // Admission is intent only: the phone and the remote keep talking.
     assert!(
