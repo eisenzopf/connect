@@ -2,6 +2,7 @@
 //! AI provider context readiness remains a separate initialization boundary.
 mod ending;
 pub(crate) mod live;
+mod returning;
 #[cfg(test)]
 mod movement_wait_tests;
 #[cfg(test)]
@@ -30,6 +31,8 @@ pub(crate) struct AppliedAudience {
     pub receipt: Arc<connect_store::NativeConsultationApplied>,
     /// The server gave this call back itself. Only its record may be missing.
     ended: Option<Arc<connect_store::ConsultationEndApplied>>,
+    /// The agent was told that the call returns, and whether the remote is there.
+    told: Option<bool>,
     confirmation_carried: bool,
     source_expires_at: i64,
     session_owner: Option<Arc<session_owner::Enrollment>>,
@@ -582,6 +585,7 @@ impl Runtime {
                     handle: handle.clone(),
                     receipt: receipt.clone(),
                     ended: None,
+                    told: None,
                     original_receivers,
                     retirements,
                     source_expires_at: origin.request().expires_at,

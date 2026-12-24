@@ -119,9 +119,9 @@ impl Runtime {
     }
 
     /// Take the consulted person's private device off the consultation, for
-    /// good. This returns only after the core, the private phone and browser
-    /// routes and the private assistant's loop can carry nothing more to or
-    /// from it. A device that comes later is refused by the Store. This also
+    /// good. This returns only after the core and the private browser route have
+    /// dropped it, a private phone is refused every packet, and the private
+    /// assistant's loop can carry nothing more. A device that comes later is refused by the Store. This also
     /// serves a consultation that never switched.
     pub(crate) async fn shut_off_consulted(&self, record: &str) -> Result<()> {
         // In memory and first: from here on no read for this device succeeds.
@@ -130,9 +130,9 @@ impl Runtime {
         if let Some(id) = &port {
             self.media.close_private_audio(id);
         }
-        // Hanging up takes as long as the other side needs. The phone hears
-        // nothing meanwhile, and the call is not given back before Core has
-        // dropped it.
+        // Cancelled, a phone is refused every further packet at once. Its BYE
+        // takes as long as the other side needs, so nothing waits for it here:
+        // the next step gives no call back while Core still connects the phone.
         if let Some(host) = self
             .initial_telephone_host
             .get()
@@ -310,6 +310,22 @@ impl Runtime {
                 "Somebody is still connecting or leaving",
             ));
         }
+        let remote = origin.request().intent.retained();
+        let continuing = sources
+            .iter()
+            .any(|source| source.connection_id() == remote)
+            || phones.iter().any(|source| source.connection_id() == remote);
+        // A telephone has no client to tell, and an agent who is gone no ear.
+        let primary = origin.request().connection_id.as_deref();
+        let agent = sources
+            .iter()
+            .find(|source| Some(source.connection_id()) == primary)
+            .cloned();
+        // Before the first restored sound. Whether an agent comes back muted
+        // would be decided here too, between this notice and the plan.
+        if let Some(agent) = &agent {
+            self.tell_agent_of_return(record, agent, continuing).await;
+        }
         let mut intent = descriptor(&plan)?;
         intent["consultation_record_id"] = serde_json::json!(record);
         intent["restore"] = serde_json::json!(true);
@@ -358,6 +374,9 @@ impl Runtime {
                 original = %record, "A connection did not confirm the restored call");
         }
         drop(invocation);
+        if let Some(agent) = &agent {
+            self.tell_agent_of_return(record, agent, continuing).await;
+        }
         let receipt = crate::canonical_runtime::capture_audience_metadata(handle.commit())
             .and_then(|metadata| attempt.applied(outcome_record(&outcome), metadata));
         match receipt {

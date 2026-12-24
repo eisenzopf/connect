@@ -106,6 +106,26 @@ async fn started() -> Call {
     replace_support::call().await
 }
 
+/// What the server told the agent's own client about a consultation that ends.
+/// Nothing asked for it, and it settles no command.
+async fn told_to_be_back(agent: &mut CanonicalClient, record: &str) -> Value {
+    let until = Instant::now() + SOON;
+    loop {
+        let frame = tokio::time::timeout_at(until, agent.receive())
+            .await
+            .expect("the agent's client was not told that the call returns")
+            .unwrap();
+        let frame = frame.original();
+        if frame["type"] == "operation.updated" && frame["payload"]["consultation"].is_object() {
+            assert_eq!(frame["payload"]["record_id"], record);
+            assert_eq!(frame["payload"]["operation_id"], frame["operation_id"]);
+            assert_eq!(frame["payload"]["consultation"]["state"], "returning");
+            assert!(frame["in_reply_to"].is_null());
+            return frame.clone();
+        }
+    }
+}
+
 async fn session_state(call: &Call) -> String {
     let tenant = "tnt_default".parse().unwrap();
     let client = connect_client::sdk::Client::connect(call.observer.clone(), tenant)
@@ -131,6 +151,7 @@ async fn the_call_resumes_without_the_consulted_person(how: How) {
     let at_consulted = listen(&candidate);
     let caller = AtomicU8::new(CALLER);
     let agent = AtomicU8::new(PUBLIC);
+    let (clock, wall) = (Instant::now(), chrono::Utc::now());
     let story = async {
         heard_at_least(&at_caller, PUBLIC, 25, SOON, "the agent before it").await;
         heard_at_least(&at_agent, CALLER, 25, SOON, "the caller before it").await;
@@ -189,12 +210,20 @@ async fn the_call_resumes_without_the_consulted_person(how: How) {
         assert!(refused.is_err(), "{how:?}: {refused:?}");
         let heard = of(&at_caller, AGAIN).len();
         heard_at_least(&at_caller, AGAIN, heard + 50, SOON, "after the late return").await;
+        leg.record
     };
-    tokio::select! {
-        () = story => {}
+    let record = tokio::select! {
+        record = story => record,
         () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
         () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
-    }
+    };
+    // The agent's client knew it before the caller heard the first restored
+    // sound of the agent.
+    let notice = told_to_be_back(&mut call.old, &record).await;
+    assert_eq!(notice["payload"]["consultation"]["remote_continuing"], true);
+    let sent: chrono::DateTime<chrono::Utc> = serde_json::from_value(notice["ts"].clone()).unwrap();
+    let first = of(&at_caller, LEAVING)[0] - clock;
+    assert!(sent - wall < chrono::Duration::from_std(first).unwrap());
     let _ = candidate.shutdown().await;
     let _ = call.old.shutdown().await;
     let _ = call.retained.shutdown().await;

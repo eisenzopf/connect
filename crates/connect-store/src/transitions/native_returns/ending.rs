@@ -109,6 +109,17 @@ impl Store {
         }))
     }
 
+    /// The recorded state of the consultation that the server is ending.
+    pub fn ended_consultation(&self, consultation: &str) -> Result<OperationRecord> {
+        self.require_runtime_owner()?;
+        let c = self.connection()?;
+        let row = rows::by_record(&c, consultation)?;
+        if row.record.command_type != "session.consult" {
+            return Err(Error::forbidden());
+        }
+        Ok(row.record)
+    }
+
     /// Check one plan under the read that planned it. The same read then
     /// covers the change in Core.
     pub fn admit_consultation_end(
