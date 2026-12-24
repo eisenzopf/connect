@@ -111,6 +111,30 @@ async fn a_refused_credential_change_leaves_a_browser_call_as_it_was() {
     talk.finish().await;
 }
 
+/// A browser that is not in a call renews as any peer does, also while others
+/// talk. It then lives by the new credential alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_browser_renews_its_credential_beside_a_call() {
+    let mut talk = talk().await;
+    let mut idle = Peer::open(&talk.f).await;
+    let token = successor(&talk.f, &talk.f.client, 600);
+    let reply = refresh(&mut idle, &token).await;
+    assert_eq!(reply.kind(), "auth.session", "{:?}", reply.original());
+    both_hear(&mut talk.hears).await;
+    // The same person's call still depends on the first credential.
+    let admin = talk.f.server.store.authenticate(&talk.f.admin).unwrap();
+    let old = talk.f.server.store.authenticate(&talk.f.client.credential);
+    let old = old.unwrap().credential_id;
+    talk.f.server.store.revoke(&admin, &old).unwrap();
+    cut_off(&mut talk.hears, Duration::from_secs(5)).await;
+    let id = idle.send(envelope("auth.keepalive", json!({})), true).await;
+    let reply = idle.read().await;
+    assert_eq!(reply.kind(), "ack", "{:?}", reply.original());
+    assert_eq!(reply.original()["in_reply_to"], id);
+    idle.socket.close(None).await.unwrap();
+    talk.finish().await;
+}
+
 /// A call lasts no longer than the credential it was opened with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_browser_call_ends_for_the_person_whose_credential_expires() {

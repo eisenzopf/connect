@@ -159,9 +159,8 @@ credential during a call.
   [terminal authentication retirement](#terminal-authentication-retirement)
   describes. The other people's connections stay. The browser then needs a new
   credential and a new connection.
-- The check covers the whole server: a browser peer that is not in a call is
-  refused as well while anybody on that server has a media connection. It can
-  open a new peer with the new credential instead.
+- A browser peer without a media connection of its own renews as any other peer
+  does, whoever else is in a call on that server.
 - QUIC and WebTransport peers renew as before.
 
 An application must therefore give a browser a credential that lasts at least as
