@@ -400,6 +400,19 @@ pub(crate) enum Refused {
     /// Other readers published first. Nothing is held.
     Publication,
 }
+impl Refused {
+    fn by(diagnostic: &mut Admission) -> Option<Self> {
+        diagnostic.immediate_cause().and_then(|cause| match cause {
+            ImmediateBusy::KernelAdmission | ImmediateBusy::KernelResource => {
+                diagnostic.refused_lock.take().map(Self::Lock)
+            }
+            ImmediateBusy::IdentityLookup | ImmediateBusy::IdentityPublication => {
+                Some(Self::Identities)
+            }
+            ImmediateBusy::ReaderRegistry => Some(Self::Publication),
+        })
+    }
+}
 pub struct AuthorityGuardSet {
     scopes: BTreeMap<(Kind, String), AuthorityMode>,
     _held: Vec<Held>,
@@ -820,16 +833,7 @@ impl Manager {
         let mut diagnostic = Admission::new(None);
         let requests = notice.map(Requests::Assistant);
         let result = self.acquire_with_diagnostic(scopes, None, &mut diagnostic, requests);
-        let refused = diagnostic.immediate_cause().and_then(|cause| match cause {
-            ImmediateBusy::KernelAdmission | ImmediateBusy::KernelResource => {
-                diagnostic.refused_lock.take().map(Refused::Lock)
-            }
-            ImmediateBusy::IdentityLookup | ImmediateBusy::IdentityPublication => {
-                Some(Refused::Identities)
-            }
-            ImmediateBusy::ReaderRegistry => Some(Refused::Publication),
-        });
-        (result, refused)
+        (result, Refused::by(&mut diagnostic))
     }
     /// An immediate admission that stays asked for. Each scope admits a
     /// writer only after media readers let go of it. A refused try would drop
@@ -841,7 +845,7 @@ impl Manager {
         self: &Arc<Self>,
         scopes: &[AuthorityScope],
         requests: &mut Vec<crate::media_authorization::WriterNotice>,
-    ) -> Result<Arc<AuthorityGuardSet>> {
+    ) -> (Result<Arc<AuthorityGuardSet>>, Option<Refused>) {
         let mut diagnostic = Admission::new(None);
         let result = self.acquire_with_diagnostic(
             scopes,
@@ -858,7 +862,7 @@ impl Manager {
             }
             _ => requests.clear(),
         }
-        result
+        (result, Refused::by(&mut diagnostic))
     }
     /// The release to wait for. `None` means that nothing is held.
     pub(crate) fn refused_signal(&self, refused: &Refused) -> Option<Arc<crate::wake::Signal>> {

@@ -1,8 +1,8 @@
 //! Custody of a captured external result. No socket, dispatch permit or
 //! provider request is reachable from a recording attempt.
-use super::{attempt, park, signalled, Parked};
+use super::{park, signalled, Parked};
 use connect_protocol::Result;
-use connect_store::{Store, StoreChange, StoreChangeSignal};
+use connect_store::{NativeRecoveryWait, Store, StoreChange, StoreChangeSignal};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::{sync::watch, time::Instant};
@@ -119,6 +119,7 @@ where
     .await
     .map_err(|_| connect_protocol::Error::storage())?;
     let mut initial = Some(outcome);
+    let mut kept: Option<NativeRecoveryWait> = None;
     loop {
         let (result, mut wake) = match initial.take() {
             Some(outcome) => outcome,
@@ -128,11 +129,19 @@ where
                 }
                 let progress = signal.clone();
                 let work = prepare();
-                attempt(move || recording(progress.as_deref(), work)).await?
+                // A refused writer stays asked for until this try has ended.
+                let mut wake = kept.take().unwrap_or_default();
+                tokio::task::spawn_blocking(move || {
+                    let result = wake.recording(|| recording(progress.as_deref(), work));
+                    (result, wake)
+                })
+                .await
+                .map_err(|_| connect_protocol::Error::storage())?
             }
         };
         if signalled(&result, &wake) {
             if park(stop, deadline, &mut wake).await == Parked::Released {
+                kept = Some(wake);
                 continue;
             }
             return result;

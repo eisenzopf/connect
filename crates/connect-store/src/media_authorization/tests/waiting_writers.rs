@@ -107,6 +107,46 @@ async fn a_read_in_use_lets_go_for_a_waiting_writer() {
     drop(wake.signal_writer(&store, &writes(&["caller"])).unwrap());
 }
 
+/// The same for a saved result, whose attempt records what refused it.
+#[tokio::test]
+async fn a_recorded_writer_stays_asked_for_until_its_next_try_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let handle = audio(&store, "caller", || ());
+    store
+        .media_authorization
+        .try_prepare_current(&handle)
+        .unwrap();
+    let packet = handle.admit().unwrap();
+    let write = || store.try_recording_writer(&writes(&["agent", "caller"]));
+    let mut wake = NativeRecoveryWait::default();
+    busy(wake.recording(write));
+    assert!(!packet.current(), "the read was not asked to let go");
+    assert!(wake.blocked());
+    drop(packet);
+    tokio::time::timeout(SOON, wake.released()).await.unwrap();
+    // Audio that comes now cannot take the lock before the writer had it.
+    busy(store.media_authorization.try_prepare_current(&handle));
+    wake.recording(|| {
+        let held = write()?;
+        assert!(blocked(&store, "caller"));
+        drop(held);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!wake.blocked() && !blocked(&store, "caller"));
+    // Giving up withdraws the request too.
+    let held = store.try_acquire_authority(&[person("caller")]).unwrap();
+    busy(wake.recording(write));
+    assert!(blocked(&store, "caller"));
+    drop(wake);
+    assert!(!blocked(&store, "agent") && !blocked(&store, "caller"));
+    // Without a recording attempt nobody waits, so nothing stays asked for.
+    busy(write());
+    assert!(!blocked(&store, "caller"));
+    drop(held);
+}
+
 /// Each way out takes the requests down. One left behind would keep audio
 /// from ever renewing a read.
 #[tokio::test]

@@ -477,7 +477,6 @@ impl Store {
         let original_until = read.expires_at();
         drop(read);
         original_runtime(self, &update.context)?;
-        let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(5));
         let derive = |c: &Connection| -> Result<Vec<crate::AuthorityScope>> {
             bind(c, update)?;
             let facts = resolve(
@@ -495,13 +494,17 @@ impl Store {
             crate::AuthorityScope::merged(&scopes)
         };
         let scopes = {
-            let c = self.try_connection_with_wait(&wait)?;
+            let c = self.assistant_connection()?;
             derive(&c)?
         };
-        let held = self.acquire_authority(&scopes, &wait)?;
+        // The caller waits for the release of what refused it. A time limit
+        // here would refuse a slow turn that nobody had kept out, with no
+        // release to wait for.
+        let held = self.try_recording_writer(&scopes)?;
         let mut c = self.assistant_connection()?;
         let scopes = derive(&c)?;
         if !self.authority_covers(&held, &scopes) {
+            crate::installation_ownership::native_work_changed();
             return Err(Error::new(
                 "authority-busy",
                 "Assistant update mutation scope changed",

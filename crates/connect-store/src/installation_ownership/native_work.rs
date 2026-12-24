@@ -58,13 +58,19 @@ enum Release {
 enum Recorded {
     Exact(StoreRelease),
     AssistantWriter(StoreRelease, crate::media_authorization::WriterNotice),
+    /// A refused writer, and what it asked of media readers.
+    Writer(Box<Recorded>, Vec<crate::media_authorization::WriterNotice>),
     Membership(Generation),
     Journal(connect_durable::worker::WriterActivity),
     Changed,
 }
 impl Recorded {
-    fn settle(self) -> Release {
+    fn settle(self, requests: &mut Vec<crate::media_authorization::WriterNotice>) -> Release {
         match self {
+            Self::Writer(release, asked) => {
+                *requests = asked;
+                release.settle(requests)
+            }
             Self::Exact(release) => Release::Exact(release.busy()),
             Self::AssistantWriter(release, notice) => Release::AssistantWriter {
                 released: release.busy(),
@@ -257,6 +263,37 @@ impl Store {
         result
     }
 
+    /// A writer that takes only what is free and never waits, so it holds
+    /// nothing that audio needs. Media readers renew their reads all the time.
+    /// In a recording attempt they are asked to let go, and stay asked while
+    /// the caller keeps the returned wait.
+    #[track_caller]
+    pub(crate) fn try_recording_writer(
+        &self,
+        scopes: &[crate::AuthorityScope],
+    ) -> Result<Arc<crate::AuthorityGuardSet>> {
+        if !recording() {
+            return self.try_acquire_authority(scopes);
+        }
+        let mut requests = Vec::new();
+        let result = recheck_lock(
+            self.authority.try_acquire_refused(scopes),
+            self.authority.release_signal(),
+            |refused| self.authority.refused_signal(refused),
+            || self.authority.try_acquire_asking(scopes, &mut requests),
+        );
+        if is_busy(&result) {
+            RECORDING.with(|slot| {
+                if let Some(recorded) = slot.borrow_mut().as_mut() {
+                    *recorded = recorded
+                        .take()
+                        .map(|release| Recorded::Writer(Box::new(release), requests));
+                }
+            });
+        }
+        result
+    }
+
     /// One recorded BEGIN IMMEDIATE, rolled back. Lets a caller's tests make
     /// a recording attempt lose its BEGIN to a Session journal turn.
     #[cfg(any(test, feature = "test-positions"))]
@@ -322,7 +359,12 @@ impl NativeRecoveryWait {
         let result = work();
         let recorded = RECORDING.with(|slot| slot.borrow_mut().take()).flatten();
         RECORDING.with(|slot| *slot.borrow_mut() = restore.0.take().flatten());
-        self.release = recorded.filter(|_| is_busy(&result)).map(Recorded::settle);
+        // What an earlier attempt asked for ends only now, after this one.
+        let mut requests = Vec::new();
+        self.release = recorded
+            .filter(|_| is_busy(&result))
+            .map(|recorded| recorded.settle(&mut requests));
+        self.requests = requests;
         result
     }
 
@@ -398,7 +440,7 @@ impl NativeRecoveryWait {
     ) -> Result<Arc<crate::AuthorityGuardSet>> {
         let released = store.release_notice();
         let mut requests = Vec::new();
-        let result = store.authority.try_acquire_asking(scopes, &mut requests);
+        let (result, _) = store.authority.try_acquire_asking(scopes, &mut requests);
         self.release = is_busy(&result).then(|| Release::Exact(released.busy()));
         // The earlier requests end only now, after the new try has its own.
         self.requests = requests;
