@@ -2,33 +2,24 @@
 
 Second part of `old-device-move-test-review.md` (PR 15 branch), in the same
 format. One reader read 181 of the other 203 old tests, each body against
-the tests said to cover it. Both validators have answered on an earlier version,
-at a2c738fca. Every test either of them holds is under Hold. Nothing is deleted.
-Every covering test must pass on the head that deletes anything. The 77 covers
-that existed before this branch passed at 69386a82c, and the new ones passed
-when they were added, except as said under Hold.
+the tests said to cover it, and both validators agreed to this list. The commit
+that adds this version removes 177 of them, with the helpers only they used.
+The tests named beside each one check the same rule on the new path.
 
-- **Hold (6):** no test checks the rule on the new path, or its cover is still open.
-- **Delete (175):** covered elsewhere, or only about retired locks, rows or waits.
-- **Already removed (21) or moved (1):** by c828b1f22 and 41b714f35, not compared again here.
-- **Private consultation moves (13 of the above):** compared by reading later, and
-  not yet seen by a validator. Their covers in private_continuation.rs all pass on this branch.
+- **Kept (4):** a rule in them has no check on the new path yet, or its cover is still in review.
+- **Removed (177):** covered elsewhere, or only about retired locks, rows or waits.
+- **Removed earlier (21) or moved (1):** by c828b1f22 and 41b714f35, not compared again here.
 - Tests of the first part that wait for N2 (a move with a third person in the call)
   wait here too.
 
 Paths are under `crates/connect-store/src/connection_control/tests/replacement_sources/`.
 Groups are those of the first part.
 
-## Hold
+## Kept
 
 ### `allocation.rs`
 
 - replacement_target_rejects_non_duplex_audio_unsupported_media_and_unprovisioned_video_without_effects [C_TARGET]: five of six cases are covered: no or one-way audio by the_gate_selects_one_audio_and_at_most_one_mapped_video and b4_readiness_needs_the_start_and_its_gate; data, screen and video the endpoint may not use by the offer plan tests in canonical_media/tests.rs. No test found refuses a second audio stream on the new device, and the gate takes the first (target.rs:617)
-
-### `commit/private_successor.rs`
-
-- private_successor_cancelled_before_commit_retains_original_private_pair [C_PRIV]: overlapping_private_aliases_require_the_exact_predecessor_and_release_only_its_generation covers the registry, and production_cancelled_private_replacement_keeps_the_original_pair_and_its_return (new) now hears the original pair after a cancelled move, with the caller still shut out; held until both validators agree
-- private_successor_original_private_expiry_is_not_renewed_by_longer_target_grant [C_PRIV]: publication.rs:62 and private.rs:100 keep the shorter expiry, and mounted_private_successor_preserves_the_selection_appearance_and_earliest_expiry refuses a slot that ends sooner, and production_private_replacement_ends_when_the_original_grant_would_have (new) now hears the private audio end at the original time after a move; held until both validators agree
 
 ### `commit/scene_unary/final_admission.rs`
 
@@ -42,7 +33,7 @@ Groups are those of the first part.
 
 - replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel [C_ONCE]: both validators hold it until the corrected name reservation is reviewed. Made name: an_ordinary_connection_cannot_take_the_name_reserved_for_a_move, ..._of_a_cancelled_move. Name the client chose: a_pending_candidate_is_retired_once_then_activated_under_its_public_id, cancelled_candidate_preserves_the_same_terminal_record, a_chosen_connection_name_stays_reserved_until_its_move_completes
 
-## Delete
+## Removed
 
 ### `../replacement_sources.rs`
 
@@ -117,6 +108,8 @@ Groups are those of the first part.
 
 ### `commit/private_successor.rs`
 
+- private_successor_cancelled_before_commit_retains_original_private_pair [C_PRIV]: overlapping_private_aliases_require_the_exact_predecessor_and_release_only_its_generation covers the registry, and production_cancelled_private_replacement_keeps_the_original_pair_and_its_return (new) now hears the original pair after a cancelled move, with the caller still shut out
+- private_successor_original_private_expiry_is_not_renewed_by_longer_target_grant [C_PRIV]: publication.rs:62 and private.rs:100 keep the shorter expiry, and mounted_private_successor_preserves_the_selection_appearance_and_earliest_expiry refuses a slot that ends sooner, and production_private_replacement_ends_when_the_original_grant_would_have (new) now hears the private audio end at the original time after a move
 - private_successor_packet_interval_drains_before_original_target_authority_writer [D1]: lock or packet epoch of the retired path
 - installed_private_successor_survives_recording_and_refuses_public_and_retired_sources [C_PRIV]: production_completed_private_replacement_retains_partner_and_excludes_public_remote; production_private_partner_revocation_after_install_stops_before_session_projection, production_private_held_remote_revocation_after_install_stops_before_session_projection
 - private_successor_cached_ancestry_observes_changed_floors_and_current_revocation [C_PRIV]: retired SQL ancestry; a pending device is not public: production_paused_private_replacement_refusal_never_falls_back_to_public_media; revocation: private_successor_return_keeps_current_actor_and_physical_authority
