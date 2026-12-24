@@ -142,6 +142,20 @@ async fn session_state(call: &Call) -> String {
     session.state
 }
 
+/// The Participants that a Session snapshot shows as alone to this reader, whose
+/// credential may name `others`.
+fn alone(call: &Call, identity: &str, others: &str) -> Vec<String> {
+    let store = &call.f.server.store;
+    let until = chrono::Utc::now().timestamp() + 600;
+    let scope = connect_store::Scope::communications(vec![others.to_owned()]);
+    let key = store.issue(identity, scope, until).unwrap();
+    let people = store
+        .session_presence(&key.id, &call.cid, replace_support::SESSION)
+        .unwrap();
+    let alone = people.into_iter().filter(|p| p.alone);
+    alone.map(|p| p.participant_id).collect()
+}
+
 async fn the_call_resumes_without_the_consulted_person(how: How) {
     let mut call = started().await;
     let (mut desk, mut candidate) = Desk::new(&mut call).await;
@@ -275,6 +289,9 @@ async fn the_caller_is_left_alone_without_the_agent(revoked: bool) {
         () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
         () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
     };
+    let (owner, peer) = (&call.f.client.identity_id, &call.f.peer.identity_id);
+    // A customer on hold isn't alone, or the snapshot would tell of the talk.
+    assert!(alone(&call, peer, "*").is_empty());
     if revoked {
         let store = &call.f.server.store;
         let admin = store.authenticate(&call.f.admin).unwrap();
@@ -306,6 +323,9 @@ async fn the_caller_is_left_alone_without_the_agent(revoked: bool) {
         "ended",
         "the caller lost the call"
     );
+    assert_eq!(alone(&call, peer, "*"), [call.peer_participant.clone()]);
+    // Whoever may not see the caller learns nothing about them.
+    assert!(alone(&call, owner, &desk.identity).is_empty());
     let _ = candidate.shutdown().await;
     let _ = call.old.shutdown().await;
     let _ = call.retained.shutdown().await;

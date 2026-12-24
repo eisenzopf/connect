@@ -1326,3 +1326,46 @@ fn a_report_follows_a_finished_device_move_by_itself() {
     assert_eq!(call.at(), Some(At::Publishing));
     assert!(call.book.get(&o("k")).unwrap().holds(&c("a9")));
 }
+
+#[test]
+fn who_is_alone_never_depends_on_a_private_consultation() {
+    let mut s = Session::new(16);
+    for (device, who) in [("r", "customer"), ("a", "agent"), ("b", "consultant")] {
+        s.permit(&p(who), permit(1));
+        s.attach(c(device), p(who)).unwrap();
+    }
+    let flow = |s: &mut Session, device: &str, who: &str| {
+        let generation = s.attachment(&c(device)).unwrap().generation;
+        s.public_flow(&c(device), &p(who), 1, generation)
+    };
+    let alone = |s: &Session| {
+        s.alone()
+            .map(|(who, epoch)| (who.as_str().to_owned(), epoch))
+    };
+    // Being invited or attached is not being heard and seen.
+    assert_eq!(alone(&s), None);
+    flow(&mut s, "r", "customer").unwrap();
+    assert_eq!(alone(&s), Some(("customer".into(), 1)));
+    // It clears as soon as somebody joins.
+    flow(&mut s, "a", "agent").unwrap();
+    assert_eq!(alone(&s), None);
+    s.set_floor(&c("a"), Some(Floor::Private(o("k"))));
+    s.set_floor(&c("b"), Some(Floor::Private(o("k"))));
+    assert!(flow(&mut s, "b", "consultant").is_err());
+    // The customer waits and the agent talks in private: nothing changes.
+    assert_eq!(alone(&s), None);
+    s.detach(&c("a"));
+    // The consultant is still there. Saying so would betray the private talk.
+    assert_eq!(alone(&s), Some(("customer".into(), 1)));
+    s.detach(&c("r"));
+    assert_eq!(alone(&s), None);
+    s.set_floor(&c("b"), None);
+    flow(&mut s, "b", "consultant").unwrap();
+    assert_eq!(alone(&s), Some(("consultant".into(), 1)));
+    // A second device of the same person is not company.
+    s.attach(c("b2"), p("consultant")).unwrap();
+    flow(&mut s, "b2", "consultant").unwrap();
+    assert_eq!(alone(&s), Some(("consultant".into(), 1)));
+    s.permit(&p("consultant"), None);
+    assert_eq!(alone(&s), None);
+}

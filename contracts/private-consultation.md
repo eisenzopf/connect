@@ -163,7 +163,8 @@ revocation counts in every step.
 If the agent is gone when the hold ends and the remote is still there, the server
 tells the application that the remote is alone. It asks once more when a device move
 that was running at that moment is settled. What the application then does with the
-remote is its own choice.
+remote is its own choice. A snapshot shows it too, as
+[`alone`](connect-events.md#who-is-alone).
 
 ## Retain native resource confirmation
 

@@ -104,6 +104,19 @@ impl Session {
         self.public_devices(participant) > 0 || self.pending_appearance(participant)
     }
 
+    /// The only person whom this Session connects in public, with their
+    /// membership epoch. A private device never appears here, so the answer
+    /// is the same with and without a private consultation.
+    pub fn alone(&self) -> Option<(&ParticipantId, u64)> {
+        let mut present = self
+            .appearances
+            .connections
+            .keys()
+            .filter(|person| self.has_public_appearance(person));
+        let person = present.next().filter(|_| present.next().is_none())?;
+        Some((person, self.permit_of(person)?.epoch))
+    }
+
     fn pending_appearance(&self, participant: &ParticipantId) -> bool {
         self.pending_detach.iter().any(|id| {
             self.attachments
