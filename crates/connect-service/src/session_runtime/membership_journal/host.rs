@@ -3,6 +3,7 @@
 //! confer Session presence or authorize a replay.
 use super::*;
 use crate::back_reference::BackRef;
+use crate::canonical_consultation::{answered, store_call};
 use crate::canonical_runtime::Runtime as Server;
 use crate::session_runtime::SessionRuntime;
 use connect_protocol::{transitions::OperationRecord, Error, Result as ApiResult};
@@ -15,6 +16,9 @@ pub(super) struct Activated {
     pub(super) provision: Provisioning,
     pub(super) directory: Arc<Directory>,
 }
+/// How long the people in a call may wait, without hearing each other, for
+/// storage to show who still belongs to it. After that their access is gone.
+const RENEWAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 type Room = Arc<AsyncMutex<Option<Activated>>>;
 
 #[derive(Default)]
@@ -436,8 +440,9 @@ impl Host {
                 }
             }
         }
+        let provisioning = directory.provisioning.as_ref();
         store
-            .publish_runtime_roster(roster)
+            .publish_provisioned_roster(roster, provisioning.ok_or(Refusal::Unavailable)?)
             .map_err(|_| Refusal::Unavailable)
     }
 
@@ -658,6 +663,8 @@ impl Writer {
             }
         }
         self.delivery.rebind(&directory).map_err(refused)?;
+        // An activation that failed before this leaves nobody watching.
+        runtime.media.store.watch_runtime_rosters(&input)?;
         *room = Some(Activated {
             provision: input.clone(),
             directory: directory.clone(),
@@ -676,10 +683,7 @@ impl Writer {
             let Some(server) = weak.upgrade() else { return };
             if let Err(error) = server.renew_membership(&input.conversation).await {
                 tracing::warn!(target:"connect_service::membership",code=%error.code,"Session authority invalidated. Access remains fenced");
-                // Readers of the retired rosters were told to wait for the
-                // publication that this failure has just cancelled.
-                let store = server.media.store.clone();
-                if let Err(error) = store.refuse_awaited_rosters(&input.conversation, None) {
+                if let Err(error) = server.abandon_membership(&input).await {
                     tracing::warn!(target:"connect_service::membership",code=%error.code,"Retired Session rosters keep their readers waiting");
                 }
             }
@@ -817,10 +821,19 @@ impl Server {
     /// Replace provisioning that a committed change retired. A further change
     /// can retire the replacement before it is installed. That change has no
     /// owner of its own yet, so this one follows it. Each pass needs another
-    /// commit; every other failure is final.
+    /// commit. A slow or failed read is not an answer yet: the people in the
+    /// call wait for it, up to one limit for the whole renewal, instead of being
+    /// hung up. A request of theirs that reads the conversation meanwhile
+    /// publishes the next roster itself. Every other failure is final.
     async fn renew_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<()> {
+        let until = tokio::time::Instant::now() + RENEWAL_LIMIT;
         loop {
-            let provision = self.provision(conversation).await?;
+            let provision = answered(&self.media.store, &self.stop, until, || {
+                let store = self.media.store.clone();
+                let cid = conversation.to_owned();
+                store_call(move || store.runtime_session_directory(&cid))
+            })
+            .await?;
             match self
                 .membership_writer()?
                 .activate(self, provision.clone())
@@ -830,6 +843,21 @@ impl Server {
                 outcome => return outcome.map(|_| ()),
             }
         }
+    }
+
+    /// Readers of the retired rosters were told to wait for a publication that
+    /// has just failed. Only the owner that nobody replaced may refuse them: a
+    /// newer activation watches the conversation and answers for itself.
+    async fn abandon_membership(&self, last: &Provisioning) -> ApiResult<()> {
+        let room = self.membership_writer()?.host.room(&last.conversation)?;
+        let active = room.lock().await;
+        if active
+            .as_ref()
+            .is_some_and(|a| a.provision.generation != last.generation)
+        {
+            return Ok(());
+        }
+        self.media.store.abandon_runtime_rosters(last)
     }
 
     pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {
@@ -942,3 +970,7 @@ impl Server {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "host/tests.rs"]
+mod tests;

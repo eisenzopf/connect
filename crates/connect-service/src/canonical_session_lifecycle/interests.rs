@@ -527,7 +527,7 @@ mod tests {
         let registry = Interests::default();
         let readers = Readers::default();
         let peer = CancellationToken::new();
-        let arm = |operation| {
+        let arm = |operation: &str| {
             let mut read = registry
                 .arm_reader(&readers, "one", operation, Weak::new().into(), &peer)
                 .unwrap();
@@ -546,7 +546,8 @@ mod tests {
             assert!(!read.entry.offer(&change(state)));
         }
         // Other operations fill the rest of the connection's share.
-        let others: Vec<_> = (0..MAX_QUEUED).map(|n| arm(&n.to_string())).collect();
+        let names: Vec<_> = (0..MAX_QUEUED).map(|n| n.to_string()).collect();
+        let others: Vec<_> = names.iter().map(|name| arm(name)).collect();
         let mut rooms = Vec::new();
         for other in &others[1..] {
             assert!(other.entry.offer(&change("completed")));

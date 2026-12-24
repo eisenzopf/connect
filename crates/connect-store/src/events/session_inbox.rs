@@ -131,7 +131,7 @@ pub(crate) fn context_event(
             }
         }
         29 => crate::records::mutations::journal::event(c, actor, member, seq),
-        33 => crate::records::objects::event(c, actor, member, seq),
+        33 => crate::records::objects::context_event(c, actor, member, seq),
         _ => Ok(None),
     }
 }
@@ -424,7 +424,7 @@ fn project(
                 "connect-session-lifecycle"
             }
             .into(),
-            correlation_id: event_id.clone(),
+            correlation_id: correlation(&data, cid, &sid, &event_id).into(),
         },
         event_id,
         cursor: String::new(),
@@ -472,4 +472,14 @@ pub(crate) fn history_for_test(
         shown.extend(context_event(c, actor, &member, row)?);
     }
     Ok(shown)
+}
+
+/// What contracts/gate6-event-writers.json names for each fact. The event
+/// already carries every one of these IDs, so this reveals nothing more.
+fn correlation<'a>(data: &JournalData, cid: &'a str, sid: &'a str, event: &'a str) -> &'a str {
+    match data {
+        JournalData::ConversationClosed(_) => cid,
+        JournalData::SessionParticipantJoined(_) | JournalData::SessionParticipantLeft(_) => event,
+        _ => sid,
+    }
 }

@@ -110,11 +110,14 @@ impl crate::Store {
                 "Connector manifest differs from persisted contract",
             ));
         }
-        tx.execute(
-            "INSERT OR IGNORE INTO connector_manifests(name,manifest) VALUES(?1,?2)",
-            rusqlite::params![manifest.name, encoded],
-        )
-        .map_err(|_| Error::storage())?;
+        if previous.is_none() {
+            crate::authority_facts::refuse_retired_write(&tx)?;
+            tx.execute(
+                "INSERT INTO connector_manifests(name,manifest) VALUES(?1,?2)",
+                rusqlite::params![manifest.name, encoded],
+            )
+            .map_err(|_| Error::storage())?;
+        }
         tx.commit().map_err(|_| Error::storage())?;
         if let (Some(mut registry), Some(d)) = (slot, descriptor) {
             registry.insert(d.name, d);

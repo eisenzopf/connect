@@ -164,3 +164,322 @@ fn a_change_without_a_provisioning_owner_stays_final() {
     });
     assert_eq!(reader.code(&f, &original), "forbidden");
 }
+
+/// Commits changes of these keys. Each begins before the one before it ends.
+fn commit(f: &Fixture, original: &RuntimeReplacement, relations: &[(&str, &str)]) {
+    use crate::media_authorization::established::Key;
+    let owner = f.store.require_runtime_owner().unwrap();
+    change(f, original, |held| {
+        let c = f.store.connection_with_authority(held).unwrap();
+        let begun = relations.iter().map(|(relation, id)| {
+            let mut ticket = Suspended::new();
+            let changes = [Key::new(relation, id, None)].into();
+            owner.memberships.suspend(&changes, &mut ticket).unwrap();
+            ticket
+        });
+        for ticket in begun.collect::<Vec<_>>() {
+            owner.memberships.settle(&c, ticket, true);
+        }
+    });
+}
+
+#[test]
+fn an_overlapping_change_does_not_forget_that_the_owner_publishes_next() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let provisioning = ("conversation", original.conversation.as_str());
+    let session = ("session-view", original.session.as_str());
+    commit(&f, &original, &[provisioning, session]);
+    assert_eq!(reader.code(&f, &original), "authority-busy");
+}
+
+#[test]
+fn an_observation_does_not_revive_a_roster_that_waits_for_its_owner() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let observed = [("session-observation", original.session.as_str())];
+    commit(&f, &original, &observed);
+    assert_eq!(reader.code(&f, &original), "ok");
+    add_newcomer(&f, &original);
+    commit(&f, &original, &observed);
+    assert_eq!(reader.code(&f, &original), "authority-busy");
+    let refused = f.store.refuse_awaited_rosters(&original.conversation, None);
+    refused.unwrap();
+    commit(&f, &original, &observed);
+    assert_eq!(reader.code(&f, &original), "forbidden");
+}
+
+fn revoke_identity(f: &Fixture, identity: &str) {
+    use connect_protocol::provisioning::{ProvisioningCommand, ProvisioningOutcome};
+    let found = {
+        let c = f.store.connection().unwrap();
+        crate::identity::directory::lookup(&c, identity)
+            .unwrap()
+            .outcome()
+            .unwrap()
+    };
+    let ProvisioningOutcome::Identity { revision, .. } = found else {
+        panic!("expected an identity")
+    };
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store
+        .execute_provisioning(
+            &admin.credential_id,
+            ProvisioningCommand::RevokeIdentity {
+                operation_id: "revoke-former-member".into(),
+                identity_id: identity.into(),
+                expected_revision: revision,
+            },
+        )
+        .unwrap();
+}
+
+/// The same call, seen from the person who did not start it.
+fn other_side(f: &Fixture, original: &RuntimeReplacement) -> RuntimeReplacement {
+    let c = f.store.connection().unwrap();
+    let cid = &original.conversation;
+    let other = crate::audience::member(&c, &original.retained_owner, cid, true).unwrap();
+    RuntimeReplacement {
+        tenant: original.tenant.clone(),
+        owner: original.retained_owner.clone(),
+        durable_keys: original.durable_keys,
+        operation: original.operation.clone(),
+        record: original.record.clone(),
+        conversation: original.conversation.clone(),
+        session: original.session.clone(),
+        source: original.retained.clone(),
+        retained: original.source.clone(),
+        candidate: None,
+        participant: other.participant_id,
+        epoch: other.membership_epoch,
+        initiator: original.initiator.clone(),
+        retained_owner: original.owner.clone(),
+        target: None,
+    }
+}
+
+fn removed(roster: &mut crate::RuntimeRoster, gone: &RuntimeReplacement) {
+    let entry = actor_member(roster, gone);
+    entry.member.active = false;
+    entry.state = "removed".into();
+}
+
+/// Nobody publishes after these revocations. The conversation's owner watches
+/// its present members only, so the roster of those who stay has to last.
+#[test]
+fn revoking_somebody_who_already_left_keeps_the_others_connected() {
+    for (initiator, published) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (f, original) = setup();
+        let other = other_side(&f, &original);
+        let (gone, stays) = if initiator {
+            (&original, Reader::retained(&f, &original))
+        } else {
+            (&other, Reader::owner(&f))
+        };
+        assert_eq!(gone.owner == original.initiator, initiator);
+        let mut next = roster(&f, &original, 2);
+        change_with(&f, &original, &gone.owner, |held| revoke(&f, held, gone));
+        removed(&mut next, gone);
+        next.conversation_revision += 1;
+        let directory = f
+            .store
+            .runtime_session_directory(&original.conversation)
+            .unwrap();
+        let mut next = Some(next);
+        if published {
+            let next = next.take().unwrap();
+            f.store.publish_runtime_roster(next).unwrap();
+            assert_eq!(stays.code(&f, &original), "ok");
+        }
+        revoke_identity(&f, &gone.owner);
+        assert!(directory.current(), "nothing wakes the owner");
+        if let Some(next) = next {
+            f.store.publish_runtime_roster(next).unwrap();
+        }
+        assert_eq!(stays.code(&f, &original), "ok");
+    }
+}
+
+#[test]
+fn a_save_begun_before_a_removal_does_not_readmit_the_removed_person() {
+    let (f, original) = setup();
+    let readers = [Reader::owner(&f), Reader::retained(&f, &original)];
+    let read = || readers.each_ref().map(|r| r.code(&f, &original));
+    let moves = || {
+        let claim = claim(&original, false);
+        f.store
+            .admit_runtime_operation(&f.user, crate::now() + 60, &claim, &original, &wait())
+            .is_ok_and(|grant| grant.current())
+    };
+    let before = f
+        .store
+        .runtime_session_directory(&original.conversation)
+        .unwrap();
+    let late = |revision| roster(&f, &original, revision);
+    let saves = [late(2), late(3), late(4)];
+    let mut next = late(5);
+    assert!(moves());
+    change(&f, &original, |held| revoke(&f, held, &original));
+    assert!(!before.current());
+    let [during, blind, after] = saves;
+    // The result is published, but only the owner ends the others' wait.
+    let publish = |late| f.store.publish_provisioned_roster(late, &before);
+    publish(during).unwrap();
+    assert_eq!(read(), ["forbidden", "authority-busy"]);
+    assert!(!moves());
+    // A publisher without a directory cannot restore the removed person either.
+    f.store.publish_runtime_roster(blind).unwrap();
+    assert_eq!(read(), ["forbidden", "ok"]);
+    assert!(!moves());
+    // Nor does a late one undo the owner's own final answer.
+    let waits = [("conversation", original.conversation.as_str())];
+    commit(&f, &original, &waits);
+    assert_eq!(read(), ["forbidden", "authority-busy"]);
+    let refused = f.store.refuse_awaited_rosters(&original.conversation, None);
+    refused.unwrap();
+    publish(after).unwrap();
+    assert_eq!(read(), ["forbidden"; 2]);
+    commit(&f, &original, &waits);
+    assert_eq!(read(), ["forbidden"; 2]);
+    removed(&mut next, &original);
+    next.conversation_revision += 1;
+    f.store.publish_runtime_roster(next).unwrap();
+    assert_eq!(read(), ["forbidden", "ok"]);
+}
+
+/// Nobody watches the conversation once its owner has failed to publish. A
+/// later change must not promise the readers an answer again.
+#[test]
+fn a_later_change_stays_final_after_the_owner_has_given_up() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let read = || reader.code(&f, &original);
+    let later = [("conversation", original.conversation.as_str())];
+    let [next, again] = [2, 3].map(|revision| {
+        let mut next = roster(&f, &original, revision);
+        next.conversation_revision += 1;
+        next
+    });
+    add_newcomer(&f, &original);
+    assert_eq!(read(), "authority-busy");
+    let give_up = || {
+        f.store
+            .refuse_awaited_rosters(&original.conversation, None)
+            .unwrap()
+    };
+    give_up();
+    assert_eq!(read(), "forbidden");
+    commit(&f, &original, &later);
+    assert_eq!(read(), "forbidden");
+    // Only the owner's next publication starts this again.
+    f.store.publish_runtime_roster(next).unwrap();
+    assert_eq!(read(), "ok");
+    commit(&f, &original, &later);
+    assert_eq!(read(), "authority-busy");
+    // Giving up while the list is still in force takes nothing away yet.
+    f.store.publish_runtime_roster(again).unwrap();
+    give_up();
+    assert_eq!(read(), "ok");
+    commit(&f, &original, &later);
+    assert_eq!(read(), "forbidden");
+}
+
+fn directory(f: &Fixture, original: &RuntimeReplacement) -> crate::RuntimeSessionDirectory {
+    let found = f.store.runtime_session_directory(&original.conversation);
+    found.unwrap()
+}
+
+/// The owner that watched `before` fails, and a request activates `after`.
+#[test]
+fn only_a_finished_activation_promises_an_answer_again() {
+    let (f, original) = setup();
+    let readers = [Reader::owner(&f), Reader::retained(&f, &original)];
+    let read = || readers.each_ref().map(|r| r.code(&f, &original));
+    let later = [("conversation", original.conversation.as_str())];
+    let next = |revision, changes| {
+        let mut next = roster(&f, &original, revision);
+        next.conversation_revision += changes;
+        next
+    };
+    let saves = [next(2, 0), next(3, 0)];
+    let [partial, late, finished, last] = [next(4, 1), next(5, 1), next(6, 1), next(7, 1)];
+    let before = directory(&f, &original);
+    f.store.watch_runtime_rosters(&before).unwrap();
+    add_newcomer(&f, &original);
+    f.store.abandon_runtime_rosters(&before).unwrap();
+    for save in saves {
+        f.store.publish_provisioned_roster(save, &before).unwrap();
+        assert_eq!(read(), ["forbidden"; 2]);
+        commit(&f, &original, &later);
+        assert_eq!(read(), ["forbidden"; 2]);
+    }
+    // One roster is published, then the activation fails.
+    let after = directory(&f, &original);
+    f.store.publish_provisioned_roster(partial, &after).unwrap();
+    assert_eq!(read(), ["ok"; 2]);
+    f.store.publish_provisioned_roster(late, &before).unwrap();
+    assert_eq!(read(), ["ok"; 2]);
+    commit(&f, &original, &later);
+    assert_eq!(read(), ["forbidden"; 2]);
+    // This one finishes.
+    f.store
+        .publish_provisioned_roster(finished, &after)
+        .unwrap();
+    f.store.watch_runtime_rosters(&after).unwrap();
+    assert_eq!(read(), ["ok"; 2]);
+    commit(&f, &original, &later);
+    assert_eq!(read(), ["authority-busy"; 2]);
+    f.store.publish_provisioned_roster(last, &after).unwrap();
+    assert_eq!(read(), ["ok"; 2]);
+}
+
+/// The watcher of the finished activation renews what this commit retired.
+#[test]
+fn a_change_before_an_activation_finishes_is_answered_by_its_watcher() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let read = || reader.code(&f, &original);
+    let mut next = roster(&f, &original, 2);
+    next.conversation_revision += 1;
+    let before = directory(&f, &original);
+    add_newcomer(&f, &original);
+    f.store.abandon_runtime_rosters(&before).unwrap();
+    let after = directory(&f, &original);
+    f.store.publish_provisioned_roster(next, &after).unwrap();
+    revoke_identity(&f, &original.retained_owner);
+    assert!(!after.current());
+    assert_eq!(read(), "forbidden");
+    f.store.watch_runtime_rosters(&after).unwrap();
+    assert_eq!(read(), "authority-busy");
+}
+
+/// A Session that no roster names yet has nothing to inherit.
+#[test]
+fn a_first_save_from_a_retired_directory_grants_nothing() {
+    for watched in [true, false] {
+        let (f, original) = setup();
+        let reader = Reader::owner(&f);
+        let first = roster(&f, &original, 2);
+        let before = directory(&f, &original);
+        f.store.watch_runtime_rosters(&before).unwrap();
+        f.store.withdraw_runtime_roster(&original.session).unwrap();
+        add_newcomer(&f, &original);
+        if !watched {
+            f.store.abandon_runtime_rosters(&before).unwrap();
+        }
+        f.store.publish_provisioned_roster(first, &before).unwrap();
+        let expected = ["forbidden", "authority-busy"][usize::from(watched)];
+        assert_eq!(reader.code(&f, &original), expected);
+    }
+}
+
+/// This change raises no conversation revision.
+#[test]
+fn revoking_the_identity_of_somebody_present_retires_the_roster() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let before = directory(&f, &original);
+    revoke_identity(&f, &original.retained_owner);
+    assert!(!before.current());
+    assert_eq!(reader.code(&f, &original), "authority-busy");
+}

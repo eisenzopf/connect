@@ -100,29 +100,36 @@ impl Session {
     /// allowed a reader. It never authorizes anything. While its owner still
     /// has to publish the next one, that is not yet a final loss of access.
     pub(super) fn retired(&self) -> Error {
-        if self.awaits_owner {
+        if self.owner == Owner::Publishing {
             Error::new("authority-busy", "Session membership is being published")
         } else {
             Error::forbidden()
         }
     }
 
+    /// The changes that retire this roster. They may only be ones its owner
+    /// watches too, or nobody publishes the next roster. The owner watches the
+    /// conversation's active members. Somebody who has left it, the initiator
+    /// included, holds nothing here that a later revocation could withdraw.
     fn dependencies(&self) -> impl Iterator<Item = Key> + '_ {
         ["conversation", "conversation-view"]
             .into_iter()
             .map(|kind| Key::new(kind, &self.view.session.conversation_id, None))
             .chain(
                 self.original
-                    .keys()
-                    .map(|pid| Key::new("participant", pid, None)),
-            )
-            .chain(
-                self.identities
                     .iter()
-                    .chain(self.source.iter())
-                    .chain(std::iter::once(&self.view.initiator_identity))
-                    .map(|identity| Key::new("identity", identity, None)),
+                    .filter(|(_, member)| member.active)
+                    .flat_map(|(pid, member)| member.dependencies(pid)),
             )
+    }
+}
+
+impl Member {
+    fn dependencies(&self, participant: &str) -> [Key; 2] {
+        [
+            Key::new("participant", participant, None),
+            Key::new("identity", &self.identity, None),
+        ]
     }
 }
 
@@ -146,14 +153,32 @@ impl Directory {
         let previous = self.sessions.remove(id)?;
         pending.invalidate(&previous.generation);
         for key in previous.dependencies() {
-            if let Some(sessions) = self.dependents.get_mut(&key) {
-                sessions.remove(id);
-                if sessions.is_empty() {
-                    self.dependents.remove(&key);
-                }
-            }
+            self.unlink(id, &key);
         }
         Some(previous)
+    }
+
+    fn unlink(&mut self, id: &str, key: &Key) {
+        if let Some(sessions) = self.dependents.get_mut(key) {
+            sessions.remove(id);
+            if sessions.is_empty() {
+                self.dependents.remove(key);
+            }
+        }
+    }
+
+    /// A committed removal. From here on nothing that happens to this person
+    /// may retire the roster of those who stay.
+    fn depart(&mut self, id: &str, participant: &str) {
+        let session = self.sessions.get_mut(id);
+        let Some(member) = session.and_then(|s| s.original.get_mut(participant)) else {
+            return;
+        };
+        if std::mem::replace(&mut member.active, false) {
+            for key in member.dependencies(participant) {
+                self.unlink(id, &key);
+            }
+        }
     }
 }
 
@@ -216,6 +241,15 @@ impl Index {
                 if let Some(settled) = ticket.settled.get() {
                     retired.invalidate(settled);
                 }
+            } else if refresh == Refresh::Observation
+                && entries
+                    .sessions
+                    .get(sid.as_str())
+                    .is_some_and(|session| !session.generation.current())
+            {
+                // An observation renews the roster it found in force. It must
+                // not revive one that already waits for its owner.
+                refresh = Refresh::Membership;
             }
             if let Some(current) = entries.sessions.get(sid.as_str()) {
                 if let Some(roster) = current.enrollment.get() {
@@ -295,10 +329,7 @@ impl Index {
             return;
         };
         for (id, pid) in departed {
-            let session = entries.sessions.get_mut(id.as_str());
-            if let Some(member) = session.and_then(|s| s.original.get_mut(&pid)) {
-                member.active = false;
-            }
+            entries.depart(&id, &pid);
         }
         for (id, counts) in enrolled {
             if let Some(session) = entries.sessions.get_mut(id.as_str()) {
@@ -348,7 +379,9 @@ impl Index {
                     current.suspend_presence();
                     current.withdraw_controls(&mut retired);
                     retired.invalidate(&current.generation);
-                    current.awaits_owner |= ticket.awaits_owner;
+                    if ticket.awaits_owner && current.owner == Owner::Watching {
+                        current.owner = Owner::Publishing;
+                    }
                 }
             }
         }

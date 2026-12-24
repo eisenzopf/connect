@@ -244,6 +244,7 @@ impl Running {
         &self,
         runtime: &Runtime,
         fact: Option<&connect_session_runtime::connection::ConnectionFact>,
+        command: Option<Instant>,
     ) -> Result<()> {
         self.lease.retire();
         if self.done.load(Ordering::Acquire) {
@@ -256,7 +257,7 @@ impl Running {
             // The release itself must be recorded even when its streams have
             // no readable description. They are then unavailable, not ended.
             let ended = self.lease.ended_streams().unwrap_or_default();
-            return settlement::retire(runtime, &self.open, fact, &ended).await;
+            return settlement::retire(runtime, &self.open, fact, &ended, command).await;
         }
         let outcome = if self.stop.is_cancelled() {
             OfferOutcome::Cancelled

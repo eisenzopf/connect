@@ -258,6 +258,29 @@ impl Index {
             .flatten())
     }
 
+    /// Whether the last published roster of this Session belongs to that
+    /// Conversation and, if given, holds this exact active appearance. It may
+    /// be withdrawn, so it never grants a read. None without any roster yet.
+    pub(crate) fn named(
+        &self,
+        cid: &str,
+        sid: &str,
+        m: Option<&MemberView>,
+    ) -> Result<Option<bool>> {
+        let index = self.0.get().ok_or_else(Error::storage)?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        Ok(directory.sessions.get(sid).map(|live| {
+            live.view.session.conversation_id == cid
+                && m.is_none_or(|m| {
+                    live.original.get(&m.participant_id).is_some_and(|prior| {
+                        prior.active
+                            && prior.epoch == m.membership_epoch
+                            && prior.identity == m.identity_id
+                    })
+                })
+        }))
+    }
+
     /// A signed signal wake must expire with the same original membership
     /// that authorized its status read. Presence is not needed for recovery.
     pub(crate) fn signal_issuer(

@@ -52,6 +52,9 @@ pub struct RuntimeSessionProvisioning {
     aliases: HashMap<String, usize>,
     scopes: Vec<AuthorityScope>,
     validity: RuntimeCredentialWitness,
+    // Set by the finished activation that watches this generation, and taken
+    // back when it cannot publish the next one.
+    watched: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -67,6 +70,17 @@ impl Deref for RuntimeSessionDirectory {
 impl RuntimeSessionDirectory {
     pub fn current(&self) -> bool {
         self.validity.current()
+    }
+
+    /// Whether somebody answers for the rosters of this generation once a
+    /// provisioning change retires it.
+    pub(crate) fn watched(&self) -> bool {
+        self.watched.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn set_watched(&self, watched: bool) {
+        self.watched
+            .store(watched, std::sync::atomic::Ordering::Release);
     }
 
     pub async fn invalidated(&self) {
@@ -424,6 +438,7 @@ impl Store {
                 aliases,
                 scopes,
                 validity,
+                watched: Default::default(),
             },
         ))))
     }

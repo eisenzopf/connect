@@ -97,6 +97,7 @@ impl crate::Store {
         {
             return Err(Error::forbidden());
         }
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if !crate::conversations::capacity(&tx, members.len() as u64, 0, self)? {
             return Err(Error::new(
                 "capacity-exceeded",

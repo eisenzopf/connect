@@ -321,7 +321,7 @@ pub(crate) fn event(
     Ok(Some(JournalEvent {
         source: history.unwrap_or_else(|| EventSource {
             kind: "connect-membership".into(),
-            correlation_id: event_id.clone(),
+            correlation_id: cid.clone(),
         }),
         event_id,
         cursor: String::new(),
