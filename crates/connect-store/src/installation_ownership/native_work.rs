@@ -263,6 +263,24 @@ impl Store {
         result
     }
 
+    /// A waiting writer as `settle` in the server repeats it. The work sees
+    /// how many writers still ask media readers to let go when a try begins.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waiting_writer_for_test(
+        &self,
+        scopes: &[crate::AuthorityScope],
+        seen: impl FnOnce(usize),
+    ) -> Result<()> {
+        seen(self.waiting_writers_for_test());
+        self.try_recording_writer(scopes).map(drop)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waiting_writers_for_test(&self) -> usize {
+        let control = self.media_authorization.control.lock();
+        control.map_or(usize::MAX, |state| state.writers.len())
+    }
+
     /// A writer that takes only what is free and never waits, so it holds
     /// nothing that audio needs. Media readers renew their reads all the time.
     /// In a recording attempt they are asked to let go, and stay asked while

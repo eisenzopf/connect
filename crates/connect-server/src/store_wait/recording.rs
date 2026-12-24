@@ -276,6 +276,55 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
+    /// Audio renews its reads all the time. A refused save must stay asked for
+    /// until its next try has ended, or audio takes the lock again before it.
+    #[tokio::test]
+    async fn a_refused_save_stays_asked_for_until_its_next_try_has_ended() {
+        use connect_store::{AuthorityMode, AuthorityScope};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::initialize_owned_for_test(&dir.path().join("record.sqlite"), Default::default())
+                .unwrap(),
+        );
+        let scope = |mode| [AuthorityScope::identity("save", mode).unwrap()];
+        let read = store.try_acquire_authority(&scope(AuthorityMode::Read));
+        let mut read = Some(read.unwrap());
+        let (tried, mut tries) = tokio::sync::mpsc::unbounded_channel();
+        let waiter = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let stop = CancellationToken::new();
+                settle(&store, &stop, None, || {
+                    let (store, tried) = (store.clone(), tried.clone());
+                    let write = scope(AuthorityMode::Write);
+                    move || {
+                        store.waiting_writer_for_test(&write, |asking| {
+                            tried.send(asking).unwrap();
+                        })
+                    }
+                })
+                .await
+            })
+        };
+        let mut next = async || {
+            let next = tokio::time::timeout(Duration::from_secs(5), tries.recv());
+            next.await.expect("the save never got its turn")
+        };
+        assert_eq!(next().await, Some(0));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while store.waiting_writers_for_test() == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the refused save did not ask");
+        read.take();
+        assert_eq!(next().await, Some(1), "the request ended before the try");
+        waiter.await.unwrap().unwrap();
+        assert_eq!(next().await, None, "one release, one more try");
+        assert_eq!(store.waiting_writers_for_test(), 0);
+    }
+
     #[tokio::test]
     async fn unmounted_capture_returns_original_failure_without_an_unowned_retry() {
         let dir = tempfile::tempdir().unwrap();
