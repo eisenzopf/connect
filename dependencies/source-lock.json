@@ -4238,6 +4238,12 @@
       "path": "patches/rvoip/connect-installed-publication-release.patch",
       "sha256": "8f4273b7695ab0578fc4f028c391bb8fbdc6461fa82b14576a6a9124833693bc",
       "source": "Record exact installed publication refusals for Core control and retirement, UCTP and WebRTC activation. Wait only on real contention, preserving terminal cancellation, generation and authority checks."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-uneven-source-stamps.patch",
+      "sha256": "e49e27e0044aff41d96d5e0fc950631b8bd81ae445adc5189854e4c8d813026c",
+      "source": "Keep decoded original frames when a sender's RTP stamps are uneven by less than a quantum or repeat. Give each repeated stamp its own output stamp. Jumps beyond 200 ms or before the previous packet still start a new programme."
     }
   ]
 }
