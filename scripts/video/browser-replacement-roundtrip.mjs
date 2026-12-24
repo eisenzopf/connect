@@ -73,7 +73,7 @@ try{
   const {BrowserRtcConnection}=await import('/sdk/browser_sdk_webrtc.js');
   const {BrowserClient}=await import('/sdk/browser_client.js');
   const {browserMatrixRtcObservation}=await import('/rtc-observer.mjs');
-  const {strictPcmIdentity:pcmIdentity,PcmSampleLedger}=await import('/pcm-identity.mjs');
+  const {strictPcmIdentity:pcmIdentity,toneBreak,PcmSampleLedger}=await import('/pcm-identity.mjs');
   const pcmLedger=new PcmSampleLedger();
   const {pcmBoundary}=await import('/pcm-boundary.mjs');
   const check=(value,message)=>{if(!value)throw Error(message);};
@@ -84,7 +84,10 @@ try{
   const current=[],byConnection=new Map(),active=new Map(),progress=new Map(),ready=new Map(),moves=[];
   const publicReady=new Map(),wireProgress=new Map();
   const sourceHz=[440,660,880,1100],expected=[1,0,3,2],observationFailures=[];
-  const renderTimes=new Map(),audioFailures=[];
+  const renderTimes=new Map(),audioFailures=[],refusedAudio=[];
+  // Every block in which the expected tone was not plain, with the strength of
+  // all four tones. A run of another clean, strong tone here would be a leak.
+  const lostAudio={blocks:0,samples:0,longest_samples:0};let omittedRefusedAudio=0;
   globalThis.connectRtcAudioFacts=true;
   const audio=new AudioContext({sampleRate:48000});await audio.resume();
   let observer,functionalFailure,cleanupFailures=[],measuring=false;
@@ -180,7 +183,7 @@ try{
    return response;
   };
   const invalid=message=>{if(measuring&&observationFailures.length<16)observationFailures.push(String(message).slice(0,160));};
-  const retainPcm=async stage=>{try{const at=performance.now();const candidate_stats=stage==='failure'?await Promise.race([candidateStats(),new Promise(resolve=>setTimeout(()=>resolve([]),200))]):[];await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-replacement-roundtrip',operation_id:spec.operationId,at,wire_progress:Object.fromEntries(wireProgress),candidate_stats,retained_audio_stats:{enabled:spec.sampledRetainedAudio,time_origin_ms:performance.timeOrigin,rows:retainedAudio.slice(),pending:!!retainedPoll},render_origins:[...renderTimes].map(([connection_id,value])=>({connection_id,...value})),audio_failures:audioFailures,observation_failures:observationFailures,receivers:[...progress].map(([connection_id,p])=>({connection_id,i:byConnection.get(connection_id),selected:active.get(byConnection.get(connection_id))===connection_id,audio:p.audio,video:p.video,changing:p.changing,lastAudio:p.lastAudio,lastVideo:p.lastVideo,audio_age_ms:p.lastAudio===null?null:at-p.lastAudio,video_age_ms:p.lastVideo===null?null:at-p.lastVideo})),current:current.map((value,i)=>({i,connection_id:value.connection.id})),moves:moves.map(value=>({operation_id:value.operation_id,record_id:value.record_id,source:value.source,target:value.target,generation:value.generation})),audio_diagnostics:observer?.report()??null});}catch{}};
+  const retainPcm=async stage=>{try{const at=performance.now();const candidate_stats=stage==='failure'?await Promise.race([candidateStats(),new Promise(resolve=>setTimeout(()=>resolve([]),200))]):[];await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-replacement-roundtrip',operation_id:spec.operationId,at,wire_progress:Object.fromEntries(wireProgress),candidate_stats,retained_audio_stats:{enabled:spec.sampledRetainedAudio,time_origin_ms:performance.timeOrigin,rows:retainedAudio.slice(),pending:!!retainedPoll},render_origins:[...renderTimes].map(([connection_id,value])=>({connection_id,...value})),audio_failures:audioFailures,refused_audio:refusedAudio,omitted_refused_audio:omittedRefusedAudio,lost_audio:lostAudio,observation_failures:observationFailures,receivers:[...progress].map(([connection_id,p])=>({connection_id,i:byConnection.get(connection_id),selected:active.get(byConnection.get(connection_id))===connection_id,audio:p.audio,video:p.video,changing:p.changing,lastAudio:p.lastAudio,lastVideo:p.lastVideo,audio_age_ms:p.lastAudio===null?null:at-p.lastAudio,video_age_ms:p.lastVideo===null?null:at-p.lastVideo})),current:current.map((value,i)=>({i,connection_id:value.connection.id})),moves:moves.map(value=>({operation_id:value.operation_id,record_id:value.record_id,source:value.source,target:value.target,generation:value.generation})),audio_diagnostics:observer?.report()??null});}catch{}};
   try{
    for(const actor of spec.actors){
     const algorithm=actor.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
@@ -218,13 +221,23 @@ try{
      const i=byConnection.get(id);if(i===undefined||active.get(i)!==id)return;
      if(samples.length!==960){invalid('actual20ms decoded PCM');return;}
      const identity=pcmIdentity(samples,expected[i]);
-     pcmLedger.push({owner:id,clock,timestamp,at,identity,usable:identity.identified&&identity.rms>.03});
+     const loud=identity.rms>.03,broken=loud&&!identity.identified?toneBreak(samples,expected[i]):null;
+     pcmLedger.push({owner:id,clock,timestamp,at,identity,usable:loud&&(identity.identified||broken.only_expected_tone)});
      const p=progress.get(id);p.audio=pcmLedger.availableSamples(id)/960;
-     if(!(identity.rms>.03))return identity.source_identified;
-     if(!identity.identified){
+     if(!loud)return identity.source_identified;
+     if(broken){
+      const other=sourceHz.findIndex((_,tone)=>tone!==expected[i]&&pcmIdentity(samples,tone).identified);
+      const verdict=broken.only_expected_tone?'lost-audio':other>=0?'wrong-source':'unexplained-audio';
+      if(refusedAudio.length<512)refusedAudio.push({id,timestamp,at,expected_hz:sourceHz[expected[i]],verdict,rms:identity.rms,
+       powers:Object.fromEntries(sourceHz.map((hz,tone)=>[hz,identity.powers[tone]])),break:broken});
+      else omittedRefusedAudio++;
+      if(broken.only_expected_tone){
+       lostAudio.blocks++;lostAudio.samples+=broken.lost_samples;lostAudio.longest_samples=Math.max(lostAudio.longest_samples,broken.lost_samples);
+       p.lastAudio=at;return identity.source_identified;
+      }
       if(audioFailures.length<8)audioFailures.push({id,timestamp,at,clock,expected_hz:sourceHz[expected[i]],render:renderTimes.get(id),
        receivedAudio:progress.get(id)?.audio,identity,boundary:pcmBoundary(samples)});
-      invalid(`actual selected source tone id=${id.slice(0,32)} hz=${sourceHz[expected[i]]} rms=${identity.rms.toFixed(3)} powers=${identity.powers.map(power=>power.toExponential(3)).join('/')}`);return identity.source_identified;
+      invalid(`${verdict} id=${id.slice(0,32)} hz=${sourceHz[expected[i]]} rms=${identity.rms.toFixed(3)} powers=${identity.powers.map(power=>power.toExponential(3)).join('/')}`);return identity.source_identified;
      }
      p.lastAudio=at;return identity.source_identified;
     },
@@ -369,7 +382,7 @@ try{
    }
    check(moves.length===4&&moves.filter(value=>value.generation===3).length===2,'two genuine original-Device returns');
    check(observationFailures.length===0,`no wrong source or malformed actual decoded output: ${observationFailures.join(', ')} details=${JSON.stringify(audioFailures)}`);
-   const report={operation_id:spec.operationId,moves,original_connections:oldViews.map(value=>value.id),current:current.map(value=>value.connection.id),
+   const report={operation_id:spec.operationId,moves,lost_audio:lostAudio,refused_audio:refusedAudio.slice(0,32),original_connections:oldViews.map(value=>value.id),current:current.map(value=>value.connection.id),
     wss_epochs:epochs,original_device_id:spec.actors[0].device.id,target_device_id:spec.actors[2].device.id,
     active_receivers:current.map(value=>({id:value.connection.id,...progress.get(value.connection.id),lastPixels:undefined}))};
    await globalThis.terminalCheckpoint('roundtrip-complete',report,8000);
