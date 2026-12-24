@@ -87,6 +87,16 @@ fn source_value<'a>(body: &'a Value, rule: &Value) -> Result<&'a Value> {
         .ok_or_else(Error::storage)?;
     body[key].get(index).ok_or_else(Error::storage)
 }
+/// Whose appearance this source describes. Its name says nothing about that.
+pub(super) fn appearance<'a>(body: &'a Value, rule: &Value) -> Result<Option<&'a str>> {
+    if !rule["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("appearance."))
+    {
+        return Ok(None);
+    }
+    Ok(source_value(body, rule)?["connect_participant_id"].as_str())
+}
 fn affected(before: &RecordBytes, after: Option<&RecordBytes>) -> Result<BTreeSet<String>> {
     let original = rules(before)?;
     let Some(after) = after else {
@@ -200,13 +210,11 @@ fn remember(
             facts.groups.insert(id);
             continue;
         }
-        let index = id
-            .strip_prefix("appearance.")
-            .and_then(|s| s.parse::<usize>().ok())
-            .ok_or_else(Error::forbidden)?;
-        let participant = body["parties"]
-            .get(index)
-            .and_then(|v| v["connect_participant_id"].as_str())
+        let participant = all
+            .get(&id)
+            .map(|rule| appearance(&body, rule))
+            .transpose()?
+            .flatten()
             .ok_or_else(Error::forbidden)?;
         let identity = crate::membership::journal::appearance(c, participant)?
             .filter(|(cid, _)| cid == &request.conversation_id)

@@ -1012,6 +1012,14 @@ impl Policy {
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
+                // A device that is still taking over is named once it did.
+                if view.private_consultation.is_none()
+                    && view.offer.get("replacement_preparation").is_none()
+                {
+                    if let Some(writer) = owner.membership.get() {
+                        writer.delivery.attached(origin);
+                    }
+                }
             }
             Err(crate::session_runtime::ProjectError::Refused(error)) => {
                 tracing::warn!(target: "connect_service::session_runtime", ?error,
@@ -1107,11 +1115,16 @@ impl Policy {
             return;
         };
         for id in receivers {
-            let Ok(entry) = self.entry(&ConnectionId::from_string(id.clone())) else {
-                continue;
-            };
-            if entry.original_view.private_consultation.is_some() {
-                writer.delivery.consulted(&entry.origin);
+            let id = ConnectionId::from_string(id.clone());
+            if let Ok(entry) = self.entry(&id) {
+                if entry.original_view.private_consultation.is_some() {
+                    writer.delivery.consulted(&entry.origin);
+                }
+            } else if let Ok(Some(call)) = self.initial_target(&id) {
+                let origin = call.signal.origin();
+                if origin.source().is_private_candidate() {
+                    writer.delivery.consulted_phone(origin);
+                }
             }
         }
     }

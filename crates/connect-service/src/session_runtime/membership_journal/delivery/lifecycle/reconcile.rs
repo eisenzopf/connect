@@ -337,12 +337,16 @@ impl Live {
                 });
             }
         }
-        rows.extend(
-            self.private_connections
-                .iter()
-                .filter(|(id, _)| !self.lineage.contains_key(*id) && !present.contains(id))
-                .map(|(_, entry)| entry.clone()),
-        );
+        let unlisted: Vec<_> = self
+            .unlisted_connections
+            .iter()
+            .filter(|(id, _)| !self.lineage.contains_key(*id) && !present.contains(id))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        // A Connection that was only attached never causes a write.
+        if !rows.is_empty() || unlisted.iter().any(|row| row.state == "private") {
+            rows.extend(unlisted);
+        }
         rows
     }
 }

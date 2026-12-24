@@ -10,13 +10,16 @@ impl Live {
         for row in rows {
             if row.connection_id.is_empty()
                 || row.generation == 0
-                || !matches!(row.state.as_str(), "ready" | "retired" | "private")
+                || !matches!(
+                    row.state.as_str(),
+                    "ready" | "retired" | "private" | "attached"
+                )
             {
                 return Err(Refusal::Conflict);
             }
-            if row.state == "private" {
-                self.private_connections.remove(&row.connection_id);
-                // A handoff can have made it public in the meantime.
+            if matches!(row.state.as_str(), "private" | "attached") {
+                self.unlisted_connections.remove(&row.connection_id);
+                // It can have become ready in the meantime.
                 self.lineage
                     .entry(row.connection_id.clone())
                     .or_insert_with(|| row.clone());

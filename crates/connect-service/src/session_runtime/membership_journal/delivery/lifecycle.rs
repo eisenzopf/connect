@@ -65,6 +65,17 @@ struct Lineage {
     state: String,
 }
 
+fn origin_row(origin: &connect_store::NativeMediaOrigin, state: &str) -> Lineage {
+    Lineage {
+        connection_id: origin.connection_id().into(),
+        participant_id: origin.participant_id().into(),
+        membership_epoch: origin.membership_epoch(),
+        generation: origin.generation(),
+        replaces: None,
+        state: state.into(),
+    }
+}
+
 #[derive(Clone)]
 struct Flow {
     replaces: Option<String>,
@@ -91,10 +102,11 @@ pub(super) struct Live {
     ended_event: Option<Hint>,
     appearances: BTreeMap<String, Hint>,
     lineage: BTreeMap<String, Lineage>,
-    // Connections that carried a private consultation and are not in the
-    // journal yet. They belong to the finished record only: they are no
-    // appearance, no flow and no part of any snapshot or event.
-    private_connections: BTreeMap<String, Lineage>,
+    // Connections that carried a private consultation, or were attached and
+    // never used in every negotiated direction, and are not in the journal
+    // yet. They belong to the finished record only: they are no appearance,
+    // no flow and no part of any snapshot or event.
+    unlisted_connections: BTreeMap<String, Lineage>,
     // A Ready movement has its own durable lineage before the first new
     // public packet. Keep only its original live registration until flow
     // arrives or physical custody is lost. Never restore it after restart.
@@ -117,14 +129,14 @@ pub(super) struct Live {
 impl Live {
     /// Returns whether this Connection still has to be journaled. One that
     /// already has a lineage, such as an earlier public one, keeps it.
-    fn keep_private(&mut self, row: Lineage) -> bool {
+    fn keep_unlisted(&mut self, row: Lineage) -> bool {
         if self.terminal
             || self.lineage.contains_key(&row.connection_id)
-            || self.private_connections.contains_key(&row.connection_id)
+            || self.unlisted_connections.contains_key(&row.connection_id)
         {
             return false;
         }
-        self.private_connections
+        self.unlisted_connections
             .insert(row.connection_id.clone(), row);
         true
     }
@@ -283,9 +295,9 @@ impl DeliveryIndex {
         let Some(live) = queue.sessions.get(sid) else {
             return Vec::new();
         };
-        // The record may be cut before the journal has the newest private row.
+        // The record may be cut before the journal has the newest rows.
         let unwritten = live
-            .private_connections
+            .unlisted_connections
             .iter()
             .filter(|(id, _)| !live.lineage.contains_key(*id))
             .map(|(_, entry)| entry);
@@ -408,22 +420,40 @@ impl DeliveryIndex {
     /// kept for the finished record, where only its own Participant sees it.
     /// It never opens an appearance or ends a reconnect deadline.
     pub(crate) fn consulted(&self, origin: &connect_store::NativeMediaOrigin) {
+        self.keep_unlisted(origin.session_id(), origin_row(origin, "private"));
+    }
+    /// The same for a phone that was called for the private consultation.
+    pub(crate) fn consulted_phone(&self, call: &connect_store::InitialTelephoneOrigin) {
+        let source = call.source();
+        self.keep_unlisted(
+            &source.session_id,
+            Lineage {
+                connection_id: call.connection_id().into(),
+                participant_id: source.target.participant_id.clone(),
+                membership_epoch: source.target.membership_epoch,
+                // A placed call keeps its first generation.
+                generation: 1,
+                replaces: None,
+                state: "private".into(),
+            },
+        );
+    }
+    /// A public Connection was attached. The finished record names it even if
+    /// it only ever listened. This alone writes nothing: the row travels with
+    /// the Session's next lineage fact, and the first flow replaces it.
+    pub(crate) fn attached(&self, origin: &connect_store::NativeMediaOrigin) {
+        self.keep_unlisted(origin.session_id(), origin_row(origin, "attached"));
+    }
+    fn keep_unlisted(&self, sid: &str, row: Lineage) {
         let Some(events) = self.events.get() else {
             return;
         };
         let mut queue = events.lock();
-        let sid = origin.session_id();
         let Some(live) = queue.sessions.get_mut(sid) else {
             return;
         };
-        if live.keep_private(Lineage {
-            connection_id: origin.connection_id().into(),
-            participant_id: origin.participant_id().into(),
-            membership_epoch: origin.membership_epoch(),
-            generation: origin.generation(),
-            replaces: None,
-            state: "private".into(),
-        }) {
+        let private = row.state == "private";
+        if live.keep_unlisted(row) && private {
             queue.dirty(sid);
             events.wake.notify_one();
         }

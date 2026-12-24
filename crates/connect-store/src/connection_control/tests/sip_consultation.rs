@@ -67,7 +67,6 @@ fn fixture_with_route(
     InitialTelephonePolicy,
 ) {
     let (f, sources, _, origin) = consultation_reads::fixture_with_consultant(kind, false);
-    let target = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
     let route = if independent_route {
         f.store
             .create_identity("private-sip-route-owner")
@@ -76,9 +75,15 @@ fn fixture_with_route(
     } else {
         f.store.revalidate(&f.keys[3]).unwrap().identity_id
     };
+    let policy = phone_of(&f, 2, &route);
+    (f, sources, origin, policy)
+}
+
+/// A verified telephone of this person, dialled through this route's owner.
+pub(super) fn phone_of(f: &Fixture, person: usize, route: &str) -> InitialTelephonePolicy {
     let route_admin = f
         .store
-        .issue(&route, Scope::operator(), crate::now() + 600)
+        .issue(route, Scope::operator(), crate::now() + 600)
         .unwrap()
         .id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
@@ -87,7 +92,7 @@ fn fixture_with_route(
             &route_admin,
             ProvisioningCommand::Endpoint {
                 operation_id: "private-sip-endpoint".into(),
-                identity_id: target,
+                identity_id: f.store.revalidate(&f.keys[person]).unwrap().identity_id,
                 device: DeviceSpec {
                     id: "private-sip-device".into(),
                     kind: "telephone".into(),
@@ -116,16 +121,15 @@ fn fixture_with_route(
         .unwrap();
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("sip_dial".into());
-    let route_credential = f.store.issue(&route, scope, crate::now() + 600).unwrap().id;
-    let policy = InitialTelephonePolicy {
+    let route_credential = f.store.issue(route, scope, crate::now() + 600).unwrap().id;
+    InitialTelephonePolicy {
         endpoint_id,
-        endpoint_credential_id: f.keys[2].clone(),
+        endpoint_credential_id: f.keys[person].clone(),
         route_credential_id: route_credential,
         route_reference: "private-sip-route".into(),
         sip_authority: "127.0.0.1:5099".into(),
         timeout_seconds: 30,
-    };
-    (f, sources, origin, policy)
+    }
 }
 
 fn counts(f: &Fixture) -> Vec<u64> {

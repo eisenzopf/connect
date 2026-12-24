@@ -873,12 +873,6 @@ async fn private_candidate_case_with_auxiliary_checks(
         assert_audio_reaches_other_participant(&mut probes, th, &[public_handle], 82000).await;
         probes.swap(1, 3);
         probes.swap(0, 1);
-        if verify_records || verify_links {
-            // The record names a public connection once it was used both ways.
-            probes.swap(0, 3);
-            assert_audio_reaches_other_participant(&mut probes, public_handle, &[th], 81000).await;
-            probes.swap(0, 3);
-        }
         if recording_outage {
             let c = rusqlite::Connection::open(&f.config.database).unwrap();
             let quoted: String = c

@@ -22,7 +22,9 @@ pub(crate) use held::{
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
-pub(super) use private_scope::{attach_audience_keys, attach_private_keys, require_private_scope};
+pub(super) use private_scope::{
+    attach_audience_keys, attach_private_keys, require_private_scope, require_signal_scope,
+};
 mod selection;
 mod selector;
 mod signed;
