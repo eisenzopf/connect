@@ -93,8 +93,8 @@ fn crash_worker() {
             .unwrap();
     });
     if stage().starts_with("late-cancel:") || stage().starts_with("reconcile-local:") {
-        // A late cancel leaves the outcome uncertain. The original receipt
-        // is then the only proof that can still complete the movement.
+        // A late cancel leaves the movement open. The original receipt is
+        // then the only proof that can still complete it.
         boundary(&f.store, "late-cancel", || {
             f.store
                 .execute_operation_action(
@@ -107,7 +107,7 @@ fn crash_worker() {
                 )
                 .unwrap()
         });
-        assert_eq!(status(&f).state, OperationState::Unknown);
+        assert_eq!(status(&f).state, OperationState::Preparing);
         boundary(&f.store, "reconcile-local", || {
             f.store
                 .complete_native_consultation(&receipt)

@@ -19,13 +19,15 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 mod consultation;
+mod lifecycle;
 mod movement;
 mod native_finish;
 mod registration;
 mod topology;
 pub(super) use registration::{
     commanded_pair, commanded_trio, gateway_pair_room, gateway_room, native_pair,
-    signal_pair_roster, signal_trio, signal_trio_late_listener, withheld_source, CodecPair,
+    signal_pair_roster, signal_trio, signal_trio_late_listener, unpublished, withheld_source,
+    CodecPair,
 };
 
 pub(super) struct Setup {

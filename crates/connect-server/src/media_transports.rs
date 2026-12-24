@@ -27,7 +27,7 @@ impl MediaTransports {
         readiness: Arc<connect_service::readiness::OperationalReadiness>,
     ) -> Result<Self> {
         let (sip, sip_address, registration) =
-            start_sip(config, orchestrator, readiness.clone()).await?;
+            start_sip(config, orchestrator, &store, readiness.clone()).await?;
         let (webrtc, webrtc_address) = start_webrtc(config, orchestrator, store).await?;
         Ok(Self {
             sip,
@@ -61,6 +61,7 @@ impl MediaTransports {
 async fn start_sip(
     config: &ServerConfig,
     orchestrator: &Arc<Orchestrator>,
+    store: &Store,
     readiness: Arc<connect_service::readiness::OperationalReadiness>,
 ) -> Result<(
     Option<Arc<UnifiedCoordinator>>,
@@ -88,18 +89,20 @@ async fn start_sip(
         .await
         .context("Cannot bind configured SIP listener")?;
     let registration = if let Some(outbound) = &sip.outbound {
-        match crate::sip_registration::register(&coordinator, outbound).await {
+        match crate::sip_registration::register(&coordinator, outbound, store, &readiness).await {
             Ok(Some(handle)) => Some(crate::registration_monitor::Monitor::start(
                 coordinator.clone(),
                 handle,
                 readiness.clone(),
             )),
             Ok(None) => {
-                readiness.set(
-                    "sip-registration",
-                    connect_protocol::ReadinessState::Uncertain,
-                    "registration-not-configured",
-                );
+                if outbound.registrar_uri.is_none() {
+                    readiness.set(
+                        "sip-registration",
+                        connect_protocol::ReadinessState::Uncertain,
+                        "registration-not-configured",
+                    );
+                }
                 None
             }
             Err(error) => {

@@ -14,6 +14,10 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     pub(crate) fn new() -> Self {
+        Self::with_route_credential_lasting(600)
+    }
+    /// The route's own credential is a real grant that ends after `seconds`.
+    pub(crate) fn with_route_credential_lasting(seconds: i64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
@@ -30,7 +34,7 @@ impl Fixture {
             .unwrap()
             .id;
         let bot_key = store
-            .issue(&bot, Scope::operator(), crate::now() + 600)
+            .issue(&bot, Scope::operator(), crate::now() + seconds)
             .unwrap()
             .id;
         let Outcome::Conversation(conv) = store

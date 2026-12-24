@@ -26,6 +26,23 @@ impl Active {
 }
 
 impl NativeMediaOrigin {
+    /// The signer this Connection rests on, whether or not it is published.
+    pub(in crate::peer_authority::connection_media) fn lease_signer(
+        &self,
+    ) -> Option<lease_rule::Credential> {
+        let active = match &self.attempt {
+            NativeMediaAdmission::Session(active) => active,
+            NativeMediaAdmission::Runtime(runtime) => runtime.activated.active(),
+            _ => return None,
+        };
+        let witness = active.custody_credential(active.phase.load(Ordering::Acquire));
+        Some(lease_rule::Credential {
+            epoch: active.credential_epoch,
+            until: witness.deadline(),
+            revoked: witness.revoked(),
+        })
+    }
+
     pub(in crate::peer_authority::connection_media) fn retire_unpublished_credential(&self) {
         if let Some(active) = self.session_active() {
             if active
@@ -47,7 +64,13 @@ impl NativeMediaOrigin {
 
     /// Commit the exact retained receiver revision observed by the adapter
     /// on a published public cut. A later or unrelated lease cannot move.
-    pub fn observe_replacement_receiver(self: &Arc<Self>, before: u64, after: u64) -> Result<()> {
+    /// `gates` are the streams whose state that same cut changed.
+    pub fn observe_replacement_receiver(
+        self: &Arc<Self>,
+        before: u64,
+        after: u64,
+        gates: &[connect_protocol::native_audience::AudienceStreamState],
+    ) -> Result<()> {
         let active = self.session_active().ok_or_else(Error::forbidden)?;
         let owner = self.owner.upgrade().ok_or_else(Error::forbidden)?;
         check_original_runtime(self, &owner)?;
@@ -69,6 +92,9 @@ impl NativeMediaOrigin {
             .stream_revision
             .compare_exchange(before, after, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
+        if after != before {
+            active.streams()?.audience(before, after, gates);
+        }
         Ok(())
     }
 
@@ -174,6 +200,7 @@ impl NativeMediaOrigin {
             stream_revision: revision.into(),
             catalog: arc_swap::ArcSwapOption::new(old.catalog.load_full()),
             control: std::sync::Mutex::new(control.clone()),
+            streams: old.streams.clone(),
             audience: old.audience.clone(),
             topology_floor: old.topology_floor.clone(),
             first_flow: old.first_flow.clone(),

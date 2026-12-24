@@ -2,7 +2,10 @@
 mod actions;
 mod initial_telephone;
 mod telephone_signals;
-pub use telephone_signals::{SipNativeSignalRead, SipSignalOrigin, SipSignalRead};
+pub use telephone_signals::{
+    InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead, SipSignalOrigin,
+    SipSignalRead,
+};
 pub(crate) mod provider_sessions;
 pub use initial_telephone::{
     InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
@@ -206,11 +209,20 @@ impl Store {
                 );
             }
         }
+        native_returns::refuse_server_id(&request.operation_id)?;
         self.admit_transition_inner(credential, request, None, None)
     }
     /// A canonical HTTP command selects a bounded server expiry only on first
     /// admission. Replay restores the original expiry and never extends it.
     pub fn admit_transition_command(
+        &self,
+        credential: &str,
+        command: TransitionCommand,
+    ) -> Result<OperationRecord> {
+        native_returns::refuse_server_id(&command.operation_id)?;
+        self.admit_command(credential, command)
+    }
+    fn admit_command(
         &self,
         credential: &str,
         mut command: TransitionCommand,
@@ -251,6 +263,7 @@ impl Store {
         mut command: TransitionCommand,
         peer: &crate::PeerAuthorityGuard,
     ) -> Result<OperationRecord> {
+        native_returns::refuse_server_id(&command.operation_id)?;
         command.normalize()?;
         if matches!(command.intent, TransitionIntent::Replace { .. }) {
             if let Some(route) = self.replacement_route()? {
@@ -325,7 +338,10 @@ impl Store {
         if let Some(peer) = peer {
             self.require_peer_source(&tx, peer, credential)?;
         }
-        actor.require(request.intent.required_scope())?;
+        actor.require(native_returns::scope(
+            request.intent.required_scope(),
+            &request.operation_id,
+        ))?;
         let tenant = authority::tenant(&tx, &actor)?;
         crate::operations::reject_control_id(&tx, &actor, &request.operation_id)?;
         let mut value = serde_json::to_value(&request).map_err(|_| invalid())?;

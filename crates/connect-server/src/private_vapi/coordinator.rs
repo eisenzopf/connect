@@ -227,19 +227,30 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                                 .map(|e| e.code.clone())
                                 .unwrap_or_else(|| "cancelled".into());
                             let cleanup = CancellationToken::new();
-                            let _ = preflight(
+                            // The bridge has already reported whether the
+                            // captured provider ended. Without that report
+                            // this owner has reached its limit.
+                            let settled = preflight(
                                 || {
                                     let store = store.clone();
                                     let origin = origin.clone();
                                     let code = code.clone();
                                     move || {
-                                        store
-                                            .fail_native_consultation_initialization(&origin, &code)
+                                        Ok(store.fail_native_consultation_initialization(
+                                            &origin, &code,
+                                        )? || store
+                                            .abandon_native_consultation_initialization(&origin)?)
                                     }
                                 },
                                 &cleanup,
                             )
                             .await;
+                            if let Err(error) = settled {
+                                tracing::warn!(
+                                    code = %error.code,
+                                    "Private consultation outcome was not recorded"
+                                );
+                            }
                             state.send_replace(PrivateVapiStatus::Stopped {
                                 problem: result.err().map(|e| e.code),
                             });

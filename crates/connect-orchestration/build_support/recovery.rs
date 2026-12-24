@@ -70,6 +70,9 @@ impl Catalog {
                     "2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252",
                     // The contact region adds no native handoff inputs or transitions.
                     "185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b",
+                    // One completion row for a cancelled or expired operation. No handoff
+                    // input or transition changes.
+                    "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
                 ],
                 _ => &[],
             };

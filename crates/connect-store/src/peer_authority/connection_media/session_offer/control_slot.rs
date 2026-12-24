@@ -24,6 +24,11 @@ impl Active {
             revision => Ok(revision),
         }
     }
+
+    /// Take this after `control`, never before it.
+    pub(super) fn streams(&self) -> Result<std::sync::MutexGuard<'_, streams::Ledger>> {
+        self.streams.lock().map_err(|_| Error::storage())
+    }
 }
 
 #[must_use]

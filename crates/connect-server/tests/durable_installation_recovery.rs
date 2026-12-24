@@ -9,6 +9,16 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 const KEY: &str = "state.sqlite3.durable-installation";
 
+/// The keys that a stopped installation gives this credential's identity. The
+/// same read as `connect first-run` uses on existing state.
+fn durable_keys(directory: &Path, identity_id: &str, credential: &str) -> (i64, i64) {
+    let database = directory.join("state.sqlite3");
+    let store = Store::open_administration(&database, Default::default()).unwrap();
+    store.verify_durable_bindings().unwrap();
+    let admission = Store::inspect_file_credential(&database, credential).unwrap();
+    assert_eq!(admission.actor.identity_id, identity_id);
+    admission.durable_keys.unwrap()
+}
 fn same_private_file(source: &Path, other: &Path) {
     let original = fs::read(source.join(KEY)).unwrap();
     assert_eq!(original.len(), 48);
@@ -32,14 +42,8 @@ fn canonical_backup_restores_the_principal_and_refuses_an_unbound_or_missing_sec
     let restored = dir.path().join("restored");
     canonical_init::initialize(&source, false, "127.0.0.1:4744".parse().unwrap()).unwrap();
     let operator = CanonicalClientConfig::load(&source.join("operator.toml")).unwrap();
-    let mapping = |base: &Path| {
-        let store =
-            Store::open_administration(&base.join("state.sqlite3"), Default::default()).unwrap();
-        store.verify_durable_bindings().unwrap();
-        store.identity_durable_keys(&operator.identity_id).unwrap()
-    };
+    let mapping = |base: &Path| durable_keys(base, &operator.identity_id, &operator.credential);
     let before = mapping(&source);
-    assert!(before.keys.is_some());
     canonical_recovery::backup(
         &source.join("server.toml"),
         &source.join("operator.toml"),
@@ -123,17 +127,10 @@ fn first_run_preserves_all_three_mappings_and_refuses_missing_installation_mater
     let bind = "127.0.0.1:0".parse().unwrap();
     let first = first_run::initialize(&source, bind).unwrap();
     let mappings = || {
-        let store =
-            Store::open_administration(&source.join("state.sqlite3"), Default::default()).unwrap();
-        store.verify_durable_bindings().unwrap();
         ["operator", "human", "agent"].map(|name| {
             let config =
                 connect_client::ClientConfig::load(&source.join(format!("{name}.toml"))).unwrap();
-            store
-                .identity_durable_keys(&config.identity_id)
-                .unwrap()
-                .keys
-                .unwrap()
+            durable_keys(&source, &config.identity_id, &config.credential)
         })
     };
     let before = mappings();
@@ -145,11 +142,15 @@ fn first_run_preserves_all_three_mappings_and_refuses_missing_installation_mater
     assert_eq!(principals.len(), 3);
     assert_eq!(first_run::initialize(&source, bind).unwrap(), first);
     assert_eq!(mappings(), before);
-    fs::remove_file(source.join(KEY)).unwrap();
+    let key = dir.path().join("moved-key");
+    fs::rename(source.join(KEY), &key).unwrap();
     assert!(first_run::inspect(&source).is_err());
     assert!(first_run::initialize(&source, bind).is_err());
     assert!(init::initialize_quiet(&source, false, bind).is_err());
     assert!(!source.join(KEY).exists());
+    // The journal cannot be read without its key. With the key back, the
+    // refused attempts have changed nothing.
+    fs::rename(&key, source.join(KEY)).unwrap();
     assert_eq!(mappings(), before);
 }
 
@@ -165,17 +166,10 @@ fn presence_assigns_distinct_local_identities_during_initialization() {
         None,
     )
     .unwrap();
-    let store =
-        Store::open_administration(&source.join("state.sqlite3"), Default::default()).unwrap();
-    store.verify_durable_bindings().unwrap();
     let keys = ["human", "assistant"].map(|name| {
         let config =
             connect_client::ClientConfig::load(&source.join(format!("{name}.toml"))).unwrap();
-        store
-            .identity_durable_keys(&config.identity_id)
-            .unwrap()
-            .keys
-            .unwrap()
+        durable_keys(&source, &config.identity_id, &config.credential)
     });
     assert_eq!(keys[0].0, keys[1].0);
     assert_ne!(keys[0].1, keys[1].1);

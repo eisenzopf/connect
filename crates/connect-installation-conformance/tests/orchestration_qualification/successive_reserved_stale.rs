@@ -7,8 +7,6 @@ use tokio::sync::Notify;
 
 const BEFORE: &str = "before-owned-handoff-reservation";
 const RESERVED: &str = "owned-handoff-reserved";
-pub(super) const PHYSICAL_CLOSED: &str = "observed-physical-eof-before-retirement";
-pub(super) const AWAITING_RETIREMENT: &str = "awaiting-candidate-retirement";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GateState {
@@ -37,10 +35,7 @@ pub(super) struct Barrier {
 
 impl Barrier {
     pub(super) fn arm(record: &str, phase: &'static str) -> Self {
-        assert!(matches!(
-            phase,
-            BEFORE | RESERVED | PHYSICAL_CLOSED | AWAITING_RETIREMENT
-        ));
+        assert!(matches!(phase, BEFORE | RESERVED));
         let key = (record.to_owned(), phase);
         let checkpoint = Arc::new(Checkpoint {
             entered: Notify::new(),
@@ -97,8 +92,6 @@ pub(super) fn observed(record: &str, phase: &str) {
     let phase = match phase {
         BEFORE => BEFORE,
         RESERVED => RESERVED,
-        PHYSICAL_CLOSED => PHYSICAL_CLOSED,
-        AWAITING_RETIREMENT => AWAITING_RETIREMENT,
         _ => return,
     };
     let checkpoint = checkpoints()
@@ -108,11 +101,6 @@ pub(super) fn observed(record: &str, phase: &str) {
         .cloned();
     if let Some(checkpoint) = checkpoint {
         checkpoint.entered.notify_one();
-        // Seeing the exact waiter is enough. The EOF gate already holds the
-        // candidate's journal write, so the control worker can keep running.
-        if phase == AWAITING_RETIREMENT {
-            return;
-        }
         // This synchronous subscriber may run on a Tokio I/O worker. Hand its
         // scheduler off while this exact control task is parked. The watchdog
         // records an expired hold for the driver without panicking in service code.

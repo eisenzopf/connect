@@ -23,8 +23,6 @@ connect-connector-api.workspace = true
 # Typed committed offer dispatch and the authorized snapshot receipt visitor.
 connect-durable = { path = "../connect-durable" }
 connect-orchestration = { path = "../connect-orchestration" }
-# Pure generated signal decisions, shared with the installed service.
-connect-session-runtime = { path = "../connect-session-runtime" }
 connect-protocol.workspace = true
 rusqlite = { workspace = true, features = ["blob", "trace"] }
 serde.workspace = true

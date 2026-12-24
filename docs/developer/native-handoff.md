@@ -142,7 +142,10 @@ must remain unresolved.
 `complete_native_handoff` projects an already recorded outcome in one transaction.
 Session scope changes only the selected engagement. Conversation scope atomically
 updates the source default to observer, the target default to the captured source
-role and the selected Session; other Sessions retain their admitted roles.
+role and the selected Session; other Sessions retain their admitted roles. It
+changes Conversation roles, so admission refuses it as `forbidden` unless the
+caller is the creator, a `manager` or an administrator, or both people already
+have those roles. An assistant is no exception.
 Observe preserves the source presence as observer. Leave marks that presence
 left and the captured outgoing Connections retiring; physical cleanup remains a
 separate pending result. Conversation membership and historical access remain
@@ -231,7 +234,10 @@ The existing original-private-human profile remains available with that context.
 
 The actual public native test qualifies human-to-AI and AI-to-human takeover,
 including initially Observer targets of both kinds, observe with Session scope
-and leave with Conversation scope. Four scenarios use 23 strict audio probes:
+and leave with Conversation scope. In the AI-to-human case with Conversation scope
+the assistant did not create the Conversation: it is refused as a plain member and
+hands over once it holds the `manager` role. That step was added on December 23,
+2026; earlier runs had no such rule. Four scenarios use 23 strict audio probes:
 the original duplex stays usable through preparation, incoming/retained audio
 flows only after the attributed commit, outgoing Observer never publishes, and
 leave retires its physical port. Each completes one attempt and replays the same
@@ -285,10 +291,12 @@ qualification before adding a compatibility edge.
 [Reviewed model identities and directions](../../orchestration/native-handoff-recovery.json)
 
 If a compatible server finds a confirmed physical switch with unfinished Session
-role projection after process death, the signed caller recovers the original as
-`unknown` with the confirmed effect. A reader that cannot interpret the admission
+role projection after process death, the signed caller reads the original as
+`unknown` with the confirmed effect. Nobody is left to report that switch, so the
+result is final. A reader that cannot interpret the admission
 binding returns `unknown` with `problem.code=unsupported-orchestration-model`
-to a currently authorized caller. The unfinished original, its revision and its
+to a currently authorized caller. That is what the caller can read now, not the
+stored result. The unfinished original, its revision and its
 applied observation remain available for a compatible server. This also applies
 to Rust-owned originals whose older admission observation lacks a model pin.
 Retry using the same logical operation ID.

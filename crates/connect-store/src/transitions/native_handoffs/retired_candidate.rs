@@ -1,15 +1,13 @@
-//! A stale physical candidate may be observed after Reserve but before Begin.
-//! Only the exact known-unsent effect can be settled from that observation.
+//! A reserved handoff may lose what it needs after Reserve but before Begin:
+//! the caller, the current agent or the candidate disconnects, or the requester
+//! loses permission. Only the exact known-unsent effect can be settled then.
 use super::*;
 
 impl Store {
-    /// Record a definite refusal if this reserved native candidate's physical
-    /// generation has retired. A live candidate, a cancelled original, or any
-    /// possible physical submission retains its existing recovery path.
-    pub fn refuse_retired_native_handoff_candidate(
-        &self,
-        lease: &NativeHandoffLease,
-    ) -> Result<bool> {
+    /// Record a definite refusal if this reserved handoff can never switch.
+    /// An intact reservation, a cancelled original, or any possible physical
+    /// submission retains its existing recovery path.
+    pub fn refuse_withdrawn_native_handoff(&self, lease: &NativeHandoffLease) -> Result<bool> {
         let Some(reservation) = lease.session_owner_reservation() else {
             return Ok(false);
         };
@@ -27,6 +25,10 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        // The Session owner holds the connections it admitted, and no table or
+        // view lists them. A change that withdraws the reservation is settled
+        // before its writer is released, so this writer sees it.
+        let withdrawn = reservation.withdrawn()?;
         // Bind the immutable offer, original admission generation and exact
         // attempt in the same transaction as the refusal. No current route or
         // revoked decision permission can turn this custody proof into media IO.
@@ -34,12 +36,13 @@ impl Store {
             "SELECT EXISTS(SELECT 1
              FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id
              JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
-             JOIN current_native_lifetimes l ON l.operation_record_id=json_extract(o.intent_json,'$.payload_extensions.policy_ref')
-                AND l.connection_id=json_extract(o.intent_json,'$.intent.candidate_connid')
-             JOIN handoff_connections p ON p.operation_record_id=o.record_id AND p.connection_id=l.connection_id AND p.generation=l.generation
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.runtime_epoch=?4
                AND n.plan_digest=?5 AND n.original_digest=?6 AND n.credential_id=?7 AND n.started=0 AND n.applied_json IS NULL
-               AND l.runtime_epoch=n.runtime_epoch AND l.retired=1
+               AND (?11=1 OR EXISTS(SELECT 1 FROM current_native_lifetimes l
+                 JOIN handoff_connections p ON p.operation_record_id=o.record_id AND p.connection_id=l.connection_id AND p.generation=l.generation
+                 WHERE l.operation_record_id=json_extract(o.intent_json,'$.payload_extensions.policy_ref')
+                   AND l.connection_id=json_extract(o.intent_json,'$.intent.candidate_connid')
+                   AND l.runtime_epoch=n.runtime_epoch AND l.retired=1))
                AND e.provider='native-handoff' AND e.correlation_key=o.record_id AND e.idempotency_mode='none'
                AND e.state='prepared' AND e.attempt=0 AND e.submission_generation=0 AND e.observation_json IS NULL AND e.provider_ref IS NULL
                AND n.operation_state='preparing' AND o.command_type='session.handoff' AND o.ledger_version=1
@@ -47,7 +50,7 @@ impl Store {
                AND n.lease_expires_at=?9 AND n.lease_expires_at>?10 AND o.expires_at>?10
                AND o.cancel_requested=0 AND o.tombstoned=0)",
             params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash,origin.digest,
-                origin.credential,self.transition_runtime,lease.expires_at,crate::now()],
+                origin.credential,self.transition_runtime,lease.expires_at,crate::now(),withdrawn],
             |r|r.get(0),
         ).map_err(|_|Error::storage())?;
         if !exact {

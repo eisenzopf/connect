@@ -357,7 +357,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.sqlite");
         fs::write(&path, b"local media fence").unwrap();
-        let manager = Manager::open(&path, "test-namespace", false).unwrap();
+        let manager = Manager::open(&path, "test-namespace", "test-copy", ("", 0), false).unwrap();
         (dir, manager)
     }
 

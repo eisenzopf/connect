@@ -4,6 +4,7 @@ use crate::{
     Actor, AuthorityGuardSet, AuthorityMode, AuthorityScope, InstallationOwnership,
     NativeConsultationRead, NativeConsultationSelection, Store,
 };
+use connect_protocol::transitions::OperationState;
 use connect_protocol::{ContextView, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -564,11 +565,12 @@ impl Store {
             });
         }
         if tx.execute("UPDATE private_provider_contexts SET started=1,creation_expires_at=?2 WHERE delivery_id=?1 AND started=0 AND uncertain=0 AND delivered_at IS NULL",params![context.delivery,until]).map_err(|_|Error::storage())?!=1{return Err(Error::new("reconciliation-required","Private provider initialization already attempted"));}
-        tx.execute(
+        crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1 AND state='accepted'",
             [context.consultation_record_id()],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         progress(&tx, context.consultation_record_id(), self)?;
         if !current.current() || crate::now() >= until {
             return Err(Error::forbidden());

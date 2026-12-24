@@ -8,6 +8,28 @@ pub use custody::{
     NativeConsultationReturnLease, NativeConsultationReturnPreparation,
 };
 
+/// Operation IDs of returns that only the server itself makes.
+const SERVER_RETURN: &str = "consultant-revoked-";
+
+/// A client can neither use nor imitate an ID the server makes.
+pub(super) fn refuse_server_id(operation_id: &str) -> Result<()> {
+    if operation_id.starts_with(SERVER_RETURN) {
+        return Err(Error::new(
+            "invalid-request",
+            "This operation ID is reserved for the server",
+        ));
+    }
+    Ok(())
+}
+
+/// The permission one recorded or requested transition needs.
+pub(super) fn scope<'a>(command: &'a str, operation_id: &str) -> &'a str {
+    if command == "session.consult.return" && operation_id.starts_with(SERVER_RETURN) {
+        return "session.consult";
+    }
+    command
+}
+
 #[derive(Clone)]
 pub struct NativeConsultationReturnOrigin {
     pub(crate) owner: Weak<crate::InstallationOwnership>,
@@ -58,7 +80,7 @@ impl NativeConsultationReturnOrigin {
             return Err(Error::forbidden());
         }
         let actor = actor_from_connection(c, &self.credential)?;
-        actor.require("session.consult.return")?;
+        actor.require(scope("session.consult.return", &self.request.operation_id))?;
         let row = rows::by_record(c, &self.record)?;
         if !matches!(
             row.record.state,
@@ -89,6 +111,57 @@ impl NativeConsultationReturnOrigin {
     }
 }
 impl Store {
+    /// The return the server itself makes when the person consulted was
+    /// revoked. It ends what the issuer started, so it needs only the issuer's
+    /// permission to consult. `None` once a return or a handoff has already
+    /// ended the consultation. A retry repeats the same operation.
+    pub fn admit_consultation_fenced_return(
+        &self,
+        credential: &str,
+        record: &str,
+        consultant: &crate::NativeMediaOrigin,
+    ) -> Result<Option<(TransitionCommand, OperationRecord)>> {
+        let command = {
+            let c = self.connection()?;
+            let actor = actor_from_connection(&c, credential)?;
+            let context = match target(&c, self, record) {
+                Ok(context) => context,
+                Err(error) if error.code == "conflict" => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if context.candidate != consultant.connection_id()
+                || context.session != consultant.session_id()
+                || !consultant.session_offer_fenced()
+            {
+                return Err(Error::forbidden());
+            }
+            let operation_id = format!("{SERVER_RETURN}{record}");
+            let tenant = authority::tenant(&c, &actor)?;
+            let issued = rows::find(&c, &tenant, &actor.identity_id, &operation_id)?;
+            let expected_revision = match issued {
+                Some(row) => rows::request(&row)?.expected_revision,
+                None => {
+                    crate::runtime_membership::adapters::live(&c, &context.session)?
+                        .session
+                        .topology_revision
+                }
+            };
+            TransitionCommand {
+                operation_id,
+                conversation_id: context.conversation,
+                session_id: context.session,
+                connection_id: Some(context.primary),
+                expected_revision,
+                intent: TransitionIntent::ConsultReturn {
+                    consultation_record_id: record.into(),
+                    retained_connid: context.remote,
+                },
+                payload_extensions: Default::default(),
+            }
+        };
+        let admitted = self.admit_command(credential, command.clone())?;
+        Ok(Some((command, admitted)))
+    }
     pub fn native_consultation_return_origin(
         &self,
         credential: &str,
@@ -101,7 +174,7 @@ impl Store {
         let _held = self.transition_operation_authority(
             credential,
             &command.operation_id,
-            &["session.consult.return"],
+            &[scope("session.consult.return", &command.operation_id)],
             None,
         )?;
         let c = self.connection()?;
@@ -354,7 +427,13 @@ pub(super) fn recovery_disposition(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<OperationState>> {
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::runtime_membership::topology::attempts::reporter::awaited(
+            c,
+            &row.record.record_id,
+        )?
+    {
         return Ok(None);
     }
     let (started, runtime) = match private_execution::issued_return(c, &row.record.record_id)? {
@@ -384,11 +463,12 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
         if !crate::transitions::private_execution::owns(c, &row.record.record_id)? {
             c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
         }
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(row.record.state),
             "UPDATE operations SET state=?2 WHERE record_id=?1",
             params![row.record.record_id, next.as_str()],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         custody::touch(c, &row.record.record_id, store)?;
         workers::invalidate(c, &row.record.record_id)?;
         return Ok(true);
