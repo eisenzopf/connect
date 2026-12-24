@@ -1319,6 +1319,19 @@ pub(crate) mod groups;
 #[path = "consultation/provider.rs"]
 mod provider;
 #[tokio::test]
+async fn production_private_ai_automatic_handoff_gives_the_caller_to_the_ai_and_keeps_the_private_part(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticHandoff),
+    )
+    .await;
+}
+#[tokio::test]
 async fn production_private_ai_automatic_signed_consult_uses_public_snapshot_reference_and_returns()
 {
     private_candidate_case(

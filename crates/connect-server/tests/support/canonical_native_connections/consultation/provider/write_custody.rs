@@ -825,9 +825,7 @@ pub(super) async fn case(
         let received = peer.receive().await;
         assert!(!received.complete);
         assert!(received.received < received.length);
-        // The failure is saved once the established audio renews its own
-        // readers, which it may hold for five seconds.
-        tokio::time::timeout(Duration::from_secs(12), bridge.context_ready())
+        tokio::time::timeout(Duration::from_secs(5), bridge.context_ready())
             .await
             .unwrap()
             .unwrap_err();

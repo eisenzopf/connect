@@ -185,7 +185,7 @@ pub(super) async fn case(
             if mode != Case::AutomaticCancelRecordExport {
                 // The provider still holds the request and its owner still
                 // holds its reader. The caller's audio goes on without a gap.
-                clocked_audio(clients, sh, th, 121100, remote_clock, 50).await;
+                clocked_audio(clients, sh, th, 121200, remote_clock, 50).await;
                 clients.swap(0, 1);
                 clocked_audio(clients, th, sh, 122100, primary_clock, 50).await;
                 clients.swap(0, 1);
