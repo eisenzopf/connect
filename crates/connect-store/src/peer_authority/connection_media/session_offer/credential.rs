@@ -95,6 +95,11 @@ impl NativeMediaOrigin {
         if after != before {
             active.streams()?.audience(before, after, gates);
         }
+        drop(control);
+        if after != before {
+            // A first audio already observed on this revision can now record.
+            active.revision_changed.notify(usize::MAX);
+        }
         Ok(())
     }
 
