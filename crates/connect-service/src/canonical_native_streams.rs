@@ -49,12 +49,9 @@ impl Runtime {
         credential: String,
     ) -> Result<crate::canonical_native::Reply> {
         if physical.binding.transport() == rvoip_core::Transport::WebSocket {
-            // The signed grant names the connection's one owner, for the first
-            // attempt and for every repeat. An ICE restart keeps its private
-            // journal under either owner.
-            let session = proof(&a).is_ok_and(|proof| proof.offer_record().is_some());
-            if !session || intent(a.envelope())?.is_ice_restart() {
-                return self.webrtc_stream(a, physical, credential).await;
+            // An ICE restart keeps its own private journal.
+            if intent(a.envelope())?.is_ice_restart() {
+                return self.ice_stream(a, physical, credential).await;
             }
             Self::rtc_command_installed(&a)?;
         }

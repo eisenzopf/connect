@@ -40,13 +40,8 @@ impl Runtime {
             return Ok(());
         }
         if physical.binding.transport() == rvoip_core::Transport::WebSocket {
-            // A Session cancellation only stops its own preparation. Private
-            // handoffs retain their original physical and runtime lifetime.
-            let operation_stop = if proof(&a).is_ok_and(|grant| grant.admitted_session_offer()) {
-                cancellation.as_ref().unwrap_or(&self.stop).child_token()
-            } else {
-                self.stop.clone()
-            };
+            // The registration can cancel exactly this preparation.
+            let operation_stop = cancellation.as_ref().unwrap_or(&self.stop).child_token();
             let original: OriginalWorker<'_, ()> =
                 Box::pin(self.webrtc_worker(a, physical, credential, tx, operation_stop));
             return original.await;

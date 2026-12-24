@@ -47,33 +47,8 @@ pub(crate) fn capture(
     historical: Option<UnchangedAvSubscriptionCommit>,
     bindings: Vec<connect_protocol::native_streams::CodecBinding>,
 ) -> Result<connect_store::NativeStreamCommitted> {
-    capture_parts(
-        lease,
-        authorized,
-        outcome.revision,
-        outcome.resources_changed,
-        historical,
-        bindings,
-    )
-}
-pub(crate) fn capture_rtc(
-    lease: connect_store::NativeStreamLease,
-    authorized: &AuthorizedEnvelope,
-    revision: u64,
-    historical: Option<UnchangedAvSubscriptionCommit>,
-    bindings: Vec<connect_protocol::native_streams::CodecBinding>,
-) -> Result<connect_store::NativeStreamCommitted> {
-    capture_parts(lease, authorized, revision, false, historical, bindings)
-}
-fn capture_parts(
-    lease: connect_store::NativeStreamLease,
-    authorized: &AuthorizedEnvelope,
-    revision: u64,
-    resources_changed: bool,
-    historical: Option<UnchangedAvSubscriptionCommit>,
-    bindings: Vec<connect_protocol::native_streams::CodecBinding>,
-) -> Result<connect_store::NativeStreamCommitted> {
-    // Called ONLY after the actual UCTP or existing RTC Core call returned success. The collector
+    let (revision, resources_changed) = (outcome.revision, outcome.resources_changed);
+    // Called ONLY after the actual UCTP call returned success. The collector
     // belongs to that same held invocation, including fresh resource activation.
     if let (Some(core), Some(conversation), Some(session), Some(operation)) = (
         historical,

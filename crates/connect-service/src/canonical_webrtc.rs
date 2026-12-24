@@ -293,7 +293,7 @@ impl Runtime {
                 let finished = tokio::select! { biased;
                     _=self.stop.cancelled()=>false,
                     _=operation_stop.cancelled()=>false,
-                    _=pending::revoked(&self.media, &entry)=>false,
+                    _=pending::withdrawn(&entry.origin)=>false,
                     _=physical.lifetime.cancelled()=>false,
                     _=tokio::time::sleep_until(deadline)=>false,
                     _=handler_finished.cancelled()=>true,
@@ -576,18 +576,19 @@ impl Runtime {
             .collect();
         let original = Arc::try_unwrap(a)
             .map_err(|_| Error::new("conflict", "Original RTC invocation still retained"))?;
-        let preparation = match owned.lease()? {
-            OfferAttempt::Session(operation) => original.into_pending_offer_preparation(
-                participant.clone(),
-                streams,
-                deadline,
-                operation.clone(),
-            ),
-            OfferAttempt::Private(_) => {
-                original.into_resource_preparation(participant.clone(), streams, deadline)
-            }
+        let OfferAttempt::Session(operation) = owned.lease()? else {
+            return Err(Error::forbidden());
         };
-        let a = Arc::new(preparation.map_err(|_| Error::forbidden())?);
+        let a = Arc::new(
+            original
+                .into_pending_offer_preparation(
+                    participant.clone(),
+                    streams,
+                    deadline,
+                    operation.clone(),
+                )
+                .map_err(|_| Error::forbidden())?,
+        );
         owned.resource_source = Some(source.clone());
         let witness = OfferWitness::issue(&origin, &binding, owned.lease()?)?;
         let attempt = host.start(Preparation {
@@ -607,7 +608,7 @@ impl Runtime {
             biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
             _=operation_stop.cancelled()=>return Err(Error::forbidden()),
-            _=pending::revoked(&self.media, &entry)=>return Err(Error::forbidden()),
+            _=pending::withdrawn(&entry.origin)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","WebRTC answer deadline")),
             answer=attempt.answer(deadline)=>answer?,
