@@ -57,6 +57,18 @@ pub(super) fn offer_transport(
 }
 
 impl Runtime {
+    /// Whether a live device move keeps the connection name of this offer.
+    pub(crate) fn reserved_for_move(&self, a: &AuthorizedEnvelope) -> Result<bool> {
+        let name = a
+            .envelope()
+            .scope(Scope::Connection)
+            .ok_or_else(Error::forbidden)?;
+        Ok(self
+            .replacer
+            .get()
+            .is_some_and(|replacer| replacer.reserves_connection(name)))
+    }
+
     pub(crate) async fn start_attempt(
         self: &Arc<Self>,
         a: &Arc<AuthorizedEnvelope>,
@@ -86,10 +98,7 @@ impl Runtime {
                 .ok_or_else(Error::forbidden)?
                 .attached(name)
                 .is_some()
-                || self
-                    .replacer
-                    .get()
-                    .is_some_and(|replacer| replacer.reserves_connection(name))
+                || self.reserved_for_move(a)?
             {
                 return Running::closed_replay(self, a, physical, credential)
                     .await
