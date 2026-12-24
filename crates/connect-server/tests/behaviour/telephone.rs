@@ -747,6 +747,16 @@ async fn an_answer_that_names_a_strange_address_gets_nothing_there() {
     .await;
 }
 
+/// The same holds for the machine that is to receive our audio.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_names_another_machine_for_audio_gets_none_there() {
+    a_strange_answer_ends_the_call(Carrier {
+        audio_at: Some("127.0.0.2"),
+        ..Carrier::default()
+    })
+    .await;
+}
+
 async fn a_strange_answer_ends_the_call(carrier: Carrier) {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
@@ -770,11 +780,13 @@ async fn a_strange_answer_ends_the_call(carrier: Carrier) {
         .await;
     let strayed = route.phone.strayed.lock().unwrap().clone();
     let all = route.phone.methods.lock().unwrap().clone();
+    let audio = route.phone.media.try_recv_from(&mut [0; 2048]).is_ok();
     observe(
         "strange-address",
         format!(
-            "contact={:?} state={} requests={all:?} strayed={strayed:?}",
+            "contact={:?} audio_at={:?} state={} requests={all:?} strayed={strayed:?} audio={audio}",
             carrier.contact_at,
+            carrier.audio_at,
             state_of(&done)
         ),
     );
@@ -782,15 +794,17 @@ async fn a_strange_answer_ends_the_call(carrier: Carrier) {
     close(call).await;
     host.finish().await;
     assert!(strayed.is_empty(), "sent to a strange address: {strayed:?}");
+    assert!(!audio, "audio went to a machine outside the route");
     assert!(all.contains(&Method::Ack) && hung_up, "the line stays open");
     assert_ne!(state_of(&done), "completed");
 }
 
 /// A carrier with several machines works once the route lists its networks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_listed_network_carries_every_request() {
+async fn a_listed_network_carries_every_request_and_the_audio() {
     let carrier = Carrier {
         contact_at: Some("127.0.0.2"),
+        audio_at: Some("127.0.0.2"),
         networks: &["127.0.0.2/32"],
         ..Carrier::default()
     };

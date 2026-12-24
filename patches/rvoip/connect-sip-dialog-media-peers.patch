@@ -1,0 +1,693 @@
+diff --git a/crates/sip/rvoip-sip/tests/dialog_target.rs b/crates/sip/rvoip-sip/tests/dialog_target.rs
+--- a/crates/sip/rvoip-sip/tests/dialog_target.rs
++++ b/crates/sip/rvoip-sip/tests/dialog_target.rs
+@@ -13,6 +13,8 @@ struct Caller {
+     server: SocketAddr,
+     to: String,
+     sequence: u32,
++    /// Where its SDP asks for audio.
++    audio: &'static str,
+ }
+ 
+ impl Caller {
+@@ -22,6 +24,7 @@ impl Caller {
+             server,
+             to: "<sip:alice@127.0.0.1>".into(),
+             sequence: 0,
++            audio: "127.0.0.1",
+         }
+     }
+ 
+@@ -36,8 +39,9 @@ impl Caller {
+         let (own, server, sequence) = (self.address(), self.server, self.sequence);
+         let body = if method == "INVITE" {
+             format!(
+-                "v=0\r\no=bob 1 {sequence} IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n\
++                "v=0\r\no=bob 1 {sequence} IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 {}\r\n\
+                  t=0 0\r\nm=audio {} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n",
++                self.audio,
+                 own.port()
+             )
+         } else {
+@@ -175,3 +179,26 @@ async fn a_call_with_a_foreign_contact_never_rings() {
+     let rings = tokio::time::timeout(Duration::from_millis(500), alice.wait_for_incoming());
+     assert!(rings.await.is_err());
+ }
++
++/// The media address is held to the same policy, but a refusal is about the
++/// offer alone: the call keeps its old audio.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_offer_with_foreign_audio_is_refused_and_a_listed_network_is_not() {
++    for (port, networks, expected) in [
++        (35_491, &[][..], 488),
++        (35_493, &["127.0.0.1", "127.0.0.2"][..], 200),
++    ] {
++        let mut config = guarded(port);
++        let networks = networks.iter().map(|text| text.parse().unwrap());
++        config.dialog_peers = Some(DialogPeerPolicy::new(networks.collect()));
++        let (mut alice, server) = peer(config).await;
++        let mut caller = Caller::new(server).await;
++        let call = caller.call(&mut alice).await;
++        caller.audio = "127.0.0.2";
++        let contact = caller.address();
++        caller.send("INVITE", contact).await;
++        assert_eq!(caller.status().await, expected);
++        caller.send("ACK", contact).await;
++        hang_up_reaches(call, &caller.sip).await;
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/api/errors.rs b/crates/sip/sip-dialog/src/api/errors.rs
+--- a/crates/sip/sip-dialog/src/api/errors.rs
++++ b/crates/sip/sip-dialog/src/api/errors.rs
+@@ -323,7 +323,9 @@ impl From<DialogError> for ApiError {
+             DialogError::ProtocolError { .. } => ApiError::Protocol {
+                 message: "SIP protocol operation failed".to_string(),
+             },
+-            DialogError::RoutingError { .. } | DialogError::PeerRefused => ApiError::Protocol {
++            DialogError::RoutingError { .. }
++            | DialogError::PeerRefused
++            | DialogError::MediaRefused => ApiError::Protocol {
+                 message: "SIP routing operation failed".to_string(),
+             },
+ 
+diff --git a/crates/sip/sip-dialog/src/dialog/media_peers.rs b/crates/sip/sip-dialog/src/dialog/media_peers.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/sip-dialog/src/dialog/media_peers.rs
+@@ -0,0 +1,134 @@
++//! Which media addresses of an SDP a dialog may use.
++
++use std::net::{IpAddr, SocketAddr, UdpSocket};
++use std::str::FromStr;
++
++use rvoip_sip_core::types::sdp::{ParsedAttribute, SdpSession};
++
++use super::peer_policy::{is_internal, never_a_peer, DialogPeerPolicy};
++
++impl DialogPeerPolicy {
++    /// Whether media may go to `address`. A public machine needs no listing,
++    /// because carriers often use other machines for media than for signalling.
++    /// An internal one counts only if the dialog may talk to it anyway. An
++    /// unspecified address asks for silence (RFC 3264 section 8.4).
++    pub fn allows_media(&self, answered: Option<IpAddr>, address: IpAddr) -> bool {
++        let address = address.to_canonical();
++        address.is_unspecified()
++            || self.allows(answered, address)
++            || !(never_a_peer(address) || is_internal(address) || is_own(address))
++    }
++}
++
++/// Whether `address` belongs to this machine: the kernel binds a socket only
++/// to an address of its own.
++pub(crate) fn is_own(address: IpAddr) -> bool {
++    UdpSocket::bind(SocketAddr::new(address, 0)).is_ok()
++}
++
++/// The first media address in `body` that the policy refuses. A body that is
++/// no SDP names none: whoever negotiates media can't read it either.
++pub(crate) fn refused_media(
++    policy: &DialogPeerPolicy,
++    answered: Option<IpAddr>,
++    body: &[u8],
++) -> Option<IpAddr> {
++    media_addresses(body)
++        .into_iter()
++        .find(|address| !policy.allows_media(answered, *address))
++}
++
++/// ICE candidates don't count: they name host addresses as a matter of course,
++/// and only an agent with ICE turned on sends anything there.
++fn media_addresses(body: &[u8]) -> Vec<IpAddr> {
++    let Some(session) = std::str::from_utf8(body)
++        .ok()
++        .filter(|text| !text.is_empty())
++        .and_then(|text| SdpSession::from_str(text).ok())
++    else {
++        return Vec::new();
++    };
++    let connections = session.connection_info.iter().chain(
++        session
++            .media_descriptions
++            .iter()
++            .filter_map(|media| media.connection_info.as_ref()),
++    );
++    let mut named: Vec<&str> = connections
++        .map(|connection| connection.connection_address.as_str())
++        .collect();
++    for attribute in session.generic_attributes.iter().chain(
++        session
++            .media_descriptions
++            .iter()
++            .flat_map(|media| &media.generic_attributes),
++    ) {
++        if let ParsedAttribute::Rtcp(rtcp) = attribute {
++            named.extend(rtcp.connection_address.as_deref());
++        }
++    }
++    named.into_iter().filter_map(parse).collect()
++}
++
++/// A name instead of an address is refused later, by the media negotiation.
++fn parse(address: &str) -> Option<IpAddr> {
++    let address = address.split('/').next()?;
++    address.parse().ok()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const DIALLED: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
++
++    fn sdp(session: &str, media: &str) -> Vec<u8> {
++        format!(
++            "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN {session}\r\nt=0 0\r\n\
++             m=audio 40000 RTP/AVP 0\r\n{media}"
++        )
++        .into_bytes()
++    }
++
++    fn refused(networks: &[&str], body: &[u8]) -> Option<String> {
++        let networks = networks.iter().map(|text| text.parse().unwrap()).collect();
++        refused_media(&DialogPeerPolicy::new(networks), Some(DIALLED), body)
++            .map(|address| address.to_string())
++    }
++
++    #[test]
++    fn a_public_machine_needs_no_listing_and_an_internal_one_does() {
++        assert_eq!(refused(&[], &sdp("IP4 198.51.100.9", "")), None);
++        for internal in ["10.0.0.5", "127.0.0.1", "169.254.169.254", "100.64.0.1"] {
++            let body = sdp(&format!("IP4 {internal}"), "");
++            assert_eq!(refused(&[], &body).as_deref(), Some(internal));
++        }
++        let body = sdp("IP4 10.0.0.5", "");
++        assert_eq!(refused(&["10.0.0.0/24"], &body), None);
++        // A phone system that was dialled at its internal address.
++        let dialled = Some("10.0.0.5".parse().unwrap());
++        let policy = DialogPeerPolicy::default();
++        assert_eq!(refused_media(&policy, dialled, &body), None);
++    }
++
++    #[test]
++    fn every_place_for_an_address_counts() {
++        for media in ["c=IN IP4 10.0.0.5\r\n", "a=rtcp:40001 IN IP4 10.0.0.5\r\n"] {
++            let body = sdp("IP4 198.51.100.9", media);
++            assert_eq!(refused(&[], &body).as_deref(), Some("10.0.0.5"), "{media}");
++        }
++        for group in ["IP4 224.2.1.1/127", "IP4 255.255.255.255", "IP6 ::1"] {
++            assert!(refused(&[], &sdp(group, "")).is_some(), "{group}");
++        }
++        assert!(refused(&[], &sdp("IP6 ::ffff:10.0.0.5", "")).is_some());
++    }
++
++    #[test]
++    fn silence_candidates_and_other_bodies_name_no_machine() {
++        let host = "a=candidate:1 1 UDP 2130706431 10.0.0.5 40000 typ host\r\n";
++        assert_eq!(refused(&[], &sdp("IP4 198.51.100.9", host)), None);
++        assert_eq!(refused(&[], &sdp("IP4 0.0.0.0", "")), None);
++        assert_eq!(refused(&[], b""), None);
++        assert_eq!(refused(&[], b"Signal=5\r\n"), None);
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/dialog/mod.rs b/crates/sip/sip-dialog/src/dialog/mod.rs
+--- a/crates/sip/sip-dialog/src/dialog/mod.rs
++++ b/crates/sip/sip-dialog/src/dialog/mod.rs
+@@ -25,6 +25,7 @@ pub mod dialog_id;
+ pub mod dialog_impl;
+ pub mod dialog_state;
+ pub mod dialog_utils;
++pub(crate) mod media_peers;
+ pub mod peer_policy;
+ pub mod subscription_state;
+ 
+diff --git a/crates/sip/sip-dialog/src/dialog/peer_policy.rs b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+--- a/crates/sip/sip-dialog/src/dialog/peer_policy.rs
++++ b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+@@ -6,11 +6,12 @@
+ //! [`DialogPeerPolicy`] a dialog talks only to the address that answered the
+ //! dial and to the networks that the operator listed.
+ 
++use super::media_peers::is_own;
+ use rvoip_sip_core::types::{uri::Scheme, uri::Uri, Param};
+ use rvoip_sip_transport::{resolver::ResolvedTarget, transport::TransportType};
+ use serde::{Deserialize, Serialize};
+ use std::{
+-    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
++    net::{IpAddr, Ipv4Addr, SocketAddr},
+     str::FromStr,
+ };
+ 
+@@ -139,13 +140,13 @@ impl DialogPeerPolicy {
+ }
+ 
+ /// Addresses that are no single machine.
+-fn never_a_peer(address: IpAddr) -> bool {
++pub(super) fn never_a_peer(address: IpAddr) -> bool {
+     address.is_unspecified() || address.is_multicast() || address == IpAddr::V4(Ipv4Addr::BROADCAST)
+ }
+ 
+ /// Loopback, link-local, private and shared addresses: machines that are
+ /// reachable only from inside.
+-fn is_internal(address: IpAddr) -> bool {
++pub(super) fn is_internal(address: IpAddr) -> bool {
+     match address {
+         IpAddr::V4(address) => {
+             let [first, second, ..] = address.octets();
+@@ -169,15 +170,10 @@ pub(crate) fn is_own_listener(listeners: &[SocketAddr], address: SocketAddr) ->
+         let own = listener.ip().to_canonical();
+         listener.port() == address.port()
+             && (own == address.ip().to_canonical()
+-                || (own.is_unspecified() && is_local(address.ip())))
++                || (own.is_unspecified() && is_own(address.ip())))
+     })
+ }
+ 
+-fn is_local(address: IpAddr) -> bool {
+-    // The kernel binds a socket only to an address of this machine.
+-    UdpSocket::bind(SocketAddr::new(address, 0)).is_ok()
+-}
+-
+ /// Why a dialog doesn't use an address that its peer named.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+ pub enum PeerRefusal {
+diff --git a/crates/sip/sip-dialog/src/errors/dialog_errors.rs b/crates/sip/sip-dialog/src/errors/dialog_errors.rs
+--- a/crates/sip/sip-dialog/src/errors/dialog_errors.rs
++++ b/crates/sip/sip-dialog/src/errors/dialog_errors.rs
+@@ -34,6 +34,9 @@ pub enum DialogError {
+     /// was sent.
+     PeerRefused,
+ 
++    /// The peer's SDP names a media address that the dialog may not use.
++    MediaRefused,
++
+     /// SDP negotiation error
+     SdpError { message: String },
+ 
+@@ -63,6 +66,7 @@ impl DialogError {
+             Self::ProtocolError { .. } => "protocol",
+             Self::RoutingError { .. } => "routing",
+             Self::PeerRefused => "peer-refused",
++            Self::MediaRefused => "media-refused",
+             Self::SdpError { .. } => "sdp",
+             Self::InternalError { .. } => "internal",
+             Self::NetworkError { .. } => "network",
+diff --git a/crates/sip/sip-dialog/src/manager/dialog_peers.rs b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+--- a/crates/sip/sip-dialog/src/manager/dialog_peers.rs
++++ b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+@@ -7,6 +7,7 @@ use crate::{
+     config::DialogManagerConfig,
+     dialog::{
+         dialog_impl::{contact_uri, route_set_from_request, route_set_from_response_for_uac},
++        media_peers::refused_media,
+         peer_policy::{
+             check_uri, is_own_listener, select, DialogPeer, DialogPeerPolicy, PeerRefusal,
+         },
+@@ -21,7 +22,7 @@ use crate::{
+ use dashmap::DashMap;
+ use rvoip_sip_core::{
+     types::{headers::HeaderName, uri::Uri},
+-    Method, Request, Response,
++    Method, Request, Response, StatusCode,
+ };
+ use rvoip_sip_transport::{resolver::ResolvedTarget, TransportRoute};
+ use std::{
+@@ -179,6 +180,29 @@ fn refused(refusal: PeerRefusal) -> DialogError {
+     DialogError::PeerRefused
+ }
+ 
++fn check_media_addresses(
++    policy: &DialogPeerPolicy,
++    answered: Option<std::net::IpAddr>,
++    body: &[u8],
++) -> DialogResult<()> {
++    match refused_media(policy, answered, body) {
++        Some(address) => {
++            warn!(%address, "The peer of a SIP call names a media address that it may not use");
++            Err(DialogError::MediaRefused)
++        }
++        None => Ok(()),
++    }
++}
++
++/// How a request of the peer is declined that names a refused address.
++pub(crate) fn refusal_status(error: &DialogError) -> Option<StatusCode> {
++    match error {
++        DialogError::PeerRefused => Some(StatusCode::Forbidden),
++        DialogError::MediaRefused => Some(StatusCode::NotAcceptableHere),
++        _ => None,
++    }
++}
++
+ impl DialogManager {
+     pub(crate) fn install_peer_gate(&self) {
+         self.transaction_manager
+@@ -238,13 +262,14 @@ impl DialogManager {
+         Ok(())
+     }
+ 
+-    /// Check the next hop that a new call names, before anybody rings.
++    /// Check the next hop and the SDP of a new call, before anybody rings.
+     pub(crate) async fn check_new_call(
+         &self,
+         policy: &DialogPeerPolicy,
+         request: &Request,
+         source: SocketAddr,
+     ) -> DialogResult<Option<(Uri, ResolvedTarget)>> {
++        check_media_addresses(policy, Some(source.ip()), request.body())?;
+         let routes = route_set_from_request(request);
+         let contact = contact_uri(request.header(&HeaderName::Contact));
+         let Some(uri) = named_next_hop(&routes, contact.as_ref()) else {
+@@ -265,13 +290,14 @@ impl DialogManager {
+             .map_err(refused)
+     }
+ 
+-    /// Check the Contact of a re-INVITE or UPDATE before anybody sees it. With
++    /// Check the Contact and the SDP of a re-INVITE or UPDATE before anybody sees it. With
+     /// a route set the next hop stays the same, whatever the Contact says.
+     pub(crate) async fn check_offered_target(
+         &self,
+         dialog_id: &DialogId,
+         request: &Request,
+     ) -> DialogResult<()> {
++        self.check_media(dialog_id, None, request.body())?;
+         let (peer, secure, routed) = {
+             let dialog = self.get_dialog(dialog_id)?;
+             let Some(peer) = &dialog.peer else {
+@@ -295,6 +321,22 @@ impl DialogManager {
+             .map_err(refused)
+     }
+ 
++    /// Check the media addresses in an SDP of the peer. `source` is where the
++    /// message came from, or where the request went that it answers.
++    pub(crate) fn check_media(
++        &self,
++        dialog_id: &DialogId,
++        source: Option<SocketAddr>,
++        body: &[u8],
++    ) -> DialogResult<()> {
++        let dialog = self.get_dialog(dialog_id)?;
++        let Some(peer) = &dialog.peer else {
++            return Ok(());
++        };
++        let answered = source.map(|address| address.ip()).or(peer.answered);
++        check_media_addresses(&peer.policy, answered, body)
++    }
++
+     /// Check where a 2xx, or a reliable provisional answer, sends our later
+     /// requests. `sent_to` is where the request went that it answers.
+     pub(crate) async fn accept_answer_target(
+diff --git a/crates/sip/sip-dialog/src/manager/mod.rs b/crates/sip/sip-dialog/src/manager/mod.rs
+--- a/crates/sip/sip-dialog/src/manager/mod.rs
++++ b/crates/sip/sip-dialog/src/manager/mod.rs
+@@ -14,7 +14,7 @@ pub mod unified;
+ 
+ // Helper modules for dialog operations
+ pub mod dialog_operations;
+-mod dialog_peers;
++pub(crate) mod dialog_peers;
+ pub mod identity_verify;
+ pub mod message_routing;
+ pub mod outbound_flow;
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -6887,7 +6887,7 @@ impl DialogManager {
+         &self,
+         dialog_id: &DialogId,
+         transaction_id: &TransactionKey,
+-        response: Response,
++        mut response: Response,
+         selected_success_delivery: Option<SelectedInviteSuccessDeliveryClaim>,
+     ) -> DialogResult<()> {
+         info!(transaction=%crate::transaction::safe_diagnostics::SafeTransactionKey::new(transaction_id), status=response.status_code(), reason_len=response.reason_phrase().len(), dialog=%dialog_id, "Transaction received success response");
+@@ -6922,6 +6922,23 @@ impl DialogManager {
+                 Err(crate::errors::DialogError::PeerRefused) => follows_contact = false,
+                 Err(error) => return Err(error),
+             }
++            if self
++                .check_media(dialog_id, sent_to, response.body())
++                .is_err()
++            {
++                if forms_dialog {
++                    return self
++                        .end_call_at_refused_address(
++                            dialog_id,
++                            transaction_id,
++                            &response,
++                            selected_success_delivery,
++                        )
++                        .await;
++                }
++                // Without this answer a running call keeps its old media.
++                response = response.with_body(bytes::Bytes::new());
++            }
+         }
+ 
+         // Update dialog state based on successful response
+@@ -6989,9 +7006,9 @@ impl DialogManager {
+                 && response.status().is_success()
+                 && transaction_id.method() == &rvoip_sip_core::Method::Update
+             {
+-                if let Some(target) = crate::dialog::dialog_impl::contact_uri(
+-                    response.header(&HeaderName::Contact),
+-                ) {
++                if let Some(target) =
++                    crate::dialog::dialog_impl::contact_uri(response.header(&HeaderName::Contact))
++                {
+                     dialog.update_remote_target(target);
+                 }
+             }
+@@ -7382,10 +7399,27 @@ impl DialogManager {
+         &self,
+         dialog_id: &DialogId,
+         transaction_id: &TransactionKey,
+-        response: Response,
++        mut response: Response,
+     ) -> DialogResult<()> {
+         debug!(transaction=%crate::transaction::safe_diagnostics::SafeTransactionKey::new(transaction_id), status=response.status_code(), reason_len=response.reason_phrase().len(), dialog=%dialog_id, "Transaction received provisional response");
+ 
++        let mut refused_media = false;
++        if !response.body().is_empty() {
++            let sent_to = self
++                .transaction_manager
++                .transaction_route(transaction_id)
++                .await
++                .map(|route| route.destination);
++            if self
++                .check_media(dialog_id, sent_to, response.body())
++                .is_err()
++            {
++                // The phone may ring, but its early media is not used.
++                refused_media = true;
++                response = response.with_body(bytes::Bytes::new());
++            }
++        }
++
+         // Update dialog state for early dialogs
+         let dialog_created = {
+             let mut dialog = self.get_dialog_mut(dialog_id)?;
+@@ -7453,12 +7487,15 @@ impl DialogManager {
+                         .transaction_route(transaction_id)
+                         .await
+                         .map(|route| route.destination);
+-                    let forms_dialog = self.get_dialog(dialog_id)?.state
+-                        != crate::dialog::DialogState::Confirmed;
++                    let forms_dialog =
++                        self.get_dialog(dialog_id)?.state != crate::dialog::DialogState::Confirmed;
+                     let checked = self
+                         .accept_answer_target(dialog_id, sent_to, &response, forms_dialog)
+                         .await;
+-                    if matches!(checked, Err(crate::errors::DialogError::PeerRefused)) {
++                    let refused = matches!(checked, Err(crate::errors::DialogError::PeerRefused));
++                    // An acknowledged answer is final (RFC 3262 section 5), so
++                    // a dial with a refused one can't go on.
++                    if refused || (refused_media && forms_dialog) {
+                         if let Ok(mut dialog) = self.get_dialog_mut(dialog_id) {
+                             dialog.early_target = None;
+                         }
+@@ -7625,7 +7662,10 @@ impl DialogManager {
+         info!(transaction=%crate::transaction::safe_diagnostics::SafeTransactionKey::new(transaction_id), dialog=%dialog_id, "ACK received; media may start on UAS side");
+ 
+         // Extract any SDP from the ACK (though typically ACK doesn't have SDP for 2xx responses)
+-        let negotiated_sdp = if !request.body().is_empty() {
++        let refused_media = self.check_media(dialog_id, None, request.body()).is_err();
++        let negotiated_sdp = if refused_media {
++            None
++        } else if !request.body().is_empty() {
+             let sdp = String::from_utf8_lossy(request.body()).to_string();
+             info!(body_len = request.body().len(), "ACK contains SDP body");
+             Some(sdp)
+diff --git a/crates/sip/sip-dialog/src/protocol/invite_handler.rs b/crates/sip/sip-dialog/src/protocol/invite_handler.rs
+--- a/crates/sip/sip-dialog/src/protocol/invite_handler.rs
++++ b/crates/sip/sip-dialog/src/protocol/invite_handler.rs
+@@ -27,7 +27,7 @@ use crate::dialog::DialogId;
+ use crate::errors::{DialogError, DialogResult};
+ use crate::events::SessionCoordinationEvent;
+ use crate::manager::transaction_integration::detect_peer_100rel_support;
+-use crate::manager::{DialogLookup, DialogManager};
++use crate::manager::{dialog_peers::refusal_status, DialogLookup, DialogManager};
+ use crate::transaction::utils::response_builders;
+ use crate::transaction::TransactionKey;
+ use rvoip_sip_core::types::min_se::MinSE;
+@@ -252,9 +252,9 @@ impl DialogManager {
+                     own.next_hop = next_hop;
+                     peer = Some(own);
+                 }
+-                Err(_) => {
+-                    let response =
+-                        response_builders::create_response(&request, StatusCode::Forbidden);
++                Err(error) => {
++                    let status = refusal_status(&error).unwrap_or(StatusCode::Forbidden);
++                    let response = response_builders::create_response(&request, status);
+                     self.send_unowned_final_response_classified(&transaction_id, response)
+                         .await?;
+                     return Ok(None);
+@@ -398,11 +398,9 @@ impl DialogManager {
+             dialog.update_remote_sequence(&request)?;
+             dialog.offer_target(&transaction_id, &request);
+         }
+-        if let Err(DialogError::PeerRefused) =
+-            self.check_offered_target(&dialog_id, &request).await
+-        {
+-            let response =
+-                response_builders::create_response(&request, StatusCode::Forbidden);
++        let checked = self.check_offered_target(&dialog_id, &request).await;
++        if let Some(status) = checked.err().as_ref().and_then(refusal_status) {
++            let response = response_builders::create_response(&request, status);
+             self.send_unowned_final_response_classified(&transaction_id, response)
+                 .await?;
+             self.retire_unowned_response_indexes(&dialog_id, &transaction_id);
+diff --git a/crates/sip/sip-dialog/src/protocol/update_handler.rs b/crates/sip/sip-dialog/src/protocol/update_handler.rs
+--- a/crates/sip/sip-dialog/src/protocol/update_handler.rs
++++ b/crates/sip/sip-dialog/src/protocol/update_handler.rs
+@@ -22,7 +22,9 @@ use tracing::debug;
+ use crate::dialog::DialogId;
+ use crate::errors::{DialogError, DialogResult};
+ use crate::events::SessionCoordinationEvent;
+-use crate::manager::{DialogManager, SessionCoordinator, SourceExtractor};
++use crate::manager::{
++    dialog_peers::refusal_status, DialogManager, SessionCoordinator, SourceExtractor,
++};
+ use crate::transaction::utils::response_builders;
+ use rvoip_sip_core::{Request, StatusCode};
+ 
+@@ -108,11 +110,9 @@ impl DialogManager {
+         if let Ok(mut dialog) = self.get_dialog_mut(&dialog_id) {
+             dialog.offer_target(&transaction_id, &request);
+         }
+-        if let Err(DialogError::PeerRefused) =
+-            self.check_offered_target(&dialog_id, &request).await
+-        {
+-            let response =
+-                response_builders::create_response(&request, StatusCode::Forbidden);
++        let checked = self.check_offered_target(&dialog_id, &request).await;
++        if let Some(status) = checked.err().as_ref().and_then(refusal_status) {
++            let response = response_builders::create_response(&request, status);
+             self.send_unowned_final_response_classified(&transaction_id, response)
+                 .await?;
+             self.retire_unowned_response_indexes(&dialog_id, &transaction_id);
+diff --git a/crates/sip/sip-dialog/tests/dialog_peers.rs b/crates/sip/sip-dialog/tests/dialog_peers.rs
+--- a/crates/sip/sip-dialog/tests/dialog_peers.rs
++++ b/crates/sip/sip-dialog/tests/dialog_peers.rs
+@@ -5,7 +5,7 @@
+ #[path = "support/phones.rs"]
+ mod phones;
+ 
+-use phones::{answer, contact, header, Caller, Phone};
++use phones::{answer, contact, header, Caller, Phone, SDP};
+ use rvoip_sip_core::{HeaderName, Message, Method, Request, TypedHeader};
+ use rvoip_sip_dialog::{DialogPeerPolicy, DialogState};
+ use std::{net::SocketAddr, time::Duration};
+@@ -362,3 +362,92 @@ async fn a_new_call_that_names_a_foreign_address_is_refused_before_it_rings() {
+     }
+     caller.stop().await;
+ }
++
++/// A message with an SDP that asks for audio at `address`.
++fn with_audio_at(message: &str, address: &str) -> String {
++    let sdp = SDP.replace("127.0.0.1", address);
++    message.replace(
++        "Content-Length: 0\r\n\r\n",
++        &format!(
++            "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
++            sdp.len()
++        ),
++    )
++}
++
++#[tokio::test]
++async fn an_answer_that_asks_for_audio_at_a_foreign_machine_ends_the_call() {
++    for status in ["200 OK", "183 Progress"] {
++        let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
++        let (id, invite, from) = caller.dial(&phone).await;
++        let mut named = vec![contact(phone.address())];
++        if status.starts_with("183") {
++            named.extend(["Require: 100rel".into(), "RSeq: 7".into()]);
++        }
++        let text = with_audio_at(&answer(&invite, status, "phone", &named), "127.0.0.2");
++        phone.0.send_to(text.as_bytes(), from).await.unwrap();
++        if status.starts_with("183") {
++            phone.request(Method::Cancel).await;
++        } else {
++            phone.request(Method::Ack).await;
++            phone.request(Method::Bye).await;
++        }
++        assert_ne!(caller.state(&id), Some(DialogState::Confirmed));
++        caller.stop().await;
++    }
++}
++
++#[tokio::test]
++async fn an_offer_that_asks_for_audio_at_a_foreign_machine_gets_488() {
++    let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
++    let (id, invite) = caller.answered(&phone, &phone).await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    let more = format!("{}\r\n", contact(phone.address()));
++    for (cseq, method) in [(1, "INVITE"), (2, "UPDATE")] {
++        let text = from_peer(method, &invite, cseq, phone.address(), &more);
++        let text = with_audio_at(&text, "127.0.0.2");
++        phone
++            .0
++            .send_to(text.as_bytes(), caller.address)
++            .await
++            .unwrap();
++        let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
++        let Message::Response(response) = message else {
++            panic!("{method} was not answered")
++        };
++        assert_eq!(response.status_code(), 488, "{method}");
++        assert_eq!(caller.state(&id), Some(DialogState::Confirmed), "{method}");
++    }
++    caller.stop().await;
++}
++
++#[tokio::test]
++async fn a_new_call_that_asks_for_audio_at_a_foreign_machine_gets_488() {
++    let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
++    let address = phone.address();
++    let text = format!(
++        "INVITE sip:connect@127.0.0.1 SIP/2.0\r\n\
++         Via: SIP/2.0/UDP {address};branch=z9hG4bKaudio\r\n\
++         From: <sip:phone@127.0.0.1>;tag=phone\r\nTo: <sip:connect@127.0.0.1>\r\n\
++         Call-ID: audio-{address}\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\n\
++         {}\r\nContent-Length: 0\r\n\r\n",
++        contact(address)
++    );
++    let text = with_audio_at(&text, "127.0.0.2");
++    phone
++        .0
++        .send_to(text.as_bytes(), caller.address)
++        .await
++        .unwrap();
++    loop {
++        let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
++        if let Message::Response(response) = message {
++            if response.status_code() >= 200 {
++                assert_eq!(response.status_code(), 488);
++                break;
++            }
++        }
++    }
++    caller.stop().await;
++}

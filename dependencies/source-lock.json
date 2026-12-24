@@ -4280,6 +4280,18 @@
       "path": "patches/rvoip/connect-sip-session-refresh-interval.patch",
       "sha256": "f90f48881542c8b070101766341702113706fe89b719ce4cde3bbf8a8aa3ad4e",
       "source": "Repeat a session refresh once with the interval that a 422 demands (RFC 4028 section 7.4) instead of waiting for the session to run out."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-media-peers.patch",
+      "sha256": "782319996efa8ea17217c86948c1b487f2945f52738ea3a612de1ebaa8e9c19e",
+      "source": "Hold the media addresses in an SDP to the dialog's peer policy: an internal, own or multicast address counts only if the dialog may talk to it. An offer that names another one gets 488, a dial answered with one ends, and a running call keeps its old media."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-hold-without-address.patch",
+      "sha256": "8b6cc288bcf93b4e6117fc1f7b4636bf529ef6ae5c23acf6875cf5d0e628f190",
+      "source": "Accept a hold with the address 0.0.0.0 (RFC 3264 section 8.4). It got no answer, because an RTCP address was derived from it. Now the known peer stays and nothing is sent."
     }
   ]
 }

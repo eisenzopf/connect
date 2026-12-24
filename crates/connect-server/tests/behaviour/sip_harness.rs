@@ -51,6 +51,8 @@ pub struct Carrier {
     pub refusals: usize,
     /// Its Contact is another address than the one we dialled.
     pub contact_at: Option<&'static str>,
+    /// Its SDP names an audio address on another machine.
+    pub audio_at: Option<&'static str>,
     /// The networks that the server lists for this carrier.
     pub networks: &'static [&'static str],
 }
@@ -63,6 +65,7 @@ impl Default for Carrier {
             reinvite: 200,
             refusals: usize::MAX,
             contact_at: None,
+            audio_at: None,
             networks: &[],
         }
     }
@@ -115,7 +118,8 @@ impl Phone {
     pub async fn behind(answer: bool, carrier: Carrier) -> Self {
         let elsewhere = carrier.contact_at.unwrap_or("127.0.0.1");
         let elsewhere = Arc::new(UdpSocket::bind((elsewhere, 0)).await.unwrap());
-        let media = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let media = carrier.audio_at.unwrap_or("127.0.0.1");
+        let media = UdpSocket::bind((media, 0)).await.unwrap();
         let media_at = media.local_addr().unwrap();
         let media_target = Arc::new(Mutex::new(None));
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());

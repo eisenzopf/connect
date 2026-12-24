@@ -67,6 +67,14 @@ its networks": that line has the address.
 - A range wider than `/8` (IPv6: `/16`) is refused when the server starts.
 - Multicast addresses and Connect's own SIP port are always refused.
 
+Audio follows a looser rule, because carriers often use other machines for it:
+any public address is fine without listing. A private, loopback or link-local
+address, or one of Connect's own, counts only if it is the dialled one or in the
+list. So a phone system next to Connect keeps working. A carrier behind a home
+router that names its private address for audio needs that network in the list.
+A dial answered with a refused audio address ends. A later offer with one gets
+`488`, and the call keeps its old audio.
+
 The same list decides who may speak in a running call. A request from any other
 address gets `403` and changes nothing.
 
