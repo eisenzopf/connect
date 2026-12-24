@@ -87,6 +87,7 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
         .unwrap();
     let sip_address = free_udp_address();
     config.sip = Some(SipMediaConfig {
+        carrier_networks: Default::default(),
         bind: sip_address,
         media_bind_ip: None,
         advertised: None,

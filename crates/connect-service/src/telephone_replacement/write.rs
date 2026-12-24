@@ -49,8 +49,7 @@ impl InviteAuthority {
                         .map(str::to_owned)
                         .as_ref()
                         != self.initial_from.get()
-                    || request.uri.host_port() != expected.host_port()
-                    || request.uri.scheme != expected.scheme
+                    || !crate::telephone_target::admits(request, &expected)
                     || runtime.stop.is_cancelled()
                 {
                     return Err(denied());

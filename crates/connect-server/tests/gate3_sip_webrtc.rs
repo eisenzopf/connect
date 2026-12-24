@@ -94,6 +94,7 @@ async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
         session_id: Some(session.id.clone()),
     };
     config.sip = Some(SipMediaConfig {
+        carrier_networks: Default::default(),
         bind: free_udp_address(),
         media_bind_ip: None,
         advertised: None,

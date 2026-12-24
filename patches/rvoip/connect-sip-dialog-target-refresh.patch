@@ -1,0 +1,350 @@
+diff --git a/crates/sip/rvoip-sip/tests/dialog_target.rs b/crates/sip/rvoip-sip/tests/dialog_target.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/rvoip-sip/tests/dialog_target.rs
+@@ -0,0 +1,137 @@
++//! RFC 3261 section 12.2: where the requests of a running call go, seen from
++//! the side that was called.
++
++use std::net::SocketAddr;
++use std::time::Duration;
++
++use rvoip_sip::{Config, SessionHandle, StreamPeer};
++use tokio::net::UdpSocket;
++
++/// A phone on a plain UDP socket that calls the peer under test.
++struct Caller {
++    sip: UdpSocket,
++    server: SocketAddr,
++    to: String,
++    sequence: u32,
++}
++
++impl Caller {
++    async fn new(server: SocketAddr) -> Self {
++        Self {
++            sip: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
++            server,
++            to: "<sip:alice@127.0.0.1>".into(),
++            sequence: 0,
++        }
++    }
++
++    fn address(&self) -> SocketAddr {
++        self.sip.local_addr().unwrap()
++    }
++
++    async fn send(&mut self, method: &str, contact: SocketAddr) {
++        if method != "ACK" {
++            self.sequence += 1;
++        }
++        let (own, server, sequence) = (self.address(), self.server, self.sequence);
++        let body = if method == "INVITE" {
++            format!(
++                "v=0\r\no=bob 1 {sequence} IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n\
++                 t=0 0\r\nm=audio {} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n",
++                own.port()
++            )
++        } else {
++            String::new()
++        };
++        let kind = if body.is_empty() {
++            ""
++        } else {
++            "Content-Type: application/sdp\r\n"
++        };
++        let request = format!(
++            "{method} sip:alice@{server} SIP/2.0\r\n\
++             Via: SIP/2.0/UDP {own};branch=z9hG4bK{method}{sequence}\r\nMax-Forwards: 70\r\n\
++             From: <sip:bob@127.0.0.1>;tag=caller\r\nTo: {}\r\nCall-ID: target-{own}\r\n\
++             CSeq: {sequence} {method}\r\nContact: <sip:bob@{contact}>\r\n{kind}\
++             Content-Length: {}\r\n\r\n{body}",
++            self.to,
++            body.len()
++        );
++        self.sip.send_to(request.as_bytes(), server).await.unwrap();
++    }
++
++    /// The status of the final answer to the last request.
++    async fn status(&mut self) -> u16 {
++        loop {
++            let answer = receive(&self.sip).await;
++            let status: u16 = answer.split(' ').nth(1).unwrap().parse().unwrap();
++            let current = format!("CSeq: {} ", self.sequence);
++            if status >= 200 && answer.contains(&current) {
++                let to = answer.lines().find(|line| line.starts_with("To: "));
++                self.to = to.unwrap()["To: ".len()..].to_owned();
++                return status;
++            }
++        }
++    }
++
++    /// Call the peer, which accepts.
++    async fn call(&mut self, peer: &mut StreamPeer) -> SessionHandle {
++        let contact = self.address();
++        self.send("INVITE", contact).await;
++        let incoming = tokio::time::timeout(Duration::from_secs(5), peer.wait_for_incoming())
++            .await
++            .expect("the call must arrive")
++            .unwrap();
++        let (call, status) = tokio::join!(incoming.accept(), self.status());
++        assert_eq!(status, 200);
++        self.send("ACK", contact).await;
++        // The peer takes the ACK before it takes a further request.
++        tokio::time::sleep(Duration::from_millis(300)).await;
++        call.unwrap()
++    }
++}
++
++async fn receive(socket: &UdpSocket) -> String {
++    let mut packet = vec![0; 65_535];
++    let read = tokio::time::timeout(Duration::from_secs(5), socket.recv_from(&mut packet));
++    let (length, _) = read.await.expect("a SIP message must arrive").unwrap();
++    String::from_utf8_lossy(&packet[..length]).into_owned()
++}
++
++/// Hang up and return where the BYE arrived.
++async fn hang_up_reaches(call: SessionHandle, expected: &UdpSocket) {
++    let address = expected.local_addr().unwrap();
++    let hang_up = tokio::spawn(async move { call.hangup().await });
++    let bye = receive(expected).await;
++    assert!(
++        bye.starts_with(&format!("BYE sip:bob@{address} ")),
++        "{address} got {bye}"
++    );
++    hang_up.abort();
++}
++
++async fn peer(config: Config) -> (StreamPeer, SocketAddr) {
++    let port = config.sip_port;
++    let peer = StreamPeer::with_config(config).await.expect("start peer");
++    (peer, SocketAddr::from(([127, 0, 0, 1], port)))
++}
++
++/// Section 12.2.2: an accepted re-INVITE or UPDATE moves the target.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_accepted_change_of_contact_moves_the_hang_up() {
++    for (port, method) in [(35_481, "UPDATE"), (35_483, "INVITE")] {
++        let (mut alice, server) = peer(Config::local("alice", port)).await;
++        let mut caller = Caller::new(server).await;
++        let call = caller.call(&mut alice).await;
++
++        let moved = UdpSocket::bind("127.0.0.2:0").await.unwrap();
++        let contact = moved.local_addr().unwrap();
++        caller.send(method, contact).await;
++        assert_eq!(caller.status().await, 200, "{method}");
++        if method == "INVITE" {
++            caller.send("ACK", contact).await;
++            tokio::time::sleep(Duration::from_millis(300)).await;
++        }
++        hang_up_reaches(call, &moved).await;
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+--- a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
++++ b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+@@ -74,6 +74,11 @@ pub struct Dialog {
+     #[serde(default)]
+     pub secure_transport_required: bool,
+ 
++    /// The Contact of a re-INVITE or UPDATE from the peer that we haven't
++    /// answered yet. It becomes the remote target with our 2xx.
++    #[serde(skip)]
++    pub(crate) offered_target: Option<(crate::transaction::TransactionKey, Uri)>,
++
+     /// Route set for this dialog
+     pub route_set: Vec<Uri>,
+ 
+@@ -200,6 +205,7 @@ impl Dialog {
+         Self {
+             invite_write_authority: None,
+             early_target: None,
++            offered_target: None,
+             id: DialogId::new(),
+             state: DialogState::Initial,
+             call_id,
+@@ -407,6 +413,7 @@ impl Dialog {
+         Some(Self {
+             invite_write_authority: None,
+             early_target: None,
++            offered_target: None,
+             id: DialogId::new(),
+             state: DialogState::Confirmed,
+             call_id,
+@@ -526,6 +533,7 @@ impl Dialog {
+         Some(Self {
+             invite_write_authority: None,
+             early_target: None,
++            offered_target: None,
+             id: DialogId::new(),
+             state: DialogState::Early,
+             call_id,
+@@ -763,6 +771,34 @@ impl Dialog {
+         true
+     }
+ 
++    /// Keep the Contact of a re-INVITE or UPDATE until we answer it.
++    pub(crate) fn offer_target(
++        &mut self,
++        transaction: &crate::transaction::TransactionKey,
++        request: &Request,
++    ) {
++        self.offered_target = contact_uri(request.header(&HeaderName::Contact))
++            .map(|target| (transaction.clone(), target));
++    }
++
++    /// RFC 3261 section 12.2.2: an accepted target refresh replaces the remote
++    /// target; a declined one changes nothing.
++    pub(crate) fn settle_offered_target(
++        &mut self,
++        transaction: &crate::transaction::TransactionKey,
++        accepted: bool,
++    ) {
++        if self
++            .offered_target
++            .as_ref()
++            .is_some_and(|(offered, _)| offered == transaction)
++        {
++            if let Some((_, target)) = self.offered_target.take().filter(|_| accepted) {
++                self.update_remote_target(target);
++            }
++        }
++    }
++
+     /// Terminate the dialog
+     pub fn terminate(&mut self) {
+         self.state = DialogState::Terminated;
+@@ -823,6 +859,17 @@ impl Dialog {
+     }
+ }
+ 
++/// The first URI of a Contact header.
++pub(crate) fn contact_uri(header: Option<&TypedHeader>) -> Option<Uri> {
++    match header? {
++        TypedHeader::Contact(contacts) => contacts
++            .0
++            .first()
++            .and_then(|contact| extract_uri_from_contact(contact).ok()),
++        _ => None,
++    }
++}
++
+ /// Extract route set from Record-Route headers
+ fn extract_route_set(response: &Response, is_initiator: bool) -> Vec<Uri> {
+     route_set_from_record_route(&response.headers, is_initiator)
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -1725,10 +1725,7 @@ fn finalize_request_for_candidate(
+ /// The Contact and the reversed Record-Route of a reliable provisional
+ /// response (RFC 3261 section 12.1.2).
+ fn early_target(response: &Response) -> Option<(rvoip_sip_core::Uri, Vec<rvoip_sip_core::Uri>)> {
+-    let TypedHeader::Contact(contacts) = response.header(&HeaderName::Contact)? else {
+-        return None;
+-    };
+-    let target = extract_uri_from_contact(contacts.0.first()?).ok()?;
++    let target = crate::dialog::dialog_impl::contact_uri(response.header(&HeaderName::Contact))?;
+     let routes = crate::dialog::dialog_impl::route_set_from_response_for_uac(response);
+     Some((target, routes))
+ }
+@@ -2782,6 +2779,10 @@ impl DialogManager {
+                 })?;
+         }
+ 
++        let accepted = response.status().is_success();
++        let answers_target_offer = !response.status().is_provisional()
++            && matches!(transaction_id.method(), Method::Invite | Method::Update);
++
+         // Use transaction-core to send the response
+         if let Err(_error) = self
+             .transaction_manager
+@@ -2804,6 +2805,18 @@ impl DialogManager {
+             });
+         }
+ 
++        if answers_target_offer {
++            let dialog_id = self
++                .transaction_to_dialog
++                .get(transaction_id)
++                .map(|entry| entry.value().clone());
++            if let Some(mut dialog) =
++                dialog_id.and_then(|dialog_id| self.get_dialog_mut(&dialog_id).ok())
++            {
++                dialog.settle_offered_target(transaction_id, accepted);
++            }
++        }
++
+         if let Some(prepared) = reliable_prepared {
+             prepared.activate().await.map_err(|_error| {
+                 crate::errors::DialogError::InternalError {
+@@ -6916,6 +6929,18 @@ impl DialogManager {
+                 }
+             }
+ 
++            // An UPDATE refreshes the target like a re-INVITE (RFC 3311
++            // section 5.1).
++            if response.status().is_success()
++                && transaction_id.method() == &rvoip_sip_core::Method::Update
++            {
++                if let Some(target) = crate::dialog::dialog_impl::contact_uri(
++                    response.header(&HeaderName::Contact),
++                ) {
++                    dialog.update_remote_target(target);
++                }
++            }
++
+             // Update dialog state based on response status and current state
+             let state_changed = if response.status().is_success()
+                 && transaction_id.method() == &rvoip_sip_core::Method::Invite
+diff --git a/crates/sip/sip-dialog/src/protocol/invite_handler.rs b/crates/sip/sip-dialog/src/protocol/invite_handler.rs
+--- a/crates/sip/sip-dialog/src/protocol/invite_handler.rs
++++ b/crates/sip/sip-dialog/src/protocol/invite_handler.rs
+@@ -376,6 +376,7 @@ impl DialogManager {
+         {
+             let mut dialog = self.get_dialog_mut(&dialog_id)?;
+             dialog.update_remote_sequence(&request)?;
++            dialog.offer_target(&transaction_id, &request);
+         }
+ 
+         if owner == InviteCausalOwner::AcknowledgedSession {
+diff --git a/crates/sip/sip-dialog/src/protocol/update_handler.rs b/crates/sip/sip-dialog/src/protocol/update_handler.rs
+--- a/crates/sip/sip-dialog/src/protocol/update_handler.rs
++++ b/crates/sip/sip-dialog/src/protocol/update_handler.rs
+@@ -105,6 +105,9 @@ impl DialogManager {
+         // around for retransmission. Required because UPDATE responses must
+         // echo the UPDATE's Via/branch per RFC 3261 §17.2.
+         self.link_transaction_to_dialog_indexed(&transaction_id, &dialog_id);
++        if let Ok(mut dialog) = self.get_dialog_mut(&dialog_id) {
++            dialog.offer_target(&transaction_id, &request);
++        }
+         self.pending_response_transaction_by_dialog
+             .insert(dialog_id.clone(), transaction_id.clone());
+ 
+diff --git a/crates/sip/sip-dialog/tests/dialog_requests.rs b/crates/sip/sip-dialog/tests/dialog_requests.rs
+--- a/crates/sip/sip-dialog/tests/dialog_requests.rs
++++ b/crates/sip/sip-dialog/tests/dialog_requests.rs
+@@ -54,3 +54,24 @@ async fn a_prack_follows_the_contact_of_the_provisional_answer() {
+     );
+     caller.stop().await;
+ }
++
++/// RFC 3311 section 5.1: the 2xx to our UPDATE may name a new target.
++#[tokio::test]
++async fn the_answer_to_an_update_moves_the_target() {
++    let (caller, phone, other) = (
++        Caller::start(|config| config).await,
++        Phone::on("127.0.0.1").await,
++        Phone::on("127.0.0.2").await,
++    );
++    let (id, _) = caller.answered(&phone, &phone).await;
++    phone.request(Method::Ack).await;
++    caller.confirmed(&id).await;
++    caller.ask(&id, Method::Update).await;
++    let (update, from) = phone.request(Method::Update).await;
++    let moved = [contact(other.address())];
++    phone.answer(&update, from, "200 OK", &moved).await;
++    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
++    caller.ask(&id, Method::Bye).await;
++    other.request(Method::Bye).await;
++    caller.stop().await;
++}

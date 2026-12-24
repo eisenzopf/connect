@@ -33,6 +33,9 @@ media_port_start = 51000
 media_port_end = 51063
 routes = []
 initial = []
+
+[telephone.carrier_networks]
+main_carrier = ["203.0.113.0/24", "198.51.100.7"]
 ```
 
 `public_ip` and `media_public_ip` require port-preserving one-to-one NAT. Each
@@ -40,6 +43,36 @@ allocated media port keeps its number. `advertised` is the SIP signaling contact
 not the RTP address. Wildcard SIP binds additionally require concrete media and
 advertised addresses. Verified Store endpoints and administrator-selected route
 policies still decide telephone destinations; empty route arrays grant none.
+
+### List each carrier's networks
+
+When a phone call is answered, the carrier names the address for every later
+request in that call: the hang-up, the check whether the call is still alive.
+Often that is another machine than the one you dialled. Connect uses it only if
+it is
+
+- the address that Connect dialled, on any port, or
+- inside a network that `telephone.carrier_networks` lists for the route. The key
+  is the route's `route_reference`.
+
+**Do this before you update a server with a running trunk.** Without the list, a
+carrier that names another machine ends every call at the moment it is answered,
+with the reason `address refused`. Carriers publish their signalling ranges. Test
+with one real call per carrier, and look in the log for "names an address outside
+its networks": that line has the address.
+
+- List a private network, such as `10.1.0.0/16`, only if a phone system or a
+  carrier behind your own router really is there. A public range never opens the
+  private addresses inside it.
+- A range wider than `/8` (IPv6: `/16`) is refused when the server starts.
+- Multicast addresses and Connect's own SIP port are always refused.
+
+The same list decides who may speak in a running call. A request from any other
+address gets `403` and changes nothing.
+
+For the inbound listener, `sip.carrier_networks` is a plain list. With any network
+in it, only calls from those networks are taken. With none, a call is held to the
+address it came from.
 
 Protect TURN values through the server secret reference file selected by
 `CONNECT_SECRET_REFERENCES`, for example:

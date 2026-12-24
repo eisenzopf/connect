@@ -44,7 +44,7 @@ impl InviteAuthority {
                 .destination
                 .parse::<rvoip_sip_core::Uri>()
                 .map_err(|_| denied())?;
-            if request.uri != expected {
+            if !crate::telephone_target::admits(request, &expected) {
                 return Err(denied());
             }
             if let Some(origin) = self.media.get().cloned() {

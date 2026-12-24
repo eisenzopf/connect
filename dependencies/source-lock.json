@@ -4256,6 +4256,24 @@
       "path": "patches/rvoip/connect-sip-session-timer-refresher.patch",
       "sha256": "9a95d10ec6769e822ac2618807932be78209b291fba213ff6aef1690753407b0",
       "source": "Run no session timer when the caller offered none and the 2xx names no refresher (RFC 4028 section 9)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-remote-target.patch",
+      "sha256": "810a2d701e9b1644d642d88dd27c139705a079eae6a51939b62861e62a767930",
+      "source": "Send every request inside a dialog to the Contact and route set of the peer (RFC 3261 section 12.2.1.1). Only a re-INVITE did; UPDATE, INFO and BYE used the dialled address as Request-URI. A PRACK follows its reliable provisional response (RFC 3262 section 4)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-target-refresh.patch",
+      "sha256": "b5a0db43d1d4c76aede84a8de64103c20fd5c2cf87ab9a17c1470ef3d9b13eef",
+      "source": "Move the remote target when a re-INVITE or UPDATE of the peer is accepted, or when the peer accepts our UPDATE (RFC 3261 section 12.2, RFC 3311 section 5.1)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-peer-policy.patch",
+      "sha256": "434f4754c90d5001143e6da9a91c4f2473a7f48581fde1137b61d16cde3e5bc4",
+      "source": "Let the application limit the addresses a dialog talks to: the dialled one and networks it lists. A peer that names another address in Contact or Record-Route is refused, and a request from another address gets 403. Without a policy nothing changes."
     }
   ]
 }

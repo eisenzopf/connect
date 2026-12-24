@@ -504,7 +504,13 @@ async fn a_carriers_refresh_never_ends_a_running_phone_call() {
                 "carrier-refresh",
                 format!("{kind:?} held={held} status={status:?} to_phone={to_phone} from_phone={from_phone} bye={hung_up} state={state:?}"),
             );
-            if status != Some(200)
+            // A Contact outside the route is declined, and the call goes on.
+            let expected = if matches!(kind, Refresh::MovedContact) {
+                403
+            } else {
+                200
+            };
+            if status != Some(expected)
                 || to_phone <= 30
                 || from_phone <= 30
                 || hung_up
@@ -567,7 +573,7 @@ async fn carrier_wants_refreshes(carrier: Carrier, held: bool) {
         .map(|s| s.0);
     observe(
         "refresh-by-us",
-        format!("update={} reinvite={} moved={} held={held}: refreshed={refreshed:?} bye={hung_up} to_phone={audio} state={state:?}", carrier.update, carrier.reinvite, carrier.moved_contact),
+        format!("update={} reinvite={} contact={:?} held={held}: refreshed={refreshed:?} bye={hung_up} to_phone={audio} state={state:?}", carrier.update, carrier.reinvite, carrier.contact_at),
     );
     assert!(
         refreshed
@@ -728,6 +734,120 @@ async fn a_carriers_own_refresh_by_update_keeps_the_call() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carriers_own_refresh_by_invite_keeps_the_call() {
     carrier_refreshes_in_time(Refresh::SameMedia).await;
+}
+
+/// Whoever answers our call chooses the Contact. At an address outside the
+/// route nothing of ours may arrive, and the line must not stay open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_names_a_strange_address_gets_nothing_there() {
+    a_strange_answer_ends_the_call(Carrier {
+        contact_at: Some("127.0.0.2"),
+        ..Carrier::default()
+    })
+    .await;
+}
+
+async fn a_strange_answer_ends_the_call(carrier: Carrier) {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let mut transfer = start_transfer(&host, &call, &route, "strange-address").await;
+    route.phone.wait_for_call(Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let current = poll_status(&mut transfer.controller, &transfer.command).await;
+    if !terminal(&state_of(&current)) {
+        cancel(
+            &mut transfer.controller,
+            &transfer.command,
+            "strange-address-cancel",
+        )
+        .await;
+    }
+    let done = settle(&mut transfer.controller, &transfer.command).await;
+    let hung_up = route
+        .phone
+        .wait_for(Method::Bye, Duration::from_secs(5))
+        .await;
+    let strayed = route.phone.strayed.lock().unwrap().clone();
+    let all = route.phone.methods.lock().unwrap().clone();
+    observe(
+        "strange-address",
+        format!(
+            "contact={:?} state={} requests={all:?} strayed={strayed:?}",
+            carrier.contact_at,
+            state_of(&done)
+        ),
+    );
+    natives_still_talk(&mut call, "after a strange address").await;
+    close(call).await;
+    host.finish().await;
+    assert!(strayed.is_empty(), "sent to a strange address: {strayed:?}");
+    assert!(all.contains(&Method::Ack) && hung_up, "the line stays open");
+    assert_ne!(state_of(&done), "completed");
+}
+
+/// A carrier with several machines works once the route lists its networks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listed_network_carries_every_request() {
+    let carrier = Carrier {
+        contact_at: Some("127.0.0.2"),
+        networks: &["127.0.0.2/32"],
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "listed-network").await;
+    let packets = phone_hears(&mut call.remote, &route.phone).await;
+    close(call).await;
+    host.finish().await;
+    let strayed = route.phone.strayed.lock().unwrap().clone();
+    observe(
+        "listed-network",
+        format!("packets={packets} there={strayed:?}"),
+    );
+    assert!(packets > 0, "the phone hears nothing");
+    for method in [Method::Ack, Method::Bye] {
+        assert!(strayed.contains(&method), "{method} at the listed address");
+    }
+}
+
+/// A carrier may name another port or machine that belongs to the route.
+/// Every later request goes there, and the call keeps running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_request_follows_the_contact_inside_the_route() {
+    for update in [200, 405] {
+        let carrier = Carrier {
+            session_expires: Some(40),
+            update,
+            contact_at: Some("127.0.0.1"),
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+        let call = establish_call(&host).await;
+        transfer_to_phone(&host, &call, &route, "other-port").await;
+        tokio::time::sleep(Duration::from_secs(50)).await;
+        close(call).await;
+        host.finish().await;
+        let strayed = route.phone.strayed.lock().unwrap().clone();
+        let all = route.phone.methods.lock().unwrap().clone();
+        observe(
+            "contact-inside-the-route",
+            format!("update={update} requests={all:?} followed={strayed:?}"),
+        );
+        // Only the INVITE of the call itself goes to the dialled address.
+        assert_eq!(all[0], Method::Invite);
+        assert_eq!(all[1..], strayed[..], "update={update}");
+        let refresh = if update == 200 {
+            Method::Update
+        } else {
+            Method::Invite
+        };
+        for method in [Method::Ack, refresh, Method::Bye] {
+            assert!(strayed.contains(&method), "{method} at the new address");
+        }
+    }
 }
 
 /// Our side tries to end the phone connection over HTTP and over a signed
