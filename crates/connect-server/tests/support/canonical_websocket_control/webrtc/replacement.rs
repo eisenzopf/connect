@@ -80,6 +80,8 @@ pub(super) async fn signed_original_status(target: &mut Peer, cid: &str, operati
 
 #[path = "replacement_owner.rs"]
 mod owner;
+#[path = "replacement_reserved_name.rs"]
+mod reserved_name;
 
 struct Connected {
     f: Fixture,

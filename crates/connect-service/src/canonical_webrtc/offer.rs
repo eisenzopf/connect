@@ -41,6 +41,21 @@ impl Owned {
                 }
             };
         }
+        // This path has its own ledger, so a name that a device move keeps is
+        // checked here too. Without a transport the Store only looks up the
+        // exact original offer: it replays, and any other one conflicts.
+        if runtime.reserved_for_move(a)? {
+            return match store.prepare_native_offer_with_peer(credential, proof, None) {
+                Ok(record) => Ok(Setup::Replay(Reply {
+                    record,
+                    answered: false,
+                })),
+                Err(error) if error.code == "unsupported-media-profile" => {
+                    Err(Error::new("conflict", "Connection name is in use"))
+                }
+                Err(error) => Err(error),
+            };
+        }
         let status = || {
             store.prepare_native_offer_with_peer(credential, proof, Some(EndpointTransport::Webrtc))
         };

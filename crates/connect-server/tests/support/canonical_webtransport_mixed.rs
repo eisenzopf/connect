@@ -214,10 +214,18 @@ async fn native_to_wt(
     let (_, result) = tokio::join!(send, receive);
     result.unwrap();
 }
-async fn mixed(algorithm: &str, verify_established: bool) {
-    let f = fixture(algorithm).await;
-    super::canonical_webtransport_media::endpoint(&f, &f.client, 0);
-    let other = super::canonical_webtransport_media::other(&f);
+/// One call between an HTTP3 device and a native device that hear each other.
+pub(super) struct Call {
+    pub(super) cid: String,
+    pub(super) initiator: String,
+    pub(super) wt: Http3Peer,
+    pub(super) native: CanonicalClient,
+    a: u16,
+    b: u16,
+}
+pub(super) async fn talking(f: &Fixture) -> Call {
+    super::canonical_webtransport_media::endpoint(f, &f.client, 0);
+    let other = super::canonical_webtransport_media::other(f);
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .server
@@ -255,8 +263,8 @@ async fn mixed(algorithm: &str, verify_established: bool) {
         )
         .unwrap();
     let (cid, initiator, recipient) =
-        super::canonical_webtransport_media::accepted(&f, &other).await;
-    let mut wt = Http3Peer::open(&f).await;
+        super::canonical_webtransport_media::accepted(f, &other).await;
+    let mut wt = Http3Peer::open(f).await;
     let mut native = CanonicalClient::open(other).await.unwrap();
     let a = wt.offer(&cid, 0).await;
     let b = offer(&mut native, &cid).await;
@@ -264,6 +272,25 @@ async fn mixed(algorithm: &str, verify_established: bool) {
     let b = subscribe(&mut native, &cid, &initiator, b).await;
     wt_to_native(&wt, &mut native, a, b, 1, 16).await;
     native_to_wt(&native, &wt, b, a, 1001, 32).await;
+    Call {
+        cid,
+        initiator,
+        wt,
+        native,
+        a,
+        b,
+    }
+}
+async fn mixed(algorithm: &str, verify_established: bool) {
+    let f = fixture(algorithm).await;
+    let Call {
+        cid,
+        wt,
+        mut native,
+        a,
+        b,
+        ..
+    } = talking(&f).await;
     let held = if verify_established {
         let until = tokio::time::Instant::now() + Duration::from_secs(6);
         with_matching_media_writer(&f, &cid, until, async {
