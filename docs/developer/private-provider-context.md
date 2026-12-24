@@ -219,9 +219,9 @@ never authorizes opening or ending its transport.
 
 The installed bridge forwards20ms PCMU frames through the owned native peer,
 with a bounded eight-frame queue that discards stale complete frames. Native
-RTP timestamps follow elapsed monotonic time rather than packet counts. Silence
-frames maintain the native stream through provider speech pauses; skipped ticks
-cannot make later speech carry an old clock. Each current
+RTP timestamps count 20 ms frames and keep to elapsed monotonic time. Silence
+frames maintain the stream through provider speech pauses. After skipped ticks
+only one frame can carry the earlier clock; the next is on time. Each current
 provider media interval revalidates the initialized call, exact physical scene,
 Endpoint snapshot, context/delegate credentials, audience and all sealed history
 sources. Native candidate packet grants independently revalidate those facts and
