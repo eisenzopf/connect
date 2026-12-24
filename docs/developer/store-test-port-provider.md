@@ -72,3 +72,36 @@ same binary passes.
 Not proved by a break: the last refusal in `status_custody...` (`unauthorized`
 after the revoke), and in `runtime_history_retention_reuses...` the refusal
 while a reader is open and the page-reuse bound.
+
+## Later changes: how an uncertain switch ends
+
+The rules are in `connect-operations.md`, `native-handoff.md` and
+`native-consultation.md`. These Store tests cover them, all under
+`connection_control::tests`.
+
+| Tests | What they hold |
+| --- | --- |
+| `open_movements` | A cancelled or expired handoff, consultation or return waits for its switch and finishes on the exact report. With nobody left to report, or after a restart, it ends `unknown`, and a late result changes nothing. A handoff, consultation or return that changed nothing ends `failed`; a refused return leaves the consultation private and another may follow. |
+| `private_provider::released_claims` | An unknown consultation gives the Session back once the exact provider it holds has reported its end, and never for another record. |
+| `consultation_attempts::refused` | A refused consultation ends `failed`, or `cancelled` when that was requested, and the caller is heard again. An interrupted report is finished by the next reader. A begin that gave its caller an error ends as unchanged. Once a caller got the attempt, only that attempt can say so, also after it is lost. |
+
+Changed expectation: a movement that was refused, or never entered the media
+engine, was `unknown` and is now `failed`.
+
+## Server tests
+
+`connector_contribution` could not run: it used the JSON line client, which no
+longer reaches these operations. It now asks the running server's Store directly,
+with the same credentials. What the provider receives, what is sent again after a
+restart, and what is refused are checked as before. It no longer proves how these
+operations look to a client over the wire: request and reply encoding, transport
+authorization and error codes. The records in `docs/evidence/gate-5` and `gate-6`
+that name this file describe an earlier version of it.
+
+`connector_prism_stock` still uses the public SDK. One expectation changed: a held
+back delivery is an ordinary `pending` job, no longer `blocked`.
+
+`behaviour_private_consultation::private_switch_faults` makes the media engine
+refuse a switch, stop inside it, or lose its answer, on a running server with
+three people who speak. The faults exist only with `test-support`. A stopping
+server still reports the one result it could not save.
