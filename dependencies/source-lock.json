@@ -4280,6 +4280,12 @@
       "path": "patches/rvoip/connect-sip-invite-after-standstill-test.patch",
       "sha256": "022426f55f050285f54b27ea3ac4238a7be73e9d09a9a277afdf7b4144d9caae",
       "source": "Test only: a dial whose own deadline passed during a standstill sends no INVITE afterwards, and a dial with time left is sent."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-signs-of-life.patch",
+      "sha256": "7f67b65c02329d78b5b314dc16ed5631507d633f8cb5d115991084f6f2c9117d",
+      "source": "End a refreshed call only after 408, 481 or a second silence. Any other refusal is a sign of life and removes the end. A peer that promised to refresh and does not is asked by us first."
     }
   ]
 }

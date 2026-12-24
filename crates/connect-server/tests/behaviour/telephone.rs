@@ -539,11 +539,16 @@ async fn a_carriers_refresh_never_ends_a_running_phone_call() {
 /// The carrier answers with a session time and asks us to refresh, although we
 /// never offered session timers. Watches the call over one refresh.
 async fn carrier_wants_refreshes(carrier: Carrier, held: bool) {
-    const SESSION: u32 = 40;
     let carrier = Carrier {
-        session_expires: Some(SESSION),
+        session_expires: Some(40),
         ..carrier
     };
+    // Longer than one session time: the call lives only by its refreshes.
+    survives(carrier, held, Duration::from_secs(50)).await;
+}
+
+/// The call is refreshed and still runs after `watched`.
+async fn survives(carrier: Carrier, held: bool, watched: Duration) {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
     let mut call = establish_call(&host).await;
@@ -551,8 +556,7 @@ async fn carrier_wants_refreshes(carrier: Carrier, held: bool) {
     assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
     assert!(!route.phone.received(Method::Bye));
     let lock = rusqlite::Connection::open(&host.config.database).unwrap();
-    // Longer than one session time: the call lives only by its refreshes.
-    let until = Instant::now() + Duration::from_secs(u64::from(SESSION) + 10);
+    let until = Instant::now() + watched;
     if held {
         // Give the call its last writes, then keep the lock over the refreshes.
         lock.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -616,6 +620,32 @@ async fn our_refresh_survives_a_carrier_that_is_busy_for_a_moment() {
         )
         .await;
     }
+}
+/// The carrier promised to refresh the call and never does. We ask it before
+/// anything ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_forgets_its_refresh_keeps_the_call() {
+    carrier_wants_refreshes(
+        Carrier {
+            refreshes_itself: true,
+            ..Carrier::default()
+        },
+        false,
+    )
+    .await;
+}
+/// Each refusal shows that the carrier still has the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_refuses_every_refresh_keeps_the_call() {
+    carrier_wants_refreshes(
+        Carrier {
+            update: 405,
+            reinvite: 488,
+            ..Carrier::default()
+        },
+        false,
+    )
+    .await;
 }
 /// A phone on hold stays on hold when we refresh with an INVITE.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

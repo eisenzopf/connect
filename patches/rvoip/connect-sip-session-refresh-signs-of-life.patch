@@ -1,0 +1,481 @@
+diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
+index f0be69c..3b73172 100644
+--- a/crates/sip/rvoip-sip/src/session_store/state.rs
++++ b/crates/sip/rvoip-sip/src/session_store/state.rs
+@@ -224,8 +224,10 @@ pub struct SessionStateCold {
+     pub(crate) session_refresh_interval_secs: Option<u32>,
+     /// Whether this endpoint is the negotiated refresher.
+     pub(crate) session_refresh_local_refresher: bool,
+-    /// When the call ends unless a refresh succeeds first. Shortly before the
+-    /// negotiated interval runs out, as RFC 4028 section 10 recommends.
++    /// When the call ends unless a refresh is answered first. Shortly before
++    /// the negotiated interval runs out, as RFC 4028 section 10 recommends.
++    /// None once the peer has shown that it knows the call, or while we ask it
++    /// ourselves: then only 408, 481 or silence ends the call.
+     pub(crate) session_refresh_deadline: Option<tokio::time::Instant>,
+     /// When a refresh that nobody answered is repeated, clearly later than the
+     /// first one, so that a short outage does not end the call.
+diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+index ccc8fcc..b87f3b8 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+@@ -85,11 +85,9 @@ fn session_refresh_retry_effect(
+ ) -> ActionOutcome {
+     let generation = next_session_refresh_generation(session);
+     let due = tokio::time::Instant::now() + delay;
+-    let end = session_refresh_end(session);
+-    let (due, kind) = if due < end {
+-        (due, kind)
+-    } else {
+-        (end, SessionRefreshDeadlineKind::Expired)
++    let (due, kind) = match session.session_refresh_deadline {
++        Some(end) if due >= end => (end, SessionRefreshDeadlineKind::Expired),
++        _ => (due, kind),
+     };
+     ActionOutcome::with_deferred_effect(DeferredActionEffect::SessionRefreshTimer(
+         SessionRefreshTimerEffect {
+@@ -108,15 +106,6 @@ pub(crate) fn session_refresh_lifetime(interval_secs: u32) -> std::time::Duratio
+     interval - (interval / 3).min(std::time::Duration::from_secs(32))
+ }
+ 
+-/// The moment at which the session ends without a refresh. It may be long
+-/// past when this process stood still, and must be handed on unchanged: only
+-/// that shows a deadline that it woke late.
+-fn session_refresh_end(session: &SessionState) -> tokio::time::Instant {
+-    session
+-        .session_refresh_deadline
+-        .unwrap_or_else(tokio::time::Instant::now)
+-}
+-
+ /// Wait before the next refresh after a refusal, doubled each time. It starts
+ /// at 4 seconds, or after a 491 at the random 2.1 to 4 seconds that RFC 3261
+ /// section 14.1 gives the side that made the call.
+@@ -131,6 +120,13 @@ pub(crate) fn session_refresh_backoff(
+     std::time::Duration::from_millis(first << refusals.min(5))
+ }
+ 
++/// Wait between a refresh that nobody answered and the one after it, so that a
++/// short outage does not end the call.
++pub(crate) fn session_refresh_gap(interval_secs: u32) -> std::time::Duration {
++    let half = std::time::Duration::from_secs(u64::from(interval_secs)) / 2;
++    session_refresh_lifetime(interval_secs).saturating_sub(half) / 2
++}
++
+ fn session_refresh_immediate_effect(
+     session: &SessionState,
+     kind: SessionRefreshDeadlineKind,
+@@ -155,8 +151,9 @@ fn session_refresh_answer_effect(
+     let mut delay = transaction_timeout.saturating_add(std::time::Duration::from_secs(2));
+     if matches!(kind, SessionRefreshDeadlineKind::UpdateUnanswered) {
+         // On a short interval, half of what is left belongs to the re-INVITE.
+-        let left = session_refresh_end(session).saturating_duration_since(now);
+-        delay = delay.min(left / 2);
++        if let Some(end) = session.session_refresh_deadline {
++            delay = delay.min(end.saturating_duration_since(now) / 2);
++        }
+     }
+     session_refresh_transaction_deadline_effect(session, delay, kind)
+ }
+@@ -166,10 +163,16 @@ fn session_refresh_transaction_deadline_effect(
+     delay: std::time::Duration,
+     kind: SessionRefreshDeadlineKind,
+ ) -> ActionOutcome {
++    // The end may be long past when this process stood still. It is handed on
++    // unchanged: only that shows a deadline that it woke late.
++    let due = tokio::time::Instant::now() + delay;
++    let due = session
++        .session_refresh_deadline
++        .map_or(due, |end| due.min(end));
+     ActionOutcome::with_deferred_effect(DeferredActionEffect::SessionRefreshTimer(
+         SessionRefreshTimerEffect {
+             generation: session.session_refresh_timer_generation,
+-            due: (tokio::time::Instant::now() + delay).min(session_refresh_end(session)),
++            due,
+             kind,
+         },
+     ))
+@@ -252,7 +255,10 @@ fn prepare_session_refresh_reinvite(
+             std::time::Duration::from_secs(1),
+         ));
+     }
+-    if session_refresh_end(session) <= tokio::time::Instant::now() {
++    if session
++        .session_refresh_deadline
++        .is_some_and(|end| end <= tokio::time::Instant::now())
++    {
+         return Ok(session_refresh_transaction_deadline_effect(
+             session,
+             std::time::Duration::ZERO,
+@@ -3248,7 +3254,7 @@ pub(crate) async fn execute_action(
+                 "ArmSessionRefreshTimer" => {
+                     use crate::session_store::state::SessionRefreshPhase;
+ 
+-                    let Some((interval_secs, local_refresher)) =
++                    let Some((interval_secs, we_refresh)) =
+                         dialog_adapter.session_timer_settings_lane_owned(session)?
+                     else {
+                         next_session_refresh_generation(session);
+@@ -3258,6 +3264,8 @@ pub(crate) async fn execute_action(
+                         session.session_refresh_phase = SessionRefreshPhase::Idle;
+                         return Ok(ActionOutcome::default());
+                     };
++                    // Once we had to refresh in the peer's place, we go on.
++                    let local_refresher = we_refresh || session.session_refresh_local_refresher;
+                     let generation = next_session_refresh_generation(session);
+                     session.session_refresh_interval_secs = Some(interval_secs);
+                     session.session_refresh_local_refresher = local_refresher;
+@@ -3266,7 +3274,8 @@ pub(crate) async fn execute_action(
+                     let half = std::time::Duration::from_secs(u64::from(interval_secs)) / 2;
+                     let now = tokio::time::Instant::now();
+                     session.session_refresh_deadline = Some(now + lifetime);
+-                    session.session_refresh_second_at = Some(now + (half + lifetime) / 2);
++                    session.session_refresh_second_at =
++                        Some(now + half + session_refresh_gap(interval_secs));
+                     session.session_refresh_refusals = 0;
+                     session.session_refresh_unanswered = false;
+                     session.session_refresh_stalls = 0;
+diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+index a39999f..8d1ffc7 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -48,6 +48,9 @@ pub(crate) const SESSION_REFRESH_STALL: std::time::Duration = std::time::Duratio
+ /// How often one session interval gets extra time for that. A standstill is
+ /// rare, and a call whose peer is gone must end.
+ const SESSION_REFRESH_STALL_LIMIT: u8 = 3;
++/// After so many refusals in a row the next refresh waits half an interval,
++/// as after a success.
++const SESSION_REFRESH_QUICK_RETRIES: u8 = 6;
+ /// Time for one more refresh and its answer after such a stall.
+ const SESSION_REFRESH_STALL_GRACE: std::time::Duration = std::time::Duration::from_secs(40);
+ pub(crate) const SESSION_REFRESH_PEER_EXPIRED_EVENT: &str =
+@@ -613,13 +616,14 @@ pub(crate) enum SessionRefreshStateInput {
+         timer_generation: Option<u64>,
+         stalled: bool,
+     },
+-    /// Any other answer, or no permission to write. Says nothing about the
+-    /// peer, so the session lives until its time ends.
++    /// Any other answer. It shows that the peer knows the call, so the call
++    /// goes on, and the peer is asked again later.
+     ReinviteRefused(Refusal),
+     ReinviteNotSent {
+         timer_generation: u64,
+     },
+-    /// The peer did not refresh in time.
++    /// The peer did not refresh in time. We ask it ourselves before the call
++    /// may end.
+     PeerExpired {
+         timer_generation: u64,
+     },
+@@ -694,7 +698,7 @@ impl SessionRefreshStateInput {
+ 
+     fn event(&self) -> EventType {
+         let tag = match self {
+-            Self::UpdateDue { .. } => SESSION_REFRESH_DUE_EVENT,
++            Self::UpdateDue { .. } | Self::PeerExpired { .. } => SESSION_REFRESH_DUE_EVENT,
+             Self::ReinviteDue { .. } => SESSION_REFRESH_REINVITE_DUE_EVENT,
+             Self::UpdateSucceeded => SESSION_REFRESH_UPDATE_OK_EVENT,
+             Self::UpdateFailed | Self::UpdateNotSent { .. } => SESSION_REFRESH_UPDATE_FAILED_EVENT,
+@@ -706,7 +710,7 @@ impl SessionRefreshStateInput {
+             Self::ReinviteRefused(_)
+             | Self::ReinviteNotSent { .. }
+             | Self::ReinviteUnanswered { .. } => SESSION_REFRESH_REINVITE_REFUSED_EVENT,
+-            Self::PeerExpired { .. } | Self::Expired { .. } => SESSION_REFRESH_PEER_EXPIRED_EVENT,
++            Self::Expired { .. } => SESSION_REFRESH_PEER_EXPIRED_EVENT,
+         };
+         EventType::MediaEvent(tag.to_string())
+     }
+@@ -790,6 +794,8 @@ impl SessionRefreshStateInput {
+         use crate::session_store::state::SessionRefreshPhase;
+ 
+         let now = tokio::time::Instant::now();
++        let interval = session.session_refresh_interval_secs.unwrap_or_default();
++        let gap = actions::session_refresh_gap(interval);
+         match self {
+             Self::UpdateDue { stalled: true, .. } | Self::ReinviteDue { stalled: true, .. } => {
+                 // The time ran on while we stood still. This refresh gets the
+@@ -797,38 +803,43 @@ impl SessionRefreshStateInput {
+                 extend_session_refresh(session, now);
+                 return;
+             }
+-            Self::UpdateDue { .. }
+-            | Self::ReinviteDue { .. }
+-            | Self::PeerExpired { .. }
+-            | Self::Expired { .. } => return,
++            Self::PeerExpired { .. } => {
++                session.session_refresh_local_refresher = true;
++                session.session_refresh_deadline = None;
++                session.session_refresh_second_at = Some(now + gap);
++                return;
++            }
++            Self::UpdateDue { .. } | Self::ReinviteDue { .. } | Self::Expired { .. } => return,
+             _ => session.session_refresh_phase = SessionRefreshPhase::Idle,
+         }
+         match self {
+-            Self::ReinviteRefused(Refusal::Lasting) => {
+-                // Once more, late in the interval. After that only the end of
+-                // the interval is left to wait for.
+-                let next = session
+-                    .session_refresh_second_at
+-                    .filter(|second| *second > now)
+-                    .or(session.session_refresh_deadline);
+-                session.session_refresh_retry_after = next
+-                    .map_or(std::time::Duration::ZERO, |next| {
+-                        next.saturating_duration_since(now)
+-                    });
+-            }
+-            Self::ReinviteRefused(refusal) => {
+-                session.session_refresh_retry_after =
+-                    actions::session_refresh_backoff(session.session_refresh_refusals, refusal);
+-                session.session_refresh_refusals =
+-                    session.session_refresh_refusals.saturating_add(1);
+-            }
+-            Self::ReinviteNotSent { .. } => {
+-                session.session_refresh_retry_after = actions::session_refresh_backoff(
+-                    session.session_refresh_refusals,
+-                    Refusal::Passing,
+-                );
+-                session.session_refresh_refusals =
+-                    session.session_refresh_refusals.saturating_add(1);
++            Self::ReinviteRefused(_) | Self::ReinviteNotSent { .. } => {
++                let refusals = session.session_refresh_refusals;
++                let wait = match self {
++                    // Later there is no hurry any more.
++                    _ if refusals >= SESSION_REFRESH_QUICK_RETRIES => None,
++                    // Once more, late in the interval: the peer may end the
++                    // call when nobody has refreshed it by then.
++                    Self::ReinviteRefused(Refusal::Lasting) if refusals == 0 => session
++                        .session_refresh_second_at
++                        .map(|second| second.saturating_duration_since(now)),
++                    Self::ReinviteRefused(Refusal::Lasting) => None,
++                    Self::ReinviteRefused(refusal) => {
++                        Some(actions::session_refresh_backoff(refusals, refusal))
++                    }
++                    _ => Some(actions::session_refresh_backoff(refusals, Refusal::Passing)),
++                };
++                let wait =
++                    wait.unwrap_or_else(|| std::time::Duration::from_secs(u64::from(interval)) / 2);
++                if let Self::ReinviteRefused(_) = self {
++                    // Every answer is a sign of life.
++                    session.session_refresh_unanswered = false;
++                    session.session_refresh_stalls = 0;
++                }
++                session.session_refresh_deadline = None;
++                session.session_refresh_retry_after = wait;
++                session.session_refresh_second_at = Some(now + wait + gap);
++                session.session_refresh_refusals = refusals.saturating_add(1);
+             }
+             Self::UpdateUnanswered { stalled: false, .. }
+             | Self::ReinviteUnanswered { stalled: false, .. } => {
+@@ -864,13 +875,13 @@ impl SessionRefreshStateInput {
+ 
+ fn extend_session_refresh(session: &mut SessionState, now: tokio::time::Instant) {
+     let grace = now + SESSION_REFRESH_STALL_GRACE;
+-    if session
+-        .session_refresh_deadline
+-        .is_none_or(|end| end < grace)
+-    {
+-        session.session_refresh_deadline = Some(grace);
+-        session.session_refresh_stalls = session.session_refresh_stalls.saturating_add(1);
++    match session.session_refresh_deadline {
++        Some(end) if end >= grace => return,
++        Some(_) => session.session_refresh_deadline = Some(grace),
++        // Without an end there is nothing to move, but it still counts.
++        None => {}
+     }
++    session.session_refresh_stalls = session.session_refresh_stalls.saturating_add(1);
+ }
+ 
+ #[derive(Default)]
+@@ -3213,7 +3224,6 @@ impl StateMachine {
+                                 }
+                             }
+                             SessionRefreshStateInput::ReinviteFailed
+-                            | SessionRefreshStateInput::PeerExpired { .. }
+                             | SessionRefreshStateInput::Expired { .. } => {
+                                 publisher.publish_exact(
+                                     handle,
+@@ -4318,19 +4328,26 @@ mod tests {
+         }
+ 
+         // A lasting refusal is repeated once, late in the interval, and then
+-        // waits for its end. A passing one comes back within seconds.
++        // like any later refresh. A passing one comes back within seconds, but
++        // not endlessly. Each one shows that the peer knows the call: the end is
++        // gone, and a silence before it no longer counts.
+         let now = tokio::time::Instant::now();
+         session.session_refresh_deadline = Some(now + Duration::from_secs(60));
+         session.session_refresh_second_at = Some(now + Duration::from_secs(30));
++        session.session_refresh_unanswered = true;
+         SessionRefreshStateInput::ReinviteRefused(Refusal::Lasting).apply(&mut session);
++        assert_eq!(session.session_refresh_deadline, None);
++        assert!(!session.session_refresh_unanswered);
+         let once = session.session_refresh_retry_after;
+         assert!(once > Duration::from_secs(25) && once <= Duration::from_secs(30));
+-        session.session_refresh_second_at = Some(now);
+         SessionRefreshStateInput::ReinviteRefused(Refusal::Lasting).apply(&mut session);
+-        assert!(session.session_refresh_retry_after > Duration::from_secs(55));
++        assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
+         SessionRefreshStateInput::ReinviteRefused(Refusal::Glare).apply(&mut session);
+         let glare = session.session_refresh_retry_after;
+-        assert!(glare >= Duration::from_millis(2100) && glare < Duration::from_secs(4));
++        assert!(glare >= Duration::from_millis(8400) && glare < Duration::from_secs(16));
++        session.session_refresh_refusals = SESSION_REFRESH_QUICK_RETRIES;
++        SessionRefreshStateInput::ReinviteRefused(Refusal::Passing).apply(&mut session);
++        assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
+ 
+         assert!(SessionRefreshStateInput::Expired {
+             timer_generation: 7
+@@ -4343,6 +4360,13 @@ mod tests {
+         }
+         .validate(&session)
+         .is_ok());
++        session.session_refresh_deadline = Some(now);
++        SessionRefreshStateInput::PeerExpired {
++            timer_generation: 7,
++        }
++        .apply(&mut session);
++        assert!(session.session_refresh_local_refresher);
++        assert_eq!(session.session_refresh_deadline, None);
+         assert!(SessionRefreshStateInput::ReinviteDue {
+             timer_generation: 7,
+             stalled: false,
+@@ -4597,10 +4621,14 @@ mod tests {
+             .iter()
+             .any(|end| event == EventType::MediaEvent(end.to_string()))
+         };
+-        for kind in [Kind::PeerExpired, Kind::Expired, Kind::ReinviteUnanswered] {
++        for kind in [Kind::Expired, Kind::ReinviteUnanswered] {
+             assert!(ends(kind, false), "{kind:?} on time");
+             assert!(!ends(kind, true), "{kind:?} late");
+         }
++        // A peer that forgot its refresh is asked first.
++        for stalled in [false, true] {
++            assert!(!ends(Kind::PeerExpired, stalled), "stalled: {stalled}");
++        }
+     }
+ 
+     #[test]
+diff --git a/crates/sip/rvoip-sip/state_tables/default.yaml b/crates/sip/rvoip-sip/state_tables/default.yaml
+index 5bf62ff..d85c2cc 100644
+--- a/crates/sip/rvoip-sip/state_tables/default.yaml
++++ b/crates/sip/rvoip-sip/state_tables/default.yaml
+@@ -1425,7 +1425,7 @@ transitions:
+     actions:
+       - type: "ClearPendingReinvite"
+       - type: "RetrySessionRefresh"
+-    description: "A refused refresh does not prove a lost peer; retry until the session time ends"
++    description: "A refused refresh does not prove a lost peer; ask again later"
+ 
+   - role: "Both"
+     state: "OnHold"
+@@ -1434,7 +1434,7 @@ transitions:
+     actions:
+       - type: "ClearPendingReinvite"
+       - type: "RetrySessionRefresh"
+-    description: "A refused refresh keeps the held session until its session time ends"
++    description: "A refused refresh keeps the held session; ask again later"
+ 
+   - role: "Both"
+     state: "Active"
+@@ -1466,7 +1466,7 @@ transitions:
+     actions:
+       - type: "PrepareSessionRefreshExpiry"
+       - type: "SendBYE"
+-    description: "Peer refresher missed Session-Expires; terminate with cause 408"
++    description: "No refresh got an answer before Session-Expires; terminate with cause 408"
+ 
+   - role: "Both"
+     state: "OnHold"
+@@ -1476,7 +1476,7 @@ transitions:
+     actions:
+       - type: "PrepareSessionRefreshExpiry"
+       - type: "SendBYE"
+-    description: "Peer refresher expired while held; terminate once"
++    description: "No refresh got an answer while held; terminate once"
+ 
+   - role: "Both"
+     state: "HoldPending"
+diff --git a/crates/sip/rvoip-sip/tests/session_refresh_signs_of_life.rs b/crates/sip/rvoip-sip/tests/session_refresh_signs_of_life.rs
+new file mode 100644
+index 0000000..6877300
+--- /dev/null
++++ b/crates/sip/rvoip-sip/tests/session_refresh_signs_of_life.rs
+@@ -0,0 +1,78 @@
++//! Only 408, 481 or silence ends a call whose session time runs out. A peer
++//! that forgot its own refresh is asked first, and a peer that refuses our
++//! refreshes has shown that it knows the call.
++
++#[path = "support/session_timer_peer.rs"]
++mod session_timer_peer;
++
++use std::time::{Duration, Instant};
++
++use rvoip_sip::{Config, StreamPeer};
++use session_timer_peer::{Answer, SessionTimerPeer};
++
++/// Well past the interval of 24 seconds.
++const WATCHED: Duration = Duration::from_secs(45);
++
++/// Answer every refresh for that long and return the methods that arrived.
++async fn watch(
++    port: u16,
++    session_expires: &'static str,
++    answer: impl Fn(&str) -> Answer,
++) -> (Vec<String>, SessionTimerPeer, StreamPeer) {
++    let peer = SessionTimerPeer::bind(session_expires).await;
++    let mut caller = StreamPeer::with_config(Config::local("alice", port))
++        .await
++        .expect("start caller");
++    let call = caller.invite(peer.uri()).send().await.expect("call");
++    peer.accept_call().await;
++    caller.wait_for_answered(&call).await.expect("answered");
++
++    let mut asked = Vec::new();
++    let end = Instant::now() + WATCHED;
++    while let Some(left) = end.checked_duration_since(Instant::now()) {
++        let Some((request, from)) = peer.next(left).await else {
++            break;
++        };
++        let method = request.split(' ').next().unwrap_or_default().to_owned();
++        assert_ne!(method, "BYE", "a healthy call ended after {asked:?}");
++        if ["UPDATE", "INVITE"].contains(&method.as_str()) {
++            peer.answer(&request, from, answer(&method)).await;
++            asked.push(method);
++        }
++    }
++    (asked, peer, caller)
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_peer_that_forgets_its_refresh_is_asked_and_keeps_its_call() {
++    let (asked, _peer, _caller) = watch(35_489, "24;refresher=uas", |_| Answer::Accept).await;
++    // At 16 seconds in the peer's place, and from then on every 12 seconds.
++    assert_eq!(asked, ["UPDATE", "UPDATE", "UPDATE"]);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_peer_that_refuses_every_refresh_keeps_its_call_until_it_says_481() {
++    let (asked, peer, _caller) = watch(35_491, "24;refresher=uac", |method| {
++        Answer::Refuse(match method {
++            "UPDATE" => "405 Method Not Allowed",
++            _ => "488 Not Acceptable Here",
++        })
++    })
++    .await;
++    assert!((3..=6).contains(&asked.len()), "{asked:?}");
++
++    loop {
++        let (request, from) = peer
++            .next(Duration::from_secs(20))
++            .await
++            .expect("a question or the end");
++        match request.split(' ').next().unwrap_or_default() {
++            "UPDATE" | "INVITE" => {
++                let gone = Answer::Refuse("481 Call/Transaction Does Not Exist");
++                peer.answer(&request, from, gone).await;
++            }
++            "BYE" => break,
++            _ => {}
++        }
++    }
++}
