@@ -18,6 +18,7 @@ pub enum SwitchFault {
 pub struct SwitchFaults {
     next: Mutex<Option<SwitchFault>>,
     unsaved: AtomicBool,
+    unsavable: AtomicBool,
 }
 impl SwitchFaults {
     pub fn arm(&self, fault: SwitchFault) {
@@ -30,6 +31,10 @@ impl SwitchFaults {
     /// While true, no outcome of a switch can be saved. Other writes can.
     pub fn hold_outcomes(&self, held: bool) {
         self.unsaved.store(held, Ordering::SeqCst);
+    }
+    /// From now on the Store refuses every outcome of a switch for good.
+    pub fn refuse_outcomes(&self) {
+        self.unsavable.store(true, Ordering::SeqCst);
     }
     fn take(&self, wanted: impl Fn(SwitchFault) -> bool) -> Option<SwitchFault> {
         let mut next = self.next.lock().unwrap();
@@ -55,6 +60,9 @@ impl SwitchFaults {
     pub(crate) fn save(&self) -> connect_protocol::Result<()> {
         if self.unsaved.load(Ordering::SeqCst) {
             return Err(connect_protocol::Error::storage());
+        }
+        if self.unsavable.load(Ordering::SeqCst) {
+            return Err(connect_protocol::Error::new("conflict", "armed refusal"));
         }
         Ok(())
     }

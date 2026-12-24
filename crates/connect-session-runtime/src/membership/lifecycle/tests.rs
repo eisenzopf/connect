@@ -447,6 +447,17 @@ fn an_invitation_and_a_roster_owned_cut_each_advance_once() {
 /// roster stood at revision 2 when the handoff was admitted.
 #[cfg(feature = "test-support")]
 fn published_handoff() -> (SessionMembership, Session, crate::CutAttempt) {
+    let (m, mut s, attempt) = switching_handoff();
+    s.complete_cut(&attempt, crate::CutOutcome::Published, 11)
+        .unwrap();
+    // The media moved and the cut holds revision 3 for its commit.
+    assert!(!s.attachment(&c("bob-1")).unwrap().sends);
+    assert_eq!((m.revision(), s.topology_revision()), (3, 3));
+    (m, s, attempt)
+}
+
+/// The same handoff while its cut is still in flight.
+fn switching_handoff() -> (SessionMembership, Session, crate::CutAttempt) {
     use crate::moves::{Disposition, MoveRequest, MoveVariant, RoleScope};
     use crate::session::{AdmitOutcome, Direction, TrackKey};
     let (mut m, mut s) = call();
@@ -489,11 +500,6 @@ fn published_handoff() -> (SessionMembership, Session, crate::CutAttempt) {
         .unwrap();
     s.observe_ready(&orig("handoff").id, &rx, generation);
     let plan = s.begin_cut(&orig("handoff").id, 10).unwrap();
-    s.complete_cut(&plan.attempt, crate::CutOutcome::Published, 11)
-        .unwrap();
-    // The media moved and the cut holds revision 3 for its commit.
-    assert!(!s.attachment(&c("bob-1")).unwrap().sends);
-    assert_eq!((m.revision(), s.topology_revision()), (3, 3));
     (m, s, plan.attempt)
 }
 

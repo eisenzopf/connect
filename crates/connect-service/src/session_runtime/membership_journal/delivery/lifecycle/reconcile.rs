@@ -17,16 +17,12 @@ impl DeliveryIndex {
     }
 }
 
-/// Why this server ends a Session on its own.
-enum OwnEnd<'a> {
-    Grace(&'a GraceTimer),
-    Interrupted,
-}
-
 /// What fenced the Session, so that only the same end can finish it.
 enum Fenced<'a> {
     Grace(&'a GraceTimer),
-    Interrupted(Interruption),
+    Interrupted(&'a Interruption),
+    /// The server could not give a call back after a private consultation.
+    Failed,
 }
 
 struct Accepted {
@@ -513,6 +509,26 @@ impl Writer {
         server: &Arc<Server>,
         sid: &str,
     ) -> Result<(), Refusal> {
+        self.reconcile_with(server, sid, None).await
+    }
+
+    /// Record the end of a Session whose media this interruption stopped.
+    /// Every refusal may be asked again: what is in the way passes.
+    pub(super) async fn record_interrupted(
+        &self,
+        server: &Arc<Server>,
+        sid: &str,
+        held: &Interruption,
+    ) -> Result<(), Refusal> {
+        self.reconcile_with(server, sid, Some(held)).await
+    }
+
+    async fn reconcile_with(
+        &self,
+        server: &Arc<Server>,
+        sid: &str,
+        interruption: Option<&Interruption>,
+    ) -> Result<(), Refusal> {
         let events = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let directory = self.delivery.directory(sid).ok_or(Refusal::WrongScope)?;
         let _published = self.host.publication();
@@ -549,32 +565,28 @@ impl Writer {
             .resolve(&key)
             .map_err(|_| Refusal::Unavailable)?;
         let now = chrono::Utc::now().timestamp_millis();
-        let Some(snapshot) = self.observe(events, &directory, slot, &view, now)? else {
+        if interruption.is_none()
+            && events
+                .lock()
+                .sessions
+                .get(sid)
+                .is_some_and(|live| live.interrupted)
+        {
             return Ok(());
+        }
+        let Some(snapshot) = self.observe(events, &directory, slot, &view, now)? else {
+            return if interruption.is_some() {
+                Err(Refusal::Unavailable)
+            } else {
+                Ok(())
+            };
         };
-        // A Session that already ends because its call can't be given back is
-        // recorded with that reason below.
-        let interrupted = events
-            .lock()
-            .sessions
-            .get(sid)
-            .is_some_and(|live| live.interrupted);
-        if interrupted && !snapshot.failed {
-            let ended = self
-                .end_own(
-                    server,
-                    &directory,
-                    slot,
-                    OwnEnd::Interrupted,
-                    view,
-                    &snapshot,
-                )
+        if let Some(held) = interruption {
+            self.end_media(server, &view).await?;
+            let held = Fenced::Interrupted(held);
+            return self
+                .record_own_end(server, &directory, slot, held, view, &snapshot)
                 .await;
-            if ended.is_err() {
-                // Nobody is heard any more. Only its record is still missing.
-                events.arm(sid, Instant::now() + Duration::from_secs(1));
-            }
-            return ended;
         }
         let mut changes = snapshot.changes(&view, now)?;
         let timer = snapshot.timer.as_ref().map(|t| t.at);
@@ -659,11 +671,9 @@ impl Writer {
             self.host.publish(&self.views, &directory, address[2])?;
         }
         if snapshot.failed {
-            let original = OriginalId::new(FAILED_CONSULTATION).map_err(|_| Refusal::WrongScope)?;
+            let failed = Fenced::Failed;
             return self
-                .record_unrequested_end(server, &directory, slot, view, &snapshot, &original, |s| {
-                    s.member_failure_joined(&original)
-                })
+                .record_own_end(server, &directory, slot, failed, view, &snapshot)
                 .await;
         }
         let Some(timer) = snapshot.timer.as_ref() else {
@@ -674,65 +684,39 @@ impl Writer {
             events.arm(sid, at);
             return Ok(());
         }
-        let end = OwnEnd::Grace(timer);
-        self.end_own(server, &directory, slot, end, view, &snapshot)
+        self.expire(server, &directory, slot, timer, view, &snapshot)
             .await
     }
 
-    async fn end_own(
+    async fn expire(
         &self,
         server: &Arc<Server>,
         directory: &Arc<Directory>,
         slot: SlotRef,
-        end: OwnEnd<'_>,
+        timer: &GraceTimer,
         view: SessionSnapshot,
         snapshot: &Snapshot,
     ) -> Result<(), Refusal> {
-        let sid = view.id.clone();
         let owner = server.session_owner.get().ok_or(Refusal::Unavailable)?;
         let events = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let join = owner
             .turn(slot, |s| {
-                let fenced = match end {
-                    OwnEnd::Grace(timer) => {
-                        if let Some(at) = s.pending_offer_deadline() {
-                            events.arm(&sid, self.clock + Duration::from_millis(at));
-                            return (Ok(None), Vec::new());
-                        }
-                        s.expire_member_grace(timer, false)
-                            .map(|effects| (Fenced::Grace(timer), effects))
-                    }
-                    OwnEnd::Interrupted => s
-                        .interrupt_member_session()
-                        .map(|(held, effects)| (Fenced::Interrupted(held), effects)),
-                };
-                match fenced {
-                    Ok((fenced, effects)) => (Ok(Some((fenced, owner.joins.fence(slot)))), effects),
+                if let Some(at) = s.pending_offer_deadline() {
+                    events.arm(&view.id, self.clock + Duration::from_millis(at));
+                    return (Ok(None), Vec::new());
+                }
+                match s.expire_member_grace(timer, false) {
+                    Ok(effects) => (Ok(Some(owner.joins.fence(slot))), effects),
                     Err(Refusal::WrongState) => (Ok(None), Vec::new()),
                     Err(error) => (Err(error), Vec::new()),
                 }
             })
             .map_err(|_| Refusal::Unavailable)??;
-        let Some((fenced, join)) = join else {
-            return Ok(());
-        };
+        let Some(join) = join else { return Ok(()) };
         self.join_physical(server, &view, join).await?;
-        // Grace expiry has now passed the YAML timer and pending-offer
-        // checks and every physical owner has joined. A reconnect before
-        // that point keeps the same appearance. A roster command may have
-        // already closed it with a stronger cause in the earlier batch.
-        let original = OriginalId::new(match &fenced {
-            Fenced::Grace(_) => "reconnect-grace-expired",
-            Fenced::Interrupted(_) => INTERRUPTED,
-        })
-        .map_err(|_| Refusal::WrongScope)?;
-        self.record_unrequested_end(server, directory, slot, view, snapshot, &original, |s| {
-            match &fenced {
-                Fenced::Grace(timer) => s.member_grace_joined(timer, &original),
-                Fenced::Interrupted(held) => s.member_interruption_joined(held, &original),
-            }
-        })
-        .await
+        let expired = Fenced::Grace(timer);
+        self.record_own_end(server, directory, slot, expired, view, snapshot)
+            .await
     }
 
     /// Cut everyone off now, because the server could not give the call of a
@@ -773,8 +757,20 @@ impl Writer {
         view: &SessionSnapshot,
         join: crate::session_runtime::terminal::Release,
     ) -> Result<(), Refusal> {
+        let physical = async {
+            let (ended, released) = tokio::join!(self.end_media(server, view), join.joined());
+            ended?;
+            released.map_err(|_| Refusal::Unavailable)
+        };
+        tokio::time::timeout(Duration::from_secs(30), physical)
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+    }
+
+    /// End what the engine and the Session's hosts still hold.
+    async fn end_media(&self, server: &Arc<Server>, view: &SessionSnapshot) -> Result<(), Refusal> {
         let id = rvoip_core::ids::SessionId::from_string(view.id.clone());
-        let cleanup = async {
+        let engine = async {
             if server.core.session(&id).is_some() {
                 server
                     .core
@@ -784,39 +780,31 @@ impl Writer {
             }
             Ok::<_, Refusal>(())
         };
-        let physical = async {
-            let (ended, released, hosts) = tokio::join!(
-                cleanup,
-                join.joined(),
-                server.join_session_initializers(&view.conversation_id, &view.id),
-            );
-            ended?;
-            released.map_err(|_| Refusal::Unavailable)?;
-            hosts.map_err(|_| Refusal::Unavailable)?;
-            Ok::<_, Refusal>(())
-        };
-        tokio::time::timeout(Duration::from_secs(30), physical)
-            .await
-            .map_err(|_| Refusal::Unavailable)??;
-        Ok(())
+        let (ended, hosts) = tokio::join!(
+            engine,
+            server.join_session_initializers(&view.conversation_id, &view.id),
+        );
+        ended?;
+        hosts.map_err(|_| Refusal::Unavailable)
     }
 
-    /// Record an end that nobody asked for. Its reason also names it.
-    #[allow(clippy::too_many_arguments)]
-    async fn record_unrequested_end(
+    async fn record_own_end(
         &self,
         server: &Arc<Server>,
         directory: &Arc<Directory>,
         slot: SlotRef,
+        fenced: Fenced<'_>,
         mut view: SessionSnapshot,
         snapshot: &Snapshot,
-        original: &OriginalId,
-        settle: impl FnOnce(
-            &mut connect_session_runtime::Session,
-        ) -> Result<connect_session_runtime::membership::Decision, Refusal>,
     ) -> Result<(), Refusal> {
         let sid = view.id.clone();
         let events = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
+        let original = OriginalId::new(match &fenced {
+            Fenced::Grace(_) => "reconnect-grace-expired",
+            Fenced::Interrupted(_) => INTERRUPTED,
+            Fenced::Failed => FAILED_CONSULTATION,
+        })
+        .map_err(|_| Refusal::WrongScope)?;
         let now = chrono::Utc::now().timestamp_millis();
         let (generation, mut final_events) = {
             let q = events.lock();
@@ -867,7 +855,11 @@ impl Writer {
         }
         let decision = self
             .runtime
-            .turn(slot, tick(self.clock), settle)
+            .turn(slot, tick(self.clock), |s| match &fenced {
+                Fenced::Grace(timer) => s.member_grace_joined(timer, &original),
+                Fenced::Interrupted(held) => s.member_interruption_joined(held, &original),
+                Fenced::Failed => s.member_failure_joined(&original),
+            })
             .map_err(|_| Refusal::Unavailable)??;
         {
             let mut authority = directory.owner.lock().map_err(|_| Refusal::Unavailable)?;

@@ -311,6 +311,15 @@ impl SessionMembership {
 
 impl Proposal {
     pub(super) fn check_base(&self, session: &Session) -> Result<(), Refusal> {
+        if self.end_fence.is_none() && session.fenced_for_end() {
+            return Err(Refusal::Ended);
+        }
+        self.check_written(session)
+    }
+
+    /// What the journal already holds still applies after the server's own
+    /// fence. Without it the roster could not follow, nor record that end.
+    fn check_written(&self, session: &Session) -> Result<(), Refusal> {
         let intent = self.decision.intent.as_ref().ok_or(Refusal::Unavailable)?;
         if self.revoked {
             return Err(Refusal::Forbidden);
@@ -324,8 +333,6 @@ impl Proposal {
             {
                 return Err(Refusal::Unavailable);
             }
-        } else if session.fenced_for_end() {
-            return Err(Refusal::Ended);
         }
         if matches!(intent.fact, Fact::SessionOpened { .. }) {
             if !session.can_claim_membership(intent.conversation.as_str(), intent.base_revision) {
@@ -347,7 +354,12 @@ impl Proposal {
         session: &mut Session,
         current: &mut SessionMembership,
     ) -> Result<Decision, Refusal> {
-        self.check_base(session)?;
+        match &current.joining {
+            Some(Joining::Interrupted(_) | Joining::Failed(_)) if self.end_fence.is_none() => {
+                self.check_written(session)?
+            }
+            _ => self.check_base(session)?,
+        }
         if self.end_fence.is_some() {
             session.terminal_commit = None;
         }

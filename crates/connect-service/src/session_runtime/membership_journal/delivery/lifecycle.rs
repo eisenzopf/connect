@@ -24,6 +24,8 @@ use tokio::sync::Notify;
 mod departure;
 use departure::Departure;
 pub(crate) use departure::EndClaim;
+#[path = "lifecycle/interrupted.rs"]
+mod interrupted;
 #[path = "lifecycle/journal.rs"]
 mod journal;
 #[path = "lifecycle/receipt.rs"]
@@ -125,7 +127,7 @@ pub(super) struct Live {
     // Only updated after confirmed commit.
     started: bool,
     grace: Option<(u64, i64)>,
-    /// A handoff stopped half way. The next turn ends this Session.
+    /// A handoff stopped half way, and `interrupted.rs` ends this Session.
     interrupted: bool,
     terminal: bool,
     generation: u64,
@@ -538,19 +540,15 @@ impl DeliveryIndex {
         queue.resume_topology(sid, revision, &events.wake);
     }
 
-    /// A handoff of this Session stopped after its media switch began, and
-    /// nobody can say what it changed. Safe to call from a `Drop`.
-    pub(crate) fn interrupt(&self, sid: &str) {
-        let Some(events) = self.events.get() else {
-            return;
-        };
-        let mut queue = events.lock();
-        let Some(live) = queue.sessions.get_mut(sid).filter(|live| !live.terminal) else {
-            return;
-        };
-        live.interrupted = true;
-        queue.dirty(sid);
-        events.wake.notify_one();
+    /// The end of this Session belongs to one task now. False if it already
+    /// did, or if the Session has ended.
+    fn interrupted(&self, sid: &str) -> bool {
+        self.events.get().is_some_and(|events| {
+            let mut queue = events.lock();
+            queue.sessions.get_mut(sid).is_some_and(|live| {
+                !live.terminal && !std::mem::replace(&mut live.interrupted, true)
+            })
+        })
     }
 
     pub(crate) fn signal(&self, sid: &str) {
