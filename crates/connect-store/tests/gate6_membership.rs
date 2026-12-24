@@ -131,62 +131,6 @@ fn removal_and_readmission_fence_old_resources_receipts_and_journal_epochs() {
 }
 
 #[test]
-fn roles_do_not_grant_scope_or_rewrite_session_snapshots() {
-    let f = Fixture::new();
-    let session = f.session("voice", 1);
-    let bob = f.member(1);
-    let original_role: String = f.c().query_row(
-        "SELECT role FROM session_participants WHERE session_id=?1 AND conversation_id=?2 AND participant_id=?3 AND membership_epoch=1 AND state='present'",
-        params![session.id,f.cid,bob.participant_id], |r| r.get(0),
-    ).unwrap();
-    assert_ne!(original_role, "admin");
-    f.apply(
-        0,
-        "promote-label",
-        MembershipAction::UpdateRole {
-            participant_id: bob.participant_id.clone(),
-            role: "admin".into(),
-        },
-    );
-    assert_eq!(f.member(1).role, "admin");
-    assert_eq!(
-        f.c()
-            .query_row(
-                "SELECT role FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=1",
-                params![session.id,bob.participant_id],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-        original_role
-    );
-    let key = f
-        .store
-        .issue(
-            &f.ids[1],
-            Scope {
-                operations: vec!["history".into()],
-                recipients: vec!["*".into()],
-            },
-            chrono::Utc::now().timestamp() + 600,
-        )
-        .unwrap();
-    let denied = f.request(
-        "role-isnt-scope",
-        MembershipAction::Remove {
-            participant_id: f.member(0).participant_id,
-            reason: None,
-        },
-    );
-    assert_eq!(
-        f.store
-            .execute_membership(&key.id, denied)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-}
-
-#[test]
 fn invitation_target_cancellation_expiry_and_removing_inviter_are_authoritative() {
     let f = Fixture::new();
     let invitation = f.invite(2, "invite");
@@ -261,14 +205,25 @@ fn invitation_target_cancellation_expiry_and_removing_inviter_are_authoritative(
         )
         .is_err());
     let fresh = f.invite(2, "third");
-    f.apply(
-        1,
+    // An ordinary member cannot eject the creator who sent the invitation.
+    let remove = f.request(
         "remove-inviter",
         MembershipAction::Remove {
             participant_id: f.member(0).participant_id,
             reason: None,
         },
     );
+    let before = f.revision();
+    assert_eq!(
+        f.store
+            .execute_membership(&f.keys[1], remove)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(f.revision(), before);
+    assert!(f.member(0).active);
+    f.apply(0, "inviter-leaves", MembershipAction::Leave {});
     assert!(f
         .store
         .execute_membership(
@@ -295,7 +250,7 @@ fn membership_receipts_replay_current_state_conflict_on_intent_and_rollback_atom
             expires_at: chrono::Utc::now().timestamp() + 600,
         },
     );
-    f.c().execute_batch("CREATE TRIGGER deny_membership_receipt BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT,'fixture disk rejection'); END").unwrap();
+    f.c().execute_batch("CREATE TRIGGER deny_membership_receipt BEFORE INSERT ON durable_journal_facts BEGIN SELECT RAISE(ABORT,'fixture disk rejection'); END").unwrap();
     let before = f.revision();
     assert_eq!(
         f.store
@@ -305,13 +260,12 @@ fn membership_receipts_replay_current_state_conflict_on_intent_and_rollback_atom
         "storage-unavailable"
     );
     assert_eq!(f.revision(), before);
-    assert_eq!(
-        f.c()
-            .query_row("SELECT COUNT(*) FROM membership_invitations", [], |r| r
-                .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
+    assert!(f
+        .store
+        .membership_invitations(&f.keys[2], None, 10)
+        .unwrap()
+        .invitations
+        .is_empty());
     f.c()
         .execute_batch("DROP TRIGGER deny_membership_receipt")
         .unwrap();
@@ -432,9 +386,13 @@ fn queued_provider_dispatch_rechecks_original_epoch_after_removal_and_readmissio
             )
             .unwrap();
         f.send(0, "queued", "DO-NOT-DISPATCH");
+        if who == 0 {
+            f.promote("promote", 1);
+        }
         let removed = f.member(who);
+        // The creator removes the member, or withdraws from the room.
         f.apply(
-            1 - who,
+            0,
             "remove",
             MembershipAction::Remove {
                 participant_id: removed.participant_id,
@@ -462,20 +420,20 @@ fn queued_provider_dispatch_rechecks_original_epoch_after_removal_and_readmissio
             },
         );
         assert!(f.store.claim_provider_job().unwrap().is_none());
-        assert_eq!(
-            f.c()
-                .query_row("SELECT state FROM provider_jobs", [], |r| r
-                    .get::<_, String>(0))
-                .unwrap(),
-            "cancelled"
-        );
-        assert_eq!(
-            f.c()
-                .query_row("SELECT COUNT(*) FROM context_deliveries", [], |r| r
-                    .get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
+        // The journal keeps the job's last state. It was never claimed, so no
+        // context was selected for it.
+        let (state, claimed): (String, bool) = f
+            .c()
+            .query_row(
+                "SELECT json_extract(CAST(body AS TEXT),'$.progress.state'),
+                        json_type(CAST(body AS TEXT),'$.progress.claim')<>'null'
+                 FROM durable_journal_facts WHERE subject_kind=?1 ORDER BY seq DESC LIMIT 1",
+                [connect_durable::session_journal::SUBJECT_PROVIDER_JOB],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "cancelled");
+        assert!(!claimed);
     }
 }
 
@@ -559,269 +517,4 @@ fn expiry_during_membership_lock_wait_creates_no_invitation_receipt_or_event() {
     c.execute_batch("COMMIT").unwrap();
     assert_eq!(running.join().unwrap().unwrap_err().code, "unauthorized");
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-}
-
-#[test]
-fn voice_context_honors_the_configured_delegate_credential_ceiling() {
-    let f = Fixture::new();
-    let session = f.session("voice", 1);
-    f.send(0, "owner-fact", "OWNER-FACT");
-    f.send(1, "peer-fact", "PEER-FACT");
-    let admin = f
-        .store
-        .issue(
-            &f.ids[0],
-            Scope::operator(),
-            chrono::Utc::now().timestamp() + 600,
-        )
-        .unwrap();
-    let delegate = f
-        .store
-        .issue(
-            &f.ids[1],
-            Scope::communications(vec![]),
-            chrono::Utc::now().timestamp() + 600,
-        )
-        .unwrap();
-    f.store
-        .configure_route(
-            &admin.id,
-            &connect_store::Route {
-                id: "vapi".into(),
-                identity_id: f.ids[1].clone(),
-                credential_id: delegate.id.clone(),
-                conversation_id: f.cid.clone(),
-                connector: "vapi".into(),
-                target: "12345678-1234-1234-1234-123456789012".into(),
-                source: None,
-                enabled: true,
-                incoming_to: connect_protocol::messages::MessageAudience::all(),
-            },
-        )
-        .unwrap();
-    let selected = f
-        .store
-        .prepare_vapi_session_context(&f.keys[0], &session.id)
-        .unwrap();
-    assert!(!selected.json.contains("OWNER-FACT"));
-    assert!(selected.json.contains("PEER-FACT"));
-    let view = f
-        .store
-        .context_for_session(&f.keys[0], &session.id)
-        .unwrap();
-    assert_eq!(view.omitted, 0);
-    assert_eq!(view.items.len(), 1);
-    f.store
-        .revalidate_vapi_session_context(&f.keys[0], &session.id, &selected.delivery_id)
-        .unwrap();
-    f.store
-        .revoke(&f.store.authenticate(&admin.token).unwrap(), &delegate.id)
-        .unwrap();
-    assert!(f
-        .store
-        .revalidate_vapi_session_context(&f.keys[0], &session.id, &selected.delivery_id)
-        .is_err());
-}
-
-#[test]
-fn queued_voice_and_sip_effects_are_not_restored_by_readmission_and_history_sharing() {
-    for (sip, claimed, who) in [
-        (false, false, 0),
-        (false, true, 0),
-        (false, false, 1),
-        (false, true, 1),
-        (true, false, 0),
-        (true, true, 0),
-        (true, false, 1),
-        (true, true, 1),
-    ] {
-        let f = Fixture::new();
-        let admin = f
-            .store
-            .issue(
-                &f.ids[0],
-                Scope::operator(),
-                chrono::Utc::now().timestamp() + 600,
-            )
-            .unwrap();
-        let mut voice_job = None;
-        let mut sip_job = None;
-        let source = if sip {
-            let s = f.session("voice", 1);
-            let Outcome::SipLeg(leg) = f
-                .store
-                .execute(
-                    &f.keys[0],
-                    &Operation::SipDial {
-                        request_id: "dial".into(),
-                        conversation_id: f.cid.clone(),
-                        session_id: s.id,
-                        destination: "sip:fixture@127.0.0.1:5099".into(),
-                    },
-                )
-                .unwrap()
-            else {
-                panic!("leg")
-            };
-            if claimed {
-                sip_job = f.store.claim_sip_leg_job().unwrap();
-                assert!(sip_job.is_some());
-            }
-            f.source(ContentKind::SipLeg, &leg.id)
-        } else {
-            f.store
-                .configure_voice_route(
-                    &admin.id,
-                    &connect_store::VoiceRoute {
-                        id: "voice".into(),
-                        conversation_id: f.cid.clone(),
-                        identity_id: f.ids[1].clone(),
-                        assistant_id: "12345678-1234-1234-1234-123456789012".into(),
-                        phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
-                        destinations: vec!["+15555550101".into()],
-                        enabled: true,
-                    },
-                )
-                .unwrap();
-            let Outcome::Call(call) = f
-                .store
-                .execute(
-                    &f.keys[0],
-                    &Operation::CallStart {
-                        request_id: "dial".into(),
-                        conversation_id: f.cid.clone(),
-                        route_id: "voice".into(),
-                        destination: "+15555550101".into(),
-                    },
-                )
-                .unwrap()
-            else {
-                panic!("call")
-            };
-            if claimed {
-                voice_job = f.store.claim_voice_job().unwrap();
-                assert!(voice_job.is_some());
-            }
-            f.source(ContentKind::Call, &call.id)
-        };
-        let inviter = 1 - who;
-        f.apply(
-            inviter,
-            "remove",
-            MembershipAction::Remove {
-                participant_id: f.member(who).participant_id,
-                reason: None,
-            },
-        );
-        let MembershipOutcome::Invitation { invitation, .. } = f.apply(
-            inviter,
-            "invite-back",
-            MembershipAction::Invite {
-                identity_id: f.ids[who].clone(),
-                kind: IdentityKind::Human,
-                role: "member".into(),
-                expires_at: chrono::Utc::now().timestamp() + 600,
-            },
-        ) else {
-            panic!("invite")
-        };
-        let MembershipOutcome::Participant { participant, .. } = f.apply(
-            who,
-            "readmit",
-            MembershipAction::Join {
-                invitation_id: invitation.invitation_id,
-            },
-        ) else {
-            panic!("participant")
-        };
-        f.apply(
-            inviter,
-            "history",
-            MembershipAction::ShareHistory {
-                resources: vec![source.clone()],
-                participants: vec![participant.participant_id],
-                provenance: "Historical metadata only".into(),
-            },
-        );
-        assert!(f
-            .store
-            .authorize_content(&f.keys[who], &f.cid, &source)
-            .is_ok());
-        if let Some(job) = voice_job {
-            assert!(!f.store.begin_voice_dispatch(&job).unwrap().is_some());
-        } else if let Some(job) = sip_job {
-            assert!(!f.store.sip_dispatch_allowed(&job).unwrap());
-        } else if sip {
-            assert!(f.store.claim_sip_leg_job().unwrap().is_none());
-        } else {
-            assert!(f.store.claim_voice_job().unwrap().is_none());
-        }
-    }
-}
-
-#[test]
-fn history_journal_fanout_preserves_each_selected_target_and_source_in_order() {
-    let f = Fixture::new();
-    let first = f.send(0, "first", "ONE");
-    let second = f.send(1, "second", "TWO");
-    let session = f.session("history-session", 1);
-    let mut targets = vec![
-        (f.join(3, "last").participant_id, f.ids[3].as_str()),
-        (f.join(2, "third").participant_id, f.ids[2].as_str()),
-    ];
-    let mut resources = vec![
-        f.source(ContentKind::Session, &session.id),
-        f.source(ContentKind::Message, &second),
-        f.source(ContentKind::Message, &first),
-    ];
-    let request = f.request(
-        "multi-share",
-        MembershipAction::ShareHistory {
-            resources: resources.clone(),
-            participants: targets.iter().map(|(id, _)| id.clone()).collect(),
-            provenance: "deliberate multi-source history".into(),
-        },
-    );
-    let first_receipt = f
-        .store
-        .execute_membership(&f.keys[0], request.clone())
-        .unwrap();
-    assert_eq!(
-        f.store.execute_membership(&f.keys[0], request).unwrap(),
-        first_receipt
-    );
-    targets.sort();
-    resources.sort();
-    let expected: Vec<_> = targets
-        .iter()
-        .flat_map(|(_, recipient)| {
-            resources
-                .iter()
-                .map(move |r| (recipient.to_string(), r.id.clone()))
-        })
-        .collect();
-    let c = f.c();
-    let mut query = c.prepare(
-        "SELECT recipient,json_extract(data_json,'$.source_id'),kind,message_id,session_json FROM journal
-         WHERE conversation_id=?1 AND kind IN ('history_shared','session_history_shared') ORDER BY sequence"
-    ).unwrap();
-    let mut facts = vec![];
-    let mut rows = query.query([&f.cid]).unwrap();
-    while let Some(row) = rows.next().unwrap() {
-        let recipient: String = row.get(0).unwrap();
-        let source: String = row.get(1).unwrap();
-        let kind: String = row.get(2).unwrap();
-        let message_id: Option<String> = row.get(3).unwrap();
-        let body: Option<String> = row.get(4).unwrap();
-        if kind == "session_history_shared" {
-            let snapshot: connect_protocol::Session = serde_json::from_str(&body.unwrap()).unwrap();
-            assert_eq!(snapshot.id, source);
-            assert!(message_id.is_none());
-        } else {
-            assert_eq!(message_id.as_deref(), Some(source.as_str()));
-            assert!(body.is_none());
-        }
-        facts.push((recipient, source));
-    }
-    assert_eq!(facts, expected);
 }

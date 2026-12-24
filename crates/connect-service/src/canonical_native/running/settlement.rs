@@ -128,6 +128,7 @@ pub(super) async fn retire(
     runtime: &Runtime,
     open: &Open,
     fact: &ConnectionFact,
+    ended: &[durable::device_ledger::EndedStream],
     command: Option<Instant>,
 ) -> Result<()> {
     let deadlines = expiry(open).into_iter().chain(command);
@@ -135,7 +136,7 @@ pub(super) async fn retire(
     loop {
         recovery.attempt();
         let released = runtime.media.store.connection_released();
-        let mut pending = open.retire(runtime.media.store.clone(), fact)?;
+        let mut pending = open.retire_with(runtime.media.store.clone(), fact, ended)?;
         match pending.wait().await {
             Ok(_) => return Ok(()),
             Err(error) => recovery.after(runtime, error, released).await?,

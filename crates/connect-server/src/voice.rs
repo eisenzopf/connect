@@ -156,6 +156,12 @@ async fn discover(
         if cancelled.is_cancelled() {
             break;
         }
+        if !service.store.takes_incoming_calls() {
+            // A provider notice can end here. Its call is not lost: it is the
+            // original's, or the first search after a takeover finds it.
+            crate::restored_copy::refuse(&service.readiness, "voice-discovery");
+            continue;
+        }
         let store = service.store.clone();
         let bindings = match tokio::task::spawn_blocking(move || store.voice_ingresses()).await {
             Ok(Ok(b)) => b,

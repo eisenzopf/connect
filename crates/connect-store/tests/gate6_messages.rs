@@ -618,6 +618,15 @@ fn leave_and_rejoin_do_not_restore_original_message_receipts_or_queue_authority(
     let operation = f.op("old", MessageDraft::text(f.to(&[1]), "old epoch"));
     f.store.execute(&f.keys[0], &operation).unwrap();
     let old_epoch = f.member(0).membership_epoch;
+    // Only a manager can invite the creator back.
+    f.membership(
+        0,
+        "promote",
+        MembershipAction::UpdateRole {
+            participant_id: f.member(1).participant_id,
+            role: "manager".into(),
+        },
+    );
     f.membership(0, "leave", MembershipAction::Leave {});
     let revision = f
         .store

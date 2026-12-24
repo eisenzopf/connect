@@ -577,6 +577,7 @@ impl RunningCanonicalServer {
             ),
             None => None,
         };
+        crate::restored_copy::report_unfinished(&store);
         let mut transport = quinn::TransportConfig::default();
         if config.webtransport.is_some() {
             // HTTP/3 owns control/QPACK streams plus the CONNECT and canonical

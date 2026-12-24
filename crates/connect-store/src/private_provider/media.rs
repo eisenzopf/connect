@@ -96,14 +96,10 @@ impl Store {
             .iter()
             .find(|p| p["connection_id"] == facts.candidate)
             .ok_or_else(Error::forbidden)?;
-        let (sid,pid,epoch,generation):(String,String,u64,u64) = c.query_row(
-            "SELECT session_id,participant_id,membership_epoch,generation FROM current_native_connections WHERE id=?1", [&facts.candidate],
-            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-        ).map_err(|_|Error::forbidden())?;
-        if source["participant_id"] != pid
-            || source["membership_epoch"].as_u64() != Some(epoch)
-            || source["generation"].as_u64() != Some(generation)
-            || sid != context.selection.origin.request.session_id
+        let ai = private_member(c, context, &facts, &facts.candidate)?;
+        if source["participant_id"] != ai.participant
+            || source["membership_epoch"].as_u64() != Some(ai.epoch)
+            || source["generation"].as_u64() != Some(ai.generation)
         {
             return Err(Error::forbidden());
         }
@@ -127,11 +123,11 @@ impl Store {
         }
         Ok(crate::events::observations::memory::Facts {
             cid: facts.conversation,
-            sid,
+            sid: context.selection.origin.request.session_id.clone(),
             connection: facts.candidate,
-            pid,
-            epoch,
-            generation,
+            pid: ai.participant,
+            epoch: ai.epoch,
+            generation: ai.generation,
             audience: facts
                 .audience
                 .into_iter()

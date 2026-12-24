@@ -463,11 +463,12 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
         if !crate::transitions::private_execution::owns(c, &row.record.record_id)? {
             c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
         }
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(row.record.state),
             "UPDATE operations SET state=?2 WHERE record_id=?1",
             params![row.record.record_id, next.as_str()],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         custody::touch(c, &row.record.record_id, store)?;
         workers::invalidate(c, &row.record.record_id)?;
         return Ok(true);

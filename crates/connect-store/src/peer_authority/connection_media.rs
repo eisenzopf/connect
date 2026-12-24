@@ -9,7 +9,7 @@ pub(crate) use established::handoff_cut::{
     HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts,
 };
 pub(crate) use established::CutRoutes;
-pub(crate) use established::EstablishedSipPeer;
+pub(crate) use established::{same_origin, EstablishedSipPeer};
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
@@ -47,6 +47,7 @@ mod lifetime_snapshot;
 pub use lifetime_snapshot::{NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp};
 mod replacement;
 pub(crate) use replacement::NativeReplacementPacketFacts;
+mod lease_rule;
 mod registry;
 mod replacement_activation;
 mod runtime_successor;

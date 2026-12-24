@@ -153,6 +153,24 @@ impl State {
 }
 
 impl Index {
+    #[cfg(test)]
+    pub(crate) fn omit_cancellations_for_test(&self) {
+        self.0.write().unwrap().unnamed_cancellations = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invitation_state_for_test(&self, cid: &str, id: &str) -> String {
+        self.0.read().unwrap().rooms[cid].invites[id].state.clone()
+    }
+
+    /// Fixtures whose caller must not be the creator, who always manages.
+    #[cfg(test)]
+    pub(crate) fn set_creator_for_test(&self, cid: &str, creator: &str) {
+        let mut state = self.0.write().unwrap();
+        let room = state.rooms.get_mut(cid).unwrap();
+        room.parent.as_mut().unwrap().creator = Some(creator.into());
+    }
+
     pub(in crate::membership) fn prior_member(&self, issuer: &str, id: &str) -> Result<bool> {
         let state = self.0.read().map_err(storage)?;
         let key = (issuer.to_owned(), id.to_owned());

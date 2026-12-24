@@ -250,6 +250,11 @@ application config; do not assume an `operator.application.toml` was restored.
 Never run the original and restored installation identity together on public
 endpoints. Keep the original state and matching binary until verification.
 
+Use only `connect backup` and `connect restore` to copy an installation. They mark
+each copy, so messages still queued at the backup become uncertain in the restored
+copy instead of being sent twice. A plain file copy (`cp`, `rsync`, a disk snapshot)
+put back over the original carries no such mark and can send them again.
+
 ## Explicit reset or unsupported-state handling
 
 If a binary refuses an unsupported schema, stop. Preserve the complete original

@@ -2,6 +2,7 @@
 //! frozen result still undergoes current visibility checks on later pages.
 //! This module neither grants media access nor interprets operation bytes.
 use super::*;
+use crate::connection_control::private_consultation;
 mod endpoint;
 mod offers;
 pub(super) use endpoint::endpoint_visible;
@@ -123,6 +124,59 @@ pub(super) fn visible(
     endpoint_visible(c, actor, cid, state, None)
 }
 
+/// The same check for a later page. It can narrow the first capture only.
+pub(super) fn connection_visible(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    state: &ConnectionState,
+) -> Result<bool> {
+    // A connection that ended is history, which a later handoff never opens.
+    let shown = if state.state == "retired" {
+        private_consultation::visible(c, actor, &state.connection_id)?
+    } else {
+        private_consultation::listed(c, actor, &state.connection_id)?
+    };
+    // The first capture followed the whole line of replaced connections.
+    Ok(shown
+        && match &state.replaces {
+            Some(old) => private_consultation::audience_listed(c, actor, old)?,
+            None => true,
+        }
+        && visible(c, actor, cid, state)?)
+}
+
+/// A stream is never visible without its connection. The end of a retired
+/// connection is final. A live one must still have this stream, because its
+/// owner may have changed since the first page.
+pub(super) fn stream_visible(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    parent: &ConnectionState,
+    stream: &StreamState,
+) -> Result<bool> {
+    if stream.connection_id.as_ref() != Some(&parent.connection_id)
+        || stream.session_id != parent.session_id
+        || stream.participant_id != parent.participant_id
+        || !connection_visible(c, actor, cid, parent)?
+    {
+        return Ok(false);
+    }
+    if parent.state == "retired" {
+        return Ok(stream.state == "ended");
+    }
+    Ok(store
+        .session_streams(&mut parent.clone())?
+        .iter()
+        .any(|now| {
+            now.stream_id == stream.stream_id
+                && now.medium == stream.medium
+                && now.revision >= stream.revision
+        }))
+}
+
 fn transferred(item: &SnapshotItem, cut: &RuntimePublication) -> bool {
     let SnapshotItem::Connection(old) = item else {
         return false;
@@ -204,6 +258,12 @@ impl Reader {
             })
             .collect();
         let mut retired = HashSet::new();
+        let mut successors = HashMap::new();
+        // Moved legs of a private consultation that this reader is not in.
+        let mut concealed = HashSet::new();
+        // Private legs that ended after a handoff made them public. Their end
+        // is history, which stays private.
+        let mut history = HashSet::new();
         for cut in chain {
             let existing = index.get(&cut.target.connection_id).copied();
             if existing.is_some_and(|n| !transferred(&items[n], &cut)) {
@@ -213,6 +273,12 @@ impl Reader {
             let old = target.replaces.as_ref().ok_or_else(Error::storage)?;
             if old == &target.connection_id || !retired.insert(old.clone()) {
                 return Err(Error::storage());
+            }
+            // The new device of a private leg stays as private as the one it
+            // replaced, however often that person has moved.
+            if concealed.contains(old) || !private_consultation::audience_listed(c, actor, old)? {
+                concealed.insert(target.connection_id.clone());
+                continue;
             }
             // A missing old endpoint can mean a revoked device or a restricted
             // recipient. Never infer authority for the successor from it.
@@ -230,17 +296,25 @@ impl Reader {
                 if source.generation != target.generation {
                     return Err(Error::storage());
                 }
-                changed.insert(old.clone());
+                if private_consultation::visible(c, actor, old)? {
+                    changed.insert(old.clone());
+                } else {
+                    history.insert(old.clone());
+                }
             }
             if let Some(identity) = cut.current_identity {
                 // The signed live origin already checked the exact participant
                 // epoch, credentials and endpoint without a Connection lookup.
-                if !actor.permits_recipient(&identity) {
+                if !actor.permits_recipient(&identity)
+                    || !private_consultation::listed(c, actor, &target.connection_id)?
+                {
                     continue;
                 }
+                let streams = store.session_streams(&mut target)?;
+                successors.insert(target.connection_id.clone(), streams);
             } else {
                 retire(&mut target)?;
-                if !visible(c, actor, cid, &target)? {
+                if !connection_visible(c, actor, cid, &target)? {
                     continue;
                 }
             }
@@ -252,8 +326,31 @@ impl Reader {
                 items.push(SnapshotItem::Connection(target));
             }
         }
-        // A retired physical generation cannot keep its stream observations.
-        items.retain(|item|!matches!(item,SnapshotItem::Stream(s) if s.connection_id.as_ref().is_some_and(|v|retired.contains(v))));
+        // A replaced physical generation keeps only streams that its own
+        // release ended. Every other stream directly follows its connection.
+        let mut ordered = Vec::with_capacity(items.len());
+        for item in items.drain(..) {
+            let connection = match &item {
+                SnapshotItem::Connection(v) => Some(&v.connection_id),
+                SnapshotItem::Stream(v) => v.connection_id.as_ref(),
+                _ => None,
+            };
+            if connection.is_some_and(|id| history.contains(id)) {
+                continue;
+            }
+            if matches!(&item, SnapshotItem::Stream(s) if s.state != "ended"
+                && s.connection_id.as_ref().is_some_and(|v| retired.contains(v)))
+            {
+                continue;
+            }
+            let streams = match &item {
+                SnapshotItem::Connection(v) => successors.remove(&v.connection_id),
+                _ => None,
+            };
+            ordered.push(item);
+            ordered.extend(streams.into_iter().flatten().map(SnapshotItem::Stream));
+        }
+        *items = ordered;
         let mut projected = Vec::new();
         *bytes = 0;
         for (n, item) in items.iter().enumerate() {
@@ -263,5 +360,18 @@ impl Reader {
             }
         }
         Ok(projected)
+    }
+}
+
+#[cfg(test)]
+impl Store {
+    /// The check that a later page makes before it sends a frozen entry.
+    pub(crate) fn snapshot_connection_visible_for_test(
+        &self,
+        actor: &Actor,
+        cid: &str,
+        state: &ConnectionState,
+    ) -> Result<bool> {
+        connection_visible(&*self.connection()?, actor, cid, state)
     }
 }

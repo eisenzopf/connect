@@ -1281,7 +1281,13 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
             assert_eq!(named(&restored, "late-cancel"), 1, "{stage}");
             assert_eq!(
                 decision.result.unwrap()["disposition"],
-                "reconciliation_required",
+                // Before the crash the original could still report. Afterwards
+                // nobody can.
+                if kept {
+                    "cancel_requested"
+                } else {
+                    "reconciliation_required"
+                },
                 "{stage}"
             );
             assert_eq!(get().unwrap().state, OperationState::Unknown, "{stage}");

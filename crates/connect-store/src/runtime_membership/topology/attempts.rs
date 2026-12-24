@@ -567,14 +567,15 @@ pub(crate) fn project(
 pub(crate) fn recovery_worker(c: &Connection, id: &str) -> Result<()> {
     let Some(a) = get(c, id)? else { return Ok(()) };
     let b = &a.binding;
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(OperationState::Accepted),
         "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
                   worker_generation=1,worker_runtime=?4,worker_cleanup=0
                WHERE record_id=?1 AND command_type='session.handoff' AND state='accepted'
                  AND lease_owner IS NULL AND worker_generation=0",
         params![id, b.attempt, b.until, b.worker],
-    )
-    .map_err(err)?;
+    )?;
     Ok(())
 }
 

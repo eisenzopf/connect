@@ -333,11 +333,12 @@ pub(in crate::transitions) fn cancel(
     store: &Store,
     decision: &str,
 ) -> Result<&'static str> {
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::cancelled(row.record.cancel_requested),
         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
         [&row.record.record_id],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     settle_abandoned(c, row, store, Some(decision))?;
     Ok(
         if rows::by_record(c, &row.record.record_id)?.record.state == OperationState::Unknown {

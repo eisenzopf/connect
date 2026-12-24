@@ -210,7 +210,10 @@ impl TelephoneTransport {
             registration: None,
         };
         if let Some(outbound) = &config.outbound {
-            if let Some(handle) = crate::sip_registration::register(&coordinator, outbound).await? {
+            if let Some(handle) =
+                crate::sip_registration::register(&coordinator, outbound, store, &service.readiness)
+                    .await?
+            {
                 transport.registration = Some(crate::registration_monitor::Monitor::start(
                     coordinator.clone(),
                     handle,

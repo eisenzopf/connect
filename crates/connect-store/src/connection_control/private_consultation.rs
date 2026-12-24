@@ -579,11 +579,28 @@ fn historical_registration(c: &Connection, record: &str) -> Result<HistoricalReg
     Ok((candidate, kind, credential, digest, runtime, audience))
 }
 
-/// Historical private metadata never becomes visible through a later epoch.
+/// Historical private metadata never becomes visible through a later epoch or
+/// a later handoff. Use this for events and for a connection that ended.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    if !super::handoff_preparation::visible(c, actor, connection)? {
-        return Ok(false);
-    }
+    Ok(super::handoff_preparation::visible(c, actor, connection)?
+        && audience_visible(c, actor, connection)?)
+}
+
+/// Whether a list of the live connections may show this one now.
+pub(crate) fn listed(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+    Ok(super::handoff_preparation::visible(c, actor, connection)?
+        && audience_listed(c, actor, connection)?)
+}
+
+/// Only the private audience. It ends when a confirmed handoff made the person
+/// public. A device move keeps it, so a reader of the new connection must also
+/// pass this for every connection it replaced.
+pub(crate) fn audience_listed(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+    use crate::transitions::private_execution::links;
+    Ok(audience_visible(c, actor, connection)? || links::handed_over(c, connection)?)
+}
+
+fn audience_visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
     let audience: Option<Vec<(String, String, u64)>> = if let Some(value) =
         crate::transitions::private_execution::links::audience(c, connection)?
     {

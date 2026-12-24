@@ -122,6 +122,14 @@ pub(in crate::connection_control::tests::native_stream_authority) fn withheld_so
     (Arc::try_unwrap(room.f).ok().unwrap(), request, lease)
 }
 
+/// One signed connection with its durable readiness record, not published.
+pub(in crate::connection_control::tests::native_stream_authority) fn unpublished(
+) -> (Fixture, SessionOfferLease, durable::OperationRecord) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let (_, [(lease, ready)]) = offered_for(&room, [0], [room.request.clone()], false);
+    (Arc::try_unwrap(room.f).ok().unwrap(), lease, ready)
+}
+
 /// A signed source and a third person's signed listener, both held by the
 /// Session owner. The second person's telephone is not answered yet.
 pub(in crate::connection_control::tests::native_stream_authority) fn gateway_room() -> (
@@ -225,9 +233,22 @@ fn registered_all<const N: usize>(
 fn registered_for<const N: usize>(
     room: &Room,
     actors: [usize; N],
-    mut requests: [PeerAuthorityRequest; N],
+    requests: [PeerAuthorityRequest; N],
     ready: bool,
 ) -> ([PeerAuthorityRequest; N], [SessionOfferLease; N]) {
+    let (requests, offers) = offered_for(room, actors, requests, ready);
+    (requests, offers.map(|(lease, _)| lease))
+}
+
+fn offered_for<const N: usize>(
+    room: &Room,
+    actors: [usize; N],
+    mut requests: [PeerAuthorityRequest; N],
+    ready: bool,
+) -> (
+    [PeerAuthorityRequest; N],
+    [(SessionOfferLease, durable::OperationRecord); N],
+) {
     let f = &room.f;
     for request in &mut requests {
         let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
@@ -244,7 +265,7 @@ fn registered_for<const N: usize>(
         .build()
         .unwrap();
     let writer = f.signal_writer.as_ref().unwrap();
-    let leases = std::array::from_fn(|i| {
+    let offers = std::array::from_fn(|i| {
         let credential = &f.keys[actors[i]];
         runtime.block_on(register_offer(
             &f.store,
@@ -254,7 +275,7 @@ fn registered_for<const N: usize>(
             ready,
         ))
     });
-    (requests, leases)
+    (requests, offers)
 }
 
 fn event(member: &MemberView, revision: u64, data: &Value) -> RuntimeJournalEntry {
@@ -284,6 +305,7 @@ async fn register(f: &Fixture, actor: usize, request: &PeerAuthorityRequest) -> 
         true,
     )
     .await
+    .0
 }
 
 impl Store {
@@ -296,7 +318,9 @@ impl Store {
         publish: bool,
     ) -> SessionOfferLease {
         let writer = self.test_writer().unwrap();
-        register_offer(self, &writer, credential, request, publish).await
+        register_offer(self, &writer, credential, request, publish)
+            .await
+            .0
     }
 }
 
@@ -306,7 +330,7 @@ async fn register_offer(
     credential: &str,
     request: &PeerAuthorityRequest,
     publish: bool,
-) -> SessionOfferLease {
+) -> (SessionOfferLease, durable::OperationRecord) {
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
     let proof = store.admit_peer_authority(request, &wait).unwrap();
     let plan = store.plan_session_offer(credential, &proof).unwrap();
@@ -425,7 +449,7 @@ async fn register_offer(
     }
     drop(activation);
     assert_eq!(lease.origin().session_offer_live(), Some(true));
-    lease
+    (lease, published)
 }
 
 /// The role split and both device registrations use ordinary Store grants.

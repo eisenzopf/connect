@@ -57,6 +57,9 @@ pub struct DeviceAcceptance {
     pub expires_at: i64,
     claimed: AtomicBool,
     closed: AtomicBool,
+    /// Its successful completion is being committed, or was committed. Set
+    /// before COMMIT, so no reader can find the completion without it.
+    completing: AtomicBool,
     result: std::sync::Mutex<Option<Box<CommittedOffer>>>,
     confirmed: AtomicBool,
 }
@@ -106,6 +109,7 @@ impl Original {
             expires_at: input.expires_at?,
             claimed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            completing: AtomicBool::new(false),
             result: Default::default(),
             confirmed: AtomicBool::new(false),
         })))
@@ -162,6 +166,11 @@ struct CommittedOffer {
     ready_sequence: Option<i64>,
 }
 impl OfferPublication {
+    /// Whether another reader may already know that this offer completed.
+    pub fn completing(&self) -> bool {
+        self.0.completing.load(Ordering::Acquire)
+    }
+
     pub fn consume(&self, observed: &crate::OperationRecord) -> bool {
         self.consume_with_ready(observed).is_ok()
     }
@@ -263,9 +272,17 @@ impl Signals {
         finished: &[crate::OperationRecord],
         undo: &mut Vec<Original>,
     ) {
+        let completed = |op| {
+            finished.iter().any(|row| {
+                row.op == op
+                    && row.command == Command::ConnectionOffer
+                    && row.state == crate::OperationState::Succeeded
+            })
+        };
         for op in self.closing(changes, finished) {
             if let Some(facts) = self.0.get(&op).and_then(|(_, weak)| weak.upgrade()) {
                 if !facts.closed.swap(true, Ordering::AcqRel) {
+                    facts.completing.store(completed(op), Ordering::Release);
                     undo.push(Original(facts));
                 }
             }
@@ -273,6 +290,7 @@ impl Signals {
     }
     pub(crate) fn rollback(undo: Vec<Original>) {
         for item in undo {
+            item.0.completing.store(false, Ordering::Release);
             item.0.closed.store(false, Ordering::Release);
         }
     }

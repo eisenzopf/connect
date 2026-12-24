@@ -458,3 +458,28 @@ fn correlation<'a>(data: &JournalData, cid: &'a str, sid: &'a str, event: &'a st
         _ => sid,
     }
 }
+
+/// Every journal entry that `context_event` shows this reader, oldest first.
+#[cfg(test)]
+pub(crate) fn history_for_test(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+) -> Result<Vec<JournalEvent>> {
+    let member = audience::member(c, &actor.identity_id, cid, true)?;
+    let (principal, room, tenant) = device_inbox::delivery_address(c, &actor.identity_id, cid)?;
+    let mut entries = c
+        .prepare(concat!(
+            device_inbox::addressed!(),
+            "AND d.projection=1 AND f.subject_kind=7 ORDER BY d.seq"
+        ))
+        .map_err(|_| Error::storage())?;
+    let mut rows = entries
+        .query(params![principal, room, member.membership_epoch, tenant])
+        .map_err(|_| Error::storage())?;
+    let mut shown = Vec::new();
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        shown.extend(context_event(c, actor, &member, row)?);
+    }
+    Ok(shown)
+}

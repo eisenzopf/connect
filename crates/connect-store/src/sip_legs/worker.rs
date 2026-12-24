@@ -132,7 +132,12 @@ impl Store {
         for (id, digest) in pending {
             self.with_sip_leg(&index, &id, |db, row| {
                 if row.digest == digest {
-                    index.commit(self, db, &row, Change::Interrupted, i64::MAX)?;
+                    let change = if row.foreign(&index.read()?.copy) {
+                        Change::RestoredCopy
+                    } else {
+                        Change::Interrupted
+                    };
+                    index.commit(self, db, &row, change, i64::MAX)?;
                     count += 1;
                 }
                 Ok(())
@@ -165,6 +170,10 @@ impl Store {
                 return Ok(None);
             }
             let end = row.leg.state == "active";
+            if row.foreign(&index.read()?.copy) {
+                index.commit(self, db, &row, Change::RestoredCopy, i64::MAX)?;
+                return Ok(None);
+            }
             let allowed = row.allowed(db, end);
             let refusal = row.refusal(allowed.as_ref().err());
             let Some((until, _)) = permitted_dial(allowed)? else {

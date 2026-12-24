@@ -5,7 +5,7 @@ mod common;
 mod device_fixture;
 use common::*;
 use connect_durable::{
-    device_ledger::{Projection, Recipient, Retirement},
+    device_ledger::{EndedStream, Projection, Recipient, Retirement},
     statement_probe::Probe,
     *,
 };
@@ -224,10 +224,27 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
     assert_eq!(lost[0].connection, "device-op");
     assert_eq!(lost[0].revision, 2);
     assert!(history(&d, ready, ready - 1).is_empty());
+    // Nobody observed the final streams of a Ready that a restart lost.
+    assert!(lost[0].streams.is_empty());
+    let final_streams = vec![EndedStream {
+        id: "mic".into(),
+        medium: "audio".into(),
+        revision: 4,
+    }];
+    let twice = [final_streams.clone(), final_streams.clone()].concat();
+    let wrong = done.value.clone();
+    assert!(d
+        .write(move |tx| tx.retire_device_with(&wrong, 2, 2, 1, &twice))
+        .await
+        .is_err());
     let row = done.value.clone();
+    let ended = final_streams.clone();
     let retire = d
         .write(move |tx| {
-            assert_eq!(tx.retire_device(&row, 2, 2, 1)?, Retirement::Append);
+            assert_eq!(
+                tx.retire_device_with(&row, 2, 2, 1, &ended)?,
+                Retirement::Append
+            );
             tx.append_transition_journal(&[lifetime(row.op, false)])
         })
         .await
@@ -242,6 +259,7 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
         assert_eq!(retired[0].issuer, "issuer");
         assert_eq!(retired[0].connection, "device-op");
         assert_eq!(retired[0].revision, 2);
+        assert_eq!(retired[0].streams, final_streams);
         for (who, room, cid) in [
             (
                 Recipient {
