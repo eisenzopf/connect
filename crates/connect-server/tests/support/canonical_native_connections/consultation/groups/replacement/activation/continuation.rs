@@ -428,15 +428,21 @@ pub(in super::super) async fn paused(
             tokio::time::sleep(Duration::from_millis(500)).await;
             pause.release();
         };
-        let (heard, ()) = tokio::join!(
+        let (across, ()) = tokio::join!(
             heard(peers, 0, 2, "audio-across-ordinary-promotion"),
             promoted
         );
-        // Any two second talk on this server now and then loses up to a third
-        // of its frames, also without a move. That is not judged here.
+        // A switch may take 100 ms. The talk before it shows what this
+        // machine loses without one.
+        let before = public_before_projection
+            .iter()
+            .filter(|frame| frame.receiver == 2)
+            .map(|frame| frame.number)
+            .collect::<Vec<_>>();
+        let (before, across) = (longest_loss(&before, 0), longest_loss(&across, 25));
         assert!(
-            heard > 50,
-            "promotion interrupted the audio: {heard} frames"
+            across <= 5,
+            "promotion cut {across} frames in a row, the talk before it {before}"
         );
     }
     pause.release();
@@ -466,9 +472,11 @@ pub(in super::super) async fn paused(
             probe(peers, 0, &[2], "unlocked-retained-to-moved").await;
             probe(peers, 2, &[0], "unlocked-moved-to-retained").await;
             assert!(
-                to_moved > 50 && from_moved > 50,
-                "audio waited for the conversation's lock: {to_moved} frames reached the moved \
-                 device and {from_moved} came from it"
+                to_moved.len() > 50 && from_moved.len() > 50,
+                "audio waited for the conversation's lock: {} frames reached the moved device \
+                 and {} came from it",
+                to_moved.len(),
+                from_moved.len()
             );
         }
         let boundary = original_preparation
@@ -581,11 +589,28 @@ async fn lock_conversation(
     .unwrap()
 }
 
-/// How many marked frames of a two second talk reach `receiver`, if any.
-async fn heard(peers: &mut [Peer], source: usize, receiver: usize, name: &str) -> usize {
+/// The numbers of the frames of a two second talk that reach `receiver`.
+async fn heard(peers: &mut [Peer], source: usize, receiver: usize, name: &str) -> Vec<usize> {
     super::super::super::observe_audio(peers, source, &[receiver], name, true, None, 0)
         .await
         .iter()
         .filter(|frame| frame.receiver == receiver && frame.non_silent)
-        .count()
+        .map(|frame| frame.number)
+        .collect()
+}
+
+/// The most frames missing in a row, at or after frame `from`, in a talk of
+/// at least 95 frames.
+fn longest_loss(heard: &[usize], from: usize) -> usize {
+    let mut longest = 0;
+    let mut missing = 0;
+    for number in from..95 {
+        missing = if heard.contains(&number) {
+            0
+        } else {
+            missing + 1
+        };
+        longest = longest.max(missing);
+    }
+    longest
 }
