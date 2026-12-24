@@ -1006,6 +1006,14 @@ impl Policy {
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
+                // A device that is still taking over is named once it did.
+                if view.private_consultation.is_none()
+                    && view.offer.get("replacement_preparation").is_none()
+                {
+                    if let Some(writer) = owner.membership.get() {
+                        writer.delivery.attached(origin);
+                    }
+                }
             }
             Err(crate::session_runtime::ProjectError::Refused(error)) => {
                 tracing::warn!(target: "connect_service::session_runtime", ?error,

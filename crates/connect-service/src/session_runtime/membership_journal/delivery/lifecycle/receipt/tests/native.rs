@@ -959,8 +959,8 @@ async fn a_private_connection_reaches_the_record_and_nothing_else() {
     let pending = {
         let mut queue = w.delivery.events.get().unwrap().lock();
         let live = queue.sessions.get_mut("call").unwrap();
-        assert!(live.keep_private(private.clone()));
-        assert!(!live.keep_private(private.clone()), "one row for a retry");
+        assert!(live.keep_unlisted(private.clone()));
+        assert!(!live.keep_unlisted(private.clone()), "one row for a retry");
         live.lineage_changes(&[])
     };
     assert_eq!(pending, [private.clone()]);
@@ -973,7 +973,7 @@ async fn a_private_connection_reaches_the_record_and_nothing_else() {
         let mut queue = w.delivery.events.get().unwrap().lock();
         let live = queue.sessions.get_mut("call").unwrap();
         assert!(live.lineage_changes(&[]).is_empty());
-        assert!(!live.keep_private(private));
+        assert!(!live.keep_unlisted(private));
         assert_eq!(live.joined.keys().collect::<Vec<_>>(), ["pid1"]);
         assert!(live.flows.is_empty() && live.awaiting_flow.is_empty());
     }
@@ -992,7 +992,7 @@ async fn a_private_connection_reaches_the_record_and_nothing_else() {
 fn a_private_row_never_replaces_a_public_one() {
     let mut live = Live::default();
     let ready = lineage("handed", "ready");
-    assert!(live.keep_private(lineage("handed", "private")));
+    assert!(live.keep_unlisted(lineage("handed", "private")));
     live.lineage.insert("handed".into(), ready.clone());
     assert!(!live
         .lineage_changes(&[])
@@ -1014,7 +1014,27 @@ fn a_private_row_never_replaces_a_public_one() {
     );
     live.keep_rows(&late.lineage).unwrap();
     assert_eq!(live.lineage["handed"], ready);
-    assert!(live.private_connections.is_empty());
+    assert!(live.unlisted_connections.is_empty());
     let unknown = [lineage("other", "hidden")];
     assert!(live.keep_rows(&unknown).is_err());
+}
+
+/// A Connection that was attached and only listened is named at the end. It
+/// causes no write of its own and never hides a later flow.
+#[test]
+fn an_attached_connection_is_named_without_a_write_of_its_own() {
+    let mut live = Live::default();
+    let listener = lineage("listener", "attached");
+    assert!(live.keep_unlisted(listener.clone()));
+    assert!(live.lineage_changes(&[]).is_empty());
+    live.lineage.insert("gone".into(), lineage("gone", "ready"));
+    let rows = live.lineage_changes(&[]);
+    assert_eq!(rows, [lineage("gone", "retired"), listener.clone()]);
+    live.keep_rows(&rows).unwrap();
+    assert!(live.unlisted_connections.is_empty());
+    assert_eq!(live.lineage["listener"], listener);
+    assert!(live.lineage_changes(&[]).is_empty());
+    live.keep_rows(&[lineage("listener", "ready")]).unwrap();
+    live.keep_rows(&[listener]).unwrap();
+    assert_eq!(live.lineage["listener"].state, "ready");
 }
