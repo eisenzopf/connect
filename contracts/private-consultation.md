@@ -80,6 +80,11 @@ reader while waiting. Neither resource readiness nor activity on an older
 public AI Connection satisfies this observation. This result alone does not
 assert `connection.ready` or Participant presence.
 
+The consultation is `completed` when its media switch is confirmed. That the private
+audio was heard is a separate fact, and Connect records it once. A handoff to the
+consultant needs it, besides the fresh audio that every handoff proves at its own
+switch. A return never needs it: the remote can always come back to the agent.
+
 After a timeout, cancellation, failed preparation or completion, obtain a new
 restore plan from the actual handle and apply it with fresh current authority.
 Restoration reports departed Connections, restores only surviving original

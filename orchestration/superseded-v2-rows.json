@@ -154,6 +154,8 @@
     "ORCH-CONSULT/agent-fenced",
     "ORCH-RETURN/refused",
     "ORCH-CONSULT/consult.applied",
-    "ORCH-RETURN/restored"
+    "ORCH-RETURN/restored",
+    "ORCH-HANDOFF/begin-linked",
+    "ORCH-HANDOFF/begin-linked-ephemeral"
   ]
 }

@@ -129,6 +129,7 @@ fn handoff_request(original: &str, disposition: Disposition) -> HandoffRequest {
         original: o(original),
         digest: format!("d-{original}"),
         consultation: Some(o("k1")),
+        private_audio_heard: true,
         from: p("agent"),
         from_connection: c("a"),
         to: p("consultant"),
@@ -431,7 +432,7 @@ fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<Ha
     let fx = accepted(h.handoff(s, request));
     assert_eq!(
         s.move_transition(&o("h1")),
-        Some("ORCH-HANDOFF/begin-linked")
+        Some("ORCH-HANDOFF/begin-linked-heard")
     );
     assert!(matches!(
         s.reserved(&o("h1")).as_slice(),

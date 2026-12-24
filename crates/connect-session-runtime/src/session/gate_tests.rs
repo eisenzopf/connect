@@ -178,7 +178,14 @@ fn floors_refuse_moves_except_the_consultations_own_transfer() {
         disposition: Disposition::Observe,
         scope: RoleScope::Session,
     };
-    assert!(s.admit(req(transfer, "h1")).is_ok());
+    // Nobody has said yet that the consultant was ever heard.
+    let silent = s.admit(req(transfer.clone(), "h1"));
+    assert_eq!(silent, Err(MoveError::NotPermitted));
+    let silent = s.admit_move(req(transfer.clone(), "h1"), Some((&k, false)));
+    assert_eq!(silent, Err(MoveError::NotPermitted));
+    assert!(!s.in_move(&c("a")) && !s.in_move(&c("b")));
+    let heard = s.admit_move(req(transfer, "h1"), Some((&k, true)));
+    assert!(heard.is_ok());
     assert!(s.in_move(&c("a")) && s.in_move(&c("b")));
 }
 

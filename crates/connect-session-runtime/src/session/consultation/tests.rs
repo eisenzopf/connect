@@ -75,6 +75,7 @@ fn commit(id: &str) -> Commit {
         authorized: true,
         overlap: true,
         capacity: true,
+        heard: true,
     }
 }
 fn give_back(id: &str) -> Report {
@@ -773,6 +774,7 @@ fn yaml_198_to_200_and_272_a_handoff_out_of_the_consultation() {
         change(|h| h.overlap = false),
         change(|h| h.capacity = false),
         change(|h| h.deadline = 0),
+        change(|h| h.heard = false),
         change(|h| h.to = p("supervisor")),
         change(|h| h.engagement = crate::SessionEngagement::Grace),
     ] {
@@ -787,7 +789,7 @@ fn yaml_198_to_200_and_272_a_handoff_out_of_the_consultation() {
         .book
         .report(&call.session, &o("k"), Report::Handoff(commit("pass")))
         .unwrap();
-    assert_eq!(done[0].row.id, "ORCH-HANDOFF/begin-linked");
+    assert_eq!(done[0].row.id, "ORCH-HANDOFF/begin-linked-heard");
     // The same row opens the move. Its regions go to the move's owner.
     assert_eq!(done[0].state.connection_selection, Selection::Reserving);
     assert!(call.send(Report::HandoffPublished(o("other"))).is_err());
@@ -800,7 +802,7 @@ fn yaml_198_to_200_and_272_a_handoff_out_of_the_consultation() {
     live.durable = false;
     assert_eq!(
         call.ok(Report::Handoff(live)),
-        ["ORCH-HANDOFF/begin-linked-ephemeral"]
+        ["ORCH-HANDOFF/begin-linked-ephemeral-heard"]
     );
     assert_eq!(
         call.ok(Report::HandoffPublished(o("live"))),
@@ -846,7 +848,7 @@ fn yaml_204_and_205_a_successor_revoked_at_the_cut() {
         for device in ["a", "b"] {
             s.set_floor(&c(device), Some(Floor::Private(o("k"))));
         }
-        s.admit(MoveRequest {
+        let request = MoveRequest {
             engagement: Active,
             expected_revision: 1,
             original: o("pass"),
@@ -864,8 +866,8 @@ fn yaml_204_and_205_a_successor_revoked_at_the_cut() {
             drain: None,
             durable: false,
             successor_may_receive: BTreeSet::from([c("r")]),
-        })
-        .unwrap();
+        };
+        s.admit_move(request, Some((&o("k"), true))).unwrap();
         // Before the cut there is nothing that could have been switched.
         let revoked = || Report::HandoffRevokedAtCut(o("pass"));
         assert_eq!(call.send(revoked()), Err(Refusal::OutOfState));

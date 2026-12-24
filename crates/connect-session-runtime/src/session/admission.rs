@@ -131,12 +131,12 @@ impl Session {
     }
 
     /// A linked handoff comes with the consultation the handoff owner
-    /// resolved and validated. The pair must also agree with any private
-    /// floor published by membership.
+    /// resolved and validated, and whether its private audio was ever heard.
+    /// The pair must also agree with any private floor published by membership.
     pub(crate) fn admit_move(
         &mut self,
         request: MoveRequest,
-        consultation: Option<&OriginalId>,
+        consultation: Option<(&OriginalId, bool)>,
     ) -> Result<AdmitOutcome, MoveError> {
         if let Some(receipt) = self.receipts.get(&request.original) {
             return if receipt.digest == request.digest {
@@ -153,6 +153,8 @@ impl Session {
         if incumbent == successor {
             return Err(MoveError::InvalidRequest);
         }
+        let heard = consultation.is_some_and(|(_, heard)| heard);
+        let consultation = consultation.map(|(id, _)| id);
         // A connection under a private floor moves only by its own
         // consultation's handoff: a transfer between its two Private ends.
         let linked = match (self.floors.get(&incumbent), self.floors.get(&successor)) {
@@ -196,8 +198,8 @@ impl Session {
         let event = match (replace, linked, request.durable) {
             (true, _, true) => Event::ConnectionReplace,
             (true, _, false) => Event::ConnectionReplaceEphemeral,
-            (false, true, true) => Event::SessionHandoffLinked,
-            (false, true, false) => Event::SessionHandoffLinkedEphemeral,
+            (false, true, true) => Event::SessionHandoffLinkedHeard,
+            (false, true, false) => Event::SessionHandoffLinkedEphemeralHeard,
             (false, false, true) => Event::SessionHandoff,
             (false, false, false) => Event::SessionHandoffEphemeral,
         };
@@ -227,6 +229,7 @@ impl Session {
             fact_same_participant: inc.participant == suc.participant,
             fact_transfer_scope: inc.participant != suc.participant,
             fact_private_scope: linked,
+            fact_private_audio_heard: heard,
             ..GuardValues::default()
         };
         let (flow, step) = self

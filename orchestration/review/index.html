@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722</code></p>
-<p>21 regions, 245 input events, 287 transitions and 89 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4</code></p>
+<p>21 regions, 248 input events, 290 transitions and 89 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -903,6 +903,33 @@
 <dt>Effects in declaration order</dt><dd>adapter.preparePrivateCandidate</dd>
 <dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/connection-handoff.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
 <dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-HANDOFF/begin-linked-heard</h3><dl>
+<dt>Input</dt><dd>session.handoff:linked-heard</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {incumbent}; Operation.notice ∈ {absent}; Session.consultation ∈ {private}; Session.engagement ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, allowedOverlap, finiteCapacity, prepareInTime, transferScope, privateScope, privateAudioHeard</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = reserving; Session.consultation = committing</dd>
+<dt>Effects in declaration order</dt><dd>journal.reserveMoveAndOutbox</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/connection-handoff.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-HANDOFF/begin-linked-ephemeral-heard</h3><dl>
+<dt>Input</dt><dd>session.handoff:linked-ephemeral-heard</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {incumbent}; Operation.notice ∈ {absent}; Session.consultation ∈ {private}; Session.engagement ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, allowedOverlap, finiteCapacity, prepareInTime, transferScope, privateScope, privateAudioHeard</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = preparing; Operation.notice = reserved; Session.consultation = committing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.preparePrivateCandidate</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/connection-handoff.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-HANDOFF/switch-lost</h3><dl>
+<dt>Input</dt><dd>handoff.switch-lost</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {inviting, negotiating, active, grace}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceSession, executor.joinSession</dd>
+<dt>Contracts</dt><dd>contracts/connection-handoff.md, contracts/private-consultation.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
 </dl></article>
 </details>
 <details><summary>ORCH-INVITE</summary>

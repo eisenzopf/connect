@@ -396,3 +396,30 @@ The [previous release](v3-before-party-gone.yaml) keeps its 266 transition
 rows intact. Original handoff records for its SHA-256
 `d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f`
 remain readable under the release catalog.
+
+## December 24 · A handoff needs a consultant who was heard
+
+The owner decided on December 24 that a private consultation is `completed` when
+its media switch is confirmed. Until then it was completed only when Connect had
+decoded the consultant's audio, and that alone kept a call from being handed to
+somebody nobody had heard. The rule is now in the chart.
+
+- Rows 288 and 289, `ORCH-HANDOFF/begin-linked-heard` and
+  `ORCH-HANDOFF/begin-linked-ephemeral-heard`, replace `begin-linked` and
+  `begin-linked-ephemeral`. The only difference is the last guard,
+  `privateAudioHeard`. It is a fact of the consultation, which the Store has
+  recorded all along: silence, a mute or a device move later does not take it
+  back. A return has no such guard, so the customer can always come back.
+- Row 290, `ORCH-HANDOFF/switch-lost`, ends the Session when a submitted media
+  switch stopped half way, so nobody can say who is connected. It covers a
+  handoff with and without a consultation. The Session is fenced at once, its
+  media is joined, and its end is recorded with the reason `handoff-interrupted`.
+  A switch that the Store refuses to save for good is this event too. A saved
+  switch that still awaits the current role projection is not, nor is a refused
+  switch or one that never began: there the call goes on. The operation stays
+  `unknown`.
+
+The [previous release](v3-before-handoff-heard.yaml) keeps its 287 transition
+rows intact. Original handoff records for its SHA-256
+`d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722`
+remain readable under the release catalog.
