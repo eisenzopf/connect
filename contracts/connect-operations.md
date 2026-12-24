@@ -205,10 +205,12 @@ on December 24, 2026. Some carriers, such as Twilio, agree to no SIP session
 interval, so a phone that vanished would stay unnoticed. For a connected phone
 call at such a carrier, Connect may ask the carrier about every 15 minutes
 whether the call still exists. It asks with one SIP refresh inside that call,
-from that call's own timer. Only the answers 408 and 481, or no answer to a
-second question, end the call. Any other answer leaves it running. Asking stops
-when the call ends. It writes nothing unless the call ends. Silence on the audio
-path is no reason to ask or to end. No other check may use this exception.
+from that call's own timer. The answers 408 and 481 end the call. After no answer
+Connect asks once more, some minutes later, and a second silence ends the call.
+Any other answer leaves it running. A refusal such as 491 or 503 waits for the
+next question, about 15 minutes later. Asking stops when the call ends. It writes
+nothing unless the call ends. Silence on the audio path is no reason to ask or to
+end. No other check may use this exception.
 
 ## Runtime ownership and journal checkpoints
 
