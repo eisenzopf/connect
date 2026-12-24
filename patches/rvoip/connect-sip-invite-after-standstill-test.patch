@@ -1,0 +1,116 @@
+diff --git a/crates/sip/rvoip-sip/tests/invite_after_standstill.rs b/crates/sip/rvoip-sip/tests/invite_after_standstill.rs
+new file mode 100644
+index 0000000..766ed80
+--- /dev/null
++++ b/crates/sip/rvoip-sip/tests/invite_after_standstill.rs
+@@ -0,0 +1,110 @@
++//! A process that stood still past the limit of an owned operation gives the
++//! operation its time once more. That extra time belongs to rvoip alone: a
++//! dial whose own deadline passed meanwhile must not send its INVITE.
++use std::{future::poll_fn, sync::Arc, task::Poll, time::Duration};
++
++use async_trait::async_trait;
++use rvoip_sip::{Config, UnifiedCoordinator};
++use rvoip_sip_dialog::transaction::egress::{
++    ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
++};
++use rvoip_sip_transport::{Error, Result, TransportRoute};
++use tokio::{net::UdpSocket, sync::Semaphore, time::Instant};
++
++/// Longer than the 30 seconds that an owned initial INVITE may take.
++const STANDSTILL: Duration = Duration::from_secs(31);
++
++/// Holds the INVITE before its write, and refuses it once the dial is over.
++struct Dial {
++    deadline: Instant,
++    waiting: Arc<Semaphore>,
++    go: Arc<Semaphore>,
++}
++
++#[async_trait]
++impl ClientRequestWriteAuthority for Dial {
++    async fn write(
++        &self,
++        _scope: &ClientRequestWriteScope<'_>,
++        mut io: ClientRequestWriteFuture<'_>,
++    ) -> Result<TransportRoute> {
++        self.waiting.add_permits(1);
++        self.go.acquire().await.expect("open").forget();
++        // Read the clock at the write itself: right after a standstill a
++        // timer that is due has not fired yet.
++        poll_fn(|cx| {
++            if Instant::now() >= self.deadline {
++                return Poll::Ready(Err(Error::InvalidState("the dial is over".into())));
++            }
++            io.as_mut().poll(cx)
++        })
++        .await
++    }
++}
++
++// One thread, so that blocking it stops the whole stack and its timers.
++#[tokio::test(flavor = "current_thread")]
++async fn a_dial_that_ran_out_during_a_standstill_is_not_sent_afterwards() {
++    let peer = UdpSocket::bind("127.0.0.1:0").await.expect("bind peer");
++    let address = peer.local_addr().expect("peer address");
++    let coordinator = UnifiedCoordinator::new(Config::local("standstill", 0))
++        .await
++        .expect("start coordinator");
++    let (waiting, go) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
++    let dial = |name: &'static str, time: Duration| {
++        let authority = Arc::new(Dial {
++            deadline: Instant::now() + time,
++            waiting: waiting.clone(),
++            go: go.clone(),
++        });
++        let coordinator = coordinator.clone();
++        tokio::spawn(async move {
++            coordinator
++                .invite(None, format!("sip:{name}@{address}"))
++                .with_request_write_authority(authority)
++                .send()
++                .await
++        })
++    };
++    let expired = dial("expired", Duration::from_secs(10));
++    let current = dial("current", Duration::from_secs(120));
++    for _ in 0..2 {
++        tokio::time::timeout(Duration::from_secs(5), waiting.acquire())
++            .await
++            .expect("both dials reach their write")
++            .expect("open")
++            .forget();
++    }
++
++    std::thread::sleep(STANDSTILL);
++    go.add_permits(100);
++
++    let limit = Duration::from_secs(5);
++    let expired = tokio::time::timeout(limit, expired).await;
++    let current = tokio::time::timeout(limit, current).await;
++    assert!(expired.expect("bounded").expect("joined").is_err());
++    current
++        .expect("bounded")
++        .expect("joined")
++        .expect("a dial with time left survives the standstill");
++
++    // Listen past the first retransmission of the dial that was sent.
++    let mut sent = Vec::new();
++    let mut packet = vec![0; 65_535];
++    while let Ok(read) =
++        tokio::time::timeout(Duration::from_millis(1_500), peer.recv_from(&mut packet)).await
++    {
++        let text = String::from_utf8_lossy(&packet[..read.expect("receive").0]).into_owned();
++        sent.push(text.lines().next().unwrap_or_default().to_owned());
++        if sent.len() == 4 {
++            break;
++        }
++    }
++    assert!(!sent.is_empty(), "the dial with time left was sent");
++    for line in &sent {
++        assert!(line.starts_with("INVITE sip:current@"), "{sent:?}");
++    }
++    let _ = coordinator
++        .shutdown_gracefully(Some(Duration::from_secs(1)))
++        .await;
++}

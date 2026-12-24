@@ -4255,7 +4255,7 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-sip-operation-limit-after-standstill.patch",
       "sha256": "61db908d3a77b1a10dbd2fc521b4e18e733626768dae6bab07113415159703f9",
-      "source": "Give a SIP operation its time once more when its limit woke at least half a second late, because the process stood still. The second limit is hard."
+      "source": "Give every SIP operation that a call owns (signalling, dialling, media and transfers, each with its own limit) its time once more when its limit woke at least half a second late, because the process stood still. The second limit is hard."
     },
     {
       "target": "rvoip",
@@ -4274,6 +4274,12 @@
       "path": "patches/rvoip/connect-sip-session-timer-refresher.patch",
       "sha256": "9a95d10ec6769e822ac2618807932be78209b291fba213ff6aef1690753407b0",
       "source": "Run no session timer when the caller offered none and the 2xx names no refresher (RFC 4028 section 9)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-invite-after-standstill-test.patch",
+      "sha256": "022426f55f050285f54b27ea3ac4238a7be73e9d09a9a277afdf7b4144d9caae",
+      "source": "Test only: a dial whose own deadline passed during a standstill sends no INVITE afterwards, and a dial with time left is sent."
     }
   ]
 }
