@@ -647,6 +647,49 @@ async fn a_carrier_that_refuses_every_refresh_keeps_the_call() {
     )
     .await;
 }
+/// A carrier without session times is asked by our own timer, here every 45
+/// seconds. Its refusals keep the call as well as a 200 would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_without_session_times_is_asked_and_keeps_the_call() {
+    for (update, reinvite) in [(200, 200), (405, 488)] {
+        let carrier = Carrier {
+            asked_every: 45,
+            update,
+            reinvite,
+            ..Carrier::default()
+        };
+        survives(carrier, false, Duration::from_secs(100)).await;
+    }
+}
+/// The same question finds a call that the carrier no longer has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_without_session_times_that_lost_the_call_ends_it() {
+    let carrier = Carrier {
+        asked_every: 45,
+        update: 481,
+        reinvite: 481,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "lost-transfer").await;
+    let after = wait_connection(
+        &transfer.reader,
+        &call.cid,
+        &phone,
+        "retired",
+        Duration::from_secs(55),
+    )
+    .await;
+    observe(
+        "asked-and-gone",
+        format!("{:?} {after:?}", route.phone.refreshed.lock().unwrap()),
+    );
+    assert_eq!(after.map(|s| s.0), Some("retired".into()));
+    close(call).await;
+    host.finish().await;
+}
 /// A phone on hold stays on hold when we refresh with an INVITE.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn our_refresh_by_invite_keeps_a_held_phone_on_hold() {
@@ -2211,7 +2254,7 @@ async fn a_transfer_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_lef
     let (endpoint, account) = provision_phone(&host, &owner, Scope::operator());
     let route = replacement_route(&account.id, peer.address);
     let trunk = peer.trunk();
-    load_telephone(&mut host, vec![route], vec![], Some(trunk)).await;
+    load_telephone(&mut host, vec![route], vec![], Some(trunk), 900).await;
     let mut call = establish_call(&host).await;
     let (reader, _) = host.device(&owner, "ring-reader", &[]);
     let revision = topology_revision(&reader, &call.cid).await;
@@ -2257,7 +2300,7 @@ async fn an_invitation_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_
         timeout_seconds: 12,
     };
     let trunk = peer.trunk();
-    load_telephone(&mut host, vec![], vec![policy], Some(trunk)).await;
+    load_telephone(&mut host, vec![], vec![policy], Some(trunk), 900).await;
     let mut client = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let mut input = connect_client::conversations::CreateRequest::persistent(vec![invitee.clone()]);
     input.tenant_id = Some(TENANT.into());

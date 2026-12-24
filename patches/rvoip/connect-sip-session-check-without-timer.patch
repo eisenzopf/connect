@@ -1,0 +1,389 @@
+diff --git a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+index 3da79ab..1555ee6 100644
+--- a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+@@ -1660,6 +1660,9 @@ pub struct DialogAdapter {
+     /// Timer F / configured non-INVITE transaction horizon used by the
+     /// retained local-BYE cleanup owner.
+     non_invite_transaction_timeout: Duration,
++    /// How often to ask a peer that agreed to no session interval whether it
++    /// still has the call.
++    unagreed_session_check: Option<Duration>,
+ 
+     /// Exact in-dialog request ownership for methods whose builder futures
+     /// return after first transport write while authentication/final response
+@@ -1786,6 +1789,7 @@ impl DialogAdapter {
+             outgoing_bye_wait_intents: Arc::new(DashMap::new()),
+             next_outgoing_bye_generation: Arc::new(AtomicU64::new(1)),
+             non_invite_transaction_timeout,
++            unagreed_session_check: None,
+             outbound_request_tracker: OutboundInDialogRequestTracker::new(
+                 non_invite_transaction_timeout,
+             ),
+@@ -4186,6 +4190,15 @@ impl DialogAdapter {
+             .map(|transaction| transaction.generation)
+     }
+ 
++    pub(crate) fn with_unagreed_session_check(mut self, every: Option<Duration>) -> Self {
++        self.unagreed_session_check = every;
++        self
++    }
++
++    pub(crate) fn unagreed_session_check(&self) -> Option<Duration> {
++        self.unagreed_session_check
++    }
++
+     /// Configured Timer F horizon for non-INVITE client transactions.
+     pub(crate) fn non_invite_transaction_timeout(&self) -> Duration {
+         self.non_invite_transaction_timeout
+@@ -6264,6 +6277,7 @@ impl Clone for DialogAdapter {
+             outgoing_bye_wait_intents: self.outgoing_bye_wait_intents.clone(),
+             next_outgoing_bye_generation: self.next_outgoing_bye_generation.clone(),
+             non_invite_transaction_timeout: self.non_invite_transaction_timeout,
++            unagreed_session_check: self.unagreed_session_check,
+             outbound_request_tracker: self.outbound_request_tracker.clone(),
+             transfer_notify_dispatch_lanes: self.transfer_notify_dispatch_lanes.clone(),
+             outbound_initial_invites: self.outbound_initial_invites.clone(),
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index f053e1c..fcc40c2 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -1999,6 +1999,13 @@ pub struct Config {
+     /// seconds. Default 90 per RFC 4028 §5.
+     pub session_timer_min_se: u32,
+ 
++    /// Seconds between questions to a peer that agreed to no RFC 4028 session
++    /// interval, whether it still has the call. Each question is a session
++    /// refresh, which section 7.2 allows the caller to send alone. A 408, a 481
++    /// or a second silence in a row ends the call. Every other answer leaves
++    /// it running until the next question. `None` (the default) never asks.
++    pub session_check_without_timer_secs: Option<u32>,
++
+     /// Default Digest credentials for UAC 401/407 retry.
+     ///
+     /// This is the Digest shorthand. When a supported outbound request is
+@@ -2806,6 +2813,10 @@ impl std::fmt::Debug for Config {
+             )
+             .field("session_timer_secs", &self.session_timer_secs)
+             .field("session_timer_min_se", &self.session_timer_min_se)
++            .field(
++                "session_check_without_timer_secs",
++                &self.session_check_without_timer_secs,
++            )
+             .field("credentials_configured", &self.credentials.is_some())
+             .field("auth_configured", &self.auth.is_some())
+             .field("pai_configured", &self.pai_uri.is_some())
+@@ -2988,6 +2999,7 @@ impl Config {
+             active_call_media_idle_timeout_secs: 0,
+             session_timer_secs: None,
+             session_timer_min_se: 90,
++            session_check_without_timer_secs: None,
+             credentials: None,
+             auth: None,
+             pai_uri: None,
+@@ -3110,6 +3122,7 @@ impl Config {
+             active_call_media_idle_timeout_secs: 0,
+             session_timer_secs: None,
+             session_timer_min_se: 90,
++            session_check_without_timer_secs: None,
+             credentials: None,
+             auth: None,
+             pai_uri: None,
+@@ -8914,18 +8927,26 @@ impl UnifiedCoordinator {
+                 )));
+         }
+ 
+-        let dialog_adapter = Arc::new(DialogAdapter::new(
+-            dialog_api,
+-            store.clone(),
+-            global_coordinator.clone(),
+-            outbound_proxy_uri,
+-            outbound_contact_params,
+-            symmetric_flow_params,
+-            config.registration_auto_refresh,
+-            config.registration_refresh_jitter_percent,
+-            config.auto_emit_extra_headers.clone(),
+-            config.trace_redaction.clone(),
+-        ));
++        let dialog_adapter = Arc::new(
++            DialogAdapter::new(
++                dialog_api,
++                store.clone(),
++                global_coordinator.clone(),
++                outbound_proxy_uri,
++                outbound_contact_params,
++                symmetric_flow_params,
++                config.registration_auto_refresh,
++                config.registration_refresh_jitter_percent,
++                config.auto_emit_extra_headers.clone(),
++                config.trace_redaction.clone(),
++            )
++            .with_unagreed_session_check(
++                config
++                    .session_check_without_timer_secs
++                    .filter(|every| *every > 0)
++                    .map(|every| Duration::from_secs(u64::from(every))),
++            ),
++        );
+ 
+         let media_controller =
+             Self::create_media_controller(&config, global_coordinator.clone(), nat.symmetric_rtp)
+diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
+index 3b73172..7bf4910 100644
+--- a/crates/sip/rvoip-sip/src/session_store/state.rs
++++ b/crates/sip/rvoip-sip/src/session_store/state.rs
+@@ -232,6 +232,9 @@ pub struct SessionStateCold {
+     /// When a refresh that nobody answered is repeated, clearly later than the
+     /// first one, so that a short outage does not end the call.
+     pub(crate) session_refresh_second_at: Option<tokio::time::Instant>,
++    /// No interval was agreed; we ask on our own whether the peer still has the
++    /// call. A refusal then waits for the next question.
++    pub(crate) session_refresh_unagreed: bool,
+     /// When the refresh in flight was handed to the dialog layer.
+     pub(crate) session_refresh_sent_at: Option<tokio::time::Instant>,
+     /// Refreshes refused since the last successful one.
+@@ -1032,6 +1035,7 @@ impl SessionState {
+                 session_refresh_local_refresher: false,
+                 session_refresh_deadline: None,
+                 session_refresh_second_at: None,
++                session_refresh_unagreed: false,
+                 session_refresh_sent_at: None,
+                 session_refresh_refusals: 0,
+                 session_refresh_unanswered: false,
+@@ -1296,6 +1300,7 @@ impl SessionState {
+         cold.session_refresh_local_refresher = false;
+         cold.session_refresh_deadline = None;
+         cold.session_refresh_second_at = None;
++        cold.session_refresh_unagreed = false;
+         cold.session_refresh_sent_at = None;
+         cold.session_refresh_phase = SessionRefreshPhase::Idle;
+     }
+diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+index b87f3b8..0ee6cb9 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+@@ -3254,9 +3254,13 @@ pub(crate) async fn execute_action(
+                 "ArmSessionRefreshTimer" => {
+                     use crate::session_store::state::SessionRefreshPhase;
+ 
+-                    let Some((interval_secs, we_refresh)) =
+-                        dialog_adapter.session_timer_settings_lane_owned(session)?
+-                    else {
++                    let agreed = dialog_adapter.session_timer_settings_lane_owned(session)?;
++                    // Without an agreement our own question is a refresh in the
++                    // middle of an interval that only we keep.
++                    let Some((interval_secs, we_refresh)) = agreed.or_else(|| {
++                        let every = dialog_adapter.unagreed_session_check()?;
++                        Some(((every.as_secs() as u32).saturating_mul(2), true))
++                    }) else {
+                         next_session_refresh_generation(session);
+                         session.session_refresh_interval_secs = None;
+                         session.session_refresh_local_refresher = false;
+@@ -3273,9 +3277,10 @@ pub(crate) async fn execute_action(
+                     let lifetime = session_refresh_lifetime(interval_secs);
+                     let half = std::time::Duration::from_secs(u64::from(interval_secs)) / 2;
+                     let now = tokio::time::Instant::now();
+-                    session.session_refresh_deadline = Some(now + lifetime);
++                    session.session_refresh_deadline = agreed.map(|_| now + lifetime);
+                     session.session_refresh_second_at =
+                         Some(now + half + session_refresh_gap(interval_secs));
++                    session.session_refresh_unagreed = agreed.is_none();
+                     session.session_refresh_refusals = 0;
+                     session.session_refresh_unanswered = false;
+                     session.session_refresh_stalls = 0;
+diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+index 8d1ffc7..1eefe1d 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -816,8 +816,12 @@ impl SessionRefreshStateInput {
+             Self::ReinviteRefused(_) | Self::ReinviteNotSent { .. } => {
+                 let refusals = session.session_refresh_refusals;
+                 let wait = match self {
+-                    // Later there is no hurry any more.
+-                    _ if refusals >= SESSION_REFRESH_QUICK_RETRIES => None,
++                    // Later, or when nothing was agreed, there is no hurry.
++                    _ if session.session_refresh_unagreed
++                        || refusals >= SESSION_REFRESH_QUICK_RETRIES =>
++                    {
++                        None
++                    }
+                     // Once more, late in the interval: the peer may end the
+                     // call when nobody has refreshed it by then.
+                     Self::ReinviteRefused(Refusal::Lasting) if refusals == 0 => session
+@@ -3210,8 +3214,9 @@ impl StateMachine {
+                             | SessionRefreshStateInput::ReinviteSucceeded => {
+                                 if let Ok(committed) = self.store.get_session_snapshot_exact(handle)
+                                 {
+-                                    if let Some(expires_secs) =
+-                                        committed.session_refresh_interval_secs
++                                    if let Some(expires_secs) = committed
++                                        .session_refresh_interval_secs
++                                        .filter(|_| !committed.session_refresh_unagreed)
+                                     {
+                                         publisher.publish_exact(
+                                             handle,
+@@ -4348,6 +4353,14 @@ mod tests {
+         session.session_refresh_refusals = SESSION_REFRESH_QUICK_RETRIES;
+         SessionRefreshStateInput::ReinviteRefused(Refusal::Passing).apply(&mut session);
+         assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
++        // Without an agreed interval every refusal waits for the next question.
++        session.session_refresh_unagreed = true;
++        for refusal in [Refusal::Glare, Refusal::Passing, Refusal::Lasting] {
++            session.session_refresh_refusals = 0;
++            SessionRefreshStateInput::ReinviteRefused(refusal).apply(&mut session);
++            assert_eq!(session.session_refresh_retry_after, Duration::from_secs(60));
++        }
++        session.session_refresh_unagreed = false;
+ 
+         assert!(SessionRefreshStateInput::Expired {
+             timer_generation: 7
+diff --git a/crates/sip/rvoip-sip/tests/session_check_without_timer.rs b/crates/sip/rvoip-sip/tests/session_check_without_timer.rs
+new file mode 100644
+index 0000000..1ff8b05
+--- /dev/null
++++ b/crates/sip/rvoip-sip/tests/session_check_without_timer.rs
+@@ -0,0 +1,114 @@
++//! A peer that agreed to no session interval is asked now and then whether it
++//! still has the call. Only 408, 481 or a second silence in a row ends it.
++
++#[path = "support/session_timer_peer.rs"]
++mod session_timer_peer;
++
++use std::time::{Duration, Instant};
++
++use rvoip_sip::{Config, StreamPeer};
++use session_timer_peer::{Answer, SessionTimerPeer};
++
++const EVERY: Duration = Duration::from_secs(4);
++
++/// A running call to a peer without timers, seen from that peer.
++async fn call(port: u16, every: Option<u32>) -> (SessionTimerPeer, StreamPeer) {
++    let peer = SessionTimerPeer::bind("").await;
++    let mut config = Config::local("alice", port);
++    config.session_timer_secs = Some(1800);
++    config.session_check_without_timer_secs = every;
++    let mut caller = StreamPeer::with_config(config).await.expect("start caller");
++    let call = caller.invite(peer.uri()).send().await.expect("call");
++    peer.accept_call().await;
++    caller.wait_for_answered(&call).await.expect("answered");
++    (peer, caller)
++}
++
++fn method(request: &str) -> &str {
++    request.split(' ').next().unwrap_or_default()
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_peer_that_answers_or_refuses_keeps_its_call_and_is_asked_again() {
++    let (peer, _caller) = call(35_481, Some(EVERY.as_secs() as u32)).await;
++    // Accept, refuse for now, refuse for good, then accept once more. A new
++    // question must wait for its time, also after a refusal.
++    let mut answers = vec!["", "503 Service Unavailable", "403 Forbidden", ""].into_iter();
++    let mut asked: Vec<Instant> = Vec::new();
++    while answers.len() > 0 {
++        let (request, from) = peer.next(EVERY * 2).await.expect("the next question");
++        match method(&request) {
++            "UPDATE" => {
++                let refuse = Answer::Refuse("405 Method Not Allowed");
++                peer.answer(&request, from, refuse).await;
++            }
++            "INVITE" => {
++                assert!(request.contains("Session-Expires: 8;refresher=uac"));
++                if let Some(last) = asked.last() {
++                    let waited = last.elapsed();
++                    assert!(waited > EVERY * 3 / 4, "asked again after {waited:?}");
++                }
++                asked.push(Instant::now());
++                let answer = match answers.next().expect("an answer is left") {
++                    "" => Answer::Accept,
++                    status => Answer::Refuse(status),
++                };
++                peer.answer(&request, from, answer).await;
++            }
++            "ACK" => {}
++            other => panic!("the call must go on, but the caller sent {other}"),
++        }
++    }
++    // More time has passed than the interval that the questions name.
++    while let Some((request, _)) = peer.next(EVERY / 2).await {
++        assert_eq!(method(&request), "ACK");
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_peer_that_no_longer_knows_the_call_ends_it() {
++    let (peer, _caller) = call(35_483, Some(EVERY.as_secs() as u32)).await;
++    loop {
++        let (request, from) = peer.next(EVERY * 2).await.expect("a question or the end");
++        match method(&request) {
++            "UPDATE" | "INVITE" => {
++                let gone = Answer::Refuse("481 Call/Transaction Does Not Exist");
++                peer.answer(&request, from, gone).await;
++            }
++            "BYE" => break,
++            _ => {}
++        }
++    }
++}
++
++/// Each question waits 32 seconds for its answer, so this test takes more than
++/// a minute.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn only_the_second_silence_ends_the_call() {
++    let (peer, caller) = call(35_485, Some(EVERY.as_secs() as u32)).await;
++    let mut questions = Vec::new();
++    loop {
++        let (request, _) = peer
++            .next(Duration::from_secs(60))
++            .await
++            .expect("a question or the end");
++        if method(&request) == "BYE" {
++            break;
++        }
++        let cseq = request.lines().find(|line| line.starts_with("CSeq: "));
++        let cseq = cseq.expect("CSeq").to_owned();
++        if !questions.contains(&cseq) {
++            questions.push(cseq);
++        }
++    }
++    assert_eq!(questions.len(), 2, "{questions:?}");
++    drop(caller);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn nobody_is_asked_unless_it_is_configured() {
++    let (peer, _caller) = call(35_487, None).await;
++    while let Some((request, _)) = peer.next(EVERY * 2).await {
++        assert_eq!(method(&request), "ACK");
++    }
++}
+diff --git a/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs b/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
+index c25afef..4a97b3f 100644
+--- a/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
++++ b/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
+@@ -18,7 +18,8 @@ pub struct SessionTimerPeer {
+ }
+ 
+ impl SessionTimerPeer {
+-    /// `session_expires` is the value of that header in every 2xx.
++    /// `session_expires` is the value of that header in every 2xx. Empty means
++    /// that the peer knows no session timers and leaves the header out.
+     pub async fn bind(session_expires: &'static str) -> Self {
+         Self {
+             socket: UdpSocket::bind("127.0.0.1:0").await.expect("bind SIP"),
+@@ -64,11 +65,10 @@ impl SessionTimerPeer {
+         }
+         let mut body = String::new();
+         if accepted {
+-            response += &format!(
+-                "Contact: <{}>\r\nSession-Expires: {}\r\n",
+-                self.uri(),
+-                self.session_expires
+-            );
++            response += &format!("Contact: <{}>\r\n", self.uri());
++            if !self.session_expires.is_empty() {
++                response += &format!("Session-Expires: {}\r\n", self.session_expires);
++            }
+             if request.starts_with("INVITE ") {
+                 response += "Content-Type: application/sdp\r\n";
+                 body = format!(

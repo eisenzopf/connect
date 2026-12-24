@@ -33,6 +33,10 @@ pub struct CanonicalTelephoneConfig {
     /// agrees is asked at half of it whether the call still exists. 0 offers none.
     #[serde(default = "default_session_interval_seconds")]
     pub session_interval_seconds: u32,
+    /// How often to ask a carrier that agreed to no session interval whether
+    /// it still has the call. 0 never asks.
+    #[serde(default = "default_session_check_seconds")]
+    pub session_check_seconds: u32,
     #[serde(default)]
     pub outbound: Option<crate::config::SipOutboundConfig>,
     #[serde(default)]
@@ -45,6 +49,11 @@ const MIN_SESSION_INTERVAL_SECONDS: u32 = 90;
 /// RFC 4028 (section 4) advises against offering less than this.
 fn default_session_interval_seconds() -> u32 {
     1800
+}
+/// The contract allows one question about every 15 minutes
+/// (connect-operations.md, "Asking a carrier about a phone call").
+fn default_session_check_seconds() -> u32 {
+    900
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,6 +101,13 @@ impl CanonicalTelephoneConfig {
             self.session_interval_seconds == 0
                 || (MIN_SESSION_INTERVAL_SECONDS..=86_400).contains(&self.session_interval_seconds),
             "A SIP session interval is 0 for none, or 90 to 86400 seconds"
+        );
+        // Each question offers twice this time as its own interval.
+        anyhow::ensure!(
+            self.session_check_seconds == 0
+                || (MIN_SESSION_INTERVAL_SECONDS / 2..=43_200)
+                    .contains(&self.session_check_seconds),
+            "A SIP session check is 0 for none, or every 45 to 43200 seconds"
         );
         anyhow::ensure!(
             self.media_port_start >= 1024
@@ -166,6 +182,8 @@ impl CanonicalTelephoneConfig {
         listener.session_timer_secs =
             (self.session_interval_seconds != 0).then_some(self.session_interval_seconds);
         listener.session_timer_min_se = MIN_SESSION_INTERVAL_SECONDS;
+        listener.session_check_without_timer_secs =
+            (self.session_check_seconds != 0).then_some(self.session_check_seconds);
         if let Some(ip) = self.media_public_ip {
             let public = NativeNetworkProfile::canonical_address(SocketAddr::new(ip, 0));
             listener = listener.with_media_public_addr(public);
@@ -335,6 +353,7 @@ mod tests {
             media_port_start: 20000,
             media_port_end: 20063,
             session_interval_seconds: 1800,
+            session_check_seconds: 900,
             outbound: None,
             initial: Vec::new(),
             routes: vec![CanonicalTelephoneRoute {
@@ -394,7 +413,7 @@ mod tests {
         stored
             .as_table_mut()
             .unwrap()
-            .remove("session_interval_seconds");
+            .retain(|name, _| !name.starts_with("session_"));
         let mut config: CanonicalTelephoneConfig = stored.try_into().unwrap();
         for (seconds, valid) in [
             (1800, true),
@@ -418,8 +437,20 @@ mod tests {
                     listener.session_timer_secs,
                     (seconds != 0).then_some(seconds)
                 );
+                assert_eq!(listener.session_check_without_timer_secs, Some(900));
             }
         }
+        for (seconds, valid) in [(0, true), (44, false), (45, true), (43_201, false)] {
+            config.session_interval_seconds = 1800;
+            config.session_check_seconds = seconds;
+            assert_eq!(
+                config.validate(NativeNetworkProfile::Local, 4).is_ok(),
+                valid,
+                "{seconds}"
+            );
+        }
+        config.session_check_seconds = 0;
+        assert_eq!(config.listener().session_check_without_timer_secs, None);
     }
     #[test]
     fn media_range_requires_a_complete_adjacent_rtp_rtcp_pair() {

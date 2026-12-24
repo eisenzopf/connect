@@ -36,7 +36,9 @@ There is no public configuration or arbitrary telephone destination command.
 `session_interval_seconds` is the SIP session interval (RFC 4028) that each dial
 offers, 1800 by default. A carrier that agrees is asked at half of it whether the
 call still exists, so a telephone that vanished without a hang-up ends its call. A
-carrier that agrees to none is not asked. `0` offers none; other values run from
+carrier that agrees to none is asked by our own timer instead, every
+`session_check_seconds` (900 by default, `0` never, otherwise 45 to 43200), as
+[the contract allows](../../contracts/connect-operations.md). `session_interval_seconds = 0` offers none; other values run from
 90 to 86400. The carrier answers for the call at its side: a mobile that lost its
 signal counts as present until the carrier itself notices.
 

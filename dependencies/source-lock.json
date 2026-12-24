@@ -4286,6 +4286,12 @@
       "path": "patches/rvoip/connect-sip-session-refresh-signs-of-life.patch",
       "sha256": "7f67b65c02329d78b5b314dc16ed5631507d633f8cb5d115991084f6f2c9117d",
       "source": "End a refreshed call only after 408, 481 or a second silence. Any other refusal is a sign of life and removes the end. A peer that promised to refresh and does not is asked by us first."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-check-without-timer.patch",
+      "sha256": "da4dbf7f342410a7560d9b39a5e31733d20e5a428ef405856785d5e44815e5bc",
+      "source": "Ask a peer that agreed to no session interval now and then whether it still has the call (Config::session_check_without_timer_secs, off by default)."
     }
   ]
 }

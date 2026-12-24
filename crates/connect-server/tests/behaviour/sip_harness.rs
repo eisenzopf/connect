@@ -62,6 +62,8 @@ pub struct Carrier {
     /// How many dials it refuses with 422, because it wants a session time of
     /// at least [`CARRIER_MINIMUM`].
     pub too_small: usize,
+    /// How often we ask it about a call without a session time, in seconds.
+    pub asked_every: u32,
 }
 impl Default for Carrier {
     fn default() -> Self {
@@ -73,6 +75,7 @@ impl Default for Carrier {
             refusals: usize::MAX,
             moved_contact: false,
             too_small: 0,
+            asked_every: 900,
         }
     }
 }
@@ -99,6 +102,7 @@ pub struct Phone {
     pub refreshed: Arc<Mutex<Vec<(Method, u16)>>>,
     answer: Arc<AtomicBool>,
     session_expires: u32,
+    asked_every: u32,
     cseq: AtomicU32,
     rtp_sequence: AtomicU16,
     clock: Instant,
@@ -393,6 +397,7 @@ impl Phone {
             answer,
             answered,
             session_expires: carrier.session_expires.unwrap_or(1800),
+            asked_every: carrier.asked_every,
             cseq: AtomicU32::new(2),
             rtp_sequence: AtomicU16::new(1),
             clock: Instant::now(),
@@ -671,7 +676,7 @@ pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -
     let owner = host.owner.identity_id.clone();
     let (endpoint, route_key) = provision_phone(host, &owner, account);
     let route = replacement_route(&route_key.id, phone.address);
-    let sip_bind = load_telephone(host, vec![route], vec![], None).await;
+    let sip_bind = load_telephone(host, vec![route], vec![], None, phone.asked_every).await;
     PhoneRoute {
         phone,
         endpoint,
@@ -762,6 +767,7 @@ pub async fn load_telephone(
     routes: Vec<CanonicalTelephoneRoute>,
     initial: Vec<InitialTelephonePolicy>,
     outbound: Option<connect_server::config::SipOutboundConfig>,
+    session_check_seconds: u32,
 ) -> SocketAddr {
     let sip_bind = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
@@ -777,6 +783,7 @@ pub async fn load_telephone(
         media_port_start: base,
         media_port_end: base + 63,
         session_interval_seconds: 1800,
+        session_check_seconds,
         outbound,
         initial,
         routes,

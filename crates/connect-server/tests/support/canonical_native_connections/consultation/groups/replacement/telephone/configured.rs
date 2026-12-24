@@ -14,6 +14,7 @@ fn listener_config(credential_id: String) -> CanonicalTelephoneConfig {
         media_port_start: 20100,
         media_port_end: 20163,
         session_interval_seconds: 1800,
+        session_check_seconds: 900,
         outbound: None,
         initial: vec![],
         routes: vec![CanonicalTelephoneRoute {
