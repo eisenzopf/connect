@@ -199,6 +199,22 @@ impl Session {
         !self.interrupted_end && self.terminal_commit.is_none() && self.physically_released()
     }
 
+    /// The adapter has returned from these handoff cuts and cannot say what it
+    /// published. Only the end of the whole Session settles them, so they do
+    /// not keep that end waiting. A cut that is still in flight does.
+    pub(crate) fn release_uncertain_handoffs(&mut self) {
+        let moves = &self.moves;
+        self.publishing.retain(|original| {
+            !moves.get(original).is_some_and(|m| {
+                matches!(m.flow.phase(), MovePhase::Uncertain { .. })
+                    && matches!(
+                        m.request.variant,
+                        MoveVariant::TransferResponsibility { .. }
+                    )
+            })
+        });
+    }
+
     /// A crash between issue and receipt is not a join. The recovered
     /// roster is historical, and no route effects may escape this turn.
     pub(crate) fn hold_interrupted_end(&mut self) {

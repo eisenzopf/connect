@@ -284,6 +284,31 @@ impl Session {
             owner.live.grace_expiry(s, timer, authorized_pending)
         })
     }
+    /// The server ends this Session itself. A decision that is being written
+    /// settles first.
+    pub fn interrupt_member_session(&mut self) -> Result<(Interruption, Vec<Effect>), Refusal> {
+        // A participant's own end may already be waiting for the same cut.
+        self.release_uncertain_handoffs();
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            if owner.pending.is_some() {
+                return Err(Refusal::Unavailable);
+            }
+            owner.live.interrupt(s)
+        })
+    }
+    pub fn member_interruption_joined(
+        &mut self,
+        interruption: &Interruption,
+        original: &OriginalId,
+    ) -> Result<Decision, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            owner
+                .live
+                .interruption_joined(s, interruption, original, s.can_release())
+        })
+    }
     pub fn member_grace_joined(
         &mut self,
         timer: &GraceTimer,

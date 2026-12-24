@@ -10,6 +10,7 @@ use std::sync::Weak;
 pub(super) enum Joining {
     Grace(GraceTimer, Weak<crate::RouteView>),
     Requested(Arc<Pending>),
+    Interrupted(Interruption),
 }
 
 pub(super) struct Pending {
