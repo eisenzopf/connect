@@ -138,9 +138,12 @@ or a browser, and the loop of a private assistant. If an unknown move of the con
 succeeds later, the new device is refused.
 
 The agent did not end this talk and may be in the middle of a sentence. The server
-hands the agent's client a [notice](connect-operations.md#operation-notices) that it is
-back with the remote before it asks the media core for step 3. Neither the restored call
-nor anybody's audio waits until the client has read it.
+puts a [notice](connect-operations.md#operation-notices) that the agent is back with the
+remote into the writer of each of the agent's connected clients. Only then does it ask the
+media core for step 3. That order is all it guarantees. Neither the restored call nor
+anybody's audio waits until the notice is written, received or read, so the remote may
+hear the agent before the agent's client shows it. A client that was away gets the notice
+when it is back, unless the agent has left or consults somebody again by then.
 
 Nobody's credential is needed, because these steps only take rights away. They are
 not an operation of the person who started the consultation, so nobody can cancel,
