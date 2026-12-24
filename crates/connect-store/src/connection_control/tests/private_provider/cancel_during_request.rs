@@ -186,3 +186,66 @@ fn a_cancellation_and_the_media_preparation_at_once_leave_one_outcome() {
         assert_eq!(original(&f, &origin).state, OperationState::Cancelled);
     }
 }
+
+#[test]
+fn a_cancellation_after_the_media_preparation_waits_for_the_readers() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let _receipt = delivered(&f, &context);
+    let _lease = settled(|| {
+        f.store.prepare_native_consultation(
+            try_read(&f, &sources, &candidate, &origin)?,
+            media_plan(&origin, &sources, &candidate),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    // Audio that may still reach somebody keeps such a reader.
+    let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
+    let listening = f.store.try_acquire_authority(&[scope]).unwrap();
+    let refused = try_cancel(&f, &origin, "cancel-prepared").unwrap_err();
+    assert_eq!(refused.code, "authority-busy");
+    drop(listening);
+    let decision = unbusy(|| try_cancel(&f, &origin, "cancel-prepared"));
+    assert_eq!(decision.result.unwrap()["disposition"], "cancel_requested");
+}
+
+thread_local! {
+    static AT_BEGIN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Runs what `AT_BEGIN` holds when this thread begins its next write.
+fn at_begin(sql: &str) {
+    if sql.starts_with("BEGIN IMMEDIATE") {
+        if let Some(run) = AT_BEGIN.take() {
+            run();
+        }
+    }
+}
+
+/// The locks were chosen for an original without media. If its media switch is
+/// there when the write begins, the cancellation must choose them again.
+#[test]
+fn media_prepared_between_admission_and_the_write_refuses_the_cancellation() {
+    let (f, sources, candidate, origin, endpoint) = fresh_fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let _receipt = delivered(&f, &context);
+    settled(|| {
+        f.store.prepare_native_consultation(
+            try_read(&f, &sources, &candidate, &origin)?,
+            media_plan(&origin, &sources, &candidate),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let switches = owner.private_executions.get().unwrap();
+    AT_BEGIN.set(Some(Box::new(switches.hide_for_test(origin.record_id()))));
+    f.store.connection().unwrap().trace(Some(at_begin));
+    let refused = try_cancel(&f, &origin, "cancel-between");
+    f.store.connection().unwrap().trace(None);
+    assert!(AT_BEGIN.take().is_none(), "the write never began");
+    assert_eq!(refused.unwrap_err().code, "authority-busy");
+    let decision = unbusy(|| try_cancel(&f, &origin, "cancel-between"));
+    assert_eq!(decision.result.unwrap()["disposition"], "cancel_requested");
+}
