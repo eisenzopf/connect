@@ -15,6 +15,7 @@ pub(super) mod received_dtmf;
 pub(super) mod signal_fixture;
 pub(super) use signal_fixture::provision_keys;
 pub(crate) use signal_fixture::TaskSessionHost;
+pub(super) use sip_signal::answered;
 mod sip_signal;
 mod subscription_bookkeeping;
 
