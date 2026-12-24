@@ -72,7 +72,7 @@ fn call() -> Call {
         json!({"audio":["opus"]}),
         &[2, 3],
     );
-    for actor in [GIVES, PHONE, TAKES] {
+    for actor in 0..4 {
         let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope.operations.push("stream.subscribe".into());
@@ -126,6 +126,9 @@ impl Call {
         vec![self.gives.clone(), self.takes.clone()]
     }
     fn handoff(&self, disposition: OutgoingDisposition) -> NativeHandoffOrigin {
+        self.handoff_of(self.phone.connection_id(), disposition)
+    }
+    fn handoff_of(&self, kept: &str, disposition: OutgoingDisposition) -> NativeHandoffOrigin {
         let revision = self.f.runtime_session().session.topology_revision;
         let mut command = handoff_reads::command(
             &self.f,
@@ -139,7 +142,7 @@ impl Call {
         else {
             unreachable!()
         };
-        *retained_connid = self.phone.connection_id().into();
+        *retained_connid = kept.into();
         self.f
             .store
             .admit_transition_command(&self.f.keys[GIVES], command.clone())
@@ -234,6 +237,20 @@ impl Call {
         let admin = self.f.store.revalidate(&self.f.admin).unwrap();
         self.f.store.revoke(&admin, credential).unwrap();
     }
+    /// The credential stays valid and may no longer address anyone.
+    fn reach_nobody(&self, credential: &str) {
+        let store = &self.f.store;
+        let owner = store.revalidate(credential).unwrap().identity_id;
+        let writer = store
+            .try_acquire_authority(&[crate::AuthorityScope::identity(
+                &owner,
+                crate::AuthorityMode::Write,
+            )
+            .unwrap()])
+            .unwrap();
+        let c = store.connection_with_authority(&writer).unwrap();
+        crate::identity::direct::Directory::restrict_for_test(&c, credential, false);
+    }
     fn allow(&self, actor: usize, without: &str) {
         let key = &self.f.keys[actor];
         let mut operations = self.f.store.revalidate(key).unwrap().scope.operations;
@@ -270,7 +287,15 @@ fn phone_handoff_read_gives_the_phone_to_the_next_agent_and_a_listener_only() {
 #[test]
 fn phone_handoff_read_ends_with_the_call_and_with_every_right_it_rests_on() {
     for change in [
-        "number", "route", "caller", "next", "agent", "member", "observe",
+        "number",
+        "route",
+        "number-reach",
+        "route-reach",
+        "caller",
+        "next",
+        "agent",
+        "member",
+        "observe",
     ] {
         let call = call();
         let origin = call.handoff(OutgoingDisposition::Observe);
@@ -279,6 +304,9 @@ fn phone_handoff_read_ends_with_the_call_and_with_every_right_it_rests_on() {
         match change {
             "number" => call.revoke(&call.f.keys[PHONE]),
             "route" => call.revoke(&call.route),
+            // Neither credential of the phone may speak for the other.
+            "number-reach" => call.reach_nobody(&call.f.keys[PHONE]),
+            "route-reach" => call.reach_nobody(&call.route),
             // The caller may no longer be sent anything.
             "caller" => call.allow(PHONE, "stream.subscribe"),
             "next" => call.allow(TAKES, "stream.subscribe"),
@@ -308,6 +336,27 @@ fn phone_handoff_read_accounts_for_every_phone_and_refuses_one_that_gives_or_tak
     let twice = [call.phones(), call.phones()].concat();
     assert_eq!(read(&twice).unwrap_err(), "telephone-audience-unsupported");
     assert!(read(&call.phones()).is_ok());
+}
+
+#[test]
+fn a_handoff_of_someone_else_is_refused_while_a_phone_is_in_the_call() {
+    let call = call();
+    let kept = consultation_reads::ready(&call.f, 3);
+    let origin = call.handoff_of(kept.connection_id(), OutgoingDisposition::Observe);
+    let devices = [call.devices(), vec![kept]].concat();
+    let read = |phones: &[SipAudienceOrigin]| {
+        call.f
+            .store
+            .try_handoff_read_with_phones_for_test(&origin, &devices, phones)
+            .map(drop)
+            .map_err(|error| error.code)
+    };
+    assert_eq!(
+        read(&call.phones()).unwrap_err(),
+        "telephone-audience-unsupported"
+    );
+    // Not naming the phone does not hide it.
+    assert_eq!(read(&[]).unwrap_err(), "authority-unavailable");
 }
 
 #[test]
