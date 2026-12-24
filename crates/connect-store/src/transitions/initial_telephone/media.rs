@@ -319,7 +319,17 @@ impl Store {
         &self,
         capture: &InitialTelephoneAnswerCapture,
     ) -> Result<InitialTelephoneAnswerRecorded> {
-        self.record_initial_telephone_answer_with_mode(capture, false)
+        self.record_initial_telephone_answer_with_mode(capture, false, true)
+    }
+    /// Record that the phone of a public call answered, and nothing more. This
+    /// waits for no Session command, so it also works while the Session ends.
+    /// [`Self::record_initial_telephone_answer`] accepts the call afterwards.
+    pub fn observe_initial_telephone_answer(
+        &self,
+        capture: &InitialTelephoneAnswerCapture,
+    ) -> Result<()> {
+        self.record_initial_telephone_answer_with_mode(capture, false, false)
+            .map(|_| ())
     }
     /// Persist an actual answer and its own current consent for the original
     /// private SIP reservation. This does not accept public Session presence,
@@ -331,12 +341,13 @@ impl Store {
         if !capture.signal.origin().source.is_private_candidate() {
             return Err(Error::forbidden());
         }
-        self.record_initial_telephone_answer_with_mode(capture, true)
+        self.record_initial_telephone_answer_with_mode(capture, true, true)
     }
     fn record_initial_telephone_answer_with_mode(
         &self,
         capture: &InitialTelephoneAnswerCapture,
         private: bool,
+        accept: bool,
     ) -> Result<InitialTelephoneAnswerRecorded> {
         let signal = &capture.signal;
         let origin = signal.origin();
@@ -376,6 +387,7 @@ impl Store {
                 private_answer::require(self, &tx, capture, &held)?;
             }
             if !private
+                && accept
                 && !accepted
                 && !row.record.state.terminal()
                 && row.record.state != OperationState::Unknown
@@ -445,7 +457,7 @@ impl Store {
             )?;
             drop(c);
             drop(held);
-            return match topology {
+            return match topology.filter(|_| accept) {
                 Some(revision) => self.public_answer(capture, media, revision),
                 None => Ok(InitialTelephoneAnswerRecorded {
                     media: None,
@@ -490,6 +502,12 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             drop(c);
             drop(held);
+            if !accept {
+                return Ok(InitialTelephoneAnswerRecorded {
+                    media: None,
+                    problem: None,
+                });
+            }
             return self.public_answer(capture, media, revision);
         }
         let notices = self.authority_writer_boundary.operation_mark()?;

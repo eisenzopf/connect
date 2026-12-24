@@ -20,7 +20,9 @@ const NO_CODEC: &str = "none";
 
 #[derive(Clone)]
 pub(super) struct Stored {
-    pub(super) recorded: InitialTelephoneAnswerRecorded,
+    /// A private call is accepted in the same write. A public one still needs
+    /// a Session command, which may have to wait for others.
+    pub(super) accepted: Option<InitialTelephoneAnswerRecorded>,
     /// The codec of the recorded answer, as the route will name it.
     pub(super) codec: String,
 }
@@ -107,18 +109,22 @@ async fn record(
     let private = signal.origin().source().is_private_candidate();
     let capture = signal.capture_answer(signal.sip_call_id(), &codec)?;
     let never = CancellationToken::new();
-    let recorded = until_stored(
+    let accepted = until_stored(
         store,
         [&never, &never],
         Instant::now() + ANSWER_LIFETIME,
         move |store| {
             if private {
-                store.record_private_initial_telephone_answer(&capture)
+                store
+                    .record_private_initial_telephone_answer(&capture)
+                    .map(Some)
             } else {
-                store.record_initial_telephone_answer(&capture)
+                store
+                    .observe_initial_telephone_answer(&capture)
+                    .map(|()| None)
             }
         },
     )
     .await?;
-    Ok(Stored { recorded, codec })
+    Ok(Stored { accepted, codec })
 }

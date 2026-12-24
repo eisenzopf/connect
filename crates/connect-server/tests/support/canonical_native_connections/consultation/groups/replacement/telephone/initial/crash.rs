@@ -186,7 +186,8 @@ fn operation_of(prepared: &Prepared, peer: &PeerSip) -> (rusqlite::Connection, S
 }
 
 /// The phone picked up, the store was busy, and the server died. The phone was
-/// never acknowledged, so it gives up, and the journal shows no answer.
+/// never acknowledged, so it gives up, and the journal shows no answer. Its BYE
+/// after a restart gets a 481.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_a_server_killed_before_the_answer_is_stored_sent_no_ack() {
     let mut victim = dialled("EdDSA").await;
@@ -207,6 +208,33 @@ async fn production_a_server_killed_before_the_answer_is_stored_sent_no_ack() {
     assert_eq!(victim.peer.count(Method::Ack), 0);
     assert_eq!(victim.peer.count(Method::Bye), 0);
     assert_eq!(journal::answers(&db, &call), 0);
+
+    // The phone gives up after a restart. The server knows no such dialog.
+    let config = victim.prepared.config.clone();
+    let sip = config.telephone.as_ref().unwrap().bind;
+    let server = RunningCanonicalServer::start(config).await.unwrap();
+    let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let from = phone.local_addr().unwrap();
+    let bye = format!(
+        "BYE sip:connect@{sip} SIP/2.0\r\n\
+         Via: SIP/2.0/UDP {from};branch=z9hG4bKgivesup;rport\r\n\
+         Max-Forwards: 70\r\n\
+         From: <sip:phone@{from}>;tag=phone\r\n\
+         To: <sip:connect@{sip}>;tag=gone\r\n\
+         Call-ID: {call}\r\n\
+         CSeq: 1 BYE\r\n\
+         Content-Length: 0\r\n\r\n"
+    );
+    phone.send_to(bye.as_bytes(), sip).await.unwrap();
+    let mut reply = [0; 2048];
+    let (length, _) = tokio::time::timeout(Duration::from_secs(5), phone.recv_from(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = String::from_utf8_lossy(&reply[..length]);
+    assert!(reply.starts_with("SIP/2.0 481 "), "{reply}");
+    assert_eq!(journal::answers(&db, &call), 0);
+    server.shutdown().await.unwrap();
 }
 
 /// Killed after the ACK: the answer is in the journal, always.

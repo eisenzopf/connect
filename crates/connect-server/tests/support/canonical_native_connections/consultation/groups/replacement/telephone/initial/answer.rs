@@ -109,7 +109,8 @@ async fn production_an_answer_that_crosses_the_cancel_is_recorded_before_its_ack
             .store
             .session_view(&actor.credential_id, &r.room, "native-session")
             .unwrap();
-    r.client
+    let end = r
+        .client
         .session_command(connect_protocol::session_control::Request {
             operation_id: "answer-end".into(),
             conversation_id: r.room.clone(),
@@ -120,12 +121,15 @@ async fn production_an_answer_that_crosses_the_cancel_is_recorded_before_its_ack
                 reason_code: 1000,
                 reason: "caller gave up".into(),
             },
-        })
-        .await
-        .unwrap();
-    r.peer.wait_method(Method::Cancel).await;
-    assert_eq!(journal::answers(&r.db, &r.call), 0);
-    r.peer.answer("phone").await;
+        });
+    // The command returns when the call is over, so the phone answers during it.
+    let crossed = async {
+        r.peer.wait_method(Method::Cancel).await;
+        assert_eq!(journal::answers(&r.db, &r.call), 0);
+        r.peer.answer("phone").await;
+    };
+    let (ended, ()) = tokio::join!(end, crossed);
+    ended.unwrap();
     r.peer.wait_method(Method::Ack).await;
     r.peer.wait_method(Method::Bye).await;
     assert_eq!(journal::answers(&r.db, &r.call), 1);

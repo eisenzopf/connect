@@ -1579,6 +1579,21 @@ fn public_answer_cannot_use_private_connection_acceptance() {
             .unwrap(),
         0
     );
+    // The answer alone comes first, any number of times. It accepts nothing.
+    for _ in 1..=2 {
+        f.store.observe_initial_telephone_answer(&capture).unwrap();
+        let accepted: Vec<bool> = f
+            .store
+            .connection()
+            .unwrap()
+            .prepare("SELECT accepted FROM issued_initial_telephone_answers")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(accepted, [false]);
+    }
     assert!(f
         .store
         .record_initial_telephone_answer(&capture)
