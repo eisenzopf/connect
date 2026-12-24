@@ -43,10 +43,16 @@ after membership/public-scope changes without another media submission.
 Known limits of browser and native readiness, which both require media in every
 negotiated direction:
 
-- A Participant whose client sends no packet at all keeps the Session accepted
-  until the first one. The Browser SDK's mute still sends silence and counts.
-- A listen-only client flows from what it hears, but a speaker who negotiated
-  both directions and hears nobody does not. That Session stays accepted.
+- A browser that never sends on a negotiated audio stream is not admitted at
+  all: its offer fails when the setup deadline passes. A browser that is
+  admitted and then falls silent before its first authenticated packet crosses
+  the activated ports keeps the Session accepted until it is heard. A native
+  client that sends nothing also keeps the Session accepted. The Browser SDK's
+  mute still sends silence and counts.
+- A browser offer that only listens is refused as `unsupported_feature`. A
+  listen-only native client flows from what it hears, but a speaker who
+  negotiated both directions and hears nobody does not. That Session stays
+  accepted.
 
 Telephone readiness differs: it follows the owned connected dialog and guarded
 media admission and waits for no packet in either direction.

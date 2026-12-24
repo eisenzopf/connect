@@ -29,7 +29,7 @@ pub(super) fn request(cid: &str, i: usize, sdp: &str) -> Value {
         }),
     )
 }
-fn video_producer(
+pub(super) fn video_producer(
     peer: &Arc<RvoipPeerConnection>,
     frame: Vec<u8>,
 ) -> (CancellationToken, tokio::task::JoinHandle<u64>) {
