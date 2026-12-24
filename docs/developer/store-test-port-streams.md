@@ -3,8 +3,8 @@
 On ef9757ebd, 89 of the 520 `connect-store` library tests in nine groups
 failed: they set up or read state in tables that the product no longer uses.
 The installed owner now holds that state in Rust and in the signed journal.
-This change ports 82 of them. Seven test work that left the Store; they stay
-as they were, still fail, and are proposed for removal below.
+This change ports 82 of them. Seven test work that left the Store: six are
+removed and one stays as it was and still fails, as explained below.
 
 Results are from a Claude cloud sandbox (x86-64 Linux). They have not run on the
 owner's Mac or the ARM VM.
@@ -217,17 +217,23 @@ credential issue limits behind it, the cancellation, permission, endpoint revisi
 and expiry checks of a private consultation's parent, one membership check of a
 stream command, and one ownership check of a reconciliation read.
 
-## Proposed removals
+## Removed tests
 
 The Store no longer starts a Session, ends one after the reconnect grace, or
-writes either. These seven stay in `flow_facts/moved_out.rs`, unchanged and
-failing, until someone agrees to remove them.
+writes either. Both independent reviews of PR 27 agreed to remove six old tests of
+those writes. A seventh, `reconnect_expiry_storage_failure_...`, stays in
+`flow_facts/moved_out.rs` and fails. It found that a refused save after the
+reconnect grace loses the end of the Session, and goes when that is repaired and
+tested on a server.
 
-| Test (`flow_facts::moved_out::`) | Covered by |
+`reconcile_session_reconnect`, `reconnect_turn`, `reconnect_observation` and
+`session_started_template` have no caller in the product. About forty other
+unported tests still call them, so they go with the last of those.
+
+| Removed test (`flow_facts::moved_out::`) | Covered by |
 | --- | --- |
 | `session_activation_waits_for_each_accepted_participant_...`, `session_activation_requires_participant_coverage_...`, `session_activation_does_not_require_expired_parent_intent_...` | connect-service `start_counts_current_participant_epochs_not_the_number_of_ready_devices` |
 | `connected_reconnect_boundary_clearing_...`, `reconnect_connected_native_activation_...` | connect-session-runtime `membership_is_not_public_presence_and_duplicates_never_restart_grace`; connect-service `loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance` |
-| `reconnect_expiry_storage_failure_...` | connect-service `reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline` and `final_end_receipt_waits_for_the_exact_committed_departure_and_reopens` |
 | `expired_grace_waits_only_for_a_current_negotiation_...` | connect-session-runtime `only_a_current_unexpired_offer_defers_reconnect_expiry`; connect-service `reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline` |
 
 ## Code that nothing reaches any more
