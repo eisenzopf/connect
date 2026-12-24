@@ -307,6 +307,20 @@ async fn count(f: &Fixture, want: usize) {
     .await
     .expect("shared physical count deadline");
 }
+/// One sealed fact holds the command, however often it was repeated. The
+/// retired operations table gets no second copy.
+fn stored_once(f: &Fixture, mutation: &str) {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let db = rusqlite::Connection::open_with_flags(&f.config.database, flags).unwrap();
+    let count = |sql| {
+        db.query_row(sql, [mutation], |r| r.get::<_, u64>(0))
+            .unwrap()
+    };
+    let journal = "SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1";
+    assert_eq!(count(journal), 1, "{mutation}");
+    let retired = "SELECT count(*) FROM operations WHERE operation_id=?1";
+    assert_eq!(count(retired), 0, "{mutation}");
+}
 async fn control(algorithm: &str) {
     let f = configured(algorithm, 8, None).await;
     let discovery = connect_client::canonical::CanonicalHttpClient::open(canonical_http_config(&f))
@@ -345,13 +359,7 @@ async fn control(algorithm: &str) {
         status.state,
         rvoip_uctp::v2::payloads::OperationState::Completed
     );
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM operations WHERE operation_id='wss-original-create' AND owner_id=?1",[&f.client.identity_id],|r|r.get::<_,u64>(0)).unwrap(),1);
-    drop(db);
+    stored_once(&f, "wss-original-create");
     native.shutdown().await.unwrap();
     f.server.shutdown().await.unwrap();
     second.closed().await;
@@ -535,21 +543,7 @@ async fn production_sdk(algorithm: &str) {
     assert_eq!(value["passed"], true);
     println!("wss_sdk_evidence {value}");
     count(&f, 0).await;
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM operations WHERE operation_id='wss-sdk-original'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    drop(db);
+    stored_once(&f, "wss-sdk-original");
     f.server.shutdown().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
