@@ -277,8 +277,7 @@ impl Store {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn waiting_writers_for_test(&self) -> usize {
-        let control = self.media_authorization.control.lock();
-        control.map_or(usize::MAX, |state| state.writers.len())
+        self.media_authorization.waiting_writers_for_test()
     }
 
     /// A writer that takes only what is free and never waits, so it holds

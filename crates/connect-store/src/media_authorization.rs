@@ -1231,6 +1231,12 @@ impl Registry {
             id,
         })
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn waiting_writers_for_test(&self) -> usize {
+        let control = self.control.lock();
+        control.map_or(usize::MAX, |state| state.writers.len())
+    }
+
     /// Promotion from a standalone owner changes the eligibility predicate
     /// for already published standalone replacement preparations.
     pub(crate) fn owner_changed(&self) {
