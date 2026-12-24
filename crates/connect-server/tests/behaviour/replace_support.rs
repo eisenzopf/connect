@@ -637,22 +637,25 @@ async fn session(
 
 /// The Session's current topology revision, read through the public SDK.
 pub(crate) async fn topology_revision(call: &Call) -> u64 {
+    session_now(call).await.topology_revision.get()
+}
+
+/// The Session as an observer reads it now.
+pub(crate) async fn session_now(call: &Call) -> connect_client::sdk::SessionSnapshot {
     let cid = &call.cid;
     let client =
         connect_client::sdk::Client::connect(call.observer.clone(), "tnt_default".parse().unwrap())
             .await
             .unwrap();
     let options = connect_client::sdk::RequestOptions::new(Duration::from_secs(10)).unwrap();
-    let revision = client
+    let snapshot = client
         .conversation_by_id(cid.parse().unwrap())
         .session_by_id(SESSION.parse().unwrap())
         .refresh(options.clone())
         .await
-        .unwrap()
-        .topology_revision
-        .get();
+        .unwrap();
     let _ = client.close(options).await;
-    revision
+    snapshot
 }
 
 /// A controller credential for the replaced identity. `replace` controls

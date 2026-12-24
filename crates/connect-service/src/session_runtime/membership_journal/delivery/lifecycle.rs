@@ -10,7 +10,7 @@ use connect_protocol::events::{
     SessionParticipantJoined, SessionParticipantLeft, SessionSnapshot, SessionStarted,
 };
 use connect_session_runtime::{
-    membership::{GraceTimer, PresenceState, SessionMember, SessionMembership},
+    membership::{GraceTimer, Interruption, PresenceState, SessionMember, SessionMembership},
     ConnectionId,
 };
 use serde_json::Value;
@@ -125,6 +125,8 @@ pub(super) struct Live {
     // Only updated after confirmed commit.
     started: bool,
     grace: Option<(u64, i64)>,
+    /// A handoff stopped half way. The next turn ends this Session.
+    interrupted: bool,
     terminal: bool,
     generation: u64,
 }
@@ -534,6 +536,21 @@ impl DeliveryIndex {
             events.wake.notify_one();
         }
         queue.resume_topology(sid, revision, &events.wake);
+    }
+
+    /// A handoff of this Session stopped after its media switch began, and
+    /// nobody can say what it changed. Safe to call from a `Drop`.
+    pub(crate) fn interrupt(&self, sid: &str) {
+        let Some(events) = self.events.get() else {
+            return;
+        };
+        let mut queue = events.lock();
+        let Some(live) = queue.sessions.get_mut(sid).filter(|live| !live.terminal) else {
+            return;
+        };
+        live.interrupted = true;
+        queue.dirty(sid);
+        events.wake.notify_one();
     }
 
     pub(crate) fn signal(&self, sid: &str) {

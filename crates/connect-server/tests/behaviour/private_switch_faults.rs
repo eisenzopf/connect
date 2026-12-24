@@ -321,7 +321,41 @@ async fn a_revocation_works_at_once_while_a_handoff_waits_to_be_saved() {
     scene.close_unsettled(call).await;
 }
 
-/// Nobody can say whether the switch happened. No status request and no
+/// A handoff stops half way, so nobody can say who hears whom. The server ends
+/// the call itself, and says why. The handoff is never called failed or done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoff_that_stops_half_way_ends_the_call() {
+    for fault in [SwitchFault::Panics, SwitchFault::AnswerLost] {
+        let (call, mut scene) = Scene::new().await;
+        let voices = scene.voices();
+        on_air(&call, voices, async {
+            let s = &mut scene;
+            let leg = s.consult(&call, "consult").await;
+            s.private(&leg, PRIVATE, "in private").await;
+            assert_ne!(replace_support::session_now(&call).await.state, "ended");
+            s.faults.arm(fault);
+            s.desk.ask_hand_off(&call, &leg, "handoff").await;
+            let until = Instant::now() + SOON;
+            let ended = loop {
+                let session = replace_support::session_now(&call).await;
+                if session.state == "ended" {
+                    break session;
+                }
+                assert!(Instant::now() < until, "{fault:?}: {session:?}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            assert!(s.faults.happened());
+            assert_eq!(ended.ended_reason.as_deref(), Some("handoff-interrupted"));
+            s.stays_open(&call, "handoff").await;
+            silent(&s.at_caller, &[PRIVATE], "private audio was released");
+        })
+        .await;
+        scene.nobody_hears(&call).await;
+        scene.close_unsettled(call).await;
+    }
+}
+
+/// Nobody can say whether a consultation or its return switched. No status request and no
 /// cancellation calls it failed or done, and the call can still be ended. The
 /// Store tests check that its deadline makes it `unknown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -329,7 +363,6 @@ async fn an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end()
     for (step, fault) in [
         ("consult", SwitchFault::Panics),
         ("consult", SwitchFault::AnswerLost),
-        ("handoff", SwitchFault::AnswerLost),
         ("return", SwitchFault::Panics),
         ("return", SwitchFault::AnswerLost),
     ] {
@@ -344,11 +377,7 @@ async fn an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end()
             } else {
                 let leg = s.consult(&call, "consult").await;
                 s.faults.arm(fault);
-                if step == "handoff" {
-                    s.desk.ask_hand_off(&call, &leg, step).await;
-                } else {
-                    s.desk.ask_back(&call, &leg, step).await;
-                }
+                s.desk.ask_back(&call, &leg, step).await;
             }
             let until = Instant::now() + SOON;
             while !s.faults.happened() {

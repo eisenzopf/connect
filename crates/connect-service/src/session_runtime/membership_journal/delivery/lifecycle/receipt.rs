@@ -3,6 +3,7 @@
 //! authorization data from a recovered body is used as a live credential.
 use super::*;
 use connect_durable::{session_journal::Entry, Reads};
+use connect_session_runtime::membership::INTERRUPTED;
 
 impl Live {
     /// Fold the Connection rows of one committed fact, in journal order.
@@ -716,36 +717,42 @@ impl Replay {
                     views.project_lifecycle(sid, base, "active", fact.occurred_ms, None)?
                 }
                 JournalData::SessionEnded(v) => {
-                    if v.ended_at != fact.occurred_ms / 1000
-                        || !matches!(
-                            v.reason.as_str(),
-                            "reconnect-grace-expired" | FAILED_CONSULTATION
-                        )
-                        || v.by_participant.is_some()
-                    {
+                    if v.ended_at != fact.occurred_ms / 1000 || v.by_participant.is_some() {
                         return Err(Refusal::Conflict);
                     }
                     let id = OriginalId::new(&v.reason).map_err(|_| Refusal::WrongScope)?;
-                    if v.reason == FAILED_CONSULTATION {
-                        scratch
-                            .turn(slot, 0, |s| {
-                                s.fail_member_session()?;
-                                s.member_failure_joined(&id)
-                            })
-                            .map_err(|_| Refusal::Unavailable)??;
-                    } else {
-                        scratch
-                            .turn(slot, 0, |s| s.recover_public_loss(None))
-                            .map_err(|_| Refusal::Unavailable)??;
-                        let timer = scratch
-                            .read_membership(slot, |m| m.grace_timer().cloned())?
-                            .ok_or(Refusal::Conflict)?;
-                        scratch
-                            .turn(slot, timer.at, |s| {
-                                s.expire_member_grace(&timer, false)?;
-                                s.member_grace_joined(&timer, &id)
-                            })
-                            .map_err(|_| Refusal::Unavailable)??;
+                    match v.reason.as_str() {
+                        "reconnect-grace-expired" => {
+                            scratch
+                                .turn(slot, 0, |s| s.recover_public_loss(None))
+                                .map_err(|_| Refusal::Unavailable)??;
+                            let timer = scratch
+                                .read_membership(slot, |m| m.grace_timer().cloned())?
+                                .ok_or(Refusal::Conflict)?;
+                            scratch
+                                .turn(slot, timer.at, |s| {
+                                    s.expire_member_grace(&timer, false)?;
+                                    s.member_grace_joined(&timer, &id)
+                                })
+                                .map_err(|_| Refusal::Unavailable)??;
+                        }
+                        INTERRUPTED => {
+                            scratch
+                                .turn(slot, 0, |s| {
+                                    let (interruption, _) = s.interrupt_member_session()?;
+                                    s.member_interruption_joined(&interruption, &id)
+                                })
+                                .map_err(|_| Refusal::Unavailable)??;
+                        }
+                        FAILED_CONSULTATION => {
+                            scratch
+                                .turn(slot, 0, |s| {
+                                    s.fail_member_session()?;
+                                    s.member_failure_joined(&id)
+                                })
+                                .map_err(|_| Refusal::Unavailable)??;
+                        }
+                        _ => return Err(Refusal::Conflict),
                     }
                     views.project_lifecycle(
                         sid,
