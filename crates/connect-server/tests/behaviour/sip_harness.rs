@@ -45,6 +45,7 @@ pub struct Carrier {
     pub session_expires: Option<u32>,
     /// The carrier says that it refreshes the call itself.
     pub refreshes_itself: bool,
+    /// Its answer to a refresh of ours. 0 is no answer at all.
     pub update: u16,
     pub reinvite: u16,
     /// How many of our re-INVITEs get that answer; the rest get a 200.
@@ -81,6 +82,8 @@ pub struct Phone {
     pub answered: Arc<tokio::sync::Notify>,
     /// The media direction in each INVITE of the server.
     pub offered: Arc<Mutex<Vec<String>>>,
+    /// `Session-Expires`, `Min-SE` and `Supported` of each INVITE of the server.
+    pub timers: Arc<Mutex<Vec<[Option<String>; 3]>>>,
     /// Final statuses we gave to the server's own refreshes, in order.
     pub refreshed: Arc<Mutex<Vec<(Method, u16)>>>,
     answer: Arc<AtomicBool>,
@@ -119,12 +122,14 @@ impl Phone {
         let refresh_ports = Arc::new(Mutex::new(Vec::new()));
         let refreshed = Arc::new(Mutex::new(Vec::new()));
         let offered = Arc::new(Mutex::new(Vec::new()));
+        let timers = Arc::new(Mutex::new(Vec::new()));
         let answer = Arc::new(AtomicBool::new(answer));
         let answered = Arc::new(tokio::sync::Notify::new());
         let task = {
             let answered = answered.clone();
             let refreshed = refreshed.clone();
             let offered = offered.clone();
+            let timers = timers.clone();
             let main = socket.clone();
             let contact = if carrier.moved_contact {
                 elsewhere.local_addr().unwrap()
@@ -188,6 +193,14 @@ impl Phone {
                             .find(|direction| sdp.contains(&format!("a={direction}")))
                             .unwrap_or("none");
                         offered.lock().unwrap().push(direction.into());
+                        timers.lock().unwrap().push(
+                            [
+                                HeaderName::SessionExpires,
+                                HeaderName::MinSE,
+                                HeaderName::Supported,
+                            ]
+                            .map(|name| request.raw_header_value(&name)),
+                        );
                     }
                     let running = request.to().and_then(|to| to.tag()).is_some();
                     let refusal = match request.method() {
@@ -209,6 +222,9 @@ impl Phone {
                     };
                     if let Some(status) = refusal {
                         refreshed.lock().unwrap().push((request.method(), status));
+                        if status == 0 {
+                            continue;
+                        }
                         if status != 200 {
                             if request.method() == Method::Invite {
                                 invites
@@ -343,6 +359,7 @@ impl Phone {
             refresh_ports,
             refreshed,
             offered,
+            timers,
             answer,
             answered,
             session_expires: carrier.session_expires.unwrap_or(1800),
@@ -684,6 +701,7 @@ pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -
             bind: sip_bind,
             media_port_start: base,
             media_port_end: base + 63,
+            session_interval_seconds: 1800,
             outbound: None,
             initial: vec![],
             routes: vec![

@@ -20,7 +20,8 @@ answers that reply by ending the call.
 Decisions already taken:
 
 - Nothing new is stored. The five dialog fields are not recorded.
-- Session timers stay off.
+- Each dial offers a SIP session interval, 1,800 seconds by default. That changes
+  nothing here: a late reply gets no refresh, because the call was never set up.
 - No polling, no retry timer and no second INVITE.
 - A call that was answered **and acknowledged** before the crash stays a stated
   gap. Its far end has no reason to send another reply.

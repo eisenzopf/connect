@@ -640,6 +640,64 @@ async fn our_refresh_by_invite_keeps_a_held_phone_on_hold() {
     close(call).await;
     host.finish().await;
 }
+/// Each dial offers a session time and asks to be the one who refreshes. The
+/// carrier here agrees to none, and the call goes on without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dial_offers_a_session_time() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "offer-transfer").await;
+    let timers = route.phone.timers.lock().unwrap().clone();
+    observe("offered-timers", format!("{timers:?}"));
+    let [[expires, minimum, supported]] = timers.as_slice() else {
+        panic!("one INVITE from us: {timers:?}");
+    };
+    assert_eq!(expires.as_deref(), Some("1800;refresher=uac"));
+    assert_eq!(minimum.as_deref(), Some("90"));
+    assert!(supported
+        .as_deref()
+        .is_some_and(|tags| tags.split(',').any(|tag| tag.trim() == "timer")));
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    close(call).await;
+    host.finish().await;
+}
+/// The phone's side vanished without a hang-up. The call ends once nobody
+/// answers our refreshes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_vanished_ends_after_unanswered_refreshes() {
+    let carrier = Carrier {
+        session_expires: Some(40),
+        update: 0,
+        reinvite: 0,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "vanished-transfer").await;
+    let started = Instant::now();
+    let after = wait_connection(
+        &transfer.reader,
+        &call.cid,
+        &phone,
+        "retired",
+        Duration::from_secs(100),
+    )
+    .await;
+    observe(
+        "vanished-phone",
+        format!(
+            "{:?} {after:?} after {:?}",
+            route.phone.refreshed.lock().unwrap(),
+            started.elapsed()
+        ),
+    );
+    assert_eq!(after.map(|s| s.0), Some("retired".into()));
+    assert!(!route.phone.refreshed.lock().unwrap().is_empty());
+    close(call).await;
+    host.finish().await;
+}
 /// The carrier no longer knows the call: that alone ends it at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn our_refresh_ends_a_call_the_carrier_no_longer_knows() {
