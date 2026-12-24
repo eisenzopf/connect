@@ -10,7 +10,7 @@ use connect_protocol::events::{
     SessionParticipantJoined, SessionParticipantLeft, SessionSnapshot, SessionStarted,
 };
 use connect_session_runtime::{
-    membership::{GraceTimer, PresenceState, SessionMember, SessionMembership},
+    membership::{GraceTimer, Interruption, PresenceState, SessionMember, SessionMembership},
     ConnectionId,
 };
 use serde_json::Value;
@@ -24,6 +24,8 @@ use tokio::sync::Notify;
 mod departure;
 use departure::Departure;
 pub(crate) use departure::EndClaim;
+#[path = "lifecycle/interrupted.rs"]
+mod interrupted;
 #[path = "lifecycle/journal.rs"]
 mod journal;
 #[path = "lifecycle/receipt.rs"]
@@ -106,6 +108,8 @@ pub(super) struct Live {
     // Only updated after confirmed commit.
     started: bool,
     grace: Option<(u64, i64)>,
+    /// A handoff stopped half way, and `interrupted.rs` ends this Session.
+    interrupted: bool,
     terminal: bool,
     generation: u64,
 }
@@ -452,6 +456,17 @@ impl DeliveryIndex {
             events.wake.notify_one();
         }
         queue.resume_topology(sid, revision, &events.wake);
+    }
+
+    /// The end of this Session belongs to one task now. False if it already
+    /// did, or if the Session has ended.
+    fn interrupted(&self, sid: &str) -> bool {
+        self.events.get().is_some_and(|events| {
+            let mut queue = events.lock();
+            queue.sessions.get_mut(sid).is_some_and(|live| {
+                !live.terminal && !std::mem::replace(&mut live.interrupted, true)
+            })
+        })
     }
 
     pub(crate) fn signal(&self, sid: &str) {

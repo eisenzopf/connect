@@ -58,6 +58,8 @@ impl HandoffFinalCurrent for Current<'_> {
     ) -> rvoip_core::staged_streams::ControlResult<
         Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
     > {
+        #[cfg(feature = "test-support")]
+        self.i.policy.switch_faults.inside()?;
         if self
             .candidate_lifetime
             .is_none_or(|candidate| !candidate.peer_ended())
@@ -135,10 +137,71 @@ impl HandoffFinalCurrent for Current<'_> {
             && self.bank.participant_current(controller, source, None)
     }
 }
+/// What Core said about the one switch of this attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Switch {
+    /// Core was never entered, or answered that it published nothing.
+    Unchanged,
+    /// Core was entered and has not answered.
+    Entered,
+    /// Core answered that part of the switch may have happened.
+    Possible,
+}
+impl Switch {
+    /// An ended attempt changed nothing only if Core said so, its begin is
+    /// certain, and the prepared switch and its resources are gone. Until then
+    /// the same object could still switch.
+    fn proves_no_effect(self, begin_unknown: bool, retired: bool) -> bool {
+        self == Self::Unchanged && !begin_unknown && retired
+    }
+}
+/// Ends the Session when this handoff stops after Core was entered and before
+/// anybody knows and has saved what it changed. That covers a worker that
+/// panics and a Store that refuses the result for good. A stopping server
+/// ends all its Sessions anyway.
+pub(super) struct HalfSwitched {
+    runtime: Arc<Runtime>,
+    session: String,
+    switch: Switch,
+    saved: std::sync::atomic::AtomicBool,
+}
+impl HalfSwitched {
+    fn new(runtime: &Arc<Runtime>, session: &SessionId) -> Self {
+        Self {
+            runtime: runtime.clone(),
+            session: session.as_str().to_owned(),
+            switch: Switch::Unchanged,
+            saved: Default::default(),
+        }
+    }
+    /// The Store has what Core changed.
+    pub(super) fn saved(&self) {
+        self.saved.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+impl Drop for HalfSwitched {
+    fn drop(&mut self) {
+        if self.switch == Switch::Unchanged
+            || *self.saved.get_mut()
+            || self.runtime.stop.is_cancelled()
+        {
+            return;
+        }
+        tracing::error!(target: "connect_service::canonical_handoff", session = self.session,
+            switch = ?self.switch, "A handoff stopped half way, so its Session ends");
+        self.runtime.end_half_switched(&self.session);
+    }
+}
 pub(super) enum Outcome {
+    /// Nobody's audio, role or connection changed.
+    NotApplied {
+        attempt: connect_store::NativeHandoffAttempt,
+        error: Error,
+    },
     Uncertain {
         attempt: connect_store::NativeHandoffAttempt,
         error: Error,
+        half: HalfSwitched,
     },
     Published {
         attempt: connect_store::NativeHandoffAttempt,
@@ -146,6 +209,7 @@ pub(super) enum Outcome {
         handle: AudioHandoffHandle,
         observed: ObservationCustody,
         cleanup: Result<()>,
+        half: HalfSwitched,
     },
 }
 enum Turn {
@@ -345,6 +409,7 @@ impl Runtime {
         let mut post = PostCustody::new(self, lease.attempt_binding())?;
         let mut prepared = Some(cut);
         let mut after_unpublished = false;
+        let mut half = HalfSwitched::new(self, sid);
         let mut attempt: Option<connect_store::NativeHandoffAttempt> = None;
         let mut timing = CutTiming {
             entered: tokio::time::Instant::now(),
@@ -629,6 +694,7 @@ impl Runtime {
                     )?;
                     let mut commit = || {
                         pilot_mark("physical_enter");
+                        half.switch = Switch::Entered;
                         // Hold the real Session model through this one attempt.
                         // Core itself then reports the contention.
                         #[cfg(feature = "test-support")]
@@ -677,7 +743,10 @@ impl Runtime {
                         commit()
                     };
                     let result = match physical {
-                        ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
+                        ManagedCutAttempt::StillUnpublished(same) => {
+                            half.switch = Switch::Unchanged;
+                            Turn::Still(same)
+                        }
                         ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
                             outcome,
                             handle,
@@ -710,6 +779,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
+                            half.switch = Switch::Unchanged;
                             core_failure = Some(("refused", obligation.failure_boundary(), error));
                             post.install(obligation);
                             Turn::Terminal(Error::forbidden())
@@ -718,6 +788,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
+                            half.switch = Switch::Possible;
                             core_failure =
                                 Some(("effect-possible", obligation.failure_boundary(), error));
                             post.install(obligation);
@@ -783,6 +854,7 @@ impl Runtime {
                         handle,
                         observed,
                         cleanup,
+                        half,
                     });
                 }
                 result => {
@@ -815,12 +887,26 @@ impl Runtime {
                     }
                     let observer = post.release();
                     drop(turn_resources.take());
+                    drop(prepared.take());
                     let cleanup_confirmed = observer.wait().await.is_ok();
                     let Some(attempt) = attempt.take() else {
                         return Err(error);
                     };
                     timing.report(&attempt, phase, &error, core_failure, cleanup_confirmed);
-                    return Ok(Outcome::Uncertain { attempt, error });
+                    return Ok(
+                        if half
+                            .switch
+                            .proves_no_effect(begin_unknown, cleanup_confirmed)
+                        {
+                            Outcome::NotApplied { attempt, error }
+                        } else {
+                            Outcome::Uncertain {
+                                attempt,
+                                error,
+                                half,
+                            }
+                        },
+                    );
                 }
             }
             if let Err(error) = self
@@ -829,6 +915,7 @@ impl Runtime {
             {
                 let observer = post.release();
                 drop(turn_resources.take());
+                drop(prepared.take());
                 let cleanup_confirmed = observer.wait().await.is_ok();
                 let Some(attempt) = attempt.take() else {
                     return Err(error);
@@ -840,7 +927,20 @@ impl Runtime {
                     core_failure,
                     cleanup_confirmed,
                 );
-                return Ok(Outcome::Uncertain { attempt, error });
+                return Ok(
+                    if half
+                        .switch
+                        .proves_no_effect(begin_unknown, cleanup_confirmed)
+                    {
+                        Outcome::NotApplied { attempt, error }
+                    } else {
+                        Outcome::Uncertain {
+                            attempt,
+                            error,
+                            half,
+                        }
+                    },
+                );
             }
         }
     }
@@ -849,6 +949,17 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_finished_switch_that_core_never_published_proves_no_effect() {
+        assert!(Switch::Unchanged.proves_no_effect(false, true));
+        // The begin may still commit, or the same prepared switch still act.
+        assert!(!Switch::Unchanged.proves_no_effect(true, true));
+        assert!(!Switch::Unchanged.proves_no_effect(false, false));
+        for unclear in [Switch::Entered, Switch::Possible] {
+            assert!(!unclear.proves_no_effect(false, true), "{unclear:?}");
+        }
+    }
 
     #[test]
     fn native_handoff_clock_projection_keeps_crossed_second_and_original_lease_ceiling() {

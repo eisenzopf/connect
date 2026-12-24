@@ -578,9 +578,13 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
     // Both old dependencies occupy their own scan window. The third page
     // reclaims the eligible event and atomically advances the cursor floor.
     for _ in 0..3 {
-        f.store
+        let started = crate::now();
+        let next = f
+            .store
             .sweep_runtime_history_at(&mut history, before, 1)
             .unwrap();
+        // A full page asks for the next one at once.
+        assert!(next.is_some_and(|at| (started..=crate::now()).contains(&at)));
     }
     assert_eq!(f.store.prune_journal_before(before, 1).unwrap(), 0);
     {
@@ -606,6 +610,15 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             )
             .unwrap());
     }
+    // With nothing left to scan, the next sweep waits for the exact second
+    // the oldest younger row reaches the minimum age.
+    let mut rest = crate::RuntimeHistoryCursor::default();
+    assert_eq!(
+        f.store
+            .sweep_runtime_history_at(&mut rest, before, 128)
+            .unwrap(),
+        Some(before + 1 + crate::RuntimeHistoryCursor::MINIMUM_AGE)
+    );
     drop(held);
     let page = f.events(0, &cursor, 1);
     assert!(page.resync_required);

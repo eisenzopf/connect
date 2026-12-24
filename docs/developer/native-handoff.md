@@ -123,9 +123,38 @@ adopt this native attempt or manufacture a result.
 `begin_native_handoff` consumes a prepared lease plus its fresh exact reader and
 atomically marks the single possibly submitted attempt. Duplicate begin, stale
 roles/revisions/generations, cancellation and changed target grants refuse before
-execution. An error after begin records uncertainty and keeps the reservation;
-it never authorizes another Core call. Restart fails an unsubmitted preparation,
-keeps a possibly submitted attempt unknown, and cannot borrow predecessor tokens.
+execution. An error after begin never authorizes another Core call. If Core was
+never entered or answered that it published nothing, and the prepared switch is
+gone, the handoff ends `failed` (or `cancelled` when that was requested) with
+`problem.code=native-handoff-not-applied`. Both people keep what they had and the
+next handoff may follow. Every other error records uncertainty and keeps the
+reservation. Restart fails an unsubmitted preparation, keeps a possibly submitted
+attempt unknown, and cannot borrow predecessor tokens.
+
+A published handoff that waits to be saved keeps the next Session revision, so
+`session.end` answers `conflict` until it is saved. That refusal asks the Store
+again.
+
+If the switch began and the server can't learn or save what Core did, nobody knows
+who hears whom. That is so when the worker died, when Core could not say, or when
+the Store refuses the result for good. The server then ends the Session itself. It
+fences all media at once, waits until the media has stopped, and records the end
+with the reason `handoff-interrupted` and no participant as its author. If that
+record can't be written, the call stays silent and the next Store release or commit
+brings the next try. If its media never confirms that it stopped, or its roster is
+lost, there is no further try: the call stays silent and looks open until the server
+restarts. The handoff ends `unknown`. The call does not end when a handoff only waits
+for a busy Store, or when the switch is saved and only its completion is missing.
+
+A server that crashes before it records that end leaves no trace of the interruption.
+After the restart the handoff is `unknown`, and the call ends by its reconnect grace or
+goes on with new connections.
+
+If Core itself crashes before its first effect, the handoff ends `failed` and the call
+goes on. Core then refuses another handoff on the same connections. Removing a person or
+revoking a key still stops their audio at once.
+Consultations and returns that stop this way keep their reservation, and
+`session.end` works for them.
 
 The trusted native runtime may turn an actual paired Core media/participant
 observation into `NativeHandoffApplied`. Attribution must match the original
@@ -201,7 +230,8 @@ exact accepted owner command under a current named grant, with no worker, native
 custody or effect. It records an attributable `problem`, a failed intention and
 one operation event; replay changes nothing. It can report a changed target
 policy without pretending that policy remains executable. It cannot turn a
-prepared or possibly submitted attempt into a known failure. The coordinator
+prepared or submitted attempt into a known failure; only that attempt can prove
+that it changed nothing (`record_native_handoff_not_applied`). The coordinator
 distinguishes missing actual decoded audio (`not-ready`) from a definitive
 unsupported profile or policy refusal. Status and transition replies preserve
 the durable optional `problem` through the typed SDK and HTTP surface.
@@ -285,10 +315,12 @@ qualification before adding a compatibility edge.
 [Reviewed model identities and directions](../../orchestration/native-handoff-recovery.json)
 
 If a compatible server finds a confirmed physical switch with unfinished Session
-role projection after process death, the signed caller recovers the original as
-`unknown` with the confirmed effect. A reader that cannot interpret the admission
+role projection after process death, the signed caller reads the original as
+`unknown` with the confirmed effect. Nobody is left to report that switch, so the
+result is final. A reader that cannot interpret the admission
 binding returns `unknown` with `problem.code=unsupported-orchestration-model`
-to a currently authorized caller. The unfinished original, its revision and its
+to a currently authorized caller. That is what the caller can read now, not the
+stored result. The unfinished original, its revision and its
 applied observation remain available for a compatible server. This also applies
 to Rust-owned originals whose older admission observation lacks a model pin.
 Retry using the same logical operation ID.

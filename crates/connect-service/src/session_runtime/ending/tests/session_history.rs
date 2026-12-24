@@ -274,3 +274,125 @@ async fn session_facts_keep_their_versions_source_and_private_operation_names_ac
     ));
     service.drain_canonical_runtime().await.unwrap();
 }
+
+/// A provider request keeps the Session as its claim selected it. A later end
+/// is neither put into that request nor a reason to refuse it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claimed_provider_request_keeps_the_session_state_it_selected() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("provider.sqlite"));
+    let store = &world.store;
+    let peer = store
+        .membership_snapshot(&world.key, &world.conversation)
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|p| p.identity_id != world.owner)
+        .unwrap();
+    let service = crate::Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    let expiry = chrono::Utc::now().timestamp() + 3600;
+    let peer_key = store
+        .issue(&peer.identity_id, connect_store::Scope::operator(), expiry)
+        .unwrap()
+        .id;
+    store
+        .configure_route(
+            &world.key,
+            &connect_store::Route {
+                id: "route".into(),
+                identity_id: peer.identity_id.clone(),
+                credential_id: peer_key.clone(),
+                conversation_id: world.conversation.clone(),
+                connector: "vapi".into(),
+                target: "12345678-1234-1234-1234-123456789012".into(),
+                source: None,
+                enabled: true,
+                incoming_to: connect_protocol::messages::MessageAudience::all(),
+            },
+        )
+        .unwrap();
+    let invite = Request {
+        action: Action::Invite {
+            participants: vec![peer.participant_id.clone()],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+        ..invitation(&world)
+    };
+    let run = |key: &str, operation: &str, revision, action| {
+        let request = Request {
+            operation_id: operation.into(),
+            expected_revision: revision,
+            action,
+            ..invite.clone()
+        };
+        let (service, key) = (service.clone(), key.to_owned());
+        async move {
+            service
+                .canonical_session_held(key, request, None, None, None)
+                .await
+                .unwrap()
+        }
+    };
+    run(&world.key, "open", None, invite.action.clone()).await;
+    let accept = Action::Accept {
+        capabilities: json!({"audio":["g.711-mu"]}),
+    };
+    run(&peer_key, "accept", Some(0), accept).await;
+    let claim = |id: &str| {
+        store
+            .execute(
+                &world.key,
+                &connect_protocol::Operation::Send {
+                    request_id: id.into(),
+                    conversation_id: world.conversation.clone(),
+                    message: connect_protocol::messages::MessageDraft::text_all(id),
+                },
+            )
+            .unwrap();
+        store.claim_provider_job().unwrap().unwrap()
+    };
+    let states = |job: &connect_store::ProviderJob| -> Vec<String> {
+        let view: connect_protocol::ContextView =
+            serde_json::from_str(job.context.as_deref().unwrap()).unwrap();
+        view.items
+            .iter()
+            .filter(|item| item.kind.starts_with("session_"))
+            .map(|item| {
+                let body: serde_json::Value = serde_json::from_str(&item.body).unwrap();
+                body["state"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+    let job = claim("before-the-end");
+    assert_eq!(states(&job), ["invited", "accepted"]);
+    let end = Action::End {
+        reason_code: 200,
+        reason: "cleared".into(),
+    };
+    run(&world.key, "end", Some(1), end).await;
+
+    // Admission rebuilds the selection and compares it with the claimed one.
+    let role = store.acquire_provider_worker().unwrap();
+    let permit = store
+        .admit_provider_dispatch(
+            &role,
+            &job,
+            &connect_store::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+    assert!(permit.check().is_ok());
+    drop(permit);
+    // The end was there to be read: the next claim selects it.
+    store
+        .finish_provider_job(&job, "completed", Some("chat"), None)
+        .unwrap();
+    assert_eq!(
+        states(&claim("after-the-end")),
+        ["invited", "accepted", "ended"]
+    );
+    service.drain_canonical_runtime().await.unwrap();
+}

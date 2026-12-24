@@ -306,7 +306,10 @@ pub(crate) fn recovery_disposition(
     store: &Store,
 ) -> Result<Option<connect_protocol::transitions::OperationState>> {
     use connect_protocol::transitions::OperationState;
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::transitions::private_execution::provider_ending(c, store, &row.record.record_id)?
+    {
         return Ok(None);
     }
     let (started,runtime,credential):(bool,String,String)=c.query_row("SELECT p.started,p.runtime_epoch,l.credential_id FROM issued_private_provider_contexts p JOIN issued_native_consultation_legs l ON l.operation_record_id=p.operation_record_id WHERE p.operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;

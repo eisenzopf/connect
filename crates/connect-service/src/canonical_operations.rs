@@ -207,6 +207,11 @@ impl Service {
         {
             owner.shadow_status(&observation.record.operation_id, observation.record.state);
         }
+        if !observation.record.state.terminal() {
+            if let Some(runtime) = self.canonical_runtime.get() {
+                runtime.ask_recording(&observation.record.record_id);
+            }
+        }
         if changed {
             self.notify_changed();
         }

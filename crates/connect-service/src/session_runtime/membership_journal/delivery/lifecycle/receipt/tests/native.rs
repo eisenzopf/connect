@@ -587,11 +587,14 @@ async fn teardown_reserves_every_left_delivery_and_the_departure_receipt() {
 }
 
 fn terminal(w: &Writer, d: &Directory, at: i64) -> Published {
+    ended_by_server(w, d, at, "reconnect-grace-expired")
+}
+fn ended_by_server(w: &Writer, d: &Directory, at: i64, reason: &str) -> Published {
     let mut session = w.views.session("call").unwrap();
     session.revision += 1;
     session.topology_revision += 1;
     session.state = "ended".into();
-    session.ended_reason = Some("reconnect-grace-expired".into());
+    session.ended_reason = Some(reason.into());
     session.updated_at = at / 1000;
     Published {
         members: vec![
@@ -607,9 +610,63 @@ fn terminal(w: &Writer, d: &Directory, at: i64) -> Published {
             by_participant: None,
             by_membership_epoch: None,
             reason_code: 0,
-            reason: "reconnect-grace-expired".into(),
+            reason: reason.into(),
             ended_at: at / 1000,
         }),
+    }
+}
+
+/// A Session that the server ended because a handoff stopped half way stays
+/// ended when the journal is read again.
+#[tokio::test]
+async fn an_interrupted_session_stays_ended_after_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("interrupted.sqlite");
+    let w = writer(&path);
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let reason = connect_session_runtime::membership::INTERRUPTED;
+    let end = ended_by_server(&w, &d, AT + 1000, reason);
+    append(&w, &d, end.clone(), AT + 1000).await.unwrap();
+    drop(w);
+    let w = writer(&path);
+    w.delivery.prepare();
+    w.recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    let session = w.views.session("call").unwrap();
+    assert_eq!(session.state, "ended");
+    assert_eq!(session.ended_reason.as_deref(), Some(reason));
+    assert!(w.delivery.current_event(&end));
+    let late = join(&w, &d, 1, "spf_late");
+    assert!(append(&w, &d, late, AT + 2000).await.is_err());
+}
+
+/// What passes brings another try. A lost directory or roster never comes back
+/// in this process, so its record is not tried on every Store commit.
+#[tokio::test]
+async fn the_end_of_an_interrupted_session_stops_asking_once_it_cannot_be_recorded() {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("lost.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let code = |refusal| w.end_refused("call", refusal).code;
+    for passing in [
+        Refusal::Unavailable,
+        Refusal::Forbidden,
+        Refusal::StaleEpoch,
+        Refusal::Capacity,
+    ] {
+        assert_eq!(code(passing), "storage-unavailable");
+    }
+    for lasting in [Refusal::WrongScope, Refusal::WrongState, Refusal::Conflict] {
+        assert_eq!(code(lasting), "recovery-required");
+    }
+    let directory = w.delivery.directory("call").unwrap();
+    directory.propagation_failed.store(true, Ordering::Release);
+    for lost in [Refusal::Forbidden, Refusal::Unavailable] {
+        assert_eq!(code(lost), "recovery-required");
     }
 }
 

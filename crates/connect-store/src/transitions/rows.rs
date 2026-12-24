@@ -110,7 +110,7 @@ pub(super) fn find_for_authority(
         .map(|r| for_authority(c, &r))
         .transpose()
 }
-pub(super) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
+pub(crate) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
     load(c, id, true)
 }
 /// Without the events that mention it, so never to be shown as a record: for a

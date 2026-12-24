@@ -21,6 +21,7 @@ mod handoff_sources;
 mod movement_restart;
 mod native_operation_writer;
 mod observation_routes;
+mod open_movements;
 mod private_consultation;
 mod private_provider;
 mod replacement_sources;
@@ -572,7 +573,7 @@ impl Fixture {
         self.session_control(
             actor,
             &format!("leave-{actor}"),
-            3,
+            self.runtime_session().session.topology_revision,
             Action::Leave { participant_id },
         )
         .unwrap();

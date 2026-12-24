@@ -22,6 +22,7 @@ pub struct NativeConsultationReturnLease {
 }
 pub struct NativeConsultationReturnAttempt {
     lease: Arc<NativeConsultationReturnLease>,
+    reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 pub struct NativeConsultationReturnApplied {
     owner: Weak<crate::InstallationOwnership>,
@@ -32,6 +33,7 @@ pub struct NativeConsultationReturnApplied {
     hash: String,
     observation: String,
     metadata: connect_protocol::native_audience::AudienceMetadata,
+    _reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 impl std::fmt::Debug for NativeConsultationReturnLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,6 +69,17 @@ impl NativeConsultationReturnApplied {
     }
 }
 impl NativeConsultationReturnLease {
+    fn proof(&self) -> execution::NotApplied<'_> {
+        let origin = &self.selection.origin;
+        execution::NotApplied {
+            owner: &origin.owner,
+            runtime: &origin.runtime,
+            record: &origin.record,
+            attempt: &self.attempt,
+            effect: &self.effect,
+            digest: &self.hash,
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
@@ -78,6 +91,9 @@ impl NativeConsultationReturnLease {
     }
 }
 impl NativeConsultationReturnAttempt {
+    pub(crate) fn proof(&self) -> execution::NotApplied<'_> {
+        self.lease.proof()
+    }
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at
     }
@@ -138,6 +154,7 @@ impl NativeConsultationReturnAttempt {
             hash: self.lease.hash.clone(),
             observation: encoded,
             metadata,
+            _reporter: self.reporter,
         })
     }
 }
@@ -708,12 +725,21 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
+        let reporter = crate::runtime_membership::topology::attempts::reporter::take(
+            &self.require_runtime_owner()?,
+            lease.record_id(),
+        )?;
+        let handed_out = execution::hand_out(&tx, lease.record_id())?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
-        Ok(Some((NativeConsultationReturnAttempt { lease }, read)))
+        handed_out.done()?;
+        Ok(Some((
+            NativeConsultationReturnAttempt { lease, reporter },
+            read,
+        )))
     }
     /// An engine error after attempt admission is uncertainty, never permission
     /// to call Core again. The caller drops its bounded IO readers first.
@@ -771,6 +797,23 @@ impl Store {
             return execution::commit(self, tx, Some(pending));
         }
         Err(Error::storage())
+    }
+    /// The media engine was never entered for this return, or refused it before
+    /// its first effect. The consultation stays private and connected, and
+    /// another return may follow.
+    pub fn record_native_consultation_return_not_applied(
+        &self,
+        attempt: &NativeConsultationReturnAttempt,
+    ) -> Result<()> {
+        self.record_private_switch_not_applied(attempt.proof())
+    }
+    /// The begin of this return gave no attempt back, so nobody could enter the
+    /// media engine for it. The consultation stays private and connected.
+    pub fn settle_unentered_native_consultation_return(
+        &self,
+        lease: &NativeConsultationReturnLease,
+    ) -> Result<bool> {
+        self.settle_private_switch_never_entered(lease.proof())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.

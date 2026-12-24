@@ -159,6 +159,17 @@ impl Store {
         credential: &str,
         while_held: impl FnOnce() -> T,
     ) -> rusqlite::Result<T> {
+        self.observe_credential_expiry_for_test(owner, credential, crate::now() - 1, while_held)
+    }
+
+    /// The same unit for any moved expiry. No command moves one.
+    pub(crate) fn observe_credential_expiry_for_test<T>(
+        &self,
+        owner: &str,
+        credential: &str,
+        until: i64,
+        while_held: impl FnOnce() -> T,
+    ) -> rusqlite::Result<T> {
         let held = self
             .write_identity_authority(owner)
             .expect("fixture identity writer");
@@ -169,7 +180,7 @@ impl Store {
             assert_eq!(
                 tx.execute(
                     "UPDATE credentials SET expires_at=?3 WHERE id=?1 AND identity_id=?2",
-                    params![credential, owner, crate::now() - 1]
+                    params![credential, owner, until]
                 )?,
                 1
             );
@@ -179,7 +190,7 @@ impl Store {
         if let Some(installed) = installed {
             installed
                 .credentials
-                .observe_for_test(credential, owner, None, Some(crate::now() - 1))
+                .observe_for_test(credential, owner, None, Some(until))
                 .expect("mounted grant");
             Directory::refresh_subject(&tx, owner).expect("mounted grant");
         }

@@ -141,7 +141,7 @@ async fn prism_stock_uncertain_restart_signed_callback_and_current_replay_preser
         job
     );
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    // A later turn remains blocked while the original conversational outcome is
+    // A later turn is held back while the original conversational outcome is
     // unknown. Original read-only reconciliation resumes it without resubmission.
     client
         .send_message(
@@ -155,8 +155,14 @@ async fn prism_stock_uncertain_restart_signed_callback_and_current_replay_preser
         )
         .await
         .unwrap();
-    let probe = provider_job(&mut app, &f.cid, "prism-probe-message", "blocked").await;
+    // It waits as an ordinary pending job. Holding it back writes nothing.
+    let probe = provider_job(&mut app, &f.cid, "prism-probe-message", "pending").await;
     assert_ne!(probe, job);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(
+        provider_job(&mut app, &f.cid, "prism-probe-message", "pending").await,
+        probe
+    );
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert_eq!(
         delivered(&mut app, &f.cid, "prism-fixture", "uncertain").await,

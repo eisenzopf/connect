@@ -668,6 +668,7 @@ impl Store {
                 let choice = native_control::cancel_outcome(
                     row.record.state,
                     possible,
+                    native_control::reporting(&tx, &row.record.record_id)?,
                     row.record.operation_id == target.as_str() && actor.identity_id == row.owner,
                 )?;
                 (choice.state, choice.disposition)

@@ -128,8 +128,13 @@ hooks cannot claim its effects. The dedicated native coordinator owns its later
 restoration and readiness work.
 
 Before begin, cancellation is definitive and prevents any native attempt. After
-possible submission, cancellation or an engine error remains unknown until actual
-outcomes establish what happened. Restart/lease expiry distinguishes an unstarted
+possible submission, a cancelled or expired original stays open while its attempt
+can still report the exact outcome. If the engine was never entered or refused the
+switch, nothing changed: the original ends `failed` (or `cancelled` when that was
+requested) with `problem.code=native-consultation-not-applied`, the caller is heard
+again and the consultant's leg is over. If its AI provider still exists, the original
+first waits for that provider's end. A lost attempt or a restart
+leaves nobody to report the outcome, and the original finishes unknown. Restart/lease expiry distinguishes an unstarted
 plan (known failure with no native attempt) from possible application (unknown);
 it never resubmits either. Administrative status inspection preserves a live foreign
 worker lease; it does not classify that active work as abandoned. Predecessor tokens cannot record into a successor.
@@ -225,7 +230,8 @@ configured source fails before any audience effect.
 The actual returned handle is retained immediately for later recovery. Its sealed
 commit carries existing native confirmations across the exact changed routes.
 After dropping all readers, the worker records the captured applied observation;
-bounded recording retries never repeat Core IO. The confirmed effect describes
+recording retries never repeat Core IO. They continue while the Store is busy or
+full, until the server stops. The confirmed effect describes
 the audience commit only. Waiting for actual decoded consulting audio retains
 metadata rather than command readers. Decoded audio sets an internal historical
 flag. A separate native human completion path uses that observation and the exact
@@ -307,6 +313,10 @@ Conversation/Session/primary scopes, current Session topology revision and paylo
 current original operator or primary-owner epoch and current recipient ceilings.
 The old execution credential is unnecessary. The root reference cannot authorize
 Core or substitute a newly admitted physical Connection.
+
+A return that changed nothing ends `failed` with
+`problem.code=native-consultation-return-not-applied`. The consultation stays private
+and connected, the caller stays on hold, and another return may follow.
 
 The service retains the actual original Core handle and captured application
 receipt as metadata. It resolves a complete current native scene, retains its

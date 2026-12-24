@@ -16,7 +16,10 @@ impl State {
     /// A prepared private graph holds its caller until the confirmed return.
     /// An uncertain or interrupted one still holds it.
     pub(super) fn holding(&self, record: &str) -> Option<bool> {
-        let started = self.attempt(record).filter(|a| a.plan.is_some())?.started;
+        let started = self
+            .attempt(record)
+            .filter(|a| a.plan.is_some())?
+            .submitted();
         let returned = self
             .returning
             .get(record)
@@ -27,10 +30,11 @@ impl State {
 }
 
 /// The decided end of a consultation whose private audience never took effect.
-/// An uncertain one that did start may still be private.
+/// An uncertain one that did start may still be private. The journal writes
+/// `preparing` only for an original that was cancelled or stopped.
 pub(super) fn over(state: OperationState, started: bool) -> bool {
     (state.terminal() && state != OperationState::Completed)
-        || (state == OperationState::Unknown && !started)
+        || (matches!(state, OperationState::Unknown | OperationState::Preparing) && !started)
 }
 
 /// The connection of the open private consultation that `candidate` was

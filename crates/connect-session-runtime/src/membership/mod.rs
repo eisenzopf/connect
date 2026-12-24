@@ -46,10 +46,10 @@ pub use lane::{Coalesce, Mailbox, Next, PriorityCommand};
 pub(crate) use lifecycle::Owner;
 pub use lifecycle::{
     CancelInvitation, CancelledInvitations, EndDispatch, EndFrom, EndJoin, EndKind, EndTurn,
-    GraceTimer, InvitationReply, InvitationSource, MembershipAction, MembershipOriginal,
-    MembershipRequest, MembershipStage, MembershipStamp, MembershipWrite, PendingInvitation,
-    Permission, Phase, Presence, PresenceState, SessionLimits, SessionMember, SessionMembership,
-    TerminalFence,
+    GraceTimer, Interruption, InvitationReply, InvitationSource, MembershipAction,
+    MembershipOriginal, MembershipRequest, MembershipStage, MembershipStamp, MembershipWrite,
+    PendingInvitation, Permission, Phase, Presence, PresenceState, SessionLimits, SessionMember,
+    SessionMembership, TerminalFence, INTERRUPTED,
 };
 pub use load::{Loading, Snapshot};
 

@@ -168,9 +168,18 @@ impl SessionMembership {
         if grace(Engagement::Ending, Event::SessionJoined, &inputs) != Ok(GraceChange::RecordEnd) {
             return Err(Refusal::WrongState);
         }
+        Ok(self.record_own_end(session, original, "reconnect-grace-expired"))
+    }
+
+    /// The end that this server decided, with no participant as its author.
+    pub(super) fn record_own_end(
+        &mut self,
+        session: &mut Session,
+        original: &OriginalId,
+        reason: &str,
+    ) -> Decision {
         let recipients = self.end_recipients();
-        let (ending, mut effects, releases) =
-            self.finish(session, EndKind::Ended, "reconnect-grace-expired");
+        let (ending, mut effects, releases) = self.finish(session, EndKind::Ended, reason);
         self.advance(session, &mut effects);
         let intent = self.intent(
             original,
@@ -182,12 +191,12 @@ impl SessionMembership {
                 ending,
             },
         );
-        Ok(Decision {
+        Decision {
             revision: self.revision,
             intent: Some(intent),
             effects,
             releases,
             ..Default::default()
-        })
+        }
     }
 }

@@ -311,6 +311,15 @@ impl SessionMembership {
 
 impl Proposal {
     pub(super) fn check_base(&self, session: &Session) -> Result<(), Refusal> {
+        if self.end_fence.is_none() && session.fenced_for_end() {
+            return Err(Refusal::Ended);
+        }
+        self.check_written(session)
+    }
+
+    /// What the journal already holds still applies after the server's own
+    /// fence. Without it the roster could not follow, nor record that end.
+    fn check_written(&self, session: &Session) -> Result<(), Refusal> {
         let intent = self.decision.intent.as_ref().ok_or(Refusal::Unavailable)?;
         if self.revoked {
             return Err(Refusal::Forbidden);
@@ -324,8 +333,6 @@ impl Proposal {
             {
                 return Err(Refusal::Unavailable);
             }
-        } else if session.fenced_for_end() {
-            return Err(Refusal::Ended);
         }
         if matches!(intent.fact, Fact::SessionOpened { .. }) {
             if !session.can_claim_membership(intent.conversation.as_str(), intent.base_revision) {
@@ -347,7 +354,16 @@ impl Proposal {
         session: &mut Session,
         current: &mut SessionMembership,
     ) -> Result<Decision, Refusal> {
-        self.check_base(session)?;
+        let interrupted = match &current.joining {
+            Some(Joining::Interrupted(held)) if self.end_fence.is_none() => {
+                self.check_written(session)?;
+                Some(held.clone())
+            }
+            _ => {
+                self.check_base(session)?;
+                None
+            }
+        };
         if self.end_fence.is_some() {
             session.terminal_commit = None;
         }
@@ -367,6 +383,9 @@ impl Proposal {
         }
         // A start may have committed after this preview. Never roll it back.
         candidate.started = current.started;
+        if !matches!(candidate.phase, Phase::Ended(_)) {
+            candidate.joining = interrupted.map(Joining::Interrupted);
+        }
         candidate.routes = Arc::downgrade(&session.route_view());
         let effects = &mut self.decision.effects;
         let had_public = session.public_participants() > 0;

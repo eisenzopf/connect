@@ -95,12 +95,14 @@ uncertain transport failure rather than generating a new mutation ID.
 | ready | committing, cancelled, failed, interrupted |
 | committing | completed, failed, interrupted, unknown |
 | interrupted | preparing (proven safe), completed, cancelled, failed, unknown |
-| unknown | completed, cancelled, failed after attributed reconciliation |
+| unknown | same terminal state only |
 | completed / cancelled / failed | same terminal state only |
 
-`failed` requires known failure. A possibly submitted effect without a definitive
-outcome is `unknown`. Retain conflicting reservations across interruption and
-uncertainty until safe reconciliation. Cancel and reconcile have independent
+`failed` requires known failure. A cancellation or deadline after a possible submission leaves the
+operation open while its exact confirmation can still arrive. When none can arrive it finishes as
+`unknown`. That finish is final: a later observation is evidence and does not change the state.
+Retain conflicting reservations across interruption and uncertainty until safe reconciliation or
+an [early release](#reservations-of-an-unknown-operation). Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
 
 ## External effects
@@ -153,9 +155,9 @@ these changes.
   `cancelled`.
 - The operation reached `unknown`. Wake both readiness and completion
   waiters to read the original again. If the authorized read still reports
-  `unknown`, keep waiting within the original budget. The outcome remains
-  unresolved until attributed reconciliation. Do not release reservations
-  or repeat the attempted effect.
+  `unknown`, keep waiting within the original budget. Attributed reconciliation
+  can add evidence; a finished `unknown` keeps its state. Do not repeat the effect.
+  Only an [early release](#reservations-of-an-unknown-operation) frees a reservation here.
 - The original replacement preparation became observable or a pre-cut keyframe
   was recorded. The state and revision can stay unchanged. Read the authorized
   preparation or video fact again before acting on the notice.
@@ -286,3 +288,32 @@ original and its outcome before removing access to any answer. Preserve the
 original ID and digest after restart. Identical retries return gone, while
 changed intent conflicts. Account for payloads in the proof. Retirement
 removes access to the answer and does not claim physical erasure.
+
+## Reservations of an unknown operation
+
+Three things may free a reservation earlier, while the operation stays `unknown`: the
+captured closure of the exact original leg, once the server has read a clear live
+topology; a named person's custody release, when the server has itself checked the
+facts that make it safe; or the server's own release of an unanswered telephone dial,
+described below. Only one of these frees a reservation here. None of them changes the
+outcome, so waiters keep waiting.
+
+- A closure frees the claim of a consultation whose media switch was never submitted and
+  that finished before its provider's end was known.
+  The topology is then the one before it, and what it left behind is its own provider
+  or telephone leg. The end of another leg, a deadline or a restart is no evidence.
+- A submitted switch keeps its reservation. The end of a leg does not show who controls
+  the call.
+- A release applies to one claim, which is a record and its generation. It never frees
+  the claim of a movement that began later.
+- The custody release is not available for these reservations yet.
+- The server itself may end the custody of an `unknown` telephone dial of an ended runtime
+  when the journal records no answer, the ring limit its INVITE carried has passed with
+  twice the SIP transaction timeout, and the dial was made by this copy of the
+  installation. No answer to a dial is acknowledged before it is recorded. The server
+  records the release as its own decision, sends nothing and leaves the outcome `unknown`.
+  It frees the connection slot and the hold of that dial, and never the Session claim of a
+  submitted media switch. A dial with a recorded answer, without a recorded ring limit or
+  from another copy needs a named person. This holds for a telephone dial only. For a
+  consultation, handoff or return, a deadline or a restart is still no evidence.
+  This rule is off for a trunk until that trunk has been checked for it.

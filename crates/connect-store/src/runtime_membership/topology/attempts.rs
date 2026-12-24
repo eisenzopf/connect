@@ -5,6 +5,7 @@ pub(crate) mod control;
 pub(crate) mod media;
 pub(crate) mod occupancy;
 pub(crate) mod receivers;
+pub(crate) mod reporter;
 use super::*;
 use crate::transitions::native_command;
 use crate::{InstallationOwnership, OperationStateChange};
@@ -35,6 +36,7 @@ struct Ledger {
     media: RwLock<media::Index>,
     controls: RwLock<control::State>,
     commands: native_command::Index,
+    reporters: reporter::Reporters,
 }
 
 // Reserving a physical handoff permanently takes the Session out of the
@@ -288,7 +290,10 @@ impl Evidence {
             || prior.session != p.session
             || before.is_some_and(|v| {
                 v.progress.revision > p.previous
-                    || (p.state != OperationState::Unknown && v.progress.revision != p.previous)
+                    // The report can follow a cancellation or the final
+                    // `unknown`. `State::validates` checks its exact revision.
+                    || (!matches!(self.step, Step::Applied { .. })
+                        && v.progress.revision != p.previous)
             })
         {
             return Err(Error::storage());
@@ -457,6 +462,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         receivers: RwLock::new(receivers),
         media: RwLock::new(media),
         controls: RwLock::new(controls),
+        reporters: reporter::Reporters::default(),
     });
     Ok(())
 }
@@ -529,6 +535,9 @@ pub(crate) fn project(
         EffectState::Prepared
     } else if record.state == OperationState::Unknown {
         EffectState::Unknown
+    } else if record.state.terminal() {
+        // Submitted, and proved to have changed nothing.
+        EffectState::Failed
     } else {
         EffectState::Submitting
     };
@@ -689,6 +698,7 @@ pub(super) fn install(db: &Connection) -> Result<()> {
                      WHEN connect_handoff_field_v1(record_id,'started')=0 THEN
                           CASE WHEN state IN ('failed','cancelled') THEN 'cancelled' ELSE 'prepared' END
                      WHEN state='unknown' THEN 'unknown'
+                     WHEN state IN ('failed','cancelled') THEN 'failed'
                      ELSE 'submitting' END,
                 connect_handoff_field_v1(record_id,'started'),
                 connect_handoff_field_v1(record_id,'started'),NULL,NULL
