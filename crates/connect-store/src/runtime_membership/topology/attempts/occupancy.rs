@@ -464,6 +464,26 @@ pub(crate) fn last_audience(
     })
 }
 
+/// Whether a later recorded handoff put this port into its own audience. What
+/// the earlier one allowed it to send or hear is then over, for whoever that
+/// later one left behind as well.
+pub(crate) fn superseded(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    record: &str,
+    port: &str,
+) -> Result<bool> {
+    let found = read(c, runtime, session, |group, _, _| {
+        let own = group.confirmed.get(record);
+        let last = group.audiences.get(port);
+        Ok(own
+            .zip(last)
+            .is_some_and(|(own, last)| own.rank < last.rank))
+    })?;
+    Ok(matches!(found, Lookup::Mounted(true)))
+}
+
 pub(crate) struct Cut {
     pub record: String,
     pub operation: String,

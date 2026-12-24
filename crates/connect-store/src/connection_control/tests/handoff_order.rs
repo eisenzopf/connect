@@ -20,7 +20,7 @@ fn get(store: &Store, key: &str, operation: &str) -> OperationRecord {
 
 /// Admit one handoff whose random record ID is `wanted`. A refused draw is
 /// cancelled before it starts, so it never orders media.
-fn admit(
+pub(super) fn admit(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     issuer: usize,
@@ -52,13 +52,28 @@ fn admit(
 
 /// Start, observe and complete one admitted handoff. `closed` was still
 /// listening from the handoff before it and may hear nobody from now on.
-fn complete(
+pub(super) fn complete(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     origin: &NativeHandoffOrigin,
     closed: Option<&NativeMediaOrigin>,
     revision: u64,
 ) {
+    complete_with(f, sources, origin, closed, revision, &[]);
+}
+
+type Route = crate::NativeEstablishedMedia<()>;
+
+/// The same, with the routes that the audio cut itself installs. Each names
+/// who listens and to whom.
+pub(super) fn complete_with(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    origin: &NativeHandoffOrigin,
+    closed: Option<&NativeMediaOrigin>,
+    revision: u64,
+    edges: &[[&Arc<NativeMediaOrigin>; 2]],
+) -> Vec<Route> {
     let mut plan = handoff_custody::plan(f, sources, origin, OutgoingDisposition::Observe);
     if let Some(closed) = closed {
         plan["receivers"][closed.runtime_connection_id()] = json!([]);
@@ -73,15 +88,37 @@ fn complete(
         .prepare_native_handoff(read, plan.clone())
         .unwrap()
         .unwrap();
-    let attempt = handoff_custody::begin(f, lease);
+    let read = f.store.native_handoff_attempt_read(&lease).unwrap();
+    let (attempt, cut) = f.store.begin_native_handoff(lease, read).unwrap();
+    let audio = BTreeSet::from([crate::EstablishedRtpFormat::new("audio", "opus").unwrap()]);
+    let requests = edges
+        .iter()
+        .map(|[to, from]| crate::NativeEstablishedRouteRequest {
+            target: Arc::clone(to),
+            source: Some(Arc::clone(from)),
+            footprint: crate::EstablishedRtpFootprint {
+                target: audio.clone(),
+                source: Some(audio.clone()),
+            },
+        })
+        .collect();
+    let routes = f
+        .store
+        .stage_native_handoff_rtp_cut(&attempt.admission(), &cut, requests)
+        .unwrap()
+        .into_iter()
+        .map(|permit| permit.into_binding(()))
+        .collect();
+    drop(cut);
     let observed = handoff_custody::observation(sources, origin, &plan);
     let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
     let receipt = attempt.applied(observed, metadata).unwrap();
     f.store.record_native_handoff_applied(&receipt).unwrap();
     f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+    routes
 }
 
-fn hears(store: &Store, target: &NativeMediaOrigin, source: &NativeMediaOrigin) -> bool {
+pub(super) fn hears(store: &Store, target: &NativeMediaOrigin, source: &NativeMediaOrigin) -> bool {
     let audio = BTreeSet::from([crate::EstablishedRtpFormat::new("audio", "opus").unwrap()]);
     let formats = crate::EstablishedRtpFootprint {
         target: audio.clone(),
@@ -112,7 +149,7 @@ fn deciding(store: &Store, runtime: &str, person: &NativeMediaOrigin) -> String 
 }
 
 /// Four people in one call, each on an ordinary signed connection.
-async fn call() -> (Fixture, Vec<crate::SessionOfferLease>) {
+pub(super) async fn call() -> (Fixture, Vec<crate::SessionOfferLease>) {
     let mut f = Fixture::new();
     for index in 0..4 {
         handoff_preparation::grant(&mut f, index);
@@ -242,4 +279,62 @@ async fn only_the_newest_completed_direct_handoff_is_a_consultation_predecessor(
     assert_eq!(next.record, two.record_id());
     offers.remove(1).retire();
     assert!(named("session", third, caller).is_none(), "the caller left");
+}
+
+/// The first handoff lets the old agent keep listening. The second one ends
+/// that at once. A later private talk that returns must not bring it back,
+/// and neither must a recheck or a restart.
+#[tokio::test]
+async fn a_later_handoff_ends_what_an_older_one_let_its_observer_hear() {
+    let (f, offers) = call().await;
+    let watch = f.store.start_media_authorization_watcher().unwrap();
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let [first, caller, second, third] = &people[..] else {
+        unreachable!()
+    };
+    f.engage_session();
+    let sources = [first, caller, second, third].map(Arc::clone);
+    let older = admit(&f, &sources, 0, "older", |_| true);
+    let observing = [[first, caller], [first, second]];
+    let heard = complete_with(&f, &sources, &older, None, 1, &observing);
+    assert!(heard.iter().all(|route| route.admit().is_ok()));
+
+    let sources = [second, caller, third, first].map(Arc::clone);
+    let newer = admit(&f, &sources, 2, "newer", |_| true);
+    assert!(
+        heard.iter().all(|route| route.admit().is_ok()),
+        "an accepted handoff has not moved the call yet"
+    );
+    let talking = [[caller, third], [third, caller], [second, caller]];
+    let now = complete_with(&f, &sources, &newer, Some(first), 2, &talking);
+    for (route, [_, from]) in heard.iter().zip(observing) {
+        let from = from.connection_id();
+        assert!(route.admit().is_err(), "still hears {from}");
+        assert!(route.is_terminal(), "could hear {from} again");
+    }
+    assert!(now.iter().all(|route| route.admit().is_ok()));
+
+    // Each port's own newest handoff decides, also in the journal's replay.
+    let runtime = f.store.runtime_epoch().to_owned();
+    let over = |store: &Store, port: &NativeMediaOrigin, record: &NativeHandoffOrigin| {
+        let db = store.connection().unwrap();
+        let port = port.runtime_connection_id();
+        occupancy::superseded(&db, &runtime, "session", record.record_id(), port).unwrap()
+    };
+    let check = |store: &Store| {
+        assert!(over(store, caller, &older) && over(store, second, &older));
+        assert!(!over(store, first, &older), "nothing later seated them");
+        assert!(![caller, second, third]
+            .iter()
+            .any(|p| over(store, p, &newer)));
+    };
+    check(&f.store);
+    drop((watch, offers));
+    let next = f.restart();
+    assert_ne!(next.store.runtime_epoch(), runtime);
+    check(&next.store);
+    for (route, [to, from]) in heard.iter().zip(observing) {
+        assert!(route.admit().is_err());
+        assert!(!hears(&next.store, to, from), "the restart revived a grant");
+    }
 }

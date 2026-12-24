@@ -135,6 +135,7 @@ impl OwnerSealFacts {
             }
             scopes.extend(source.scopes.iter().cloned());
             keys.extend(source.keys.iter().cloned());
+            attach_audience_keys(&target.origin, origin, &mut keys);
             expires_at = expires_at.min(source.expiry);
             Some(source_view)
         } else {
