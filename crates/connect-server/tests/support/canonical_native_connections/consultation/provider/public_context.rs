@@ -281,7 +281,13 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str) {
         }
         if mode == Mode::Revoked {
             let admin = f.server.store.authenticate(&f.admin).unwrap();
-            f.server.store.revoke(&admin, &context_key).unwrap();
+            let (store, key) = (f.server.store.clone(), context_key.clone());
+            // The session gives its read back on this runtime's only thread,
+            // so waiting for it here would keep it from doing that.
+            tokio::task::spawn_blocking(move || store.revoke(&admin, &key))
+                .await
+                .unwrap()
+                .unwrap();
             let until = tokio::time::Instant::now() + Duration::from_secs(5);
             while !matches!(session.status(), AssistantVapiStatus::Stopped { .. }) {
                 assert!(
