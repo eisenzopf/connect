@@ -109,6 +109,21 @@ enum PassedOn {
     AfterTheReturn,
     /// To agent 3, out of a second private talk with them.
     OutOfTheSecondTalk,
+    /// To agent 4, who gives it back to agent 2. Agent 2 prepares a new
+    /// connection for it, then asks agent 3 in private and returns.
+    AndTakenBack,
+    /// To agent 4, who asks agent 3 in private and returns while agent 2
+    /// observes on the connection that once was a private guest.
+    ToOneWhoAsks,
+    /// To agent 3, out of a second private talk with them. Agent 3 then asks
+    /// agent 4 in private and returns.
+    OutOfTheSecondTalkToOneWhoAsks,
+}
+/// What someone in a private talk says, and what reached them.
+#[derive(Clone, Copy)]
+struct Voice<'a> {
+    says: &'a AtomicU8,
+    hears: &'a Arrivals,
 }
 
 /// Agent 2 takes the call, asks agent 3 in private, comes back to the caller,
@@ -144,6 +159,16 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
         } else {
             (second.prepare(&call, "prepared-second").await, None)
         };
+        let room = Room {
+            call: &call,
+            epoch,
+            caller: &caller,
+            agent: &agent,
+            at: &at,
+            at_caller: &at_caller,
+            at_fourth: &at_fourth,
+            new_agent: &new_agent,
+        };
         let story = async {
             if record.is_some() {
                 consulting(&call, floor.first(), "consult-first").await;
@@ -168,43 +193,28 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
             let own = to.side.clone();
 
             // The first private part, and the way back.
-            if passed != PassedOn::AtOnce {
-                say(&caller, SILENCE);
-                say(&agent[1], PRIVATE);
-                let (handle, first) = consult(&call, &own, &mut third, "consult-one").await;
-                tokio::select! {
-                    () = async {
-                        consulting(&call, &own, "consult-one").await;
-                        private_only(&at, &at_caller, PRIVATE, "the first private part").await;
-                        say(&agent[1], SILENCE);
-                        say(&agent[2], SILENCE);
-                        give_back(&call, &own, &first, "return-one").await;
-                    } => {}
-                    () = speaker(&third.client, handle, &agent[2], epoch) => unreachable!(),
-                }
-                let returned = Instant::now();
-                say(&agent[1], PUBLIC_AGAIN);
-                say(&caller, BACK);
-                heard_after(
-                    &at_caller,
-                    PUBLIC_AGAIN,
-                    returned,
-                    "the caller after the return",
+            if matches!(
+                passed,
+                PassedOn::AfterTheReturn
+                    | PassedOn::OutOfTheSecondTalk
+                    | PassedOn::OutOfTheSecondTalkToOneWhoAsks
+            ) {
+                let observer = observed.then_some(&at[0]);
+                let asker = room.agent(1);
+                room.private_talk(
+                    &own,
+                    asker,
+                    (&mut third, room.agent(2)),
+                    "consult-one",
+                    observer,
                 )
                 .await;
-                heard_after(&at[1], BACK, returned, "agent 2 after the return").await;
-                if observed {
-                    say(&agent[1], SILENCE);
-                    heard_after(&at[0], BACK, returned, "the observer after the return").await;
-                } else {
-                    assert_eq!(sound(&at[0], returned), 0, "agent 1 left and heard sound");
-                }
-                for mark in [PUBLIC_AGAIN, BACK] {
-                    assert!(of(&at[2], mark).is_empty(), "agent 3 kept listening");
-                }
             }
 
-            if passed != PassedOn::OutOfTheSecondTalk {
+            if !matches!(
+                passed,
+                PassedOn::OutOfTheSecondTalk | PassedOn::OutOfTheSecondTalkToOneWhoAsks
+            ) {
                 say(&agent[1], SILENCE);
                 let handle = fourth.prepare(&call, "prepared-fourth").await;
                 tokio::select! {
@@ -213,7 +223,13 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
                             .hand_off(&call, &Some(own.clone()), &fourth.leg(), OutgoingDisposition::Observe, "handoff-again")
                             .await;
                         let public = (&caller, &new_agent);
-                        passed_on(&at, &at_caller, &at_fourth, public).await;
+                        passed_on(&at[0], &at_caller, &at_fourth, &at[1], public).await;
+                        if passed == PassedOn::ToOneWhoAsks {
+                            let side = fourth.leg().side;
+                            let asker = room.fourth();
+                            room.private_talk(&side, asker, (&mut third, room.agent(2)), "consult-one", Some(&at[1]))
+                                .await;
+                        }
                     } => {}
                     () = speaker(&fourth.client, handle, &new_agent, epoch) => unreachable!(),
                 }
@@ -228,7 +244,7 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
             tokio::select! {
                 () = async {
                     consulting(&call, &own, "consult-two").await;
-                    private_only(&at, &at_caller, PRIVATE_AGAIN, "the second private part").await;
+                    room.private_only(&at[1], &at[2], PRIVATE_AGAIN, "the second private part").await;
                     say(&agent[1], SILENCE);
                     floor
                         .hand_off_after(
@@ -240,7 +256,13 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
                             Some(&again),
                         )
                         .await;
-                    passed_on(&at, &at_caller, &at[2], (&caller, &agent[2])).await;
+                    passed_on(&at[0], &at_caller, &at[2], &at[1], (&caller, &agent[2])).await;
+                    if passed == PassedOn::OutOfTheSecondTalkToOneWhoAsks {
+                        let (side, colleague) = (third.leg().side, (&mut fourth, room.fourth()));
+                        // Agents 1, 2 and 3 have all talked in private before.
+                        room.private_talk(&side, room.agent(2), colleague, "consult-three", Some(&at[1]))
+                            .await;
+                    }
                 } => {}
                 () = speaker(&third.client, handle, &agent[2], epoch) => unreachable!(),
             }
@@ -257,6 +279,24 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
             () = story => {}
             () = speaker(&second.client, two, &agent[1], epoch) => unreachable!(),
         }
+        if passed == PassedOn::AndTakenBack {
+            // Agent 2 still listens on the connection that had the call.
+            let handle = second.prepare(&call, "prepared-second-again").await;
+            tokio::select! {
+                () = async {
+                    let own = second.leg();
+                    floor
+                        .hand_off(&call, &fourth.side(), &own, OutgoingDisposition::Observe, "handoff-back")
+                        .await;
+                    let public = (&caller, &agent[1]);
+                    passed_on(&at[0], &at_caller, &at[1], &at_fourth, public).await;
+                    let asker = room.agent(1);
+                    room.private_talk(&own.side, asker, (&mut third, room.agent(2)), "consult-one", Some(&at_fourth))
+                        .await;
+                } => {}
+                () = speaker(&second.client, handle, &agent[1], epoch) => unreachable!(),
+            }
+        }
     };
     tokio::select! {
         () = talk => {}
@@ -270,12 +310,13 @@ async fn whole_call(taken: Taken, passed: PassedOn) {
     let _ = call.retained.shutdown().await;
     call.f.server.shutdown().await.unwrap();
 }
-/// The caller and the new agent talk, agent 2 listens and agent 1 hears nobody,
-/// neither from that call nor from what was private.
+/// The caller and the new agent talk, the agent who passed the call on listens
+/// and agent 1 hears nobody, neither from that call nor from what was private.
 async fn passed_on(
-    at: &[Arrivals; 3],
+    at_first: &Arrivals,
     at_caller: &Arrivals,
     at_new: &Arrivals,
+    at_old: &Arrivals,
     (caller, new): (&AtomicU8, &AtomicU8),
 ) {
     let handed = Instant::now();
@@ -284,23 +325,101 @@ async fn passed_on(
     heard_after(at_caller, TAKEN, handed, "the caller with the new agent").await;
     heard_after(at_new, FINAL, handed, "the new agent with the caller").await;
     new.store(SILENCE, Ordering::Release);
-    heard_after(&at[1], FINAL, handed, "agent 2 as an observer").await;
-    let late = sound(&at[0], handed + ON_THE_WIRE);
+    heard_after(at_old, FINAL, handed, "the old agent as an observer").await;
+    let late = sound(at_first, handed + ON_THE_WIRE);
     assert_eq!(late, 0, "agent 1 kept listening");
     eprintln!("passed on: agent 1 heard {late}");
 }
-/// Both sides of the private pair are heard, and nobody else hears a sound.
-async fn private_only(at: &[Arrivals; 3], at_caller: &Arrivals, asking: u8, what: &str) {
-    let started = Instant::now() + ON_THE_WIRE;
-    heard_after(&at[2], asking, started, what).await;
-    heard_after(&at[1], THIRD_AGENT, started, what).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let leaked = [sound(&at[0], started), sound(at_caller, started)];
-    eprintln!(
-        "{what}: agent 1 heard {}, the caller heard {}",
-        leaked[0], leaked[1]
-    );
-    assert_eq!(leaked, [0, 0], "{what} reached agent 1 or the caller");
+/// Everyone's words and ears while agent 2 has the call.
+struct Room<'a> {
+    call: &'a replace_support::Call,
+    epoch: Instant,
+    caller: &'a AtomicU8,
+    agent: &'a [AtomicU8; 3],
+    at: &'a [Arrivals; 3],
+    at_caller: &'a Arrivals,
+    at_fourth: &'a Arrivals,
+    new_agent: &'a AtomicU8,
+}
+impl<'a> Room<'a> {
+    fn agent(&self, index: usize) -> Voice<'a> {
+        let (says, hears) = (&self.agent[index], &self.at[index]);
+        Voice { says, hears }
+    }
+    fn fourth(&self) -> Voice<'a> {
+        let (says, hears) = (self.new_agent, self.at_fourth);
+        Voice { says, hears }
+    }
+    /// The asker talks to a colleague in private and comes back to the caller. The
+    /// observer of the public call, if any, hears it again only then.
+    async fn private_talk(
+        &self,
+        own: &Side,
+        asker: Voice<'_>,
+        (colleague, asked): (&mut Agent, Voice<'_>),
+        operation: &str,
+        observer: Option<&Arrivals>,
+    ) {
+        let say = |who: &AtomicU8, mark: u8| who.store(mark, Ordering::Release);
+        say(self.caller, SILENCE);
+        say(asker.says, PRIVATE);
+        say(asked.says, THIRD_AGENT);
+        let (handle, record) = consult(self.call, own, colleague, operation).await;
+        tokio::select! {
+            () = async {
+                consulting(self.call, own, operation).await;
+                self.private_only(asker.hears, asked.hears, PRIVATE, "the first private part").await;
+                say(asker.says, SILENCE);
+                say(asked.says, SILENCE);
+                give_back(self.call, own, &record, &format!("return-{operation}")).await;
+            } => {}
+            () = speaker(&colleague.client, handle, asked.says, self.epoch) => unreachable!(),
+        }
+        let returned = Instant::now();
+        say(asker.says, PUBLIC_AGAIN);
+        say(self.caller, BACK);
+        let what = "the caller after the return";
+        heard_after(self.at_caller, PUBLIC_AGAIN, returned, what).await;
+        heard_after(asker.hears, BACK, returned, "the asker after the return").await;
+        if let Some(observer) = observer {
+            say(asker.says, SILENCE);
+            heard_after(observer, BACK, returned, "the observer after the return").await;
+        }
+        if !observer.is_some_and(|heard| Arc::ptr_eq(heard, &self.at[0])) {
+            for (who, mark) in [("the asker", PUBLIC_AGAIN), ("the caller", BACK)] {
+                let heard = of(&self.at[0], mark);
+                let heard = heard.iter().filter(|at| **at > returned).count();
+                assert_eq!(heard, 0, "agent 1 heard {who}");
+            }
+            assert_eq!(sound(&self.at[0], returned), 0, "agent 1 heard sound");
+        }
+        for mark in [PUBLIC_AGAIN, BACK] {
+            assert!(
+                of(asked.hears, mark).is_empty(),
+                "the colleague kept listening"
+            );
+        }
+    }
+    /// Both sides of the private pair are heard, and nobody else hears a sound.
+    async fn private_only(&self, asker: &Arrivals, asked: &Arrivals, asking: u8, what: &str) {
+        let started = Instant::now() + ON_THE_WIRE;
+        heard_after(asked, asking, started, what).await;
+        heard_after(asker, THIRD_AGENT, started, what).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        for (who, heard) in [
+            ("agent 1", &self.at[0]),
+            ("the caller", self.at_caller),
+            ("agent 2", &self.at[1]),
+            ("agent 3", &self.at[2]),
+            ("agent 4", self.at_fourth),
+        ] {
+            if !Arc::ptr_eq(heard, asker) && !Arc::ptr_eq(heard, asked) {
+                let leaked = sound(heard, started);
+                eprintln!("{what}: {who} heard {leaked}");
+                assert_eq!(leaked, 0, "{what} reached {who}");
+            }
+        }
+    }
 }
 
 macro_rules! cases {
@@ -321,6 +440,14 @@ cases! {
     pass_on_after_a_private_talk: DirectlyAndAlone, AfterTheReturn;
     pass_on_after_a_private_talk_beside_an_observer: DirectlyBesideAnObserver, AfterTheReturn;
     pass_on_after_a_consulted_handoff_and_a_private_talk: AfterAsking, AfterTheReturn;
+    a_former_private_guest_observes_again_after_a_later_private_talk: AfterAsking, ToOneWhoAsks;
+    whoever_got_the_call_in_private_asks_too_after_a_direct_handoff: DirectlyAndAlone, OutOfTheSecondTalkToOneWhoAsks;
+    whoever_got_the_call_in_private_asks_too_beside_an_observer: DirectlyBesideAnObserver, OutOfTheSecondTalkToOneWhoAsks;
+    whoever_got_the_call_in_private_asks_too_after_a_consulted_handoff: AfterAsking, OutOfTheSecondTalkToOneWhoAsks;
+    take_the_call_back_after_a_direct_handoff: DirectlyAndAlone, AndTakenBack;
+    take_the_call_back_beside_an_observer: DirectlyBesideAnObserver, AndTakenBack;
+    take_the_call_back_after_a_consulted_handoff: AfterAsking, AndTakenBack;
+    take_the_call_back_after_the_consulting_agent_left: AfterAskingAndLeft, AndTakenBack;
 }
 
 /// The asked person may not listen, so no private part can start. The agent

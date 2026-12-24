@@ -94,6 +94,10 @@ pub(super) struct Live {
     ended_event: Option<Hint>,
     appearances: BTreeMap<String, Hint>,
     lineage: BTreeMap<String, Lineage>,
+    // Connections that carried a private consultation and are not in the
+    // journal yet. They belong to the finished record only: they are no
+    // appearance, no flow and no part of any snapshot or event.
+    private_connections: BTreeMap<String, Lineage>,
     // A Ready movement has its own durable lineage before the first new
     // public packet. Keep only its original live registration until flow
     // arrives or physical custody is lost. Never restore it after restart.
@@ -114,6 +118,20 @@ pub(super) struct Live {
 }
 
 impl Live {
+    /// Returns whether this Connection still has to be journaled. One that
+    /// already has a lineage, such as an earlier public one, keeps it.
+    fn keep_private(&mut self, row: Lineage) -> bool {
+        if self.terminal
+            || self.lineage.contains_key(&row.connection_id)
+            || self.private_connections.contains_key(&row.connection_id)
+        {
+            return false;
+        }
+        self.private_connections
+            .insert(row.connection_id.clone(), row);
+        true
+    }
+
     /// The movement itself proves the old connection retired. Preserve
     /// its lineage for history and never infer a Ready successor from it.
     fn retire_predecessor(&mut self, source: &str, participant: &str, epoch: u64) {
@@ -268,8 +286,15 @@ impl DeliveryIndex {
         let Some(live) = queue.sessions.get(sid) else {
             return Vec::new();
         };
+        // The record may be cut before the journal has the newest private row.
+        let unwritten = live
+            .private_connections
+            .iter()
+            .filter(|(id, _)| !live.lineage.contains_key(*id))
+            .map(|(_, entry)| entry);
         live.lineage
             .values()
+            .chain(unwritten)
             .map(|entry| {
                 let mut row = serde_json::json!(entry);
                 // The terminal roster is published just before its delivery hints.
@@ -381,6 +406,30 @@ impl DeliveryIndex {
         session.receipt_changed.notify_waiters();
         q.dirty(sid);
         events.wake.notify_one();
+    }
+    /// A private consultation reached this Connection's audio. Its lineage is
+    /// kept for the finished record, where only its own Participant sees it.
+    /// It never opens an appearance or ends a reconnect deadline.
+    pub(crate) fn consulted(&self, origin: &connect_store::NativeMediaOrigin) {
+        let Some(events) = self.events.get() else {
+            return;
+        };
+        let mut queue = events.lock();
+        let sid = origin.session_id();
+        let Some(live) = queue.sessions.get_mut(sid) else {
+            return;
+        };
+        if live.keep_private(Lineage {
+            connection_id: origin.connection_id().into(),
+            participant_id: origin.participant_id().into(),
+            membership_epoch: origin.membership_epoch(),
+            generation: origin.generation(),
+            replaces: None,
+            state: "private".into(),
+        }) {
+            queue.dirty(sid);
+            events.wake.notify_one();
+        }
     }
     pub(crate) fn disconnected(&self, sid: &str, connection: &ConnectionId, generation: u64) {
         let Some(events) = self.events.get() else {

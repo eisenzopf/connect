@@ -288,6 +288,14 @@ impl NativeHandoffSelection {
             remote.connection_id(),
             ctx.consultation_record_id.as_deref(),
         )?;
+        // Whoever only belonged to the audience being consumed hears nobody, not
+        // even others who were left behind in the same way.
+        let left_behind = self
+            .sources
+            .iter()
+            .map(|s| s.connection_id())
+            .filter(|id| !required_receivers.contains(id))
+            .collect::<BTreeSet<_>>();
         for s in &self.sources {
             let quarantine:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2)",params![s.connection_id(),ctx.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
             if quarantine || previous.contains(s.runtime_connection_id()) {
@@ -320,10 +328,11 @@ impl NativeHandoffSelection {
                     .sources
                     .iter()
                     .filter(|s| {
-                        views.contains_key(&(
-                            receiver.connection_id().into(),
-                            Some(s.connection_id().into()),
-                        ))
+                        !left_behind.contains(receiver.connection_id())
+                            && views.contains_key(&(
+                                receiver.connection_id().into(),
+                                Some(s.connection_id().into()),
+                            ))
                     })
                     .map(|s| s.runtime_connection_id())
                     .collect::<BTreeSet<_>>();

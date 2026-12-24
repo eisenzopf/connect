@@ -2,6 +2,7 @@
 use super::*;
 use crate::changed_rows::Changed as _;
 use crate::NativeMediaOrigin;
+use connect_protocol::transitions::OperationState;
 use std::sync::Arc;
 mod credential_refresh;
 mod session_owner;
@@ -59,13 +60,7 @@ pub(super) fn prepare(
     candidate: &Arc<NativeMediaOrigin>,
     origin: &crate::NativeConsultationOrigin,
 ) -> crate::NativeConsultationLease {
-    let (p, r, c, outside) = (
-        sources[0].runtime_connection_id(),
-        sources[1].runtime_connection_id(),
-        candidate.runtime_connection_id(),
-        sources[2].runtime_connection_id(),
-    );
-    let plan = json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}});
+    let plan = audience_plan(sources, candidate, origin);
     after_clock_step(|| {
         let read = f.store.try_native_consultation_scene_read(
             origin,
@@ -80,6 +75,19 @@ pub(super) fn prepare(
         f.store.prepare_native_consultation(read, plan.clone())
     })
     .unwrap()
+}
+fn audience_plan(
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &NativeMediaOrigin,
+    origin: &crate::NativeConsultationOrigin,
+) -> Value {
+    let (p, r, c, outside) = (
+        sources[0].runtime_connection_id(),
+        sources[1].runtime_connection_id(),
+        candidate.runtime_connection_id(),
+        sources[2].runtime_connection_id(),
+    );
+    json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}})
 }
 /// The provider policy is read at one whole second. A step to the next one
 /// during the call answers busy and asks for a fresh read, which this makes.
@@ -333,6 +341,46 @@ pub(super) fn establish<T>(
     (receipt, captured)
 }
 
+/// Once a consultation has an audience attempt, Core may act on it. The path
+/// for one that never started must leave it alone from then on.
+#[test]
+fn a_consultation_with_an_audience_attempt_is_never_ended_as_unstarted() {
+    let (f, sources, command, _) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
+    let (f, sources, candidate, origin, _) = prepare_private_fixture(f, sources, command.clone());
+    let record = origin.record_id();
+    let untouched = |when: &str| {
+        let state = || {
+            let c = f.store.connection().unwrap();
+            crate::runtime_membership::topology::attempts::control::parent(&c, record)
+                .unwrap()
+                .unwrap()
+                .progress
+                .state
+        };
+        let before = state();
+        assert!(!before.terminal());
+        let ended =
+            f.store
+                .fail_native_consultation_preflight(record, &command, "preflight-timeout");
+        assert_eq!(ended.map_err(|error| error.code), Ok(false), "{when}");
+        assert_eq!(state(), before, "{when}");
+    };
+    drop(prepare(&f, &sources, &candidate, &origin));
+    untouched("reserved");
+    let (receipt, ()) = establish(&f, &sources, &candidate, &origin, |_, _, _, _, _| {
+        untouched("started")
+    });
+    untouched("applied");
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
+}
+
 #[test]
 fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
     let formats =
@@ -343,7 +391,7 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
         target: formats.clone(),
         source: Some(formats),
     };
-    let ((f, sources, candidate, origin, controller, receipt), (seal, original, _watcher)) =
+    let ((f, sources, candidate, _, controller, receipt), (seal, original, _watcher)) =
         capture_started_fixture(
             IdentityKind::Human,
             |f, sources, candidate, attempt, read| {
@@ -470,7 +518,6 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
     let original_epoch = original.packet_epoch();
     {
         let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
         assert!(f
             .store
             .try_acquire_authority(&[crate::AuthorityScope::conversation(
@@ -479,16 +526,15 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
             )
             .unwrap(),])
             .is_err());
-        c.execute(
-            "UPDATE native_consultation_attempts SET applied_json=applied_json WHERE operation_record_id=?1",
-            [origin.record_id()],
-        ).changed();
         assert!(original_epoch.current());
+        drop(writer);
     }
 
+    // Neither does a durable write about this very consultation.
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
+    assert!(original_epoch.current());
     f.store
         .complete_native_consultation(&receipt)
         .unwrap()
@@ -509,39 +555,41 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
     assert!(installed_epoch.current());
     f.revoke_key(&f.keys[2]);
     assert!(!installed_epoch.current());
-    assert!(!established.is_terminal());
     assert!(established.admit().is_err());
     assert!(established.is_terminal());
 }
 
 #[test]
 fn native_private_lifetime_requires_decoded_media_and_does_not_infer_ai_context_readiness() {
-    let (f, _, _, _, _, receipt) = established_fixture_as(IdentityKind::Ai);
+    let not_established = |f: &Fixture, record: &str, state: OperationState| {
+        assert!(f.private_lifetime(record).is_none());
+        assert_eq!(f.operation_state(record), state);
+        assert_eq!(f.runtime_session().session.topology_revision, 3);
+    };
+    let (f, _, _, origin, _, receipt) = established_fixture();
     assert!(f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(f.count("native_private_lifetimes"), 0);
-    f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    assert!(f
+    not_established(&f, origin.record_id(), OperationState::Preparing);
+
+    // An AI colleague needs a confirmed provider context first. Until then no
+    // private audio is even reserved for it.
+    let (f, sources, candidate, origin, _) = unprepared_fixture(IdentityKind::Ai, false);
+    let refused = f
         .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .is_none());
-    assert_eq!(f.count("native_private_lifetimes"), 0);
-    let c = f.store.connection().unwrap();
-    assert_eq!(
-        c.query_row(
-            "SELECT state FROM operations WHERE operation_id='native-consultation'",
-            [],
-            |r| r.get::<_, String>(0)
+        .try_native_consultation_scene_read(
+            &origin,
+            &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
+            &[&sources[0], &candidate]
+                .map(|port| crate::ConsultationMediaOrigin::Native(port.clone())),
+            &[sources[2].clone()],
+            &[],
         )
-        .unwrap(),
-        "preparing"
-    );
-    assert_eq!(
-        runtime_session_on(&c, "session").session.topology_revision,
-        3
-    );
+        .and_then(|read| {
+            let plan = audience_plan(&sources, &candidate, &origin);
+            f.store.prepare_native_consultation(read, plan)
+        });
+    assert_eq!(refused.err().unwrap().code, "not-ready");
+    assert_eq!(f.count("issued_native_consultations"), 0);
+    not_established(&f, origin.record_id(), OperationState::Accepted);
 }
 
 #[test]
@@ -556,15 +604,17 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
         .complete_native_consultation(&receipt)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        done.state,
-        connect_protocol::transitions::OperationState::Completed
-    );
+    assert_eq!(done.state, OperationState::Completed);
     let result: connect_protocol::transitions::TransitionCompletion =
         serde_json::from_value(done.result.clone().unwrap()).unwrap();
     assert_eq!(result.admitted_connection_ids, [candidate.connection_id()]);
     assert_eq!(result.session_revision, 4);
-    assert_eq!(f.count("native_private_lifetimes"), 1);
+    let lifetime = f.private_lifetime(origin.record_id()).unwrap();
+    assert_eq!(
+        (lifetime.primary.as_str(), lifetime.candidate.as_str()),
+        (sources[0].connection_id(), candidate.connection_id())
+    );
+    assert!(!lifetime.restored);
     // The controller's credential ends. An expiry cannot be shortened after
     // issue, so use the revocation, which is the stricter end.
     f.revoke_key(&controller);
@@ -601,10 +651,11 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
             .unwrap(),
         done
     );
-    {
-        let c = f.store.connection().unwrap();
-        assert!(c.query_row("SELECT lease_owner IS NULL AND worker_runtime IS NULL FROM operations WHERE record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap());
-    }
+    // No worker can take up the finished original again.
+    assert!(!matches!(
+        f.store.claim_transition(&f.keys[0], &done.operation_id, 30),
+        Ok(Some(_))
+    ));
     f.revoke_key(&f.keys[2]);
     assert!(f
         .store
@@ -635,37 +686,26 @@ fn native_private_lifetime_recording_failure_rolls_back_completion_revision_and_
         .record_native_consultation_decoded(&receipt)
         .unwrap();
     {
-        f.store.connection().unwrap().execute_batch("CREATE TRIGGER isolated_private_completion_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated private completion storage failure'); END;").unwrap();
+        f.store.connection().unwrap().execute_batch("CREATE TRIGGER isolated_private_completion_failure BEFORE INSERT ON durable_journal_facts BEGIN SELECT RAISE(ABORT,'isolated private completion storage failure'); END;").unwrap();
     }
     assert!(f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(f.count("native_private_lifetimes"), 0);
-    {
-        let c = f.store.connection().unwrap();
-        assert_eq!(
-            runtime_session_on(&c, "session").session.topology_revision,
-            3
-        );
-        assert_eq!(
-            c.query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [origin.record_id()],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "preparing"
-        );
-        c.execute_batch("DROP TRIGGER isolated_private_completion_failure;")
-            .unwrap();
-    }
+    assert!(f.private_lifetime(origin.record_id()).is_none());
+    assert_eq!(f.runtime_session().session.topology_revision, 3);
+    assert_eq!(
+        f.operation_state(origin.record_id()),
+        OperationState::Preparing
+    );
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER isolated_private_completion_failure;")
+        .unwrap();
     let done = f
         .store
         .complete_native_consultation(&receipt)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        done.state,
-        connect_protocol::transitions::OperationState::Completed
-    );
+    assert_eq!(done.state, OperationState::Completed);
     assert_eq!(done.effects.len(), 1);
     assert_eq!(done.effects[0].attempt, 1);
     let replay = f
@@ -674,7 +714,8 @@ fn native_private_lifetime_recording_failure_rolls_back_completion_revision_and_
         .unwrap()
         .unwrap();
     assert_eq!(done, replay);
-    assert_eq!(f.count("native_private_lifetimes"), 1);
+    assert_eq!(f.runtime_session().session.topology_revision, 4);
+    assert!(f.private_lifetime(origin.record_id()).is_some());
 }
 
 #[test]
@@ -760,10 +801,7 @@ fn native_private_lifetime_graph_commit_waits_for_current_media_readers() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(
-        done.state,
-        connect_protocol::transitions::OperationState::Completed
-    );
+    assert_eq!(done.state, OperationState::Completed);
     thread.join().unwrap();
 }
 
@@ -849,7 +887,7 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
                         .unwrap()
                         .unwrap()
                         .state,
-                    connect_protocol::transitions::OperationState::Completed
+                    OperationState::Completed
                 );
             } else {
                 if permission == "subscription" {

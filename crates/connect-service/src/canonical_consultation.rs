@@ -610,7 +610,7 @@ impl Runtime {
         self.settle_consultation(origin.record_id()).await
     }
     async fn settle_consultation(&self, record: &str) -> Result<()> {
-        let (session, handle, receipt, carried, expires, session_owner) = {
+        let (session, handle, receipt, receivers, carried, expires, session_owner) = {
             let saved = self
                 .consultation_audiences
                 .lock()
@@ -620,6 +620,7 @@ impl Runtime {
                 SessionId::from_string(a.session.clone()),
                 a.handle.clone(),
                 a.receipt.clone(),
+                a.original_receivers.clone(),
                 a.confirmation_carried,
                 a.source_expires_at,
                 a.session_owner.clone(),
@@ -649,6 +650,7 @@ impl Runtime {
                 Err(e) => return Err(e),
             }
         }
+        self.media.keep_private_lineage(&receivers);
         if !carried {
             let store = self.media.store.clone();
             let proof = receipt.clone();

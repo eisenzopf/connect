@@ -549,12 +549,12 @@ fn resolve(
             let mut allowed = true;
             for (private, other) in [(target, source), (source, target)] {
                 if private.connection_id() != primary {
-                    if let Some(partner) =
-                        crate::connection_control::private_consultation::private_partner(
-                            c,
-                            private.connection_id(),
-                        )?
-                    {
+                    if let Some(partner) = super::consultation::other_private_partner(
+                        store,
+                        c,
+                        &selection.origin.request.session_id,
+                        private.connection_id(),
+                    )? {
                         if partner != other.connection_id() {
                             allowed = false;
                         }

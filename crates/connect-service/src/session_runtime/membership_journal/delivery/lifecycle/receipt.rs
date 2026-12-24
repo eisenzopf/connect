@@ -4,6 +4,47 @@
 use super::*;
 use connect_durable::{session_journal::Entry, Reads};
 
+impl Live {
+    /// Fold the Connection rows of one committed fact, in journal order.
+    fn keep_rows(&mut self, rows: &[Lineage]) -> Result<(), Refusal> {
+        for row in rows {
+            if row.connection_id.is_empty()
+                || row.generation == 0
+                || !matches!(row.state.as_str(), "ready" | "retired" | "private")
+            {
+                return Err(Refusal::Conflict);
+            }
+            if row.state == "private" {
+                self.private_connections.remove(&row.connection_id);
+                // A handoff can have made it public in the meantime.
+                self.lineage
+                    .entry(row.connection_id.clone())
+                    .or_insert_with(|| row.clone());
+                continue;
+            }
+            // Resuming within grace preserves the appearance and thus
+            // has no second joined receipt to cancel the old deadline.
+            if row.state == "ready" {
+                self.grace = None;
+            }
+            let mut projected = row.clone();
+            if row.state == "ready"
+                && self.cuts_during_receipt.as_ref().is_some_and(|cuts| {
+                    cuts.iter().any(|(id, participant, epoch)| {
+                        id == &row.connection_id
+                            && participant == &row.participant_id
+                            && *epoch == row.membership_epoch
+                    })
+                })
+            {
+                projected.state = "retired".into();
+            }
+            self.lineage.insert(row.connection_id.clone(), projected);
+        }
+        Ok(())
+    }
+}
+
 impl Published {
     /// Apply only observations admitted by fold(), at the same position
     /// relative to membership commands during normal publication and replay.
@@ -225,32 +266,7 @@ impl Published {
             _ => return Err(Refusal::Conflict),
         }
         live.remember(self);
-        for row in &self.lineage {
-            if row.connection_id.is_empty()
-                || row.generation == 0
-                || !matches!(row.state.as_str(), "ready" | "retired")
-            {
-                return Err(Refusal::Conflict);
-            }
-            // Resuming within grace preserves the appearance and thus
-            // has no second joined receipt to cancel the old deadline.
-            if row.state == "ready" {
-                live.grace = None;
-            }
-            let mut projected = row.clone();
-            if row.state == "ready"
-                && live.cuts_during_receipt.as_ref().is_some_and(|cuts| {
-                    cuts.iter().any(|(id, participant, epoch)| {
-                        id == &row.connection_id
-                            && participant == &row.participant_id
-                            && *epoch == row.membership_epoch
-                    })
-                })
-            {
-                projected.state = "retired".into();
-            }
-            live.lineage.insert(row.connection_id.clone(), projected);
-        }
+        live.keep_rows(&self.lineage)?;
         if let Some(deadline) = self.loss_deadline_ms {
             if deadline <= 0 || self.terminal {
                 return Err(Refusal::Conflict);

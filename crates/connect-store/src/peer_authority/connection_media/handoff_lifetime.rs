@@ -189,6 +189,34 @@ pub(super) fn current_except(
     Ok(Some(current))
 }
 
+#[cfg(test)]
+impl Store {
+    /// Whether an old private floor keeps this port out of a handoff's audience.
+    pub(crate) fn private_floor_blocks_for_test(
+        &self,
+        origin: &NativeMediaOrigin,
+        handoff: &crate::NativeHandoffOrigin,
+        plan: &serde_json::Value,
+    ) -> Result<bool> {
+        let request = handoff.request();
+        let parent = request
+            .payload_extensions
+            .get("consultation_record_id")
+            .and_then(|record| record.as_str());
+        let c = self.connection()?;
+        private_floor::blocks(
+            &c,
+            self.runtime_epoch(),
+            origin,
+            request,
+            parent,
+            handoff.record_id(),
+            plan,
+            false,
+        )
+    }
+}
+
 fn historical_cut(
     c: &Connection,
     runtime: &str,

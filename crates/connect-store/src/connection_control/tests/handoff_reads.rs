@@ -337,7 +337,8 @@ fn handoff_read_cannot_take_an_unrelated_consultations_held_remote() {
         incoming,
     ];
     assert!(f.store.try_native_handoff_read(&origin, &scene).is_err());
-    assert_eq!(f.count("native_consultation_attempts"), 1);
+    assert_eq!(f.count("issued_native_consultations"), 1);
+    assert_eq!(f.count("native_handoffs"), 0);
 }
 #[test]
 fn handoff_private_candidate_can_be_the_outgoing_observer_without_lending_private_publication() {
@@ -602,9 +603,18 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
         .store
         .owned_native_handoff_origin(&f.keys[0], command.clone(), &wait)
         .unwrap();
-    let binding: String = f.store.connection().unwrap().query_row(
-        "SELECT id FROM operation_observations WHERE operation_record_id=?1 AND source='native-session-owner-admission'",
-        [origin.record_id()], |row| row.get(0)).unwrap();
+    // The owner's binding is kept with the original, under its own record ID.
+    let binding: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT source_event_id FROM handoff_admissions
+             WHERE operation_record_id=?1 AND source='native-session-owner-admission'",
+            [origin.record_id()],
+            |row| row.get(0),
+        )
+        .unwrap();
     let recover = || {
         f.store
             .execute_operation_action(

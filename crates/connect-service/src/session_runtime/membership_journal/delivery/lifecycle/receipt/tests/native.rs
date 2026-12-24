@@ -905,3 +905,116 @@ fn replacement_projection_consumes_only_a_waiting_revision_and_exact_predecessor
     q.resume_topology("call", 3, &wake);
     assert!(q.ready.is_empty());
 }
+
+fn lineage(id: &str, state: &str) -> Lineage {
+    Lineage {
+        connection_id: id.into(),
+        participant_id: "pid2".into(),
+        membership_epoch: 1,
+        generation: 1,
+        replaces: None,
+        state: state.into(),
+    }
+}
+fn recorded(w: &Writer) -> Vec<(String, String)> {
+    w.delivery
+        .record_connections("call")
+        .iter()
+        .map(|row| {
+            let text = |key: &str| row[key].as_str().unwrap().to_owned();
+            (text("connection_id"), text("state"))
+        })
+        .collect()
+}
+
+/// A private consultation belongs to the finished record, also after a restart.
+/// It tells the live Session nothing: no appearance, no flow, no recipient and
+/// no end of a reconnect deadline.
+#[tokio::test]
+async fn a_private_connection_reaches_the_record_and_nothing_else() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("private-lineage.sqlite");
+    let w = writer(&path);
+    let d = room();
+    accepted(&w, &d, 2).await;
+    append(&w, &d, join(&w, &d, 1, "spf_public"), AT)
+        .await
+        .unwrap();
+    let session = |deadline, lineage| Published {
+        members: vec![],
+        data: JournalData::SessionControl(w.views.session("call").unwrap()),
+        terminal: false,
+        loss_deadline_ms: deadline,
+        retention: None,
+        lineage,
+    };
+    let waiting = Some(AT + 30_000);
+    append(&w, &d, session(waiting, vec![]), AT).await.unwrap();
+    let grace = |w: &Writer| w.delivery.events.get().unwrap().lock().sessions["call"].grace;
+    let before = grace(&w);
+    assert!(before.is_some());
+
+    let private = lineage("private", "private");
+    let kept = [("private".to_owned(), "retired".to_owned())];
+    let pending = {
+        let mut queue = w.delivery.events.get().unwrap().lock();
+        let live = queue.sessions.get_mut("call").unwrap();
+        assert!(live.keep_private(private.clone()));
+        assert!(!live.keep_private(private.clone()), "one row for a retry");
+        live.lineage_changes(&[])
+    };
+    assert_eq!(pending, [private.clone()]);
+    // A Session that ends right now still names it.
+    assert_eq!(recorded(&w), kept);
+    append(&w, &d, session(None, pending), AT).await.unwrap();
+    assert_eq!(recorded(&w), kept);
+    assert_eq!(grace(&w), before);
+    {
+        let mut queue = w.delivery.events.get().unwrap().lock();
+        let live = queue.sessions.get_mut("call").unwrap();
+        assert!(live.lineage_changes(&[]).is_empty());
+        assert!(!live.keep_private(private));
+        assert_eq!(live.joined.keys().collect::<Vec<_>>(), ["pid1"]);
+        assert!(live.flows.is_empty() && live.awaiting_flow.is_empty());
+    }
+    drop(w);
+    let w = writer(&path);
+    w.delivery.prepare();
+    w.recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert_eq!(recorded(&w), kept);
+}
+
+/// A handoff can make the private Connection public before or after its
+/// private row reaches the journal. Its public lineage stays.
+#[test]
+fn a_private_row_never_replaces_a_public_one() {
+    let mut live = Live::default();
+    let ready = lineage("handed", "ready");
+    assert!(live.keep_private(lineage("handed", "private")));
+    live.lineage.insert("handed".into(), ready.clone());
+    assert!(!live
+        .lineage_changes(&[])
+        .contains(&lineage("handed", "private")));
+    let late = Published {
+        members: vec![],
+        data: JournalData::Changed {
+            resource_kind: None,
+            resource_id: None,
+        },
+        terminal: false,
+        loss_deadline_ms: None,
+        retention: None,
+        lineage: vec![lineage("handed", "private")],
+    };
+    assert!(
+        late.fold(&mut live).is_err(),
+        "only Session facts carry rows"
+    );
+    live.keep_rows(&late.lineage).unwrap();
+    assert_eq!(live.lineage["handed"], ready);
+    assert!(live.private_connections.is_empty());
+    let unknown = [lineage("other", "hidden")];
+    assert!(live.keep_rows(&unknown).is_err());
+}

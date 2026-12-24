@@ -23,11 +23,9 @@ pub(super) fn blocks(
             continue;
         }
         if claim.candidate {
-            // The handoff's own issuer speaks in public by an earlier handoff
-            // that ended this very invitation. It is spent, whatever followed.
-            if request.connection_id.as_deref() == Some(id)
-                && occupancy::admitted_from(c, runtime, &request.session_id, &claim.record, id)?
-            {
+            // An earlier handoff ended this very invitation by giving this
+            // Connection the call. It is spent, whatever followed.
+            if occupancy::admitted_from(c, runtime, &request.session_id, &claim.record, id)? {
                 continue;
             }
             if let Some(parent) = parent.filter(|_| request.connection_id.as_deref() == Some(id)) {

@@ -329,6 +329,12 @@ impl Live {
                 });
             }
         }
+        rows.extend(
+            self.private_connections
+                .iter()
+                .filter(|(id, _)| !self.lineage.contains_key(*id) && !present.contains(id))
+                .map(|(_, entry)| entry.clone()),
+        );
         rows
     }
 }
