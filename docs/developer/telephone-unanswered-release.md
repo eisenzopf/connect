@@ -221,6 +221,13 @@ call of that server, so it is not for a server that people use. Remove it afterw
 - **The room is made a moment earlier than "about to be refused".** The look happens before
   the request takes its locks. It releases only what would refuse the request: all lost
   calls when the connections are full, else those of its Session.
+- **The answer and its acceptance are two writes for a public call.** The first records only
+  that the phone answered, and the ACK waits for that one. Accepting the call for the
+  Session comes after it. It is a Session command, and an ending Session would let it wait
+  until the call is over, while the end waits for the call. A private call still needs one.
+- **An answer more than two seconds after our CANCEL gets no reply.** By then the SIP
+  library has dropped the dial, as it did before this work: no ACK and no BYE. The journal
+  shows no answer and the phone gives up by itself, so the rule holds.
 - **The number of released calls is in the server log and not in the diagnostics.** The
   diagnostics are a closed structure in all SDKs, and a new field there would break every
   older client.
