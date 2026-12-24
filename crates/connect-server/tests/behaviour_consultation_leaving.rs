@@ -385,6 +385,18 @@ struct Loop {
     after: Option<Duration>,
     asked: Mutex<Option<Instant>>,
     answered: Mutex<Option<Instant>>,
+    /// What happens just before the answer.
+    last: Box<dyn Fn() + Send + Sync>,
+}
+impl Loop {
+    fn new(after: Option<Duration>, last: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            after,
+            asked: Mutex::default(),
+            answered: Mutex::default(),
+            last: Box::new(last),
+        })
+    }
 }
 #[async_trait::async_trait]
 impl connect_service::ConsultationInitializer for Loop {
@@ -400,6 +412,9 @@ impl connect_service::ConsultationInitializer for Loop {
             Some(after) => tokio::time::sleep(after).await,
             None => std::future::pending().await,
         }
+        (self.last)();
+        // Two packets later. All that was sent before is at the server by now.
+        tokio::time::sleep(Duration::from_millis(40)).await;
         *self.answered.lock().unwrap() = Some(Instant::now());
         Ok(())
     }
@@ -414,11 +429,9 @@ impl connect_service::ConsultationInitializer for Loop {
 async fn the_call_waits_for_the_shut_off(after: Option<Duration>) {
     let mut call = started().await;
     let (mut desk, mut candidate) = Desk::new(&mut call).await;
-    let private = Arc::new(Loop {
-        after,
-        asked: Mutex::default(),
-        answered: Mutex::default(),
-    });
+    let agent = Arc::new(AtomicU8::new(PUBLIC));
+    let speaking = agent.clone();
+    let private = Loop::new(after, move || speaking.store(AGAIN, Ordering::Release));
     call.f
         .server
         .service
@@ -429,7 +442,6 @@ async fn the_call_waits_for_the_shut_off(after: Option<Duration>) {
     let at_agent = listen(&call.old);
     let at_consulted = listen(&candidate);
     let caller = AtomicU8::new(CALLER);
-    let agent = AtomicU8::new(PUBLIC);
     let consulted = AtomicU8::new(CONSULTED);
     let story = async {
         heard_at_least(&at_agent, CALLER, 25, SOON, "the caller before it").await;
@@ -449,10 +461,13 @@ async fn the_call_waits_for_the_shut_off(after: Option<Duration>) {
         leave(&call, &desk, &leg, &mut candidate, How::Revoked).await;
         match after {
             Some(_) => {
-                heard_at_least(&at_caller, LEAVING, 50, BACK, "the agent after it").await;
+                heard_at_least(&at_caller, AGAIN, 50, BACK, "the agent after it").await;
                 let shut = private.answered.lock().unwrap().unwrap();
-                let first = of(&at_caller, LEAVING)[0];
+                let first = of(&at_caller, AGAIN)[0];
                 assert!(first > shut, "the call came back before the shut-off");
+                // Said before the call was given back, wherever it was kept
+                // meanwhile: for the private device, which is gone.
+                silent(&at_caller, &[LEAVING], "older sound came with the call");
             }
             None => {
                 let until = Instant::now() + BACK;
@@ -484,6 +499,101 @@ async fn the_call_comes_back_only_after_the_private_loop_has_answered() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_session_ends_when_the_shut_off_is_never_confirmed() {
     the_call_waits_for_the_shut_off(None).await;
+}
+
+/// The caller loses their credential while the call is being given back. They
+/// hear nothing any more, and the agent keeps the Session.
+async fn a_revoked_caller_gets_nothing_back(at_the_last_moment: bool) {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let store = call.f.server.store.clone();
+    let admin = call.f.admin.clone();
+    let credential = call.retained_config.credential.clone();
+    let revoked = Arc::new(Mutex::new(None));
+    let done = revoked.clone();
+    let revoke = move || {
+        let admin = store.authenticate(&admin).unwrap();
+        let own = store.authenticate(&credential).unwrap();
+        store.revoke(&admin, &own.credential_id).unwrap();
+        *done.lock().unwrap() = Some(Instant::now());
+    };
+    let late = revoke.clone();
+    let private = Loop::new(Some(Duration::from_secs(1)), move || {
+        if at_the_last_moment {
+            let late = late.clone();
+            // Races with the restore, which follows two packets later.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                late()
+            });
+        }
+    });
+    call.f
+        .server
+        .service
+        .install_consultation_initializer(private.clone())
+        .unwrap();
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let at_caller = listen(&call.retained);
+    let at_agent = listen(&call.old);
+    let at_consulted = listen(&candidate);
+    let caller = AtomicU8::new(CALLER);
+    let agent = AtomicU8::new(PUBLIC);
+    let consulted = AtomicU8::new(CONSULTED);
+    let story = async {
+        heard_at_least(&at_agent, CALLER, 25, SOON, "the caller before it").await;
+        let leg = desk
+            .consult(&call, &mut candidate, "consult", "consulted")
+            .await;
+        tokio::select! {
+            () = async {
+                desk.settled(&call, "consult").await;
+                agent.store(PRIVATE, Ordering::Release);
+                heard_at_least(&at_consulted, PRIVATE, 50, SOON, "the agent in private").await;
+            } => {}
+            () = speaker(&candidate, leg.handle, &consulted, epoch) => unreachable!(),
+        }
+        agent.store(LEAVING, Ordering::Release);
+        leave(&call, &desk, &leg, &mut candidate, How::Revoked).await;
+        if !at_the_last_moment {
+            while private.asked.lock().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            revoke();
+        }
+        // Longer than the server's own deadline for giving the call back.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    };
+    tokio::select! {
+        () = story => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    }
+    let at = revoked.lock().unwrap().unwrap();
+    silent(&at_caller, &[PRIVATE, CONSULTED], "the caller on hold");
+    let after = of(&at_caller, LEAVING)
+        .iter()
+        .filter(|heard| **heard > at + Duration::from_millis(100))
+        .count();
+    assert_eq!(after, 0, "the revoked caller heard the agent");
+    if !at_the_last_moment {
+        silent(&at_caller, &[LEAVING], "the revoked caller got the call");
+    }
+    silent(&at_consulted, &[CALLER], "the consulted person");
+    let session = session_state(&call).await;
+    assert_ne!(session, "ended", "the agent lost the call");
+    let _ = candidate.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_revoked_during_the_shut_off_gets_nothing_back() {
+    a_revoked_caller_gets_nothing_back(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_revoked_as_the_call_comes_back_hears_no_more() {
+    a_revoked_caller_gets_nothing_back(true).await;
 }
 
 /// Another change to the caller's connection, such as a credential renewal, is
@@ -563,4 +673,88 @@ async fn a_return_waits_for_another_change_to_the_callers_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_call_comes_back_by_itself_after_another_change_to_the_callers_connection() {
     the_call_waits_for_another_change(false).await;
+}
+
+/// The consulted person asks to go on from another device. A private device
+/// can't be moved: not during the talk, and not when the talk is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consulted_person_moves_to_no_other_device() {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let expires = chrono::Utc::now().timestamp() + 600;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("stream.subscribe".into());
+    let (config, endpoint) = canonical_native_connections::provision_native_party(
+        &call.f,
+        &desk.identity,
+        222,
+        vec!["audio".into()],
+        scope.clone(),
+        expires,
+    );
+    let other = CanonicalClient::open(config).await.unwrap();
+    scope.operations.push("connection.replace".into());
+    let store = call.f.server.store.clone();
+    let key = store.issue(&desk.identity, scope, expires).unwrap();
+    let mut mover = replace_support::http_as(&call.f, &key.token).await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let at_caller = listen(&call.retained);
+    let at_agent = listen(&call.old);
+    let at_consulted = listen(&candidate);
+    let at_other = listen(&other);
+    let caller = AtomicU8::new(CALLER);
+    let agent = AtomicU8::new(PUBLIC);
+    let consulted = AtomicU8::new(CONSULTED);
+    let story = async {
+        heard_at_least(&at_agent, CALLER, 25, SOON, "the caller before it").await;
+        let leg = desk
+            .consult(&call, &mut candidate, "consult", "consulted")
+            .await;
+        let mut move_to_other = async |operation: &str| {
+            let command = TransitionCommand {
+                connection_id: Some(leg.connection.clone()),
+                ..replace_support::command(
+                    &call,
+                    operation,
+                    &endpoint,
+                    replace_support::topology_revision(&call).await,
+                )
+            };
+            let refused = mover.transition(command).await;
+            eprintln!("{operation}: {refused:?}");
+            assert!(refused.is_err(), "{operation}: {refused:?}");
+        };
+        tokio::select! {
+            () = async {
+                desk.settled(&call, "consult").await;
+                agent.store(PRIVATE, Ordering::Release);
+                heard_at_least(&at_consulted, PRIVATE, 50, SOON, "the agent in private").await;
+                move_to_other("move-during").await;
+                let heard = of(&at_consulted, PRIVATE).len();
+                heard_at_least(&at_consulted, PRIVATE, heard + 50, SOON, "the private talk").await;
+            } => {}
+            () = speaker(&candidate, leg.handle, &consulted, epoch) => unreachable!(),
+        }
+        leave(&call, &desk, &leg, &mut candidate, How::Ended).await;
+        move_to_other("move-while-leaving").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        agent.store(AGAIN, Ordering::Release);
+        heard_at_least(&at_caller, AGAIN, 50, BACK, "the agent after it").await;
+        move_to_other("move-after").await;
+        let heard = of(&at_caller, AGAIN).len();
+        heard_at_least(&at_caller, AGAIN, heard + 50, SOON, "after the late move").await;
+        silent(&at_consulted, &[AGAIN, CALLER], "the consulted person");
+        let everyone = [CALLER, PUBLIC, PRIVATE, CONSULTED, AGAIN];
+        silent(&at_other, &everyone, "the other device");
+    };
+    tokio::select! {
+        () = story => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    }
+    let _ = other.shutdown().await;
+    let _ = candidate.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
 }
