@@ -4262,6 +4262,24 @@
       "path": "patches/rvoip/connect-uneven-source-stamps.patch",
       "sha256": "4e27cd24aad454fce67a36a69ddb9ab98c33646d738120005950544c0b5dd6fa",
       "source": "Keep decoded original frames when a sender's RTP stamps are uneven by less than a quantum or repeat. Give each repeated stamp its own output stamp and go on in whole quanta until the source has caught up. Jumps beyond 200 ms or before the previous packet still start a new programme."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-end.patch",
+      "sha256": "1bfdb9307f580ad3a77f3bd90b69cc400ddbf274735e031460d1a3e70d36d8cd",
+      "source": "End a phone call for a session refresh only when the other side says that it is gone, is silent twice, or the agreed interval ends (RFC 4028 section 10). Repeat a refused refresh instead of hanging up. A deadline that wakes late after a standstill of the process ends nothing."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-headers.patch",
+      "sha256": "959b4712a3a5ef38dca76eee3b2316bd4a64eb7f206378641f5fe463b3864dd2",
+      "source": "Send Session-Expires once in a session refresh by re-INVITE. A caller that also offers session timers added it twice, so the request was refused before it left."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-timer-refresher.patch",
+      "sha256": "9a95d10ec6769e822ac2618807932be78209b291fba213ff6aef1690753407b0",
+      "source": "Run no session timer when the caller offered none and the 2xx names no refresher (RFC 4028 section 9)."
     }
   ]
 }
