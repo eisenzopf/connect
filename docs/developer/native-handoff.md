@@ -127,6 +127,11 @@ execution. An error after begin records uncertainty and keeps the reservation;
 it never authorizes another Core call. Restart fails an unsubmitted preparation,
 keeps a possibly submitted attempt unknown, and cannot borrow predecessor tokens.
 
+A published handoff that waits to be saved keeps the next Session revision, so
+`session.end` answers `conflict` until it is saved. If the worker ends without a
+result, the revision is given back and the Session can be ended while the handoff
+stays unproven.
+
 The trusted native runtime may turn an actual paired Core media/participant
 observation into `NativeHandoffApplied`. Attribution must match the original
 operation, Session, selected Participants/epochs, retained/admitted ports, exact
