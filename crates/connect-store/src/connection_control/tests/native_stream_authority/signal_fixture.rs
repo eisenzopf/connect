@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 mod consultation;
+mod lifecycle;
 mod movement;
 mod native_finish;
 mod registration;

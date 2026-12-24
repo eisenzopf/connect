@@ -16,13 +16,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -154,13 +154,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -238,7 +238,7 @@
       {
         "layer": "store",
         "fn": "Change::fact",
-        "ref": "crates/connect-store/src/messages/journal.rs:355",
+        "ref": "crates/connect-store/src/messages/journal.rs:360",
         "note": "Encode the signed message, original and immutable audience once."
       },
       {
@@ -254,7 +254,7 @@
       {
         "layer": "store",
         "fn": "messages::journal::State::apply",
-        "ref": "crates/connect-store/src/messages/journal.rs:801",
+        "ref": "crates/connect-store/src/messages/journal.rs:806",
         "note": "Install history, original and audience in Rust after commit, before returning acceptance.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:340",
@@ -295,13 +295,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -421,13 +421,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -583,13 +583,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -745,13 +745,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -925,19 +925,19 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:760",
+        "ref": "crates/connect-client/src/sdk/worker.rs:761",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
@@ -1063,13 +1063,13 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:266",
+        "ref": "crates/connect-store/src/session_admission/access.rs:298",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
         "layer": "store",
         "fn": "Store::held_runtime_session",
-        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:288",
+        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:289",
         "note": "Match the installation, credential, resource IDs and exact signed command."
       },
       {
@@ -1364,7 +1364,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:996",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1388,7 +1388,7 @@
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:335",
+        "ref": "crates/connect-client/src/sdk/worker.rs:336",
         "note": "Correlate the reply frames to the original exchange."
       },
       {
@@ -1505,19 +1505,19 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:760",
+        "ref": "crates/connect-client/src/sdk/worker.rs:761",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
@@ -1643,13 +1643,13 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:266",
+        "ref": "crates/connect-store/src/session_admission/access.rs:298",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
         "layer": "store",
         "fn": "Store::held_runtime_session",
-        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:288",
+        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:289",
         "note": "Match the installation, credential, resource IDs and exact signed command."
       },
       {
@@ -1947,7 +1947,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:996",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1965,7 +1965,7 @@
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:335",
+        "ref": "crates/connect-client/src/sdk/worker.rs:336",
         "note": "Correlate the reply frames to the original exchange."
       },
       {
@@ -2031,19 +2031,19 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:760",
+        "ref": "crates/connect-client/src/sdk/worker.rs:761",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
@@ -2169,13 +2169,13 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:266",
+        "ref": "crates/connect-store/src/session_admission/access.rs:298",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
         "layer": "store",
         "fn": "Store::held_runtime_session",
-        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:288",
+        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:289",
         "note": "Match the installation, credential, resource IDs and exact signed command."
       },
       {
@@ -2473,7 +2473,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:996",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2491,7 +2491,7 @@
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:335",
+        "ref": "crates/connect-client/src/sdk/worker.rs:336",
         "note": "Correlate the reply frames to the original exchange."
       },
       {
@@ -2557,19 +2557,19 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:760",
+        "ref": "crates/connect-client/src/sdk/worker.rs:761",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
@@ -2695,13 +2695,13 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:266",
+        "ref": "crates/connect-store/src/session_admission/access.rs:298",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
         "layer": "store",
         "fn": "Store::held_runtime_session",
-        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:288",
+        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:289",
         "note": "Match the installation, credential, resource IDs and exact signed command."
       },
       {
@@ -2975,7 +2975,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:996",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2993,7 +2993,7 @@
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:335",
+        "ref": "crates/connect-client/src/sdk/worker.rs:336",
         "note": "Correlate the reply frames to the original exchange."
       },
       {
@@ -3047,13 +3047,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -3260,13 +3260,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -3350,7 +3350,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation_return",
-        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:1167",
+        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:1172",
         "note": "Stage the confirmed change in the same Store transaction as the operation result."
       },
       {
@@ -3433,7 +3433,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation_return",
-        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:1181",
+        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:1186",
         "note": "Return the correlated result after the pending movement commits. The commit callback resolves the Session stamp."
       },
       {
@@ -3469,13 +3469,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -3684,19 +3684,19 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:760",
+        "ref": "crates/connect-client/src/sdk/worker.rs:761",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
@@ -3822,13 +3822,13 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:266",
+        "ref": "crates/connect-store/src/session_admission/access.rs:298",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
         "layer": "store",
         "fn": "Store::held_runtime_session",
-        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:288",
+        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:289",
         "note": "Match the installation, credential, resource IDs and exact signed command."
       },
       {
@@ -4158,7 +4158,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:996",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4176,7 +4176,7 @@
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:335",
+        "ref": "crates/connect-client/src/sdk/worker.rs:336",
         "note": "Correlate the reply frames to the original exchange."
       },
       {
@@ -4242,19 +4242,19 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:760",
+        "ref": "crates/connect-client/src/sdk/worker.rs:761",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
@@ -4380,13 +4380,13 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:266",
+        "ref": "crates/connect-store/src/session_admission/access.rs:298",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
         "layer": "store",
         "fn": "Store::held_runtime_session",
-        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:288",
+        "ref": "crates/connect-store/src/peer_authority/session_admission.rs:289",
         "note": "Check the exact command, then release enrollment readers before the physical join."
       },
       {
@@ -4717,7 +4717,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:996",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4735,7 +4735,7 @@
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:335",
+        "ref": "crates/connect-client/src/sdk/worker.rs:336",
         "note": "Correlate the reply frames to the original exchange."
       },
       {
@@ -4777,19 +4777,19 @@
       {
         "layer": "client",
         "fn": "Shared::native_offer",
-        "ref": "crates/connect-client/src/sdk/worker.rs:750",
+        "ref": "crates/connect-client/src/sdk/worker.rs:751",
         "note": "Use the physical offer exchange, with native answer handling."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -4969,13 +4969,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -5173,13 +5173,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -5209,7 +5209,7 @@
       {
         "layer": "service",
         "fn": "Service::submit_replace",
-        "ref": "crates/connect-service/src/canonical_transitions.rs:214",
+        "ref": "crates/connect-service/src/canonical_transitions.rs:223",
         "note": "Resolve replay, capture a grant and call the installed Replacer. The SDK receives accepted status before the later cut."
       },
       {
@@ -5401,13 +5401,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -5611,13 +5611,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -5835,13 +5835,13 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:814",
+        "ref": "crates/connect-client/src/sdk/worker.rs:815",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
@@ -6059,13 +6059,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -6125,7 +6125,7 @@
       {
         "layer": "store",
         "fn": "Store::runtime_session_get_member",
-        "ref": "crates/connect-store/src/session_admission/access.rs:366",
+        "ref": "crates/connect-store/src/session_admission/access.rs:398",
         "note": "Recheck the caller against this Session and the asserted operation scope."
       },
       {
@@ -6205,13 +6205,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -6362,7 +6362,7 @@
       {
         "layer": "store",
         "fn": "Store::runtime_codec_cancel_member",
-        "ref": "crates/connect-store/src/session_admission/access.rs:394",
+        "ref": "crates/connect-store/src/session_admission/access.rs:426",
         "note": "Require current member authority over the issuing Session and cancellation."
       },
       {
@@ -6432,13 +6432,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -6593,7 +6593,7 @@
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -6792,13 +6792,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -7138,13 +7138,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -7356,13 +7356,13 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:739",
+        "ref": "crates/connect-client/src/sdk/worker.rs:740",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:402",
+        "ref": "crates/connect-client/src/sdk/worker.rs:403",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
@@ -7504,7 +7504,7 @@
       {
         "layer": "store",
         "fn": "messages::journal::State::apply",
-        "ref": "crates/connect-store/src/messages/journal.rs:801",
+        "ref": "crates/connect-store/src/messages/journal.rs:806",
         "note": "Install the committed rank and original in Rust, then return the currently authorized projection.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:340",

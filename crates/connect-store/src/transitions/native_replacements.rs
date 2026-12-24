@@ -82,6 +82,7 @@ pub use public_video::{
 mod presence;
 pub(crate) use presence::{joined_presence_until, preserves_joined_presence};
 mod telephone;
+pub(crate) use telephone::{ProjectionPurpose, TelephoneRoute};
 pub use telephone::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,
     TelephoneMediaOrigin, TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,
@@ -649,7 +650,7 @@ impl Store {
         } else {
             None
         };
-        tx.execute("UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0 WHERE record_id=?1",params![origin.record,reservation,expires,self.transition_runtime]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(&tx, crate::operations::Prior::state(row.record.state), "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0 WHERE record_id=?1",params![origin.record,reservation,expires,self.transition_runtime])?;
         tx.execute("INSERT INTO native_replacements(operation_record_id,credential_id,runtime_epoch,original_digest,reservation_id,candidate_connection_id,candidate_runtime_id,generation,plan_json,selection_json,plan_digest,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![origin.record,origin.credential,origin.runtime,origin.digest,reservation,request.candidate_connection_id,runtime,generation,encoded,selected,hash,expires]).map_err(|e|if matches!(e,rusqlite::Error::SqliteFailure(ref v,_) if v.code==rusqlite::ErrorCode::ConstraintViolation){conflict()}else{Error::storage()})?;
         tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES(?1,?2,'native-replacement-prepare',?2,'none','prepared')",params![effect,origin.record]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,'prepare',?2,?3)",params![origin.record,attempt,effect]).map_err(|_|Error::storage())?;
@@ -935,11 +936,12 @@ impl Store {
             [&lease.effect],
         )
         .map_err(|_| Error::storage())?;
-        tx.execute(
+        crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(row.record.state),
             "UPDATE operations SET state='unknown' WHERE record_id=?1",
             [&origin.record],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         native_handoffs::touch(&tx, &origin.record, self)?;
         workers::invalidate(&tx, &origin.record)?;
         tx.commit().map_err(|_| Error::storage())
@@ -1145,14 +1147,15 @@ impl Store {
 pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
     if let Some(started) = recovery_disposition(c, row, store)? {
         c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(row.record.state),
             "UPDATE operations SET state=?2 WHERE record_id=?1",
             params![
                 row.record.record_id,
                 if started { "unknown" } else { "failed" }
             ],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         native_handoffs::touch(c, &row.record.record_id, store)?;
         workers::invalidate(c, &row.record.record_id)?;
         return Ok(true);
@@ -1272,7 +1275,24 @@ impl Store {
             return Err(conflict());
         }
         tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,compensates_effect_id) VALUES(?1,?2,'native-replacement-prepare',?1,'none','confirmed',1,1,?3)",params![cleanup,receipt.record,receipt.effect]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE operations SET state=?2,problem_json=?3 WHERE record_id=?1",params![receipt.record,if row.record.cancel_requested{"cancelled"}else{"failed"},if row.record.cancel_requested{None}else{Some(serde_json::json!({"code":"preparation-stopped","source":"native-replacement"}).to_string())}]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(row.record.state),
+            "UPDATE operations SET state=?2,problem_json=?3 WHERE record_id=?1",
+            params![
+                receipt.record,
+                if row.record.cancel_requested {
+                    "cancelled"
+                } else {
+                    "failed"
+                },
+                if row.record.cancel_requested {
+                    None
+                } else {
+                    Some(serde_json::json!({"code":"preparation-stopped","source":"native-replacement"}).to_string())
+                }
+            ],
+        )?;
         native_handoffs::touch(&tx, &receipt.record, self)?;
         workers::invalidate(&tx, &receipt.record)?;
         let result = rows::by_record(&tx, &receipt.record)?.record;

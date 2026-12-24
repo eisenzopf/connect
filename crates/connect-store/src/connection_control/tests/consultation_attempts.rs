@@ -108,6 +108,7 @@ impl Store {
             &str,
             crate::PeerAuthorityRequest,
             connect_protocol::transitions::OperationRecord,
+            NativeConsultationAttempt,
         ),
     ) {
         let (f, sources, command, origin) = fixture_with_deadline(Some(5));
@@ -126,8 +127,7 @@ impl Store {
             session_id: Some(command.session_id),
             connection_id: command.connection_id,
         });
-        check(&f.store, &f.admin, read, pending);
-        drop(attempt);
+        check(&f.store, &f.admin, read, pending, attempt);
     }
 }
 
@@ -505,13 +505,13 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
         )
         .unwrap();
     let cancelled = status(&f);
-    assert_eq!(cancelled.state, OperationState::Unknown);
+    assert_eq!(cancelled.state, OperationState::Preparing);
     assert!(cancelled.cancel_requested);
     let result = f
         .store
         .record_native_consultation_applied(&receipt)
         .unwrap();
-    assert_eq!(result.state, OperationState::Unknown);
+    assert_eq!(result.state, OperationState::Preparing);
     assert_eq!(result.effects.len(), 1);
     assert_eq!(result.effects[0].attempt, 1);
     assert_eq!(result.effects[0].state, EffectState::Confirmed);

@@ -159,7 +159,7 @@ async fn fresh_subscriber_does_not_inherit_prior_facts_or_a_restricted_source() 
         .unwrap();
     assert!(host
         .origin()
-        .session_publication(&late_actor, &member)
+        .session_publication(&late_actor, &member, false)
         .unwrap()
         .is_none());
     let pair = f

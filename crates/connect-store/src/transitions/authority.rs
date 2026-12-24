@@ -664,7 +664,10 @@ pub(super) fn read_step(
         }
         return Ok(None);
     }
-    actor.require(&row.record.command_type)?;
+    actor.require(super::native_returns::scope(
+        &row.record.command_type,
+        &row.record.operation_id,
+    ))?;
     let cid = row
         .record
         .conversation_id
@@ -756,7 +759,10 @@ pub(super) fn execution_at_revision(
     if !row.ledger || row.tombstoned {
         return Err(Error::forbidden());
     }
-    if row.record.expires_at.is_none_or(|v| v <= crate::now()) || row.record.cancel_requested {
+    if row.record.expires_at.is_none_or(|v| v <= crate::now())
+        || row.record.cancel_requested
+        || native_control::ending(c, &row.record.record_id)?
+    {
         return Err(Error::forbidden());
     }
     if row.initial_telephone {

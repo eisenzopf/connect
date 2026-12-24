@@ -6,6 +6,7 @@ use connect_protocol::{Limits, Operation, Outcome};
 use serde_json::json;
 mod incoming_custody;
 mod incoming_resolution;
+mod restored_copy;
 struct Fixture {
     // The runtime test Session host of an outbound fixture.
     _session_host: Option<crate::connection_control::TaskSessionHost>,

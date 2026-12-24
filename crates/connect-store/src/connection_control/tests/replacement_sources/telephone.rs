@@ -17,7 +17,11 @@ fn policy() -> TelephoneReplacementPolicy {
 /// The first member's verified telephone, and the route administrator who
 /// provisioned it. This admits no movement.
 fn destination(f: &Fixture) -> (String, String) {
-    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    destination_of(f, 0)
+}
+/// A phone of the given member, reached over somebody else's route.
+fn destination_of(f: &Fixture, member: usize) -> (String, String) {
+    let identity = f.store.revalidate(&f.keys[member]).unwrap().identity_id;
     let ProvisioningOutcome::Identity {
         identity_id: route_owner,
         ..

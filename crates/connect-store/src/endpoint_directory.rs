@@ -252,6 +252,10 @@ fn installed(
         route_owner: e.route_owner,
     }))
 }
+/// The endpoint as it is verified now, read on the caller's connection.
+pub(crate) fn current_in(c: &Connection, id: &str) -> Result<Option<VerifiedEndpoint>> {
+    one(c, id)
+}
 fn one(c: &Connection, id: &str) -> Result<Option<VerifiedEndpoint>> {
     if let Some(index) = crate::operations::application::installed(c) {
         // Activation imports all bootstrap endpoints before journal replay.

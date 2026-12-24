@@ -5,10 +5,10 @@
 //! `journal_fact_metadata` wrote back with `UPDATE journal`: the recipient's
 //! active membership and epoch, the observation time, the original resource
 //! revision, the provenance and the operation correlation. Each of those
-//! UPDATEs re-ran every journal UPDATE trigger. Migrations 139, 143 and 148 replaced
-//! them with one BEFORE INSERT check that refuses a row missing or misstating
-//! these values and any INSERT not run by this module. Only the assigned
-//! sequence is returned to verify the number of distinct appends.
+//! UPDATEs re-ran every journal UPDATE trigger. The same INSERT refuses a row that
+//! misses or misstates these values, and the whole audience with it. The table's
+//! one remaining INSERT trigger refuses every statement but this module's (see
+//! migration 163). Only the assigned sequence is returned to verify the number of distinct appends.
 #[cfg(test)]
 use crate::events::JOURNAL_WRITE_BATCH;
 use connect_protocol::{Error, Result};
@@ -66,21 +66,69 @@ impl<'a> JournalRow<'a> {
     }
 }
 
-/// The recipient and the room, or NULL for one that does not exist: both
-/// columns are NOT NULL, so the statement refuses the whole audience. A room
-/// or identity opened by the running owner has no row, so no foreign key can
-/// state this. The functions answer from the owner's directory, and NULL
-/// without one, where the rows decide. Neither is ever deleted.
-macro_rules! parents {
+/// The complete rows `r`, each checked in the statement that inserts it. A row
+/// that fails turns a NOT NULL column to NULL, so SQLite refuses the statement
+/// and with it the whole audience. Nothing here was computed earlier: every
+/// subquery and function reads the current rows and the owner's directory.
+///
+/// `recipient` is NULL for an identity that does not exist, and for a recipient
+/// that the named participant and epoch do not describe. `conversation_id` is
+/// NULL for a room that does not exist. A room or identity opened by the running
+/// owner has no row, so no foreign key can state this. The functions answer from
+/// the owner's directory, and NULL without one, where the rows decide.
+///
+/// `kind` is NULL for a row without its observation time, resource revision or
+/// provenance, one that hides a current member, one whose revision is not the
+/// resource's own, and one that omits the operation that caused it. `WHERE true`
+/// keeps a following ON CONFLICT from reading as a join condition.
+macro_rules! checked_rows {
     () => {
-        "CASE WHEN COALESCE(connect_journal_identity_v1(recipient,NULL),EXISTS(SELECT 1 FROM identities WHERE id=recipient)) THEN recipient END,
-  CASE WHEN COALESCE(connect_room_column_v1(conversation_id,1),(SELECT conversation_k FROM conversations WHERE id=conversation_id)) IS NOT NULL THEN conversation_id END"
+        "
+ SELECT id,
+  CASE WHEN COALESCE(connect_journal_identity_v1(recipient,NULL),EXISTS(SELECT 1 FROM identities WHERE id=recipient))
+   AND (recipient_participant_id IS NULL OR (recipient_epoch IS NOT NULL
+    AND COALESCE(connect_participant_binding_v161(recipient_participant_id,conversation_id,recipient,recipient_epoch,1),
+     EXISTS(SELECT 1 FROM main.participants p WHERE p.participant_id=r.recipient_participant_id AND NOT connect_grant_covered(p.conversation_id,1,p.identity_id)
+      AND p.conversation_id=r.conversation_id AND p.identity_id=r.recipient AND r.recipient_epoch BETWEEN 1 AND p.membership_epoch))))
+   AND (recipient_epoch IS NULL OR recipient_participant_id IS NOT NULL) THEN recipient END,
+  CASE WHEN COALESCE(connect_room_column_v1(conversation_id,1),(SELECT conversation_k FROM conversations WHERE id=conversation_id)) IS NOT NULL THEN conversation_id END,
+  CASE WHEN observed_at<>0 AND resource_revision IS NOT NULL
+   AND json_type(source_json,'$.kind') IS 'text' AND json_type(source_json,'$.correlation_id') IS 'text'
+   AND (recipient_participant_id IS NOT NULL
+    OR NOT EXISTS(SELECT 1 FROM connect_current_participants_v161 p WHERE p.conversation_id=r.conversation_id AND p.identity_id=r.recipient AND p.active=1))
+   AND resource_revision IS CASE
+    WHEN json_extract(data_json,'$.receipt') IS NOT NULL THEN (SELECT COUNT(*) FROM message_receipts m WHERE m.message_id=json_extract(r.data_json,'$.receipt.message_id') AND m.participant_id=json_extract(r.data_json,'$.receipt.participant_id') AND m.membership_epoch=json_extract(r.data_json,'$.receipt.membership_epoch') AND m.channel=json_extract(r.data_json,'$.receipt.channel') AND m.delivery_id=json_extract(r.data_json,'$.receipt.delivery_id'))
+    WHEN session_json IS NOT NULL THEN COALESCE(json_extract(session_json,'$.revision'),resource_revision)
+    WHEN artifact_json IS NOT NULL THEN (SELECT state_revision FROM artifacts WHERE id=json_extract(r.artifact_json,'$.id'))
+    WHEN call_json IS NOT NULL THEN (SELECT state_revision FROM voice_calls WHERE id=json_extract(r.call_json,'$.id'))
+    WHEN message_id IS NOT NULL THEN 1
+    WHEN kind IN ('connection_ready','connection_retired') AND operation_record_id IS NULL
+     AND json_extract(source_json,'$.kind')='connect-native-runtime'
+     AND json_extract(data_json,'$.source_kind')='session'
+     THEN json_extract(data_json,'$.connection.revision')
+    WHEN json_extract(data_json,'$.source_kind')='session' AND operation_record_id IS NULL THEN COALESCE(json_extract(data_json,'$.session.revision'),resource_revision)
+    WHEN json_extract(data_json,'$.source_kind')='sip_leg' THEN (SELECT state_revision FROM sip_legs WHERE id=json_extract(r.data_json,'$.source_id'))
+    WHEN json_extract(data_json,'$.source_kind')='context_delivery' THEN (SELECT state_revision FROM context_deliveries WHERE id=json_extract(r.data_json,'$.source_id'))
+    ELSE resource_revision END
+   AND (json_extract(data_json,'$.operation_id') IS NOT NULL
+    OR NOT (EXISTS(SELECT 1 FROM operations o WHERE o.record_id=r.operation_record_id AND o.owner_id=r.recipient)
+     OR EXISTS(SELECT 1 FROM journal_context WHERE singleton=1 AND actor=r.recipient))) THEN kind END,
+  message_id,session_json,artifact_json,call_json,operation_record_id,recipient_participant_id,recipient_epoch,observed_at,resource_revision,source_json,data_json
+ FROM r WHERE true"
     };
 }
-use parents;
+use checked_rows;
 
-/// `n` is the writer's row, `d` adds the derived values. The final SELECT
-/// keeps a supplied provenance only when the derived revision and body equal
+/// The columns of `r`: the place in the batch, then those of the INSERT.
+macro_rules! row_columns {
+    () => {
+        "r(position,id,recipient,conversation_id,kind,message_id,session_json,artifact_json,call_json,operation_record_id,recipient_participant_id,recipient_epoch,observed_at,resource_revision,source_json,data_json)"
+    };
+}
+use row_columns;
+
+/// `n` is the writer's row, `d` adds the derived values, `r` is the row to
+/// store. `r` keeps a supplied provenance only when the derived revision and body equal
 /// the supplied ones: the former triggers refused such a row as an attempt to
 /// change immutable fact metadata, and a NULL revision is refused here too.
 pub(crate) const APPEND_SQL: &str = concat!("INSERT INTO journal(id,recipient,conversation_id,kind,message_id,session_json,artifact_json,call_json,operation_record_id,recipient_participant_id,recipient_epoch,observed_at,resource_revision,source_json,data_json)
@@ -118,13 +166,13 @@ pub(crate) const APPEND_SQL: &str = concat!("INSERT INTO journal(id,recipient,co
   CASE WHEN json_extract(n.data_json,'$.operation_id') IS NOT NULL THEN n.data_json
   WHEN COALESCE((SELECT operation_id FROM operations WHERE record_id=n.operation_record_id AND owner_id=n.recipient),(SELECT operation_id FROM journal_context WHERE singleton=1 AND actor=n.recipient)) IS NOT NULL
   THEN json_set(COALESCE(n.data_json,'{}'),'$.operation_id',COALESCE((SELECT operation_id FROM operations WHERE record_id=n.operation_record_id AND owner_id=n.recipient),(SELECT operation_id FROM journal_context WHERE singleton=1 AND actor=n.recipient))) ELSE n.data_json END AS derived_data
-  FROM n)
- SELECT id,",parents!(),",kind,message_id,session_json,artifact_json,call_json,operation_record_id,
+  FROM n),
+ ",row_columns!()," AS MATERIALIZED (SELECT position,id,recipient,conversation_id,kind,message_id,session_json,artifact_json,call_json,operation_record_id,
   COALESCE(recipient_participant_id,member),COALESCE(recipient_epoch,member_epoch),
   CASE WHEN observed_at=0 THEN CAST(strftime('%s','now') AS INTEGER) ELSE observed_at END,
   CASE WHEN source_json IS NULL OR (derived_revision IS resource_revision AND derived_data IS data_json) THEN derived_revision END,
   COALESCE(source_json,derived_source),derived_data
- FROM d ORDER BY position");
+ FROM d)",checked_rows!()," ORDER BY position");
 
 /// Append one journal row in one statement.
 pub(crate) fn append(c: &Connection, row: JournalRow<'_>) -> Result<()> {
@@ -144,6 +192,7 @@ pub(crate) fn append_new(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usiz
     }
     allocate(c, rows.len(), |tx| {
         if rows.iter().all(bound::complete) {
+            refuse_owner_facts(rows)?;
             return bound::append(tx, rows);
         }
         write(tx, rows, true)
@@ -164,40 +213,38 @@ fn allocate(
         return Ok(0);
     }
     let Some(order) = crate::events::order::allocator(c) else {
-        return apply(c);
+        let written = apply(c)?;
+        charge(c, written)?;
+        return Ok(written);
     };
     if c.is_autocommit() {
         let tx = c.unchecked_transaction().map_err(|_| Error::storage())?;
         let written = apply(&tx)?;
+        charge(&tx, written)?;
         order.stage(&tx, count, 0).map_err(|_| Error::storage())?;
         tx.commit().map_err(|_| Error::storage())?;
         order.finish(c, true);
         return Ok(written);
     }
     let written = apply(c)?;
+    charge(c, written)?;
     order.stage(c, count, 0).map_err(|_| Error::storage())?;
     Ok(written)
 }
 
-fn statement(skip_present: bool) -> String {
-    if skip_present {
-        format!(
-            "{}{SKIP_PRESENT}{RETURNING}",
-            APPEND_SQL.replace(
-                " FROM d ORDER BY position",
-                " FROM d WHERE true ORDER BY position"
-            )
-        )
-    } else {
-        format!("{APPEND_SQL}{RETURNING}")
-    }
+fn charge(c: &Connection, written: usize) -> Result<()> {
+    let written = i64::try_from(written).map_err(|_| Error::storage())?;
+    crate::authority_writer_boundary::occupancy::journal(c, written)
 }
 
-fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    // The owner journals these facts once, with their own frozen audience.
+fn statement(skip_present: bool) -> String {
+    let skip = if skip_present { SKIP_PRESENT } else { "" };
+    format!("{APPEND_SQL}{skip}{RETURNING}")
+}
+
+/// The owner journals these facts once, with their own frozen audience. The
+/// events projection reads them there, so no path here may store a second one.
+fn refuse_owner_facts(rows: &[JournalRow<'_>]) -> Result<()> {
     if rows.iter().any(|row| {
         matches!(
             row.kind,
@@ -206,6 +253,14 @@ fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<
     }) {
         return Err(Error::storage());
     }
+    Ok(())
+}
+
+fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    refuse_owner_facts(rows)?;
     // Bind one envelope regardless of fanout. A late invalid recipient
     // aborts the entire audience even before the caller rolls back.
     let sql = statement(skip_present);
@@ -279,9 +334,12 @@ fn insert_batch(
                 // Callers see one storage error. Name the refusing check here.
                 #[cfg(test)]
                 eprintln!("journal append refused: {error}");
-                if error.to_string().contains("participant parent mismatch") {
-                    // The recipient is not a current member of the room the
-                    // bound writer knows, or no writer is bound yet.
+                if error
+                    .to_string()
+                    .contains("NOT NULL constraint failed: journal.recipient")
+                {
+                    // The recipient does not exist, is not a member of the room
+                    // the bound writer knows, or no writer is bound yet.
                     tracing::error!(
                         check = "journal-recipient-parent",
                         "Journal append refused: recipient has no bound room membership"

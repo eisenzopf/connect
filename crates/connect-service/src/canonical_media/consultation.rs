@@ -6,7 +6,7 @@ use connect_store::{NativeConsultationRead, NativeHandoffRead, NativeMediaRead, 
 pub(crate) enum AudienceRead {
     Consult(
         Arc<NativeConsultationRead>,
-        Option<Arc<connect_store::NativePrivateConsultationSeal>>,
+        Arc<connect_store::NativePrivateConsultationSeal>,
     ),
     Return(Arc<NativeReturnRead>),
     Handoff(Arc<NativeHandoffRead>),

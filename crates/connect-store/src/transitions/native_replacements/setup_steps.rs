@@ -215,11 +215,12 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         admission::require_row(self, held, &rows::unlisted(&tx, record)?)?;
-        tx.execute(
+        crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(OperationState::Preparing),
             "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='preparing'",
             [record],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         workers::invalidate(&tx, record)?;
         native_handoffs::touch(&tx, record, self)?;
         tx.commit().map_err(|_| Error::storage())?;

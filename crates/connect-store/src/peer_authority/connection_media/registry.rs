@@ -58,6 +58,8 @@ pub(crate) struct HiddenPreparation {
     pub runtime: String,
 }
 
+mod announced;
+
 pub(crate) struct Registry {
     hash: RandomState,
     lanes: [Lane; 64],
@@ -74,6 +76,7 @@ pub(crate) struct Registry {
     // Kept from the admitted offer until this installation closes. Neither
     // a missing readiness nor the end of a connection makes it public.
     hidden: [Mutex<HashMap<String, Vec<HiddenPreparation>>>; 64],
+    announced: announced::Announcements,
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -84,6 +87,7 @@ impl Default for Registry {
             successors: std::array::from_fn(|_| Successors::default()),
             observations: std::array::from_fn(|_| Mutex::default()),
             hidden: std::array::from_fn(|_| Mutex::default()),
+            announced: Default::default(),
         }
     }
 }
@@ -562,6 +566,29 @@ impl Store {
             origin.session_offer_live() == Some(true)
                 && check_original_runtime(origin, owner).is_ok()
         })
+    }
+
+    /// What the Session owner knows now about the streams of one published
+    /// connection. The caller decides whether its reader may see that parent.
+    /// No answer is an empty list: a gone owner is not evidence of an end.
+    pub(crate) fn session_streams(
+        &self,
+        parent: &mut connect_protocol::events::ConnectionState,
+    ) -> Result<Vec<connect_protocol::events::StreamState>> {
+        let owner = self.require_runtime_owner()?;
+        let origin = match owner
+            .session_offers
+            .lookup(&parent.session_id, &parent.connection_id)
+        {
+            Ok(Some(origin)) => origin,
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) if error.code == "forbidden" => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        if check_original_runtime(&origin, &owner).is_err() {
+            return Ok(Vec::new());
+        }
+        origin.published_streams(parent)
     }
 
     /// A direct signal listener may survive a change to its media grants.

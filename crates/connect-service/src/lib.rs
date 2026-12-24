@@ -71,6 +71,7 @@ mod canonical_consultation_return;
 mod canonical_handoff;
 mod canonical_replacement;
 mod initial_telephone;
+pub mod invite_expiry;
 mod telephone_replacement;
 pub use initial_telephone::InitialTelephoneRoute;
 pub use telephone_replacement::TelephoneReplacementRoute;

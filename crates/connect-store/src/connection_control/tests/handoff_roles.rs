@@ -227,9 +227,8 @@ fn an_ordinary_host_hands_over_the_call_and_a_manager_hands_over_the_conversatio
             assert!(f.store.complete_native_handoff(&receipt).unwrap().is_none());
             assert_eq!(conversation_role(&f, 0), "participant");
         } else {
-            // This host has no Session publisher to confirm the call's roster.
-            // The conversation's roles were already committed.
-            f.store.complete_native_handoff(&receipt).unwrap_err();
+            let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+            assert_eq!(record.state, OperationState::Completed);
             assert_eq!(conversation_role(&f, 0), "observer");
         }
         assert_eq!(conversation_role(&f, 2), "participant");
@@ -298,10 +297,8 @@ fn a_handoff_journal_opens_whether_or_not_it_names_the_invitations_it_cancelled(
         }
         let origin = change_scope(&f, &origin, RoleScope::Conversation);
         let receipt = capture(&f, &sources, &origin, disposition);
-        // This host has no Session publisher, so the call's own roster stays
-        // unconfirmed after the journal append. The conversation is settled.
-        let unconfirmed = f.store.complete_native_handoff(&receipt).unwrap_err();
-        assert_eq!(unconfirmed.code, "storage-unavailable");
+        let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+        assert_eq!(record.state, OperationState::Completed);
         let expected = if old { "pending" } else { "cancelled" };
         assert_eq!(state(&f.store, &id), expected);
 
@@ -493,11 +490,10 @@ fn handoff_captured_projection_survives_late_cancel_and_caller_revocation_withou
             },
         )
         .unwrap();
-    assert!(cancel
-        .result
-        .unwrap()
-        .to_string()
-        .contains("reconciliation_required"));
+    // The switch already happened. The answer promises nothing about it.
+    let decision = cancel.result.unwrap();
+    assert_eq!(decision["disposition"], "cancel_requested");
+    assert_eq!(decision["state_at_decision"], "preparing");
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[0]).unwrap();
     let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();

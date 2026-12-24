@@ -12,8 +12,9 @@ async fn production_private_credential_rotation_preserves_pair_return_and_exact_
 fn binding(f: &Fixture, id: &str) -> (Value, String, u64) {
     let store = &f.server.store;
     let origin = store.held_origin_for_test("native-session", id).unwrap();
-    let selection = store.try_native_reconciliation_read(&origin).unwrap();
-    assert!(selection.current());
+    let read = store.try_native_media_read(&origin, None).unwrap();
+    assert!(read.current());
+    let (signer, revision) = store.held_signer_for_test(&origin).unwrap();
     let physical = json!({
         "record":origin.offer_record_id(),
         "connection":origin.connection_id(),
@@ -21,14 +22,10 @@ fn binding(f: &Fixture, id: &str) -> (Value, String, u64) {
         "generation":origin.generation(),
         "participant":origin.participant_id(),
         "membership":origin.membership_epoch(),
-        "endpoint":selection.media().target().connection.endpoint_id,
-        "stream_revision":selection.stream_revision(),
+        "endpoint":read.target().connection.endpoint_id,
+        "stream_revision":revision,
     });
-    (
-        physical,
-        selection.credential_metadata().actor.credential_id.clone(),
-        origin.credential_epoch(),
-    )
+    (physical, signer, origin.credential_epoch())
 }
 
 pub(super) async fn rotate(f: &mut Fixture, peers: &mut [Peer], member: usize) {

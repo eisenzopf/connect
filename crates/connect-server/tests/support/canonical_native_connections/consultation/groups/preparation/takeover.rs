@@ -356,6 +356,7 @@ async fn take_over(
             )
             .unwrap();
         assert_eq!(competing_rows, 0);
+        assert_eq!(evidence::reservations(&f, "competing-prepared-takeover"), 0);
         let cancel = controller
             .request_value(
                 "operation.cancel",
