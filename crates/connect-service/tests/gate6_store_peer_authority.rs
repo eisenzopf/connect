@@ -34,6 +34,7 @@ struct Fixture {
     identity: Identifier,
     signer: Sig9421Signer,
     policy: Arc<StorePeerAuthority>,
+    service: Option<Arc<Service>>,
 }
 fn envelope(kind: &str, payload: Value) -> Value {
     json!({"v":2,"type":kind,"id":format!("env_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"payload":payload})
@@ -51,24 +52,37 @@ fn signing_key() -> (Sig9421Signer, String) {
 fn bystander(store: &Store) {
     let id = store.create_identity("bystander").unwrap().id;
     let until = chrono::Utc::now().timestamp() + 60;
-    let key = store
-        .issue(&id, Scope::operator(), until)
-        .unwrap();
+    let key = store.issue(&id, Scope::operator(), until).unwrap();
     let actor = store.authenticate(&key.token).unwrap();
     store.revoke(&actor, &key.id).unwrap();
 }
 impl Fixture {
     async fn new(capacity: usize, key_seconds: i64) -> Self {
+        Self::build(capacity, key_seconds, false).await
+    }
+    /// The whole runtime that a server installs before it accepts a peer.
+    async fn serving(capacity: usize, key_seconds: i64) -> Self {
+        Self::build(capacity, key_seconds, true).await
+    }
+    async fn build(capacity: usize, key_seconds: i64, serving: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
         drop(Store::initialize(&path, Limits::default()).unwrap());
         let root = InstallationOwnership::acquire(&path).unwrap();
-        let store = Arc::new(
-            Store::open_with_ownership(&path, Limits::default(), &root)
-                .unwrap()
-                .owned_for_test()
-                .unwrap(),
-        );
+        let store = Store::open_with_ownership(&path, Limits::default(), &root).unwrap();
+        let store = Arc::new(if serving {
+            store
+        } else {
+            store.owned_for_test().unwrap()
+        });
+        let service = if serving {
+            let service = Service::new(store.clone());
+            service.install_canonical_runtime().unwrap();
+            service.activate_session_journal().await.unwrap();
+            Some(service)
+        } else {
+            None
+        };
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();
         let admin = store
@@ -118,10 +132,12 @@ impl Fixture {
             .validate_credential(&user.token)
             .await
             .unwrap();
-        let policy = StorePeerAuthority::new(store.clone(), capacity, None)
-            .await
-            .unwrap();
-        Self {_dir:dir,root,store,admin,token:user.token,credential,device:serde_json::from_value(json!({"id":"device","kind":"desktop","platform":"fixture","sdk_version":"fixture"})).unwrap(),identity:Identifier::try_from(identity).unwrap(),signer,policy}
+        let policy = match &service {
+            Some(service) => service.canonical_peer_authority(capacity, None).await,
+            None => StorePeerAuthority::new(store.clone(), capacity, None).await,
+        }
+        .unwrap();
+        Self {service,_dir:dir,root,store,admin,token:user.token,credential,device:serde_json::from_value(json!({"id":"device","kind":"desktop","platform":"fixture","sdk_version":"fixture"})).unwrap(),identity:Identifier::try_from(identity).unwrap(),signer,policy}
     }
     fn response(&self) -> Envelope {
         Envelope::from_value(
@@ -438,8 +454,8 @@ async fn revocation_between_lifetime_checks_sends_no_delivery_that_comes_due() {
     for kind in 0..3 {
         let mut proved = false;
         for _ in 0..5 {
-            let f = Fixture::new(8, 300).await;
-            let service = Service::new(f.store.clone());
+            let f = Fixture::serving(8, 300).await;
+            let service = f.service.clone().unwrap();
             let Outcome::Conversation(room) = service
                 .execute(
                     f.admin.clone(),
