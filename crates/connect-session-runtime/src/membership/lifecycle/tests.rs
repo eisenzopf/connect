@@ -4,6 +4,7 @@ use crate::membership::tests::{a, cid, grant, orig, p, sid};
 
 mod cancellation;
 mod ending;
+mod interruption;
 mod invitations;
 mod replay;
 mod replies;

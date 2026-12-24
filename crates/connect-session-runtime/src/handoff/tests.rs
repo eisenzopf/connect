@@ -558,6 +558,25 @@ fn handoff_that_does_not_publish_keeps_the_private_context() {
 }
 
 #[test]
+fn an_end_waits_for_a_cut_in_flight_but_not_for_one_nobody_can_settle() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Observe)));
+    let g = candidate_generation(&s);
+    s.observe_ready(&o("h1"), &tx(), g);
+    let h1 = s.begin_cut(&o("h1"), 2).unwrap().attempt;
+    s.end();
+    s.release_uncertain_handoffs();
+    assert!(!s.can_release());
+    h.cut_completed(&mut s, &h1, CutOutcome::Uncertain, 3)
+        .unwrap();
+    assert!(!s.can_release());
+    s.release_uncertain_handoffs();
+    assert!(s.can_release());
+}
+
+#[test]
 fn linked_and_standalone_handoffs_require_current_engagement() {
     use crate::SessionEngagement;
     for linked in [false, true] {
