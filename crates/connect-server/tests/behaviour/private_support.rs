@@ -119,6 +119,17 @@ pub(crate) struct Desk {
     pub(crate) key: String,
     pub(crate) controller: connect_client::canonical::CanonicalHttpClient,
 }
+/// A consulted person's leg that the server has answered, and that the person
+/// has not. It is muted, and the consultation waits for it.
+pub(crate) struct Offered {
+    consult: TransitionCommand,
+    pub(crate) record: String,
+    pub(crate) connection: String,
+    handle: u16,
+    operation: String,
+    callback: rvoip_uctp::v2::Envelope,
+    scope: connect_client::canonical::CommandScope,
+}
 /// One private connection admitted for one consultation.
 pub(crate) struct Leg {
     pub(crate) consult: TransitionCommand,
@@ -126,6 +137,20 @@ pub(crate) struct Leg {
     pub(crate) connection: String,
     pub(crate) handle: u16,
     pub(crate) policy: Value,
+}
+
+impl Offered {
+    /// The consulted person's device accepts, whatever became of the request.
+    pub(crate) async fn answer(
+        &self,
+        candidate: &mut CanonicalClient,
+    ) -> connect_client::Result<String> {
+        let reply = replace_support::answer_for(&self.callback, &pcmu_capabilities());
+        let reply = serde_json::from_value(reply).unwrap();
+        candidate
+            .answer_connection_offer(&self.callback, reply, &self.scope)
+            .await
+    }
 }
 
 impl Desk {
@@ -261,11 +286,13 @@ impl Desk {
         operation: &str,
         connection: &str,
     ) -> Leg {
-        let cid = call.cid.clone();
-        let store = call.f.server.store.clone();
-        let consult = TransitionCommand {
+        let offered = self.offer(call, candidate, operation, connection).await;
+        self.join(call, candidate, offered).await
+    }
+    async fn request(&self, call: &Call, operation: &str) -> TransitionCommand {
+        TransitionCommand {
             operation_id: operation.into(),
-            conversation_id: cid.clone(),
+            conversation_id: call.cid.clone(),
             session_id: SESSION.into(),
             connection_id: Some(PRIMARY.into()),
             expected_revision: replace_support::topology_revision(call).await,
@@ -275,7 +302,28 @@ impl Desk {
                 hold_treatment: HoldTreatment::Silence,
             },
             payload_extensions: Default::default(),
-        };
+        }
+    }
+    /// Ask first with a deadline in `seconds`. The HTTP request that follows
+    /// repeats this one and keeps its deadline.
+    pub(crate) async fn limit(&self, call: &Call, operation: &str, seconds: i64) {
+        let until = chrono::Utc::now().timestamp() + seconds;
+        let request = self.request(call, operation).await.with_expiry(until);
+        let store = &call.f.server.store;
+        store.admit_transition(&self.key, request).unwrap();
+    }
+    /// Ask for a private consultation, and stop before the consulted person's
+    /// leg is ready.
+    pub(crate) async fn offer(
+        &mut self,
+        call: &Call,
+        candidate: &mut CanonicalClient,
+        operation: &str,
+        connection: &str,
+    ) -> Offered {
+        let cid = call.cid.clone();
+        let store = call.f.server.store.clone();
+        let consult = self.request(call, operation).await;
         self.controller.transition(consult.clone()).await.unwrap();
         let origin = store
             .native_consultation_origin(&self.key, consult.clone())
@@ -318,33 +366,48 @@ impl Desk {
             .unwrap() as u16;
         let callback = control(candidate).await.unwrap();
         assert_eq!(callback.kind(), "connection.offer");
-        let reply = replace_support::answer_for(&callback, &pcmu_capabilities());
-        candidate
-            .answer_connection_offer(&callback, serde_json::from_value(reply).unwrap(), &offered)
-            .await
-            .unwrap();
+        Offered {
+            record: origin.record_id().to_owned(),
+            consult,
+            connection: connection.into(),
+            handle,
+            operation: offer_operation,
+            callback,
+            scope: offered,
+        }
+    }
+    /// The consulted person accepts, and the agent's request goes on.
+    pub(crate) async fn join(
+        &mut self,
+        call: &Call,
+        candidate: &mut CanonicalClient,
+        offered: Offered,
+    ) -> Leg {
+        let cid = call.cid.clone();
+        offered.answer(candidate).await.unwrap();
         let mut own = http_as(&call.f, &self.config.credential).await;
         wait_state(
             (&call.f, &self.identity),
             &mut own,
             &cid,
             None,
-            &offer_operation,
+            &offered.operation,
             &["completed"],
             Duration::from_secs(10),
         )
         .await;
         let policy = own
-            .operation_get(&offer_operation, replace_support::scope(&cid, None, None))
+            .operation_get(&offered.operation, replace_support::scope(&cid, None, None))
             .await
             .unwrap();
         let policy = serde_json::to_value(policy).unwrap()["record_id"].clone();
+        let consult = offered.consult;
         self.controller.transition(consult.clone()).await.unwrap();
         Leg {
-            record: origin.record_id().to_owned(),
+            record: offered.record,
             consult,
-            connection: connection.into(),
-            handle,
+            connection: offered.connection,
+            handle: offered.handle,
             policy,
         }
     }
