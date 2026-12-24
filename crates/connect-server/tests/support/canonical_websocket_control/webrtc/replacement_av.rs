@@ -606,7 +606,7 @@ async fn full_replacement_case(
         mut b,
         retained_marker,
         established_markers,
-    } = pair::connected(algorithm, delay_after_admit, check_established).await;
+    } = pair::connected(algorithm, delay_after_admit, check_established, false).await;
     if check_established {
         let result = established::verify(
             &f,

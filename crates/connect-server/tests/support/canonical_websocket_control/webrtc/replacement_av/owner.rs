@@ -75,7 +75,7 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
         mut b,
         retained_marker,
         ..
-    } = pair::connected("EdDSA", true, false).await;
+    } = pair::connected("EdDSA", true, false, bridge).await;
     eprintln!("before replacement: OLD received 880Hz/blue, retained received 440Hz/red; verified actual Opus samples and VP8 RGB24 frames");
     #[cfg(feature = "test-support")]
     let original = generations::Original::capture(&f);

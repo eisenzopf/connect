@@ -161,6 +161,8 @@ pub(crate) struct Policy {
     pub(crate) session_owner:
         std::sync::OnceLock<crate::back_reference::BackRef<crate::session_runtime::SessionRuntime>>,
     #[cfg(feature = "test-support")]
+    busy_first_routes: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
             (String, route_enrollment_fixture::RouteEnrollmentBoundary),
@@ -854,6 +856,8 @@ impl Policy {
             commits: Default::default(),
             session_owner: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
+            busy_first_routes: Default::default(),
+            #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),
             #[cfg(feature = "test-support")]
             route_enrollment_observations: Default::default(),
@@ -937,9 +941,22 @@ impl Policy {
             routes: Default::default(),
             owner_attachment: Default::default(),
         });
-        connection
-            .prepare_snapshot_route(&self.store, None)
-            .map_err(packet_authority_error)?;
+        // Really hold this Connection's own route map through its first
+        // registration, which then reports the contention itself.
+        #[cfg(feature = "test-support")]
+        let held = self
+            .busy_first_routes
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .ok()
+            .map(|_| connection.snapshots.lock());
+        let prepared = connection.prepare_snapshot_route(&self.store, None);
+        #[cfg(feature = "test-support")]
+        drop(held);
+        prepared.map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
         self.project_attach(&connection, read.target());

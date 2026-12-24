@@ -81,6 +81,7 @@ pub(super) async fn connected(
     algorithm: &str,
     delay_after_admit: bool,
     check_established: bool,
+    busy_retained_route: bool,
 ) -> Pair {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -142,8 +143,22 @@ pub(super) async fn connected(
         peer.add_local_video_track().await.unwrap();
         let sdp = peer.create_offer_and_gather().await.unwrap();
         let offer = request(&cid, i, &sdp);
+        // Another join can hold the retained browser's route map at its first
+        // registration. The move later admits its first picture through it.
+        #[cfg(feature = "test-support")]
+        let busy = (busy_retained_route && i == 1).then(|| {
+            let busy = f.server.service.busy_first_media_routes_for_test();
+            let busy = busy.unwrap();
+            busy.store(1, std::sync::atomic::Ordering::Release);
+            busy
+        });
         let id = ws.send(offer, true).await;
         let answer = ws.read().await;
+        #[cfg(feature = "test-support")]
+        if let Some(busy) = busy {
+            let left = busy.load(std::sync::atomic::Ordering::Acquire);
+            assert_eq!(left, 0, "the first registration was busy");
+        }
         assert_eq!(
             answer.kind(),
             "connection.answer",
