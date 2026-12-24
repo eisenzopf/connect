@@ -128,6 +128,11 @@ async fn a_recorded_writer_stays_asked_for_until_its_next_try_has_ended() {
     // Audio that comes now cannot take the lock before the writer had it.
     busy(store.media_authorization.try_prepare_current(&handle));
     wake.recording(|| {
+        // Nor while the next try begins: the old request still stands.
+        std::thread::scope(|threads| {
+            let audio = threads.spawn(|| store.media_authorization.try_prepare_current(&handle));
+            busy(audio.join().unwrap());
+        });
         let held = write()?;
         assert!(blocked(&store, "caller"));
         drop(held);
