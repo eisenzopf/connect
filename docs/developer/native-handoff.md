@@ -141,8 +141,18 @@ the Store refuses the result for good. The server then ends the Session itself. 
 fences all media at once, waits until the media has stopped, and records the end
 with the reason `handoff-interrupted` and no participant as its author. If that
 record can't be written, the call stays silent and the next Store release or commit
-brings the next try. The handoff ends `unknown`. The call does not end when a handoff
-only waits for a busy Store, or when the switch is saved and only its roles wait.
+brings the next try. If its media never confirms that it stopped, or its roster is
+lost, there is no further try: the call stays silent and looks open until the server
+restarts. The handoff ends `unknown`. The call does not end when a handoff only waits
+for a busy Store, or when the switch is saved and only its completion is missing.
+
+A server that crashes before it records that end leaves no trace of the interruption.
+After the restart the handoff is `unknown`, and the call ends by its reconnect grace or
+goes on with new connections.
+
+If Core itself crashes before its first effect, the handoff ends `failed` and the call
+goes on. Core then refuses another handoff on the same connections. Removing a person or
+revoking a key still stops their audio at once.
 Consultations and returns that stop this way keep their reservation, and
 `session.end` works for them.
 

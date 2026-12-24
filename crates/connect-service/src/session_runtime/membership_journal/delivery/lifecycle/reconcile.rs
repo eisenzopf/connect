@@ -572,6 +572,8 @@ impl Writer {
                 .get(sid)
                 .is_some_and(|live| live.interrupted)
         {
+            // Something changed for this Session, and its end may wait for it.
+            server.ask_recording(&interrupted::record_key(sid));
             return Ok(());
         }
         let Some(snapshot) = self.observe(events, &directory, slot, &view, now)? else {

@@ -18,7 +18,9 @@ pub enum SwitchFault {
 pub struct SwitchFaults {
     next: Mutex<Option<SwitchFault>>,
     unsaved: AtomicBool,
-    unsavable: AtomicBool,
+    /// How many more outcomes can be saved, if that is limited.
+    savable: Mutex<Option<usize>>,
+    refused: AtomicBool,
 }
 impl SwitchFaults {
     pub fn arm(&self, fault: SwitchFault) {
@@ -32,9 +34,14 @@ impl SwitchFaults {
     pub fn hold_outcomes(&self, held: bool) {
         self.unsaved.store(held, Ordering::SeqCst);
     }
-    /// From now on the Store refuses every outcome of a switch for good.
-    pub fn refuse_outcomes(&self) {
-        self.unsavable.store(true, Ordering::SeqCst);
+    /// The Store saves this many more outcomes of switches and then refuses
+    /// every other one for good.
+    pub fn refuse_outcomes_after(&self, saved: usize) {
+        *self.savable.lock().unwrap() = Some(saved);
+    }
+    /// True once an outcome was refused for good.
+    pub fn refused_an_outcome(&self) -> bool {
+        self.refused.load(Ordering::SeqCst)
     }
     fn take(&self, wanted: impl Fn(SwitchFault) -> bool) -> Option<SwitchFault> {
         let mut next = self.next.lock().unwrap();
@@ -61,8 +68,12 @@ impl SwitchFaults {
         if self.unsaved.load(Ordering::SeqCst) {
             return Err(connect_protocol::Error::storage());
         }
-        if self.unsavable.load(Ordering::SeqCst) {
-            return Err(connect_protocol::Error::new("conflict", "armed refusal"));
+        if let Some(left) = self.savable.lock().unwrap().as_mut() {
+            let Some(fewer) = left.checked_sub(1) else {
+                self.refused.store(true, Ordering::SeqCst);
+                return Err(connect_protocol::Error::new("conflict", "armed refusal"));
+            };
+            *left = fewer;
         }
         Ok(())
     }
