@@ -194,6 +194,10 @@ pub(crate) struct Job {
     provenance: String,
 }
 impl Job {
+    /// A copy of the store must not ask a provider about the original's sends.
+    pub(crate) fn sent_by(&self, installation: &str) -> bool {
+        self.installation == installation
+    }
     pub(crate) fn require_current(
         &self,
         r: &crate::Route,
@@ -272,6 +276,27 @@ impl Store {
         let mut state = writer.messages.0.write().map_err(storage)?;
         state.routes.register_wake(routes, signal)
     }
+    /// One explicit status pass over this installation's own uncertain sends:
+    /// at most `limit` original job IDs for these connectors, oldest first.
+    /// A later pass continues after the last one. Selection grants no provider
+    /// access; `admit_provider_reconciliation` authorizes each read.
+    pub fn uncertain_provider_jobs(
+        &self,
+        role: &crate::ProviderWorkerOwnership,
+        connectors: &[String],
+        limit: usize,
+    ) -> Result<Vec<(String, String)>> {
+        self.require_provider_worker(role)?;
+        let owner = self.require_runtime_owner()?;
+        let writer = owner
+            .session_writer
+            .get()
+            .filter(|writer| writer.available() && writer.durable.upgrade().is_some())
+            .ok_or_else(Error::storage)?;
+        let installation = self.authority.state_identity();
+        let mut state = writer.messages.0.write().map_err(storage)?;
+        Ok(state.routes.uncertain(connectors, installation, limit))
+    }
 }
 
 impl Routes {
@@ -297,6 +322,40 @@ impl Routes {
         Ok(())
     }
 }
+impl Routes {
+    fn uncertain(
+        &mut self,
+        connectors: &[String],
+        installation: &str,
+        limit: usize,
+    ) -> Vec<(String, String)> {
+        let mut waiting: Vec<_> = self
+            .unresolved
+            .values()
+            .flatten()
+            .filter_map(|id| self.jobs.get(id))
+            .filter(|job| {
+                job.state == "uncertain"
+                    && job.sent_by(installation)
+                    && connectors.contains(&job.connector)
+            })
+            .map(|job| ((job.seq, job.id.clone()), job.connector.clone()))
+            .collect();
+        waiting.sort_unstable();
+        let next = self.checked.as_ref().map_or(0, |last| {
+            waiting.partition_point(|(position, _)| position <= last)
+        });
+        waiting.rotate_left(next);
+        waiting.truncate(limit);
+        if let Some((last, _)) = waiting.last() {
+            self.checked = Some(last.clone());
+        }
+        waiting
+            .into_iter()
+            .map(|((_, id), connector)| (id, connector))
+            .collect()
+    }
+}
 impl QueueWake {
     fn accepts(&self, route: &str) -> bool {
         self.routes.as_ref().is_none_or(|ids| ids.contains(route))
@@ -314,6 +373,8 @@ impl QueueWake {
 pub(super) struct Routes {
     wake: Option<QueueWake>,
     pub(super) jobs: HashMap<String, Job>,
+    // Where the last explicit status pass stopped. It holds no outcome.
+    checked: Option<(i64, String)>,
     early: early::EarlyFinals,
     rooms: HashMap<String, Vec<String>>,
     // Only the rooms with pre-activation jobs can need a second status page.

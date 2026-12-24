@@ -2,11 +2,6 @@
 //! tip to the mounted SIP child. The harness never writes a control record.
 use super::*;
 
-thread_local! {
-    /// The limit that a dial of this test would put into its INVITE.
-    pub(crate) static RING_LIMIT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
-}
-
 pub(crate) struct Proof {
     pub start: Arc<Start>,
     pub state: OperationState,

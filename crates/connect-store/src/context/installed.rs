@@ -22,6 +22,8 @@ struct Scope<'a> {
     current: MemberView,
     listeners: Vec<MemberView>,
     private: bool,
+    /// A person reads their own context, so a private line shared with them shows.
+    personal: bool,
 }
 /// Only a person recalls their own private transcripts this way. An AI's own
 /// view is provider memory, which excludes them outside the consultation.
@@ -38,6 +40,7 @@ impl<'a> Scope<'a> {
         delegate: Option<&'a Actor>,
         private: Option<&str>,
         audience: Option<&[(String, String, u64)]>,
+        own: bool,
     ) -> Result<Self> {
         let current = audience::member(c, &actor.identity_id, cid, true)?;
         let mut listeners = Vec::new();
@@ -59,16 +62,20 @@ impl<'a> Scope<'a> {
         if private.is_some() && audience.is_none_or(|pair| pair.len() != 2) {
             return Err(Error::forbidden());
         }
+        let personal = own && listeners.is_empty() && is_person(&current);
         Ok(Self {
             actor,
             delegate,
             current,
             listeners,
             private: private.is_some(),
+            personal,
         })
     }
     fn private_source(&self) -> PrivateSource {
-        if self.private {
+        if self.personal {
+            PrivateSource::Own
+        } else if self.private {
             PrivateSource::Consultation
         } else {
             PrivateSource::Excluded
@@ -89,11 +96,16 @@ impl<'a> Scope<'a> {
                 return Ok(false);
             }
         }
-        if !self.listeners.is_empty() && kind == ContentKind::Message {
-            let people = self.private.then_some(self.listeners.as_slice());
-            return crate::messages::journal::exportable(c, cid, id, people);
+        if kind != ContentKind::Message || self.personal {
+            return Ok(true);
         }
-        Ok(true)
+        if self.listeners.is_empty() {
+            // A task or an assistant's own memory. A history share lets its
+            // reader see a private line, but never exports it into either.
+            return Ok(!crate::messages::journal::private_transcript(c, id)?);
+        }
+        let people = self.private.then_some(self.listeners.as_slice());
+        crate::messages::journal::exportable(c, cid, id, people)
     }
 }
 
@@ -339,7 +351,7 @@ pub(super) fn view(
     if delegate.is_some_and(|d| !d.permits("context_view")) || through == Some(0) {
         return Ok(view);
     }
-    let scope = Scope::capture(c, actor, cid, peer, delegate, private, listeners)?;
+    let scope = Scope::capture(c, actor, cid, peer, delegate, private, listeners, own)?;
     lift(c, &mut view)?;
     let last = match (through, ordinary) {
         (Some(rank), Some(old)) => i64::try_from(rank - old).map_err(storage)?,
@@ -355,20 +367,16 @@ pub(super) fn view(
         delegate,
         &scope.current,
         &scope.listeners,
-        if own && is_person(&scope.current) {
-            PrivateSource::Own
-        } else {
-            scope.private_source()
-        },
+        scope.private_source(),
         1,
         last,
         take,
     )?;
     let (other, mut candidates) = metadata(c, &scope, 1, last, take, None)?;
     let total = view.items.len() as u64 + view.omitted + messages + other;
-    candidates.extend(ids.into_iter().map(|(rank, id)| Candidate {
+    candidates.extend(ids.into_iter().map(|(rank, id, kind)| Candidate {
         rank,
-        kind: "message".into(),
+        kind,
         source: Source::Message(id),
     }));
     candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.rank));
@@ -442,7 +450,16 @@ pub(super) fn authorize(
     if let Some(d) = delegate {
         d.require("context_view")?
     }
-    let scope = Scope::capture(c, actor, cid, Some(peer), delegate, private, audience)?;
+    let scope = Scope::capture(
+        c,
+        actor,
+        cid,
+        Some(peer),
+        delegate,
+        private,
+        audience,
+        false,
+    )?;
     let mut ordinary = Vec::new();
     for &position in sequences {
         let rank = i64::try_from(position).map_err(|_| Error::forbidden())?;
@@ -508,7 +525,7 @@ pub(crate) fn task_rank(
     if !current {
         return Err(Error::forbidden());
     }
-    let scope = Scope::capture(c, actor, cid, None, None, None, None)?;
+    let scope = Scope::capture(c, actor, cid, None, None, None, None, false)?;
     metadata(c, &scope, 1, i64::MAX, 1, Some((event, id)))?
         .1
         .first()

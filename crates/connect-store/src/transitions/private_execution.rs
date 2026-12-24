@@ -29,7 +29,8 @@ pub(crate) mod links;
 pub(crate) mod provider;
 pub(crate) mod sip;
 pub(crate) use control::{
-    bind_return, hydrate, issued_return, physical, prepare_parent, IssuedReturn, Physical, Return,
+    awaits_provider, bind_return, hydrate, issued_return, physical, prepare_parent,
+    provider_ending, IssuedReturn, Physical, Return,
 };
 mod readers;
 pub(crate) mod receipts;
@@ -1331,14 +1332,16 @@ mod tests {
     fn only_a_decided_end_without_effect_releases_a_consultation() {
         use OperationState::*;
         for started in [false, true] {
-            for state in [Accepted, Preparing, Ready, Committing, Completed] {
+            for state in [Accepted, Ready, Committing, Completed] {
                 assert!(!floor::over(state, started), "{state:?} {started}");
             }
             for state in [Cancelled, Failed] {
                 assert!(floor::over(state, started), "{state:?} {started}");
             }
         }
-        assert!(floor::over(Unknown, false));
-        assert!(!floor::over(Unknown, true));
+        for state in [Preparing, Unknown] {
+            assert!(floor::over(state, false), "{state:?}");
+            assert!(!floor::over(state, true), "{state:?}");
+        }
     }
 }

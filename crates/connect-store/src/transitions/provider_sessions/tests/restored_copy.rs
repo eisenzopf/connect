@@ -217,8 +217,13 @@ fn after_a_takeover_each_end_of_the_original_call_needs_a_read_that_finds_it_liv
     ringing(&f);
     let copy = taken_over(Copy::restore(&f));
     assert!(copy.store.takes_incoming_calls());
-    // The recorded state says ringing, but that is the original's old word.
     let unread = |copy: &Copy| copy.begin(Action::End).err().unwrap().code;
+    // Reads that started before the end was asked for do not count.
+    read(&copy, "in-progress", "before-the-end");
+    let early = copy.begin(Action::Status).unwrap().unwrap();
+    assert_eq!(unread(&copy), crate::RESTORED_COPY);
+    let early = early.capture(Ok(receipt(&copy.origin, "in-progress", "early", true)));
+    copy.store.record_provider_session_voice(&early).unwrap();
     assert_eq!(unread(&copy), crate::RESTORED_COPY);
     // A failed read is no proof.
     let failed = copy
@@ -227,6 +232,10 @@ fn after_a_takeover_each_end_of_the_original_call_needs_a_read_that_finds_it_liv
         .unwrap()
         .capture(Err(connect_connector_api::Failure::Uncertain));
     copy.store.record_provider_session_voice(&failed).unwrap();
+    assert_eq!(unread(&copy), crate::RESTORED_COPY);
+    // After ten seconds the call can be over.
+    read(&copy, "in-progress", "too-old");
+    std::thread::sleep(crate::LIVE_READ);
     assert_eq!(unread(&copy), crate::RESTORED_COPY);
     read(&copy, "in-progress", "live-now");
     assert!(copy.begin(Action::End).unwrap().is_some());

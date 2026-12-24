@@ -169,6 +169,59 @@ fn no_transition_leaves_the_terminal_unknown_operation() {
     }
 }
 
+/// The effect may have happened before the abort reached its executor. Then the
+/// exact confirmation finishes the operation, and nothing else can.
+#[test]
+fn a_cancelled_or_expired_operation_finishes_on_its_exact_confirmation() {
+    use connect_orchestration::{
+        typed::{
+            connection_selection::{step, Event, GuardValues, OperationEffect, State},
+            Refusal,
+        },
+        Effect,
+    };
+    let proved = GuardValues {
+        event_custody_matches_fact_custody: true,
+        event_applied_witness: true,
+        ..GuardValues::default()
+    };
+    for from in [OperationEffect::Cancelling, OperationEffect::Expiring] {
+        let state = State {
+            operation_effect: from,
+            ..State::default()
+        };
+        let (next, row) = step(state, Event::EffectCompletionApplied, &proved).unwrap();
+        assert_eq!(next.operation_effect, OperationEffect::Applied);
+        assert_eq!(row.effects, [Effect::JournalFinishOriginalOperation]);
+        for (guard, facts) in [
+            (
+                "correlated",
+                GuardValues {
+                    event_custody_matches_fact_custody: false,
+                    ..proved
+                },
+            ),
+            (
+                "appliedWitness",
+                GuardValues {
+                    event_applied_witness: false,
+                    ..proved
+                },
+            ),
+        ] {
+            assert_eq!(
+                step(state, Event::EffectCompletionApplied, &facts).unwrap_err(),
+                Refusal::GuardRejected(guard)
+            );
+        }
+        // Once finished, a late second answer changes nothing.
+        assert_eq!(
+            step(next, Event::EffectCompletionUnknown, &proved).unwrap_err(),
+            Refusal::OutOfState
+        );
+    }
+}
+
 #[test]
 fn unknown_close_out_is_terminal_and_re_held_once() {
     let chart = chart();

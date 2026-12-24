@@ -120,6 +120,7 @@ impl Store {
             params![record,tenant,actor.identity_id,operation,hash,wire.conversation_id,wire.session_id,wire.connection_id,source.revision,json,crate::now(),expires],
         )?;
             tx.execute("INSERT INTO native_stream_operations(operation_record_id,parent_record_id,credential_id,key_id,device_id,participant_id,membership_epoch,generation,resources_json,source_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record,source.parent,source.credential,source.key,source.device,view.connection.participant_id,view.connection.membership_epoch,view.connection.generation,resources,source.expires_at]).map_err(|_|Error::storage())?;
+            crate::operations::budget::stream_opened(&tx)?;
             tx.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![record,view.connection.participant_id,actor.identity_id,view.connection.membership_epoch]).map_err(|_|Error::storage())?;
             rows::event(&tx, &record, "operation_accepted", self)?;
             tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES(?1,?2,'native-stream',?2,'none','submitting',1,1)",params![effect,record]).map_err(|_|Error::storage())?;

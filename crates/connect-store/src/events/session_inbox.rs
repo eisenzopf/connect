@@ -131,7 +131,7 @@ pub(crate) fn context_event(
             }
         }
         29 => crate::records::mutations::journal::event(c, actor, member, seq),
-        33 => crate::records::objects::event(c, actor, member, seq),
+        33 => crate::records::objects::context_event(c, actor, member, seq),
         _ => Ok(None),
     }
 }
@@ -424,7 +424,7 @@ fn project(
                 "connect-session-lifecycle"
             }
             .into(),
-            correlation_id: event_id.clone(),
+            correlation_id: correlation(&data, cid, &sid, &event_id).into(),
         },
         event_id,
         cursor: String::new(),
@@ -447,4 +447,39 @@ fn project(
         owner: None,
         runtime_operation: false,
     }))
+}
+
+/// What contracts/gate6-event-writers.json names for each fact. The event
+/// already carries every one of these IDs, so this reveals nothing more.
+fn correlation<'a>(data: &JournalData, cid: &'a str, sid: &'a str, event: &'a str) -> &'a str {
+    match data {
+        JournalData::ConversationClosed(_) => cid,
+        JournalData::SessionParticipantJoined(_) | JournalData::SessionParticipantLeft(_) => event,
+        _ => sid,
+    }
+}
+
+/// Every journal entry that `context_event` shows this reader, oldest first.
+#[cfg(test)]
+pub(crate) fn history_for_test(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+) -> Result<Vec<JournalEvent>> {
+    let member = audience::member(c, &actor.identity_id, cid, true)?;
+    let (principal, room, tenant) = device_inbox::delivery_address(c, &actor.identity_id, cid)?;
+    let mut entries = c
+        .prepare(concat!(
+            device_inbox::addressed!(),
+            "AND d.projection=1 AND f.subject_kind=7 ORDER BY d.seq"
+        ))
+        .map_err(|_| Error::storage())?;
+    let mut rows = entries
+        .query(params![principal, room, member.membership_epoch, tenant])
+        .map_err(|_| Error::storage())?;
+    let mut shown = Vec::new();
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        shown.extend(context_event(c, actor, &member, row)?);
+    }
+    Ok(shown)
 }

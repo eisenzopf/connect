@@ -209,8 +209,7 @@
         "held",
         "inFlight",
         "unknown",
-        "live",
-        "released"
+        "live"
       ],
       "scope": "OperationId/capacity holder"
     },
@@ -2009,36 +2008,6 @@
       "origin": "normalized-control-input",
       "source": "contact_pairing_revoke",
       "fields": {}
-    },
-    "capacity.release:known": {
-      "origin": "normalized",
-      "source": "capacity.release:known",
-      "fields": {
-        "custody": "token"
-      }
-    },
-    "capacity.live:started": {
-      "origin": "normalized",
-      "source": "capacity.live:started",
-      "fields": {
-        "custody": "token"
-      }
-    },
-    "operation.restart:connected": {
-      "origin": "normalized",
-      "source": "operation.restart:connected",
-      "fields": {
-        "custody": "token"
-      }
-    },
-    "custody.release": {
-      "origin": "normalized",
-      "source": "custody.release",
-      "fields": {
-        "custody": "token",
-        "now": "u64",
-        "attributedEvidence": "bool"
-      }
     }
   },
   "guards": {
@@ -2479,24 +2448,6 @@
       "left": "fact.pairingLatestDeadline",
       "right": "fact.pairingDeadline",
       "meaning": "The fixed expiry is at most ten minutes after initiation."
-    },
-    "lostCall": {
-      "operator": "true",
-      "left": "fact.lostCall",
-      "right": null,
-      "meaning": "The original call effect was sent, was never retired, and belongs to an earlier runtime epoch than the installation owner. This does not prove that the far end stopped."
-    },
-    "ringingOver": {
-      "operator": "ge",
-      "left": "event.now",
-      "right": "fact.ringingDeadline",
-      "meaning": "The recorded start of the dial plus its ring limit and two SIP transaction timeouts has passed, so an unanswered phone should no longer ring."
-    },
-    "attributedEvidence": {
-      "operator": "true",
-      "left": "event.attributedEvidence",
-      "right": null,
-      "meaning": "A current credential attested the release in the same decision, or an authenticated adapter read the provider's record of this exact attempt. A SIP message never satisfies this guard."
     }
   },
   "effects": {
@@ -3033,12 +2984,6 @@
       "args_type": "BoundJournalMutation",
       "completion": "Append one private pairing proof with its original request. Publish the resulting state and receipt only on confirmation. No raw challenge or addressed delivery.",
       "symbol": "recordContactPairing"
-    },
-    "journal.recordCustodyRelease": {
-      "owner": "journal",
-      "args_type": "BoundJournalMutation",
-      "completion": "Append one signed decision that ends the custody of the original call. It names the decision, the credential and the evidence, and leaves the original's outcome unchanged. Idempotent replay returns the original decision. original effect identity and Applied(witness), NotApplied(reason), or Unknown(custody), returned to scheduled control owner",
-      "symbol": "recordCustodyRelease"
     }
   },
   "transitions": [
@@ -10299,157 +10244,6 @@
         "contracts/connect-operations.md"
       ],
       "proof": "COS-T02"
-    },
-    {
-      "id": "ORCH-OPERATION/capacity-release-known",
-      "family": "ORCH-OPERATION",
-      "on": "capacity.release:known",
-      "from": {
-        "Capacity.hold": [
-          "held",
-          "inFlight",
-          "live"
-        ]
-      },
-      "guards": [
-        "correlated"
-      ],
-      "assign": {
-        "Capacity.hold": "absent"
-      },
-      "emit": [],
-      "contract_paths": [
-        "contracts/connect-operations.md",
-        "contracts/connect-transitions.md"
-      ],
-      "proof": "COS-T09"
-    },
-    {
-      "id": "ORCH-OPERATION/capacity-live-started",
-      "family": "ORCH-OPERATION",
-      "on": "capacity.live:started",
-      "from": {
-        "Capacity.hold": [
-          "inFlight"
-        ]
-      },
-      "guards": [
-        "correlated"
-      ],
-      "assign": {
-        "Capacity.hold": "live"
-      },
-      "emit": [],
-      "contract_paths": [
-        "contracts/connect-operations.md",
-        "contracts/connect-transitions.md"
-      ],
-      "proof": "COS-T09"
-    },
-    {
-      "id": "ORCH-OPERATION/restart-unknown-released",
-      "family": "ORCH-OPERATION",
-      "on": "operation.restart:unknown",
-      "from": {
-        "Operation.effect": [
-          "unknown"
-        ],
-        "Capacity.hold": [
-          "released"
-        ]
-      },
-      "guards": [
-        "correlated"
-      ],
-      "assign": {},
-      "emit": [],
-      "contract_paths": [
-        "contracts/connect-operations.md",
-        "contracts/connect-transitions.md"
-      ],
-      "proof": "COS-T06"
-    },
-    {
-      "id": "ORCH-OPERATION/restart-connected",
-      "family": "ORCH-OPERATION",
-      "on": "operation.restart:connected",
-      "from": {
-        "Operation.effect": [
-          "applied"
-        ],
-        "Capacity.hold": [
-          "absent"
-        ]
-      },
-      "guards": [
-        "correlated",
-        "lostCall"
-      ],
-      "assign": {
-        "Capacity.hold": "unknown"
-      },
-      "emit": [],
-      "contract_paths": [
-        "contracts/connect-operations.md",
-        "contracts/connect-transitions.md"
-      ],
-      "proof": "COS-T06"
-    },
-    {
-      "id": "ORCH-OPERATION/restart-connected-released",
-      "family": "ORCH-OPERATION",
-      "on": "operation.restart:connected",
-      "from": {
-        "Operation.effect": [
-          "applied"
-        ],
-        "Capacity.hold": [
-          "released"
-        ]
-      },
-      "guards": [
-        "correlated",
-        "lostCall"
-      ],
-      "assign": {},
-      "emit": [],
-      "contract_paths": [
-        "contracts/connect-operations.md",
-        "contracts/connect-transitions.md"
-      ],
-      "proof": "COS-T06"
-    },
-    {
-      "id": "ORCH-OPERATION/custody-release",
-      "family": "ORCH-OPERATION",
-      "on": "custody.release",
-      "from": {
-        "Operation.effect": [
-          "unknown",
-          "applied"
-        ],
-        "Capacity.hold": [
-          "unknown"
-        ]
-      },
-      "guards": [
-        "correlated",
-        "currentAuthority",
-        "lostCall",
-        "ringingOver",
-        "attributedEvidence"
-      ],
-      "assign": {
-        "Capacity.hold": "released"
-      },
-      "emit": [
-        "journal.recordCustodyRelease"
-      ],
-      "contract_paths": [
-        "contracts/connect-operations.md",
-        "contracts/connect-transitions.md"
-      ],
-      "proof": "COS-T09"
     }
   ],
   "facts": {
@@ -10513,9 +10307,7 @@
     "pairingMatch": "bool",
     "pairingMiss": "bool",
     "pairingDeadline": "u64",
-    "pairingLatestDeadline": "u64",
-    "lostCall": "bool",
-    "ringingDeadline": "u64"
+    "pairingLatestDeadline": "u64"
   },
   "wire_bindings": {
     "codegen_target": "crates/connect-orchestration",

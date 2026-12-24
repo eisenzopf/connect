@@ -2903,7 +2903,7 @@
       "right": null
     }
   },
-  "model_sha256": "06f9602f3c3f600e7043906b07a656c35f6a0026171bf56ce7717e7389b6bb6e",
+  "model_sha256": "df3a1db07c216648ff0e5ce4eb1609c519c2d624d45c04da38beedb328965e8a",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -10409,6 +10409,32 @@
       "id": "ORCH-OPERATION/contact-revoke",
       "on": "contact.revoke",
       "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Operation.effect": "applied"
+      },
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.finishOriginalOperation"
+      ],
+      "family": "ORCH-OPERATION",
+      "from": {
+        "Operation.effect": [
+          "cancelling",
+          "expiring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness"
+      ],
+      "id": "ORCH-OPERATION/abort-applied",
+      "on": "effect-completion:applied",
+      "proof": "COS-T06"
     },
     {
       "assign": {

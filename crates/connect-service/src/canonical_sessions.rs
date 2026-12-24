@@ -668,16 +668,18 @@ mod http_projection_tests {
                 chrono::Utc::now().timestamp() + 600,
             )
             .expect("key");
-        let connect_protocol::Outcome::Conversation(room) = store
+        let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
+        let connect_protocol::Outcome::Conversation(room) = service
             .execute(
-                &key.id,
-                &connect_protocol::Operation::Create {
+                key.id.clone(),
+                connect_protocol::Operation::Create {
                     request_id: "room".into(),
                     request: connect_protocol::conversations::CreateRequest::persistent(vec![
                         other.clone(),
                     ]),
                 },
             )
+            .await
             .expect("room")
         else {
             panic!("room")
@@ -689,8 +691,6 @@ mod http_projection_tests {
             .expect("target")
             .participant_id
             .clone();
-        let service = Service::new(store);
-        service.install_canonical_runtime().expect("runtime");
         let request = Request {
             operation_id: "http-invite".into(),
             conversation_id: room.id.clone(),
@@ -1007,18 +1007,25 @@ impl crate::canonical_runtime::Runtime {
             } else {
                 apply.await?;
             }
+            // Publishing a receipt never extends the caller's right to see it.
+            // Reuse only the original in-memory revocation and expiry pins.
+            // Check them first: a withdrawn caller is refused as such, not as
+            // a retryable read of its retired appearance.
+            let disclose = || {
+                if runtime.stop.is_cancelled()
+                    || !proof.current()
+                    || disclosure.as_ref().is_some_and(|valid| !valid())
+                {
+                    return Err(Error::forbidden());
+                }
+                Ok(())
+            };
+            disclose()?;
             let result = writer
                 .views
                 .result(&directory, session_k, &actor, &operation)
                 .map_err(host::refused)?;
-            // Publishing a receipt never extends the caller's right to see it.
-            // Reuse only the original in-memory revocation and expiry pins.
-            if runtime.stop.is_cancelled()
-                || !proof.current()
-                || disclosure.is_some_and(|valid| !valid())
-            {
-                return Err(Error::forbidden());
-            }
+            disclose()?;
             Ok(result)
         })
     }

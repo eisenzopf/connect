@@ -21,6 +21,7 @@ mod handoff_sources;
 mod movement_restart;
 mod native_operation_writer;
 mod observation_routes;
+mod open_movements;
 mod private_consultation;
 mod private_provider;
 mod replacement_sources;
@@ -225,10 +226,15 @@ impl Fixture {
     /// (for example an identity kind change): republish the unchanged
     /// Session roster against the fresh member directory.
     fn republish_session(&self) {
+        self.republish_session_named("session");
+    }
+    /// A change to the Conversation withdraws every Session's roster. The
+    /// service publishes each one again.
+    fn republish_session_named(&self, sid: &str) {
         self._session_host
             .as_ref()
             .unwrap()
-            .republish(&self.keys[0], &self.cid, "session")
+            .republish(&self.keys[0], &self.cid, sid)
             .unwrap();
     }
     /// End this process and open the installation again. The Session host is
@@ -572,7 +578,7 @@ impl Fixture {
         self.session_control(
             actor,
             &format!("leave-{actor}"),
-            3,
+            self.runtime_session().session.topology_revision,
             Action::Leave { participant_id },
         )
         .unwrap();

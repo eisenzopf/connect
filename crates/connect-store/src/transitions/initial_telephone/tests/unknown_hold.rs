@@ -88,7 +88,7 @@ fn release(id: &str, dial: &str, revision: u64) -> OperationAction {
         release: Some(CustodyRelease {
             expected_revision: revision,
             attestation: "The trunk console shows no call".into(),
-            without_ring_limit: true,
+            without_ring_limit: false,
         }),
     }
 }

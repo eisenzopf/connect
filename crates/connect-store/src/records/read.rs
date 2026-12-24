@@ -80,14 +80,28 @@ pub(crate) fn participant_mutation_origin(
     intent.validate()?;
     actor.require("record_get")?;
     crate::conversations::authorized_conversation(c, actor, &intent.conversation_id)?;
-    crate::sessions::get(c, &intent.conversation_id, &intent.session_id)?;
-    crate::audience::require(
-        c,
-        actor,
-        &intent.conversation_id,
-        ContentKind::Session,
-        &intent.session_id,
-    )?;
+    let readable = || {
+        crate::audience::require(
+            c,
+            actor,
+            &intent.conversation_id,
+            ContentKind::Session,
+            &intent.session_id,
+        )
+    };
+    match crate::sessions::get(c, &intent.conversation_id, &intent.session_id) {
+        // The roster is being republished. Only a reader it can still admit
+        // is told to retry; anybody else is refused here.
+        Err(e) if e.code == "forbidden" => {
+            readable()?;
+            return Err(Error::new(
+                "authority-busy",
+                "Session membership is changing",
+            ));
+        }
+        answer => answer?,
+    };
+    readable()?;
     let member = crate::audience::member(c, &actor.identity_id, &intent.conversation_id, true)?;
     let tenant_id = crate::membership::journal::room(c, &intent.conversation_id)?.tenant;
     Ok(RecordViewOrigin {
@@ -200,9 +214,7 @@ pub(crate) fn origin(
     let Some((tenant_id, role, revision, private_sources)) = role else {
         return participant_origin(c, actor, intent);
     };
-    let owned = crate::audience::session_runtime(c)?
-        .memberships
-        .session_tenant(&intent.conversation_id, &intent.session_id)?
+    let owned = crate::audience::session_tenant(c, &intent.conversation_id, &intent.session_id)?
         .as_deref()
         == Some(tenant_id.as_str());
     if !owned {

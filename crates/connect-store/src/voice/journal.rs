@@ -282,8 +282,8 @@ struct Rows {
     /// When a provider read last found a call live. One end of a call that
     /// another copy accepted uses it up. Never durable.
     live: HashMap<String, std::time::Instant>,
-    /// The end intent for which such a read was already requested.
-    asked: HashMap<String, String>,
+    /// The end intent for which such a read was already requested, and when.
+    asked: HashMap<String, (String, std::time::Instant)>,
     active: HashMap<String, usize>,
 }
 pub(crate) struct Index {

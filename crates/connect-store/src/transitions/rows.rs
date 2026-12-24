@@ -673,11 +673,12 @@ fn change_with_reason(
     } else {
         "UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1"
     };
-    c.execute_cached(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(row.record.state),
         sql,
         params![row.record.record_id, next.as_str(), result, crate::now()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     event_linked(
         c,
         &row.record.record_id,

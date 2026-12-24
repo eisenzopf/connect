@@ -31,9 +31,7 @@ fn admission(c: &Connection, actor: &Actor, request: &Request) -> Result<RecordS
     if !administrative(actor) {
         return Ok(read::participant_mutation_origin(c, actor, &query(request))?.scope);
     }
-    let tenant = crate::audience::session_runtime(c)?
-        .memberships
-        .session_tenant(&request.conversation_id, &request.session_id)?;
+    let tenant = crate::audience::session_tenant(c, &request.conversation_id, &request.session_id)?;
     Ok(RecordScope {
         tenant_id: tenant.ok_or_else(|| Error::new("not-found", "Record scope unavailable"))?,
         conversation_id: request.conversation_id.clone(),

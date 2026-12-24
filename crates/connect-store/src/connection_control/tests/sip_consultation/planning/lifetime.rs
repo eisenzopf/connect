@@ -420,10 +420,15 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
     assert!(store
         .install_confirmed_sip_private_audio(&request, &seal)
         .is_err());
-    let staged = store
-        .stage_sip_private_audio(&request, &seal, &read)
-        .unwrap()
-        .into_binding(());
+    // Core selects the private audio ports synchronously. That cut must not
+    // wait for, or fail on, the connection that storage work is holding.
+    let staged = {
+        let _sql = store.connection().unwrap();
+        store
+            .stage_sip_private_audio(&request, &seal, &read)
+            .expect("held SQL refused the prepared private phone route")
+            .into_binding(())
+    };
     assert!(staged.expires_at() <= s.root.request().expires_at);
     drop(read);
 

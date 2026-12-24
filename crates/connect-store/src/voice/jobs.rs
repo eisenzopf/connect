@@ -115,13 +115,23 @@ impl Index {
         let mut rows = self.rows.write().map_err(err)?;
         let intent = row.end.as_ref().ok_or_else(Error::storage)?.id.clone();
         let live = rows.live.remove(&row.call.id);
-        let asked = rows.asked.insert(row.call.id.clone(), intent.clone()) == Some(intent);
-        // A read from before this request does not count.
-        if asked && live.is_some_and(|at| at.elapsed() < crate::LIVE_READ) {
-            return Ok(Read::Live);
+        let asked = rows
+            .asked
+            .get(&row.call.id)
+            .filter(|(id, _)| *id == intent)
+            .map(|(_, at)| *at);
+        if let (Some(read), Some(asked)) = (live, asked) {
+            if crate::proves_live(read, asked) {
+                return Ok(Read::Live);
+            }
         }
         rows.pending.remove(task);
-        Ok(if asked { Read::Awaited } else { Read::Request })
+        if asked.is_some() {
+            return Ok(Read::Awaited);
+        }
+        let now = std::time::Instant::now();
+        rows.asked.insert(row.call.id.clone(), (intent, now));
+        Ok(Read::Request)
     }
     /// A provider read started at `at` found the call live.
     pub(in crate::voice) fn seen_live(&self, id: &str, at: std::time::Instant) -> Result<()> {

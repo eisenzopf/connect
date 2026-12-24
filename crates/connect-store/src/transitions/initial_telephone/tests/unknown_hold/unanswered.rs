@@ -1,10 +1,10 @@
 //! The server's own release of dials that nobody answered before a crash. The
 //! rule is in docs/developer/telephone-unanswered-release.md.
 use super::*;
-use crate::transitions::private_execution::sip::fixture::RING_LIMIT;
 
-/// Every INVITE of these tests rings this long at most.
-const LIMIT: u32 = 60;
+/// Every dial of these tests has to be answered within this time, and its INVITE
+/// says so.
+const LIMIT: u32 = 30;
 /// The dial, its limit and twice the 32 s of a SIP transaction.
 const OVER: i64 = LIMIT as i64 + 32 + 32;
 
@@ -17,7 +17,6 @@ struct Phones {
 }
 impl Phones {
     fn new(switched_on: bool) -> Self {
-        RING_LIMIT.set(Some(LIMIT));
         let Fixture {
             packet_scope,
             _session_host: host,
@@ -90,19 +89,6 @@ impl Phones {
     fn custody(&self, dial: &str) -> Option<CallCustody> {
         read(self.store(), &self.caller.keys[0], dial).custody
     }
-    /// A person says that the call is over.
-    fn release(&self, dial: &str, revision: u64) -> Result<OperationRecord> {
-        let mut action = release("person", dial, revision);
-        if let OperationAction::Reconcile {
-            release: Some(asked),
-            ..
-        } = &mut action
-        {
-            asked.without_ring_limit = false;
-        }
-        self.store()
-            .execute_operation_action(&self.caller.keys[0], action)
-    }
     /// Appended journal facts. Nothing is written while this stays the same.
     fn written(&self) -> i64 {
         self.store()
@@ -118,8 +104,8 @@ fn a_refused_request_frees_the_unanswered_dial_of_its_session_once_its_time_is_o
     let mut phones = Phones::new(true);
     let first = phones.invite("first");
     let second = phones.invite("second");
-    let dials = [&first, &second].map(|r| phones.caller.begin_dial(phones.store(), r));
     let clock = crate::test_clock::Clock::at(phones.began);
+    let dials = [&first, &second].map(|r| phones.caller.begin_dial(phones.store(), r));
     phones.restart();
     clock.set(phones.began + OVER - 1);
     let refused = phones.caller.dial(phones.store(), &first, 2).err().unwrap();
@@ -146,7 +132,10 @@ fn a_refused_request_frees_the_unanswered_dial_of_its_session_once_its_time_is_o
         .unwrap();
     assert_eq!(phones.custody(&dials[1]), Some(CallCustody::Released));
     // A person's release comes too late and changes nothing.
-    let late = phones.release(&dials[0], now.revision).unwrap_err();
+    let late = phones
+        .store()
+        .execute_operation_action(key, release("late", &dials[0], now.revision))
+        .unwrap_err();
     assert_eq!(late.code, "conflict");
 }
 
@@ -155,10 +144,10 @@ fn full_connections_free_the_unanswered_dials_of_other_sessions() {
     let mut phones = Phones::new(true);
     let lost = [phones.invite("first"), phones.invite("second")];
     let untouched = phones.invite("untouched");
+    let clock = crate::test_clock::Clock::at(phones.began);
     let dials = lost
         .each_ref()
         .map(|r| phones.caller.begin_dial(phones.store(), r));
-    let clock = crate::test_clock::Clock::at(phones.began);
     phones.restart();
     phones.limit(2);
     clock.set(phones.began + OVER - 1);
@@ -210,7 +199,10 @@ fn a_person_who_was_first_leaves_the_server_nothing_to_release() {
     phones.restart();
     clock.set(phones.began + OVER + 2);
     let revision = read(phones.store(), &phones.caller.keys[0], &dial).revision;
-    phones.release(&dial, revision).unwrap();
+    phones
+        .store()
+        .execute_operation_action(&phones.caller.keys[0], release("person", &dial, revision))
+        .unwrap();
     let written = phones.written();
     phones
         .store()
@@ -224,23 +216,19 @@ fn a_person_who_was_first_leaves_the_server_nothing_to_release() {
 }
 
 #[test]
-fn a_dial_stays_held_when_its_trunk_was_off_or_its_invite_had_no_limit() {
-    for (switched_on, limit) in [(false, Some(LIMIT)), (true, None)] {
-        let mut phones = Phones::new(switched_on);
-        RING_LIMIT.set(limit);
-        let first = phones.invite("first");
-        let dial = phones.caller.begin_dial(phones.store(), &first);
-        // The switch counts from the next dial on.
-        for policy in &mut phones.caller.policies {
-            policy.release_unanswered = true;
-        }
-        RING_LIMIT.set(Some(LIMIT));
-        let _late = crate::test_clock::Clock::at(phones.began + OVER + 1000);
-        phones.restart();
-        let refused = phones.caller.dial(phones.store(), &first, 2).err().unwrap();
-        assert_eq!(refused.code, "reconciliation-required");
-        assert_eq!(phones.custody(&dial), Some(CallCustody::Held));
+fn a_dial_stays_held_when_its_trunk_was_off() {
+    let mut phones = Phones::new(false);
+    let first = phones.invite("first");
+    let dial = phones.caller.begin_dial(phones.store(), &first);
+    // The switch counts from the next dial on.
+    for policy in &mut phones.caller.policies {
+        policy.release_unanswered = true;
     }
+    let _late = crate::test_clock::Clock::at(phones.began + OVER + 1000);
+    phones.restart();
+    let refused = phones.caller.dial(phones.store(), &first, 2).err().unwrap();
+    assert_eq!(refused.code, "reconciliation-required");
+    assert_eq!(phones.custody(&dial), Some(CallCustody::Held));
 }
 
 #[test]

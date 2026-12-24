@@ -587,8 +587,11 @@ repeats no attempt. It closes every move that an earlier process left unfinished
   original owner can end that with an attributed release through
   `operation.reconcile`. The move stays `unknown`, and nothing is sent. A begun call is never
   redialled. Start-up finds it by its recorded Call-ID and only counts it in the
-  log. **Known gap:** nothing hangs up a call that was still being dialled, so
-  the phone may keep ringing. This is a fault to fix, not accepted behaviour.
+  log. The dead process cannot cancel the call, so the INVITE itself limits the
+  ringing: its `Expires` value tells the phone to give up. See
+  [Ringing time of outgoing calls](connect-operations.md#ringing-time-of-outgoing-calls).
+  **Known gap:** nothing hangs up a call that was answered before the restart.
+  This is a fault to fix, not accepted behaviour.
 
 All close-outs and their journal events are written in one transaction. If one
 of them cannot be written, none is, and the service does not start. A second
@@ -810,7 +813,9 @@ boundary before publication, including each retransmission, candidate and
 transaction and prepared route plus the exact send future. A refusal never falls
 back to an unprotected INVITE. The policy owns metadata between writes and must
 acquire current permission anew, retaining the interval through bounded IO and
-releasing it before retry timers or answer waits. Generated non-2xx ACKs complete
+releasing it before retry timers or answer waits. The policy also states how long
+the call may ring. That time is written as the one `Expires` header before the
+request is signed. Generated non-2xx ACKs complete
 the existing transaction on its retained route; they do not pass through the
 application's INVITE submission policy or count as a new call attempt. A completed
 policy refusal before the exact IO future is polled is zero-wire. A lost observer

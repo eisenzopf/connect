@@ -259,6 +259,14 @@ impl Projection {
                 Err(ObservationError::Conflict)
             };
         }
+        // Once the provider's reference is known, its own evidence must name it.
+        // Only this host's attempt can lack one.
+        if self.external_id.is_some()
+            && event.external_id.is_none()
+            && event.verification != Verification::LocalAttempt
+        {
+            return Err(ObservationError::Invalid);
+        }
         if self.events.len() >= 256 {
             return Err(ObservationError::Capacity);
         }

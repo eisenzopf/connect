@@ -128,8 +128,9 @@ hooks cannot claim its effects. The dedicated native coordinator owns its later
 restoration and readiness work.
 
 Before begin, cancellation is definitive and prevents any native attempt. After
-possible submission, cancellation or an engine error remains unknown until actual
-outcomes establish what happened. Restart/lease expiry distinguishes an unstarted
+possible submission, a cancelled or expired original stays open while its attempt
+can still report the exact outcome. An engine error, a lost attempt or a restart
+leaves nobody to report it, and the original finishes unknown. Restart/lease expiry distinguishes an unstarted
 plan (known failure with no native attempt) from possible application (unknown);
 it never resubmits either. Administrative status inspection preserves a live foreign
 worker lease; it does not classify that active work as abandoned. Predecessor tokens cannot record into a successor.
@@ -325,6 +326,18 @@ keeps its bounded saved-program identity even after both private origins depart;
 actual restoration consumes that identity once, and scene teardown clears it.
 A pending original consultation becomes cancelled after confirmed restoration;
 an already completed consultation remains historical completion.
+
+If the consultant's credential, membership or device is revoked, the server makes
+this return itself (ORCH-CONSULT/consultant-fenced). It waits until the revoked
+connection has retired, then submits one return under the credential that started
+the consultation, with the operation ID `consultant-revoked-<consultation record>`.
+The caller and the original agent hear each other again and the consultant hears
+nothing of it. A handoff still in preparation is refused first. This ends what the
+credential itself started, so `session.consult` is enough; a client's own return
+still needs `session.consult.return` and can't use an ID with that prefix. If the
+credential itself has been revoked, the caller stays on hold. An ordinary
+disconnect of the consultant leaves the consultation private until someone returns
+or ends it.
 
 Metadata recording outages retain captured receipts for authenticated replay,
 which resumes recording/observation without repeating Core audience application.

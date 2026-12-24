@@ -29,6 +29,7 @@ mod command;
 mod history_rule;
 pub(crate) mod idle;
 pub(crate) mod idle_rule;
+mod invitation_rule;
 pub(crate) mod member_rule;
 pub(crate) mod opening;
 pub(crate) use opening::prior_address;
@@ -51,6 +52,9 @@ fn storage<T>(_: T) -> Error {
 pub(crate) struct Index(RwLock<State>);
 #[derive(Default)]
 struct State {
+    /// Journal handoffs as builds did before notices named invitations.
+    #[cfg(test)]
+    unnamed_cancellations: bool,
     // Address order is also the high-water mark of a list cursor. Failed
     // reservations may leave a gap, but a published address is never reused.
     address_high: i64,
@@ -92,7 +96,7 @@ struct Appearance {
     joined: i64,
     removed: Option<i64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Invite {
     sequence: i64,

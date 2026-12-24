@@ -692,7 +692,7 @@ fn party_with_capabilities(
     party_with_scope(f, identity, index, capabilities, scope)
 }
 pub(super) use identities::{
-    connection_stream_revision, endpoint_of, party_with_scope, session_now,
+    connection_stream_revision, endpoint_of, party_with_scope, session_now, session_role,
 };
 async fn wait_slots(f: &Fixture, expected: usize) {
     let end = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -2544,6 +2544,214 @@ async fn assert_vp8_routes_from(
     });
     let (_, result) = tokio::join!(sending, receiving);
     result.expect("VP8 must cross the actual selected native route")
+}
+/// A call has video from the start and one person's connection offered only
+/// audio. No video reaches or leaves that person, until they answer the new
+/// offer that a video subscription brings. Any datagram that carries the VP8
+/// fixture counts as video.
+#[tokio::test]
+async fn production_native_audio_only_connection_carries_no_video_until_a_new_offer_is_answered() {
+    use rvoip_uctp::substrate::{pack, MediaDatagram};
+    const FRAME: &[u8] = include_bytes!("../fixtures/gate6-vp8-black-640x360.vp8");
+    fn packet(handle: u16, sequence: u16) -> Vec<u8> {
+        let mut rtp = vec![0x80, 0x80 | 96];
+        rtp.extend_from_slice(&sequence.to_be_bytes());
+        rtp.extend_from_slice(&(u32::from(sequence) * 9000).to_be_bytes());
+        rtp.extend_from_slice(&0x6476_7001u32.to_be_bytes());
+        rtp.push(0x10);
+        rtp.extend_from_slice(FRAME);
+        pack(&MediaDatagram {
+            flags: 0,
+            stream_local_id: handle,
+            seq: u32::from(sequence),
+            payload: rtp.into(),
+        })
+        .to_vec()
+    }
+    /// Send 30 frames to each handle and count those the other person gets.
+    async fn arrived(
+        from: &CanonicalClient,
+        to: &mut CanonicalClient,
+        handles: impl Iterator<Item = u16> + Clone,
+        first: u16,
+    ) -> usize {
+        let sending = async {
+            let mut sequence = first;
+            for _ in 0..30 {
+                for handle in handles.clone() {
+                    from.send_native_media_datagram(&packet(handle, sequence))
+                        .unwrap();
+                    sequence += 1;
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        };
+        let mut video = 0;
+        let receiving = async {
+            let _ = tokio::time::timeout(Duration::from_millis(2500), async {
+                loop {
+                    let bytes = to.receive_native_media_datagram().await.unwrap();
+                    video += usize::from(bytes.windows(48).any(|w| w == &FRAME[..48]));
+                }
+            })
+            .await;
+        };
+        tokio::join!(sending, receiving);
+        video
+    }
+    // Cancelling a control read closes this client, so read only frames that
+    // must come: up to the final reply, or the server's new offer.
+    async fn controls(client: &mut CanonicalClient) -> Option<Envelope> {
+        loop {
+            let frame = client.receive_control().await.unwrap();
+            match frame.kind() {
+                "ack" => return None,
+                "connection.offer" => return Some(frame),
+                "operation.updated" => {
+                    assert_eq!(frame.original()["payload"]["state"], "completed")
+                }
+                other => panic!("{other}: {:?}", frame.original()),
+            }
+        }
+    }
+    let f = Fixture::with_native_stream_scope("EdDSA", 12).await;
+    ready_endpoint(&f).await;
+    let camera_config = party_with_capabilities(
+        &f,
+        &f.peer.identity_id,
+        85,
+        true,
+        vec!["audio".into(), "video".into()],
+    );
+    let mut quiet = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let mut camera = CanonicalClient::open(camera_config.clone()).await.unwrap();
+    let capabilities = json!({"audio":["g.711-mu"],"video":["vp8"]});
+    let cid = session_with_peer(
+        &f,
+        &mut quiet,
+        Some(&mut camera),
+        "native",
+        "voice+video",
+        capabilities.clone(),
+        capabilities,
+    )
+    .await;
+    let quiet_answer = negotiate_av(&mut quiet,&cid,"quiet-offer","quiet",json!([{"id":"quiet-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
+    let camera_answer = negotiate_av(&mut camera,&cid,"camera-offer","camera",json!([{"id":"camera-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]},{"id":"camera-video","kind":"video","direction":"sendrecv","codec_preferences":["vp8"]}])).await;
+    wait_native_operation(&f, &f.client.credential, &cid, "quiet-offer").await;
+    wait_native_operation(&f, &camera_config.credential, &cid, "camera-offer").await;
+    let handle = |answer: &Envelope, id: &str| {
+        answer.original()["payload"]["substrate_setup"]["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["strm_id"] == id)
+            .unwrap()["stream_local_id"]
+            .as_u64()
+            .unwrap() as u16
+    };
+    let quiet_audio = handle(&quiet_answer, "quiet-audio");
+    let camera_audio = handle(&camera_answer, "camera-audio");
+    let camera_video = handle(&camera_answer, "camera-video");
+    stream_control(
+        &mut quiet,
+        &cid,
+        "quiet",
+        "quiet-hears",
+        1,
+        "stream.subscribe",
+        json!({"subscriptions":[{"strm_id":"camera-audio"}]}),
+    )
+    .await;
+    stream_control(
+        &mut camera,
+        &cid,
+        "camera",
+        "camera-hears",
+        1,
+        "stream.subscribe",
+        json!({"subscriptions":[{"strm_id":"quiet-audio"}]}),
+    )
+    .await;
+    let mut clients = vec![camera, quiet];
+    assert_audio_reaches_other_participant(&mut clients, camera_audio, &[quiet_audio], 18000).await;
+    clients.swap(0, 1);
+    assert_audio_reaches_other_participant(&mut clients, quiet_audio, &[camera_audio], 18100).await;
+    clients.swap(0, 1);
+    let mut quiet = clients.pop().unwrap();
+    let mut camera = clients.pop().unwrap();
+
+    let camera_only = std::iter::once(camera_video);
+    let unasked = arrived(&camera, &mut quiet, camera_only.clone(), 1).await;
+    assert_eq!(unasked, 0, "video arrived without a subscription");
+    // The camera's owner asks for video from a person who offered none.
+    let person = quiet_answer.original()["payload"]["by_participant"].clone();
+    camera
+        .send_value(
+            "stream.subscribe",
+            json!({"subscriptions":[{"from_participant":person,"kinds":["video"]}]}),
+            CommandScope {
+                conversation_id: Some(cid.clone()),
+                session_id: Some("native-session".into()),
+                connection_id: Some("camera".into()),
+                operation_id: Some("ask-quiet-video".into()),
+                expected_revision: Some(2),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(controls(&mut camera).await.is_none());
+    // Their own audio handle, and every other handle they could guess.
+    assert!((1..=8).contains(&quiet_audio));
+    let sent = arrived(&quiet, &mut camera, 1..=8, 1).await;
+    assert_eq!(sent, 0, "video left a connection that offered only audio");
+    // The silence above was a refusal: this connection still carries audio.
+    let mut clients = vec![quiet, camera];
+    assert_audio_reaches_other_participant(&mut clients, quiet_audio, &[camera_audio], 20000).await;
+    let mut camera = clients.pop().unwrap();
+    let mut quiet = clients.pop().unwrap();
+
+    // Ask to receive video, but never answer the server's new offer.
+    quiet
+        .send_value(
+            "stream.subscribe",
+            json!({"subscriptions":[{"strm_id":"camera-video"}]}),
+            CommandScope {
+                conversation_id: Some(cid.clone()),
+                session_id: Some("native-session".into()),
+                connection_id: Some("quiet".into()),
+                operation_id: Some("quiet-asks-video".into()),
+                expected_revision: Some(2),
+            },
+        )
+        .await
+        .unwrap();
+    let callback = controls(&mut quiet).await.expect("a new offer with video");
+    let unanswered = arrived(&camera, &mut quiet, camera_only.clone(), 2000).await;
+    assert_eq!(
+        unanswered, 0,
+        "video arrived before the new offer was answered"
+    );
+    // Control: the same detector sees video once the new offer is answered.
+    let p = &callback.original()["payload"];
+    let streams = p["substrate_setup"]["streams"].as_array().unwrap().iter().map(|s| json!({"id":s["strm_id"],"kind":s["kind"],"direction":match s["direction"].as_str().unwrap(){"sendonly"=>"recvonly","recvonly"=>"sendonly",_=>"sendrecv"},"codec":s["codec"]})).collect::<Vec<_>>();
+    let answer = json!({"by_participant":p["by_participant"],"substrate":"quic","capabilities":av_capabilities(),"streams_answered":streams,"substrate_setup":p["substrate_setup"]});
+    let scope = CommandScope {
+        conversation_id: Some(cid.clone()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("quiet".into()),
+        operation_id: Some("quiet-asks-video".into()),
+        expected_revision: Some(2),
+    };
+    quiet
+        .answer_connection_offer(&callback, serde_json::from_value(answer).unwrap(), &scope)
+        .await
+        .unwrap();
+    assert!(controls(&mut quiet).await.is_none());
+    let answered = arrived(&camera, &mut quiet, camera_only, 3000).await;
+    assert!(answered >= 25, "only {answered} of 30 frames arrived");
+    drop((quiet, camera));
+    f.server.shutdown().await.unwrap();
 }
 #[tokio::test]
 async fn production_native_video_subscription_negotiates_real_resources_and_routes_vp8() {

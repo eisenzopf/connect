@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use connect_protocol::transitions::CallCustody;
 use connect_protocol::{Call, Limits, Operation, Outcome};
-use connect_store::{Scope, Store, VoiceAction, VoiceRoute};
+use connect_store::{CapturedVoiceResult, Scope, Store, VoiceAction, VoiceRoute};
 struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,
@@ -988,6 +988,11 @@ fn a_restored_copy_refuses_an_unknown_incoming_call_until_the_takeover() {
 }
 /// Run the claimed read through the transport boundary, as the worker does.
 fn read(copy: &Store, state: Option<&str>, event: &str) {
+    let answer = answered(copy, state, event);
+    copy.record_voice_dispatch(&answer).unwrap();
+}
+/// The provider answered the claimed read, but nobody recorded it yet.
+fn answered(copy: &Store, state: Option<&str>, event: &str) -> CapturedVoiceResult {
     use connect_connector_api::{lifecycle::*, Failure, RemoteCall, VoiceReceipt};
     let job = copy.claim_voice_job().unwrap().unwrap();
     assert_eq!(job.action, VoiceAction::Poll);
@@ -1012,8 +1017,7 @@ fn read(copy: &Store, state: Option<&str>, event: &str) {
             },
         })
     });
-    copy.record_voice_dispatch(&dispatch.capture(result))
-        .unwrap();
+    dispatch.capture(result)
 }
 #[test]
 fn after_a_takeover_each_end_of_the_original_call_needs_a_read_that_finds_it_live() {
@@ -1046,6 +1050,30 @@ fn after_a_takeover_each_end_of_the_original_call_needs_a_read_that_finds_it_liv
             assert!(copy.claim_voice_job().unwrap().is_none());
         }
     }
+}
+#[test]
+fn after_a_takeover_a_read_older_than_the_end_or_than_ten_seconds_ends_nothing() {
+    let f = fixture();
+    let id = ready_call(&f).id;
+    let (copy, writer) = restored(&f, "copy.sqlite3");
+    let (copy, _writer) = taken_over(copy, writer);
+    // The start-up read is not recorded yet when the end is asked for.
+    let early = answered(&copy, Some("in-progress"), "early");
+    copy.execute(&f.key, &end(&f, &id, "end-in-copy")).unwrap();
+    let own = answered(&copy, Some("in-progress"), "too-old");
+    copy.record_voice_dispatch(&early).unwrap();
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    // The read made for this end comes back, but nobody acts on it in time.
+    copy.record_voice_dispatch(&own).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    assert!(copy.claim_voice_job().unwrap().is_none());
+    // The next reconciliation finds it live, and the waiting end goes out.
+    copy.request_voice_reconciliation(1).unwrap();
+    read(&copy, Some("in-progress"), "fresh");
+    assert_eq!(
+        copy.claim_voice_job().unwrap().unwrap().action,
+        VoiceAction::End
+    );
 }
 #[test]
 fn after_a_takeover_a_failed_read_ends_nothing_and_is_not_repeated() {

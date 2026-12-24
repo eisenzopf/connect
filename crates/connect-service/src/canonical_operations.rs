@@ -231,13 +231,15 @@ impl Service {
     /// Fixture observation through the one operation dispatch: the runtime
     /// replace path (live, else connect-durable) for `credential_id`, with
     /// the caller built from the credential metadata admission reads. A
-    /// Session command answers first, as it does in production. `None` when
-    /// the operation is neither.
+    /// Session command answers first, as it does in production, and a runtime
+    /// offer answers a status read. `None` when the operation is none of them.
     pub async fn replace_operation_for_test(
         &self,
         credential_id: &str,
         action: OperationAction,
     ) -> Result<Option<OperationRecord>> {
+        use crate::session_runtime::replace::{observation::RuntimeObservation, ReplaceRefusal};
+        use crate::session_runtime::replace_submit::refusal;
         let store = self.store.clone();
         let lookup = credential_id.to_owned();
         let meta = tokio::task::spawn_blocking(move || store.credential_metadata(&lookup))
@@ -303,18 +305,24 @@ impl Service {
         let store = self.store.clone();
         let _cancel = wait.cancel_on_drop();
         let guard = tokio::task::spawn_blocking(move || {
-            let Some(original) = replacer.observe_operation(&key)? else {
-                return Ok(None);
+            let credential = &meta.actor.credential_id;
+            let until = meta.actor.expires_at;
+            let original = match replacer.classify_operation(&key)? {
+                Some(RuntimeObservation::Offer(offer))
+                    if matches!(admission.action, OperationAction::Get { .. }) =>
+                {
+                    let scope = &offer.scope;
+                    return store
+                        .admit_runtime_offer_operation(credential, until, &admission, scope, &wait)
+                        .map(|guard| Some((guard, RuntimeObservation::Offer(offer))));
+                }
+                Some(RuntimeObservation::Replacement(original)) => original,
+                Some(_) => return Err(refusal(ReplaceRefusal::Conflict)),
+                None => return Ok(None),
             };
             store
-                .admit_runtime_operation(
-                    &meta.actor.credential_id,
-                    meta.actor.expires_at,
-                    &admission,
-                    &original.scope,
-                    &wait,
-                )
-                .map(|guard| Some((guard, original)))
+                .admit_runtime_operation(credential, until, &admission, &original.scope, &wait)
+                .map(|guard| Some((guard, RuntimeObservation::Replacement(original))))
         })
         .await
         .map_err(|_| Error::storage())??;
@@ -324,16 +332,25 @@ impl Service {
         if !guard.current() {
             return Err(Error::forbidden());
         }
-        let record = self
-            .replace_operation(
-                &caller,
-                &claim,
-                guard.replacement_record(),
-                &observation,
-                || Ok(std::sync::Arc::new(guard.commit_guard())),
-            )
-            .await?
-            .record;
+        let record = match &observation {
+            RuntimeObservation::Replacement(original) => {
+                self.replace_operation(
+                    &caller,
+                    &claim,
+                    guard.replacement_record(),
+                    original,
+                    || Ok(std::sync::Arc::new(guard.commit_guard())),
+                )
+                .await?
+                .record
+            }
+            RuntimeObservation::Offer(offer) => {
+                let id = guard.offer_record().ok_or_else(Error::forbidden)?;
+                runtime::authorize_offer(&caller, &claim, id, offer)?;
+                offer.respond(&claim)?
+            }
+            RuntimeObservation::SessionEnd(_) => return Err(Error::forbidden()),
+        };
         if !guard.current() {
             return Err(Error::forbidden());
         }

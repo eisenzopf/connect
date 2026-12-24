@@ -48,26 +48,29 @@ fn ready_shared_record(f: &Fixture) -> (String, crate::records::RecordScope) {
     else {
         panic!("record source Session");
     };
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::SessionCancel {
-                request_id: "private-record-source-terminal".into(),
+    // The invited member joins, so the original names both as sources.
+    for (key, operation) in [
+        (
+            2,
+            Operation::SessionAccept {
+                request_id: "private-record-source-accepted".into(),
                 conversation_id: f.cid.clone(),
                 session_id: session.id.clone(),
             },
-        )
-        .unwrap();
-    let uuid: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT uuid FROM session_record_intents WHERE session_id=?1",
-            [&session.id],
-            |row| row.get(0),
-        )
-        .unwrap();
+        ),
+        (
+            0,
+            Operation::SessionEnd {
+                request_id: "private-record-source-terminal".into(),
+                conversation_id: f.cid.clone(),
+                session_id: session.id.clone(),
+                reason: None,
+            },
+        ),
+    ] {
+        f.store.execute(&f.keys[key], &operation).unwrap();
+    }
+    let uuid = f.store.pending_record_intents(1).unwrap().pop().unwrap();
     let mut scope = None;
     assert!(f
         .store

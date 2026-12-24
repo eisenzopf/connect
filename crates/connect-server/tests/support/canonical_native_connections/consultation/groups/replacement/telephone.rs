@@ -61,6 +61,44 @@ fn movement(db: &rusqlite::Connection, operation: &str) -> Vec<Value> {
     .collect()
 }
 
+/// Calls and consultations belong to the running Store, not to an old table.
+fn live_row<T>(
+    f: &Fixture,
+    sql: &str,
+    params: impl rusqlite::Params,
+    read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> T {
+    f.server
+        .store
+        .with_committed_sql_reader_for_test(|c| c.query_row(sql, params, read))
+        .unwrap()
+        .unwrap()
+}
+/// Send digits as an application does: the same operation again while the
+/// server is only busy. A permission refresh may hold the database for a moment.
+/// Every other answer is returned at once.
+async fn tone(
+    client: &mut CanonicalClient,
+    scope: CommandScope,
+    digits: &str,
+    duration_ms: u32,
+    method: &str,
+) -> connect_client::Result<rvoip_uctp::v2::payloads::OperationUpdated> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let sent = client
+            .send_native_dtmf(scope.clone(), digits, duration_ms, method)
+            .await;
+        match sent {
+            Err(connect_client::ClientError::Application(e))
+                if e.code == "authority-busy" && tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            answer => return answer,
+        }
+    }
+}
 fn submitting_move(db: &rusqlite::Connection, call: &str) -> bool {
     let steps = movement(db, "production-telephone-replacement");
     matches!(steps.as_slice(), [root, dial]

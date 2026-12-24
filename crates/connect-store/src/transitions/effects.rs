@@ -324,6 +324,7 @@ impl Store {
             return Ok(id_);
         }
         workers::require_standalone_movement(&tx, &row.record.command_type)?;
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if let Some(completion) = &completion {
             workers::completion_scope(&tx, &row, completion, false, self)?;
         }

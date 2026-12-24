@@ -127,6 +127,7 @@ impl SignedRole {
             stream_revision: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
+            streams: Default::default(),
             // A replacement's public snapshot is decoded by its own history.
             audience: Audience::Successor {
                 conversation: intent.conversation_id.clone(),
@@ -145,6 +146,17 @@ impl SignedRole {
 }
 
 impl Successor {
+    /// The same published move under the next signer of this device.
+    pub(in crate::peer_authority::connection_media) fn renewed(&self, active: Arc<Active>) -> Self {
+        Self {
+            active,
+            original: self.original.clone(),
+        }
+    }
+    /// Also before its publication, unlike [`Self::published`].
+    pub(super) fn active(&self) -> &Arc<Active> {
+        &self.active
+    }
     pub(super) fn predecessor(&self) -> &str {
         &self.original.old
     }
@@ -213,6 +225,28 @@ impl NativeMediaOrigin {
         (self.runtime_successor_current() == Some(true)
             && active.phase.load(Ordering::Acquire) == READY)
             .then_some(revision)
+    }
+
+    /// Keep the streams that the physical cut installed until its journaled
+    /// receipt confirms the same revision. Nobody can read them before that.
+    pub fn prepare_successor_streams(
+        &self,
+        revision: u64,
+        bindings: &[connect_protocol::native_streams::CodecBinding],
+        gates: &[connect_protocol::native_audience::AudienceStreamState],
+    ) -> Result<()> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return Err(Error::forbidden());
+        };
+        let active = &runtime.activated.active;
+        let _control = active.control.lock().map_err(|_| Error::storage())?;
+        if active.phase.load(Ordering::Acquire) != PENDING {
+            return Err(Error::forbidden());
+        }
+        let mut streams = active.streams()?;
+        streams.start(revision, self.generation(), bindings);
+        streams.audience(revision, revision, gates);
+        Ok(())
     }
 
     pub fn retire_runtime_successor(self: &Arc<Self>) {

@@ -1137,6 +1137,8 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
         "effect-observe:after-commit",
         "advance-ready:before-commit",
         "advance-ready:after-commit",
+        "late-cancel:before-commit",
+        "late-cancel:after-commit",
         "local-commit:before-commit",
         "local-commit:after-commit",
         "reconcile-local:before-commit",
@@ -1215,10 +1217,142 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
                 "forbidden",
                 "{stage}"
             );
+            // An uncertain outcome is never settled by assertion, before or
+            // after the crash. Only the original runtime receipt can do that.
+            let admin = crashed.text("admin");
+            let total = || facts(&restored, "seq>?1", "0");
+            let before = total();
+            for (n, outcome) in [
+                ReconcileOutcome::Cancelled,
+                ReconcileOutcome::Failed,
+                ReconcileOutcome::Completed,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if outcome != ReconcileOutcome::Completed {
+                    assert_eq!(
+                        restored
+                            .record_transition_evidence(
+                                admin,
+                                "native-consultation",
+                                "absence-proof",
+                                EvidenceSource::ProviderStatus,
+                                outcome,
+                                None,
+                            )
+                            .unwrap_err()
+                            .code,
+                        "forbidden",
+                        "{stage}"
+                    );
+                }
+                assert_eq!(
+                    restored
+                        .execute_operation_action(
+                            admin,
+                            OperationAction::Reconcile {
+                                operation_id: format!("reconcile-{n}"),
+                                target_operation_id: "native-consultation".into(),
+                                outcome,
+                                evidence_id: "absence-proof".into(),
+                                release: None,
+                            },
+                        )
+                        .unwrap_err()
+                        .code,
+                    "reconciliation-required",
+                    "{stage}"
+                );
+            }
+            assert_eq!(total(), before, "{stage}");
+            // A late cancel is one decision. It leaves the outcome uncertain.
+            let kept = position(stage) >= position("late-cancel:after-commit")
+                && !stage.starts_with("local-commit:");
+            assert_eq!(named(&restored, "late-cancel"), u64::from(kept), "{stage}");
+            let cancel = || {
+                restored
+                    .execute_operation_action(
+                        key,
+                        OperationAction::Cancel {
+                            operation_id: "late-cancel".into(),
+                            target_operation_id: "native-consultation".into(),
+                            reason: None,
+                        },
+                    )
+                    .unwrap()
+            };
+            let decision = cancel();
+            assert_eq!(cancel(), decision, "{stage}");
+            assert_eq!(named(&restored, "late-cancel"), 1, "{stage}");
+            assert_eq!(
+                decision.result.unwrap()["disposition"],
+                // Before the crash the original could still report. Afterwards
+                // nobody can.
+                if kept {
+                    "cancel_requested"
+                } else {
+                    "reconciliation_required"
+                },
+                "{stage}"
+            );
+            assert_eq!(get().unwrap().state, OperationState::Unknown, "{stage}");
+            assert_eq!(crashed.calls(), usize::from(should_call), "{stage}");
         } else {
             assert_eq!(record.state, OperationState::Failed, "{stage}");
             assert!(record.effects.iter().all(|e| e.attempt == 0), "{stage}");
         }
+    }
+}
+#[test]
+fn process_crashes_commit_a_handoff_and_its_roles_together() {
+    let worker = "connection_control::tests::consultation_attempts::crashes::handoff_crash_worker";
+    for stage in [
+        "handoff-commit:before-commit",
+        "handoff-commit:after-commit",
+    ] {
+        let crashed = crate::crash_boundary::Crashed::run(worker, stage);
+        let store = crashed.open();
+        let _host = reseat(&store, &crashed);
+        let committed_here = stage.ends_with(":after-commit");
+        let record = store
+            .execute_operation_action(
+                crashed.text("key"),
+                OperationAction::Get {
+                    operation_id: crashed.text("operation").into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(record.record_id, crashed.text("record"));
+        assert_eq!(
+            record.state,
+            if committed_here {
+                OperationState::Completed
+            } else {
+                OperationState::Unknown
+            },
+            "{stage}"
+        );
+        assert_eq!(
+            committed(&store, &record.record_id),
+            u64::from(committed_here),
+            "{stage}"
+        );
+        // The Session owner reads the roles back from this one signed fact.
+        let filter = format!(
+            "subject_kind=7 AND json_extract(CAST(body AS TEXT),'$.effect.record')=?1
+             AND json_extract(CAST(body AS TEXT),'$.effect.handoff.outgoing')='{}'
+             AND json_extract(CAST(body AS TEXT),'$.effect.handoff.incoming')='{}'
+             AND json_extract(CAST(body AS TEXT),'$.effect.handoff.role')='participant'",
+            crashed.state["participants"][0].as_str().unwrap(),
+            crashed.state["participants"][2].as_str().unwrap(),
+        );
+        assert_eq!(
+            facts(&store, &filter, &record.record_id),
+            u64::from(committed_here),
+            "{stage}"
+        );
+        assert_eq!(crashed.calls(), 1, "{stage}");
     }
 }
 #[test]

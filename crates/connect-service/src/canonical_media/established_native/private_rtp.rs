@@ -548,7 +548,7 @@ impl Policy {
             return Err(StreamControlError::Authority);
         }
         let stage = match &invocation.read {
-            AudienceRead::Consult(read, Some(seal)) => {
+            AudienceRead::Consult(read, seal) => {
                 self.stage_private_start(invocation, edges, read, seal)?
             }
             AudienceRead::Return(read) => {
@@ -560,7 +560,7 @@ impl Policy {
                     None => return Ok(None),
                 }
             }
-            AudienceRead::Consult(_, None) | AudienceRead::Handoff(_) => return Ok(None),
+            AudienceRead::Handoff(_) => return Ok(None),
         };
         Ok(Some(Box::new(stage)))
     }

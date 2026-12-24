@@ -21,10 +21,10 @@ const RECONCILIATION_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-reconciliation.yaml");
 const BEFORE_CONTACT_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-contact-pairing.yaml");
+const BEFORE_ABORT_APPLIED_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-abort-applied.yaml");
 const BEFORE_LOST_CALLS_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-lost-calls.yaml");
-const BEFORE_COPIED_CALLS_V3: &[u8] =
-    include_bytes!("../../../orchestration/history/v3-before-copied-calls.yaml");
 const BEFORE_MEMBERSHIP_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-membership.yaml");
 const ACTIVE: &[u8] = include_bytes!("../../../orchestration/connect.yaml");
@@ -193,8 +193,8 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let reconciliation = sha(RECONCILIATION_V3);
     let membership_base = sha(BEFORE_MEMBERSHIP_V3);
     let contact_base = sha(BEFORE_CONTACT_V3);
+    let abort_base = sha(BEFORE_ABORT_APPLIED_V3);
     let calls_base = sha(BEFORE_LOST_CALLS_V3);
-    let copies_base = sha(BEFORE_COPIED_CALLS_V3);
     assert_ne!(prior, three);
     assert_ne!(original_three, three);
     assert_ne!(one, two);
@@ -219,8 +219,8 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             (3, reconciliation.as_str()),
             (3, membership_base.as_str()),
             (3, contact_base.as_str()),
+            (3, abort_base.as_str()),
             (3, calls_base.as_str()),
-            (3, copies_base.as_str()),
         ]
     );
     assert!(supports_native_handoff_recovery(1, &one));
@@ -242,14 +242,14 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             assert_superset(&before, &previous, &BTreeSet::new());
             let before_contact: Value = serde_json::from_slice(BEFORE_CONTACT_V3).unwrap();
             assert_superset(&previous, &before_contact, &BTreeSet::new());
+            let before_abort: Value = serde_json::from_slice(BEFORE_ABORT_APPLIED_V3).unwrap();
+            assert_superset(&before_contact, &before_abort, &BTreeSet::new());
             let before_calls: Value = serde_json::from_slice(BEFORE_LOST_CALLS_V3).unwrap();
-            assert_superset(&before_contact, &before_calls, &BTreeSet::new());
-            let before_copies: Value = serde_json::from_slice(BEFORE_COPIED_CALLS_V3).unwrap();
-            assert_superset(&before_calls, &before_copies, &BTreeSet::new());
-            assert_superset(&before_copies, &active, &BTreeSet::new());
-            assert!(supports_native_handoff_recovery(3, &copies_base));
-            assert!(!supports_native_handoff_recovery(2, &copies_base));
-            assert!(catalog.predecessors(3, &copies_base).is_err());
+            assert_superset(&before_abort, &before_calls, &BTreeSet::new());
+            assert_superset(&before_calls, &active, &BTreeSet::new());
+            assert!(supports_native_handoff_recovery(3, &abort_base));
+            assert!(!supports_native_handoff_recovery(2, &abort_base));
+            assert!(catalog.predecessors(3, &abort_base).is_err());
             assert!(supports_native_handoff_recovery(3, &calls_base));
             assert!(!supports_native_handoff_recovery(2, &calls_base));
             assert!(catalog.predecessors(3, &calls_base).is_err());

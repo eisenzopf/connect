@@ -20,7 +20,27 @@ fn next(c: &Connection, now: i64) -> Result<Option<i64>> {
     .map_err(|_| Error::storage())
 }
 
+const LATER: &str = "SELECT retention_due FROM session_records
+     WHERE deleted=0 AND retention_due>?1
+     ORDER BY retention_due,uuid LIMIT 1";
+
+fn later(c: &Connection, after: i64) -> Result<Option<i64>> {
+    c.query_row(LATER, [after], |row| row.get(0))
+        .optional()
+        .map_err(|_| Error::storage())
+}
+
 impl Store {
+    /// The first retention deadline after this second. Unfinished work makes
+    /// `next_record_work` answer now, which would hide this deadline.
+    pub fn next_record_deadline(&self, after: i64) -> Result<Option<i64>> {
+        let c = self.connection()?;
+        if objects::installed(&c).is_some() {
+            return objects::later(&c, after);
+        }
+        later(&c, after)
+    }
+
     /// First due Unix second, including unfinished work after reopening.
     /// One indexed lookup outside the Session and media threads.
     pub fn next_record_work(&self) -> Result<Option<i64>> {
@@ -85,6 +105,9 @@ mod tests {
         drop(db);
         let db = Connection::open(path).unwrap();
         assert_eq!(next(&db, 11).unwrap(), Some(11));
+        assert_eq!(later(&db, 11).unwrap(), Some(40));
+        assert_eq!(later(&db, 40).unwrap(), Some(70));
+        assert_eq!(later(&db, 70).unwrap(), None);
         db.execute_batch(
             "UPDATE session_record_intents SET state='ready';
             INSERT INTO record_retention_jobs VALUES('pending','r');",

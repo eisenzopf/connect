@@ -94,12 +94,11 @@ impl Start {
             copy: None,
         })
     }
-    pub(crate) fn dialled_by(self, store: &Store) -> Self {
+    /// `ring_limit` is what the INVITE will state at most.
+    pub(crate) fn dialled_by(self, store: &Store, ring_limit: u32) -> Self {
         Self {
             copy: Some(store.authority.state_identity().to_owned()),
-            // Goes when the dial itself brings the limit of its INVITE.
-            #[cfg(test)]
-            ring_limit: self.ring_limit.or(fixture::RING_LIMIT.get()),
+            ring_limit: Some(ring_limit),
             ..self
         }
     }

@@ -63,6 +63,8 @@ mod successive_cancel;
 mod successive_interruption;
 #[path = "orchestration_qualification/successive_reserved_stale.rs"]
 mod successive_reserved_stale;
+#[path = "orchestration_qualification/successive_reserved_withdrawn.rs"]
+mod successive_reserved_withdrawn;
 #[path = "orchestration_qualification/successive_stale.rs"]
 mod successive_stale;
 
@@ -196,6 +198,9 @@ async fn signed_handoff(cohort: Cohort) {
             .unwrap()
             .credential_id;
         assert_ne!(revoked, credential);
+        // The revoked device keeps its connection open. Only the server ends it.
+        programme.withdraw_successor();
+        let withdrawn = Instant::now();
         f.server.store.revoke(&admin, &revoked).unwrap();
         assert!(f.server.store.authenticate(&candidate.credential).is_err());
         assert_eq!(
@@ -207,13 +212,17 @@ async fn signed_handoff(cohort: Cohort) {
             credential
         );
 
-        let refused = match session.handoff(input, mutation).await {
-            Err(e) => e,
-            Ok(op) => match op.wait(options()).await {
-                Ok(_) => panic!("revoked candidate published"),
-                Err(e) => e,
-            },
-        };
+        let refused = programme
+            .during(async {
+                match session.handoff(input, mutation).await {
+                    Err(e) => e,
+                    Ok(op) => match op.wait(options()).await {
+                        Ok(_) => panic!("revoked candidate published"),
+                        Err(e) => e,
+                    },
+                }
+            })
+            .await;
         let reason = match refused.certainty {
             sdk::Certainty::Refused => {
                 let problem = refused.problem.expect("canonical refusal");
@@ -247,41 +256,45 @@ async fn signed_handoff(cohort: Cohort) {
                 json!({"session":SID,"owner_incarnation":live.incarnation(),"logical_operation":HANDOFF,"rejection":reason,"published":false})
             );
         } else {
-            // Revocation can precede installation. Check the original signed
-            // topology in either ordering and any owner that did transfer.
+            // ORCH-CONSULT/consultant-fenced: the consultation was private when
+            // its consultant was revoked, before any handoff reserved it. The
+            // server ends it and gives the caller back to the outgoing agent,
+            // but only after the revoked device has left.
+            if let Ok(live) = f.server.store.native_session_owner(SID) {
+                assert!(!live.published());
+                assert!(live.published_handoff_members().is_none());
+            }
+            programme
+                .during(tokio::time::sleep(Duration::from_millis(1500)))
+                .await;
+            assert_eq!(
+                programme.successor_heard(withdrawn),
+                0,
+                "the revoked device heard the call"
+            );
+            let ended = programme
+                .successor_ended()
+                .expect("the server ended the revoked device");
+            let restored = programme
+                .restored(withdrawn)
+                .expect("the caller was not given back to the agent");
+            assert!(
+                ended < restored,
+                "the call came back before the device left"
+            );
+            let held = programme.range(Duration::from_millis(500)).await;
+            programme.require_routes(
+                "restored call after candidate revocation",
+                &held,
+                &[(0, 1), (1, 0)],
+            );
             let after = session.refresh(options()).await.unwrap();
             assert_eq!(after.id.as_str(), SID);
-            assert_eq!(
-                after.topology_revision, completed.value.topology.topology_revision,
-                "the rejected handoff advanced the public topology"
-            );
-            let private_routes = std::collections::BTreeSet::from([
-                (CONNECTIONS[1].to_owned(), private.to_owned()),
-                (private.to_owned(), CONNECTIONS[1].to_owned()),
-            ]);
-            match f.server.store.native_session_owner(SID) {
-                Ok(live) => {
-                    assert!(!live.published());
-                    assert!(live.published_handoff_members().is_none());
-                    assert_eq!(live.routes(), private_routes);
-                }
-                Err(error) => assert_eq!(error.code, "forbidden"),
-            }
-            // Close the revoked transport only after the signed refusal and
-            // topology proof. The retained and outgoing peers stay live and
-            // must never hear each other while the private partner is absent.
-            let revoked_peer = programme.close_successor();
-            let held = programme.range(Duration::from_millis(500)).await;
-            programme.check_private_audience(&programme.since(committed));
-            programme.require_routes("private hold after candidate revocation", &held, &[]);
-            let sent = programme.sent_by_source(&held);
-            assert!(sent[0] > 10 && sent[1] > 10 && sent[2] == 0, "{sent:?}");
-            revoked_peer.shutdown().await;
             println!(
                 "native-revocation-at-public-completion {}",
                 json!({"session":SID,"consultation":original,"logical_operation":HANDOFF,
                     "rejection":reason,"published":false,"private":programme.receipt("private",&prepared),
-                    "held":programme.receipt("private-hold",&held)})
+                    "restored":programme.receipt("restored",&held)})
             );
         }
         client.close(options()).await.unwrap();

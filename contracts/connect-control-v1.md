@@ -105,7 +105,14 @@ request may be in flight does not justify minting a new logical request ID.
 Retry the original operation or query its result.
 
 Inbox notifications are wake hints; the SQLite journal is authoritative.
-Cursors are opaque, installation- and identity-scoped, authenticated tokens.
+Cursors are opaque, encrypted and authenticated tokens of at most 2048
+characters. Each one is bound to its installation, the identity it was given
+to, its kind of list and that list's Conversation, message or task. It is
+refused with `invalid-request` anywhere else. A position cannot be read from a
+cursor. The same reader gets the same cursor for the same position in an inbox,
+history or other page, also after a restart; event and snapshot cursors can
+differ on each read. The readable cursors that earlier pre-alpha builds issued
+are refused: start again without one.
 Delivery is ordered and at least once. Clients persist handled event IDs and
 cursor after durably accepting work; apps deduplicate their own effects.
 Wait is bounded and cancellation-safe. Capacity errors never imply acceptance.

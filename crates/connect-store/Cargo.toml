@@ -25,8 +25,6 @@ connect-durable = { path = "../connect-durable" }
 connect-orchestration = { path = "../connect-orchestration" }
 # Who may end what a telephone call lost in a restart still holds.
 connect-call-settlement = { path = "../connect-call-settlement" }
-# Pure generated signal decisions, shared with the installed service.
-connect-session-runtime = { path = "../connect-session-runtime" }
 connect-protocol.workspace = true
 rusqlite = { workspace = true, features = ["blob", "trace"] }
 serde.workspace = true

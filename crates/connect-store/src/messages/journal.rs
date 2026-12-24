@@ -258,6 +258,14 @@ impl Change {
     fn id(&self) -> Result<&str> {
         self.operation.request_id().ok_or_else(Error::storage)
     }
+    /// The public journal category of a message fact.
+    fn event_kind(&self) -> &str {
+        match &self.operation {
+            _ if self.transcript.is_some() => "voice_transcript",
+            Operation::Send { message, .. } if self.observation.is_some() => &message.label,
+            _ => "message",
+        }
+    }
     fn kind(&self) -> i64 {
         if matches!(self.operation, Operation::Send { .. }) {
             SUBJECT_MESSAGE
@@ -951,6 +959,16 @@ pub(crate) fn exportable(
         && v.transcript
             .as_ref()
             .is_none_or(|t| people.is_some_and(|people| t.same_people(people))))
+}
+
+/// Whether this message is one line of a private consultation.
+pub(crate) fn private_transcript(c: &Connection, id: &str) -> Result<bool> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    Ok(state
+        .messages
+        .get(id)
+        .is_some_and(|(_, v)| v.transcript.is_some()))
 }
 
 pub(crate) fn lookup(c: &Connection, cid: &str, id: &str) -> Result<Option<(i64, Message)>> {

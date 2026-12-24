@@ -140,6 +140,16 @@ write fences, protected held-proof operation actions and bounded recovery batche
 
 ## Recovery, capacity and retention
 
+Retention and expiry wait for a recorded second, not for a polling interval. Each
+wait is measured once from the wall clock. If the host's clock is moved forward
+while the server is idle, work that becomes due can run late by that amount, until
+the next commit or a restart. Keep the clock disciplined with NTP and restart the
+server after a manual correction.
+
+A record that keeps failing does not delay the others: the worker still wakes for
+the next record's deadline and reports `record-store-unconfirmed` until the failing
+one is stored.
+
 Opening state and bounded `recover_transition_work` fence stale runtimes/leases.
 Recover/fence/purge batches process an eligible prefix with at most 64 merged
 owner/Conversation write scopes. Drain callers continue on any positive count;

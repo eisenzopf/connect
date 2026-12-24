@@ -1,10 +1,10 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
@@ -78,10 +78,10 @@ pub use transitions::{
     InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephonePolicy, InitialTelephoneRead,
     InitialTelephoneReadyObservation, InitialTelephoneRuntimeObservation,
     InitialTelephoneSignalDirection, InitialTelephoneSignalRead, InitialTelephoneSignaling,
-    InitialTelephoneSource, NativeConsultationApplied, NativeConsultationAttempt,
-    NativeConsultationLease, NativeConsultationOrigin, NativeConsultationPreparation,
-    NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
-    NativeConsultationReturnLease, NativeConsultationReturnOrigin,
+    InitialTelephoneSource, InstalledTelephone, InstalledTelephoneOrigin,
+    NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
+    NativeConsultationOrigin, NativeConsultationPreparation, NativeConsultationReturnApplied,
+    NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
     NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,
@@ -165,7 +165,7 @@ pub use peer_authority::{
     NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
     NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
     NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    HandoffSilenceEpoch, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
     NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
@@ -208,6 +208,7 @@ mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod endpoint_directory;
 mod provisioning;
+pub mod ringing;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
@@ -296,7 +297,11 @@ pub const SCHEMA_VERSION: u32 = 165;
 pub(crate) const RESTORED_COPY: &str = "restored-copy";
 /// After a takeover, how long a provider read that found a call of another copy
 /// live allows one end of it.
-pub(crate) const LIVE_READ: std::time::Duration = std::time::Duration::from_secs(10);
+const LIVE_READ: std::time::Duration = std::time::Duration::from_secs(10);
+/// The provider read must start after the end was asked for.
+pub(crate) fn proves_live(read: std::time::Instant, asked: std::time::Instant) -> bool {
+    read >= asked && read.elapsed() < LIVE_READ
+}
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -1068,7 +1073,6 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
-        authority_writer_boundary::occupancy::install(&connection)?;
         runtime_membership::topology::install(&connection)?;
         if let Some(owner) = runtime_ownership.permit(path)? {
             runtime_membership::topology::restore(&connection, &owner)?;
@@ -1275,6 +1279,8 @@ impl Store {
         Ok(directory)
     }
 }
+#[cfg(test)]
+mod source_scan;
 #[cfg(test)]
 mod test_clock;
 

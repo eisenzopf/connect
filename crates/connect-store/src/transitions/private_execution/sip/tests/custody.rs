@@ -311,10 +311,10 @@ fn a_ring_limit_is_kept_and_an_older_dial_reads_the_same() {
 
 /// A dial with a limit of 60 s from a trunk that the operator switched on. It
 /// names the copy that made it.
-fn unanswered_dial() -> State {
+fn unanswered_dial(ring_limit: Option<u32>) -> State {
     let mut s = State::default();
     let mut start = invitation();
-    start.ring_limit = Some(60);
+    start.ring_limit = ring_limit;
     start.copy = Some("this-copy".into());
     start.policy.release_unanswered = true;
     (start.digest, start.intent) = crate::transitions::digest(
@@ -339,7 +339,7 @@ fn freed(change: impl FnOnce(&mut Value)) -> Action {
 #[test]
 fn the_servers_own_release_is_decided_again_whenever_it_is_read() {
     const OVER: i64 = 10 + 60 + 32 + 32;
-    let mut s = unanswered_dial();
+    let mut s = unanswered_dial(Some(60));
     apply(&mut s, Action::Fence).unwrap();
     assert!(s.sip.unsettled.contains("record"));
     for (field, wrong) in [
@@ -368,7 +368,7 @@ fn the_servers_own_release_is_decided_again_whenever_it_is_read() {
 #[test]
 fn a_recorded_answer_or_a_running_dial_is_never_released_by_the_server() {
     // Not lost yet: the outcome is still open.
-    let mut s = unanswered_dial();
+    let mut s = unanswered_dial(Some(60));
     assert!(apply_at(&mut s, freed(|_| {}), i64::MAX).is_err());
     let answer = json!({"kind":"answered","runtime_connection_id":"core","call_id":"call",
         "codec":"g.711-mu"});
@@ -381,4 +381,8 @@ fn a_recorded_answer_or_a_running_dial_is_never_released_by_the_server() {
     apply(&mut s, Action::Fence).unwrap();
     assert!(apply_at(&mut s, freed(|_| {}), i64::MAX).is_err());
     assert_eq!(holds(&s), (1, 1));
+    // Nobody knows how long a dial without a limit may ring.
+    let mut s = unanswered_dial(None);
+    apply(&mut s, Action::Fence).unwrap();
+    assert!(apply_at(&mut s, freed(|_| {}), i64::MAX).is_err());
 }

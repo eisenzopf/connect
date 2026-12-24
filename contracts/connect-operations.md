@@ -95,12 +95,14 @@ uncertain transport failure rather than generating a new mutation ID.
 | ready | committing, cancelled, failed, interrupted |
 | committing | completed, failed, interrupted, unknown |
 | interrupted | preparing (proven safe), completed, cancelled, failed, unknown |
-| unknown | completed, cancelled, failed after attributed reconciliation |
+| unknown | same terminal state only |
 | completed / cancelled / failed | same terminal state only |
 
-`failed` requires known failure. A possibly submitted effect without a definitive
-outcome is `unknown`. Retain conflicting reservations across interruption and
-uncertainty until safe reconciliation. Cancel and reconcile have independent
+`failed` requires known failure. A cancellation or deadline after a possible submission leaves the
+operation open while its exact confirmation can still arrive. When none can arrive it finishes as
+`unknown`. That finish is final: a later observation is evidence and does not change the state.
+Retain conflicting reservations across interruption and uncertainty until safe reconciliation or
+an [early release](#reservations-of-an-unknown-operation). Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
 
 A backup is another copy of the installation, and the original may still be running.
@@ -118,8 +120,9 @@ incoming call as temporarily unavailable before anything is stored or anyone is
 invited, and never end it. An operator can record in a stopped copy that it takes over,
 stating that the original is stopped for good. Nothing else, no timeout included,
 transfers the account. The copy then takes calls that ring from that moment. It may
-also end a call that another copy accepted, once per provider read that finds the call
-live after the end was requested. It still never submits what another copy queued.
+also end a call that another copy accepted, once per provider read that starts after the
+end was requested and finds the call live. The read counts for ten seconds. The copy
+still never submits what another copy queued.
 
 ## External effects
 
@@ -171,9 +174,9 @@ these changes.
   `cancelled`.
 - The operation reached `unknown`. Wake both readiness and completion
   waiters to read the original again. If the authorized read still reports
-  `unknown`, keep waiting within the original budget. The outcome remains
-  unresolved until attributed reconciliation. Do not release reservations
-  or repeat the attempted effect.
+  `unknown`, keep waiting within the original budget. Attributed reconciliation
+  can add evidence; a finished `unknown` keeps its state. Do not repeat the effect.
+  Only an [early release](#reservations-of-an-unknown-operation) frees a reservation here.
 - The original replacement preparation became observable or a pre-cut keyframe
   was recorded. The state and revision can stay unchanged. Read the authorized
   preparation or video fact again before acting on the notice.
@@ -186,6 +189,20 @@ disconnect the affected waiter. Bound the wait by actual leases, authorization
 expiry and request deadlines. On expiry perform only a permitted final read
 or return uncertainty. No periodic status reads or retry ticks. A local wait
 timeout never cancels a durable operation.
+
+**A refused journal write.** The server keeps the original and its selected
+result when the installation writer refuses to record a settled offer or end.
+
+- If another connection holds the database, wait for its release.
+- For any other storage fault, wait for a newer commit. A read that succeeds
+  does not prove that writes work again.
+- Each deadline still ahead earns one attempt: the offer's expiry, and the
+  deadline of a `connection.end` that waits for this record.
+- After the last deadline the result is uncertain. Only a newer commit, an
+  orderly shutdown or the next start-up can settle it. There is no timed retry.
+- A `connection.end` that is not yet recorded at its deadline answers
+  `reconciliation-required`. The caller reads the original operation again.
+  The end itself is never repeated.
 
 **The one timed repeat.** The owner approved one exception on December 22, 2026:
 the signed `connection.ready` that carries `receiver_video_release` for a
@@ -304,3 +321,41 @@ original and its outcome before removing access to any answer. Preserve the
 original ID and digest after restart. Identical retries return gone, while
 changed intent conflicts. Account for payloads in the proof. Retirement
 removes access to the answer and does not claim physical erasure.
+
+## Ringing time of outgoing calls
+
+Every initial SIP INVITE carries exactly one `Expires` header. This holds for a
+device move to a phone, a first call from an invitation, a consultation call and
+a Session's own SIP leg. The value is the smaller of the time left to the
+operation's deadline and 180 seconds. The 180 seconds are a working default,
+defined once as `LONGEST_RING` in `crates/connect-store/src/ringing.rs`.
+
+The number is fixed before the first INVITE is sent, and that INVITE states it
+unchanged. For a first call and a consultation call it is fixed when the call is
+recorded. If the preparation takes time, the phone's limit can therefore end a
+little after the server's own deadline. A retry after a 401, 407 or 422 states the
+seconds still left and does not start again. A UDP repeat is byte for byte the
+same request, so its value does not count down.
+
+The value is for the case where the server dies while the phone rings: a phone
+that follows RFC 3261 then ends the ringing by itself. While the server runs, its
+own deadline and CANCEL still apply. **Known gap:** `Expires` does not end a call
+that was answered. If the server dies after the answer, nothing hangs that call up.
+
+## Reservations of an unknown operation
+
+Two things may free a reservation earlier, while the operation stays `unknown`: the
+captured closure of the exact original leg, once the server has read a clear live
+topology; or a named person's custody release, when the server has itself checked the
+facts that make it safe. Only that confirmed closure or a custody release frees a
+reservation here. Neither changes the outcome, so waiters keep waiting.
+
+- A closure frees the claim of a consultation whose media switch was never submitted and
+  that finished before its provider's end was known.
+  The topology is then the one before it, and what it left behind is its own provider
+  or telephone leg. The end of another leg, a deadline or a restart is no evidence.
+- A submitted switch keeps its reservation. The end of a leg does not show who controls
+  the call.
+- A release applies to one claim, which is a record and its generation. It never frees
+  the claim of a movement that began later.
+- The custody release is not available for these reservations yet.

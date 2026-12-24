@@ -4241,6 +4241,12 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-invite-expires.patch",
+      "sha256": "08a288e0d8ad11e97501f07148329681a5ad043c8346284c78b4b9021517199f",
+      "source": "Let the submission policy state how long an initial INVITE may ring. Write the time still left as one Expires header before signing, on the first request and on each authenticated or session-timer retry."
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-operation-release-wire.patch",
       "sha256": "55ac00bbce00172aed7a07db71210e62b89f16e43221d9171c5acca620cf3dc7",
       "source": "Let operation.reconcile end what the server holds for a telephone call lost in a restart, with an attestation in place of evidence and without changing the outcome. Report that custody in operation.updated."
