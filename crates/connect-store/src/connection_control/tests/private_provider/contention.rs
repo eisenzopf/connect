@@ -112,19 +112,16 @@ async fn a_busy_conversation_delays_the_creation_and_the_export_until_its_releas
     .await;
 }
 
-/// Two readers whose holds always overlap, as media refreshes and status reads
-/// of a busy call do. The conversation is never free unless a writer waits.
-#[test]
-fn readers_that_keep_overlapping_do_not_end_the_creation() {
-    let (f, sources, candidate, origin, _, endpoint) = fixture();
-    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
-    let read = unbusy(|| f.store.try_private_provider_read(&context));
+/// Runs `work` beside two readers whose holds always overlap, as media
+/// refreshes and status reads of a busy call do. The conversation is never
+/// free unless a writer waits.
+fn beside_overlapping_readers<T>(f: &Fixture, work: impl FnOnce() -> T) -> T {
     let stop = std::sync::atomic::AtomicBool::new(false);
     let started = std::sync::Barrier::new(3);
     let hold = std::time::Duration::from_millis(40);
-    let result = std::thread::scope(|threads| {
+    std::thread::scope(|threads| {
         for offset in [hold / 2, hold] {
-            let (f, stop, started) = (&f, &stop, &started);
+            let (stop, started) = (&stop, &started);
             threads.spawn(move || {
                 let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read)
                     .unwrap();
@@ -141,11 +138,39 @@ fn readers_that_keep_overlapping_do_not_end_the_creation() {
             });
         }
         started.wait();
-        let result = f
-            .store
-            .begin_private_provider_context(context.clone(), read);
+        let result = work();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         result
-    });
-    result.unwrap();
+    })
+}
+
+#[test]
+fn readers_that_keep_overlapping_do_not_end_the_creation() {
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    beside_overlapping_readers(&f, || {
+        f.store
+            .begin_private_provider_context(context.clone(), read)
+    })
+    .unwrap();
+}
+
+#[test]
+fn readers_that_keep_overlapping_do_not_delay_the_record_of_an_outcome() {
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    let attempt = f
+        .store
+        .begin_private_provider_context(context.clone(), read)
+        .unwrap();
+    let receipt = attempt.created("contended-provider".into()).unwrap();
+    beside_overlapping_readers(&f, || f.store.record_private_provider_created(&receipt)).unwrap();
+    let read = unbusy(|| f.store.try_private_provider_read(&context));
+    let export = f
+        .store
+        .begin_private_provider_export(context.clone(), read)
+        .unwrap();
+    beside_overlapping_readers(&f, || f.store.private_provider_export_uncertain(&export)).unwrap();
 }
