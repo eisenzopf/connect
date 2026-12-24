@@ -91,7 +91,8 @@ impl CanonicalHandler {
             store.session_end_projection(&id, command, Some(proof))
         })
         .await
-        .map_err(|_| Error::storage())??;
+        .map_err(|_| Error::storage())?;
+        let grant = runtime.ask_after_refused_end(grant)?;
         let deadline = cutoff(caller.expires_at.ok_or_else(Error::forbidden)?)?;
         let (waiting, until) = authorized
             .into_session_end_wait(deadline)

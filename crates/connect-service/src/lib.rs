@@ -55,6 +55,7 @@ mod canonical_receipts;
 mod canonical_received_dtmf;
 mod canonical_receiver_video_release;
 mod canonical_reconciliation_delivery;
+mod canonical_recording;
 mod canonical_records;
 mod canonical_runtime;
 mod canonical_session_codecs;
@@ -84,6 +85,8 @@ pub(crate) mod orchestration_owner;
 mod session_runtime;
 #[cfg(feature = "test-support")]
 pub use canonical_media::registry_probe::RegistryProbe;
+#[cfg(feature = "test-support")]
+pub use canonical_media::switch_faults::{SwitchFault, SwitchFaults};
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
@@ -466,6 +469,12 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .busy_handoff_cuts
             .clone())
+    }
+    /// Faults inside the next consultation, return or handoff switch.
+    #[cfg(feature = "test-support")]
+    pub fn switch_faults_for_test(&self) -> Result<Arc<SwitchFaults>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.media.switch_faults.clone())
     }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]

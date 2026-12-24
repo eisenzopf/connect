@@ -781,6 +781,7 @@ impl Runtime {
             Ok(done) => done,
         };
         *stage = HandoffStage::Settlement;
+        let mut held_record = None;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::NotApplied { attempt, error } => {
                 if let Some(shadow) = &owner_shadow {
@@ -841,7 +842,7 @@ impl Runtime {
                     } else {
                         shadow.settle(true);
                     }
-                    shadow.hold_for_record(record.as_str());
+                    held_record = Some(shadow.hold_for_record(record.as_str()));
                 }
                 if let Some(consultation) = &context.consultation_record_id {
                     let id = crate::canonical_consultation::live::original(&record)?;
@@ -860,7 +861,8 @@ impl Runtime {
             phase = "physical-published-pending-ledger",
             "Native handoff published; durable settlement follows"
         );
-        let held_record = record.clone();
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
         let p = outcome
             .media
             .participant_handoff
@@ -903,10 +905,10 @@ impl Runtime {
             )
             .await?;
         let settled = self.settle_handoff(receipt, result_capacity).await;
-        if let Some(shadow) = &owner_shadow {
-            shadow.release_record(&held_record, settled.is_ok());
-        }
         settled?;
+        if let Some(held) = held_record {
+            held.committed();
+        }
         if carry_failed {
             return Err(Error::new(
                 "native-confirmation-lost",
@@ -1004,12 +1006,13 @@ impl Runtime {
         capacity
             .settle(
                 attempt.attempt_binding(),
-                retry_metadata(&self.media.store, &self.stop, || {
-                    let store = self.media.store.clone();
+                self.keep_recording(attempt.attempt_binding().0, || {
                     let attempt = attempt.clone();
-                    handoff_store_call("settle_not_applied", move || {
-                        store.record_native_handoff_not_applied(&attempt)
-                    })
+                    move |store| {
+                        pilot_scope("settle_not_applied", || {
+                            store.record_native_handoff_not_applied(&attempt)
+                        })
+                    }
                 }),
             )
             .await
@@ -1023,12 +1026,13 @@ impl Runtime {
         capacity
             .settle(
                 attempt.attempt_binding(),
-                retry_metadata(&self.media.store, &self.stop, || {
-                    let store = self.media.store.clone();
+                self.keep_recording(attempt.attempt_binding().0, || {
                     let attempt = attempt.clone();
-                    handoff_store_call("settle_uncertain", move || {
-                        store.record_native_handoff_uncertain(&attempt)
-                    })
+                    move |store| {
+                        pilot_scope("settle_uncertain", || {
+                            store.record_native_handoff_uncertain(&attempt)
+                        })
+                    }
                 }),
             )
             .await?;
@@ -1055,12 +1059,9 @@ impl Runtime {
         &self,
         receipt: &Arc<connect_store::NativeHandoffApplied>,
     ) -> Result<()> {
-        retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
+        self.keep_recording(receipt.record_id(), || {
             let r = receipt.clone();
-            handoff_store_call("settle_applied", move || {
-                store.record_native_handoff_applied(&r)
-            })
+            move |store| pilot_scope("settle_applied", || store.record_native_handoff_applied(&r))
         })
         .await?;
         tracing::debug!(
@@ -1069,14 +1070,12 @@ impl Runtime {
             phase = "applied-recorded-pending-completion",
             "Recorded the native switch before projecting its roles"
         );
-        let complete = retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
-            let r = receipt.clone();
-            handoff_store_call("settle_completed", move || {
-                store.complete_native_handoff(&r)
+        let complete = self
+            .keep_recording(receipt.record_id(), || {
+                let r = receipt.clone();
+                move |store| pilot_scope("settle_completed", || store.complete_native_handoff(&r))
             })
-        })
-        .await?;
+            .await?;
         if complete.is_none() {
             return Err(Error::new(
                 "reconciliation-required",

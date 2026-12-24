@@ -9,7 +9,6 @@
 //! nobody hears a restored call who should not.
 use super::live::Decided;
 use super::*;
-use crate::canonical_consultation_return::settle_return_recording;
 use connect_session_runtime::{
     Command, ConsultationReport, ConsultationRequest, OriginalId, SlotRef,
 };
@@ -388,11 +387,10 @@ impl Runtime {
             .get(record)
             .and_then(|audience| audience.ended.clone());
         let Some(receipt) = receipt else { return };
-        let recorded =
-            settle_return_recording(MovementWait::new(&self.media.store), &self.stop, || {
-                let store = self.media.store.clone();
+        let recorded = self
+            .keep_recording(record, || {
                 let receipt = receipt.clone();
-                self.owned_store_call(move || store.record_consultation_ended(&receipt))
+                move |store| store.record_consultation_ended(&receipt)
             })
             .await;
         if let Err(error) = recorded {

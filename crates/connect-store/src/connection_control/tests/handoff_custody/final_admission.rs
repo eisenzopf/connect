@@ -222,12 +222,18 @@ fn pilot_prepared_scope_names_cannot_authorize_a_revoked_candidate() {
     f.store.revoke(&admin, &f.keys[2]).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
-    assert!(f
-        .store
-        .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || {
-            panic!("a stale preparation must never reach the first effect write")
-        })
-        .is_err());
+    // `None` means that a reader was still leaving, so nothing was decided yet.
+    let decided = std::iter::repeat_with(|| {
+        f.store
+            .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || {
+                panic!("a stale preparation must never reach the first effect write")
+            })
+            .inspect(|begun| println!("begin gave an attempt: {}", begun.is_some()))
+            .transpose()
+    })
+    .find_map(|decided| decided);
+    let refused = decided.unwrap().map(drop).unwrap_err();
+    assert_eq!(refused.code, "unauthorized");
     assert_eq!(before, Store::inspect_snapshot(f.store.path()).unwrap());
 }
 
