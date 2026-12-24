@@ -30,25 +30,32 @@ impl Fixture {
         let mut config = ServerConfig::load(&directory.join("server.toml")).unwrap();
         let mut left = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
         let mut right = ClientConfig::load(&directory.join("agent.toml")).unwrap();
-        let store = Store::open(&config.database, config.limits.clone()).unwrap();
+        let server =
+            RunningServer::start_local(config, Some("127.0.0.1:0".parse().unwrap()), false)
+                .await
+                .unwrap();
         let expiry = chrono::Utc::now().timestamp() + 3600;
-        let lk = store
+        let lk = server
+            .store
             .issue(
                 &left.identity_id,
                 Scope::communications(vec![right.identity_id.clone()]),
                 expiry,
             )
             .unwrap();
-        let rk = store
+        let rk = server
+            .store
             .issue(
                 &right.identity_id,
                 Scope::communications(vec![left.identity_id.clone()]),
                 expiry,
             )
             .unwrap();
+        // The Session's owner needs a multi-threaded test runtime here.
+        let (store, caller, callee) = (&server.store, &lk.id, &rk.id);
         let conversation = match store
             .execute(
-                &lk.id,
+                caller,
                 &Operation::Create {
                     request_id: "video-create".into(),
                     request: connect_protocol::conversations::CreateRequest::persistent(vec![
@@ -63,7 +70,7 @@ impl Fixture {
         };
         let session = match store
             .execute(
-                &lk.id,
+                caller,
                 &Operation::SessionInvite {
                     request_id: "video-invite".into(),
                     conversation_id: conversation.clone(),
@@ -78,7 +85,7 @@ impl Fixture {
         };
         store
             .execute(
-                &rk.id,
+                callee,
                 &Operation::SessionAccept {
                     request_id: "video-accept".into(),
                     conversation_id: conversation.clone(),
@@ -86,20 +93,6 @@ impl Fixture {
                 },
             )
             .unwrap();
-        config.webrtc = Some(WebRtcMediaConfig {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            route: InboundMediaRoute {
-                credential_id: lk.id.clone(),
-                conversation_id: conversation.clone(),
-                assistant_identity_id: right.identity_id.clone(),
-                session_id: Some(session.clone()),
-            },
-        });
-        drop(store);
-        let server =
-            RunningServer::start_local(config, Some("127.0.0.1:0".parse().unwrap()), false)
-                .await
-                .unwrap();
         left.endpoint = server.address;
         let left_token = lk.token.clone();
         let right_token = rk.token.clone();
