@@ -186,17 +186,33 @@ pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::Ses
 
 /// The receiver revision of a ready connection as its owner reports it now.
 pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
+    try_connection_stream_revision(f, id).unwrap()
+}
+
+/// The same, once no write lands during the read. The server that finishes
+/// that write runs beside this test, so the wait lets it.
+pub(crate) async fn settled_stream_revision(f: &Fixture, id: &str) -> u64 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match try_connection_stream_revision(f, id) {
+            Err(error) if error.code == "authority-busy" => {
+                assert!(tokio::time::Instant::now() < deadline, "{id}: {error}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            revision => return revision.unwrap(),
+        }
+    }
+}
+
+fn try_connection_stream_revision(f: &Fixture, id: &str) -> connect_protocol::Result<u64> {
     let (credential, room) = reader(f);
-    let page = f
-        .server
-        .store
-        .conversation_snapshot(
-            &credential,
-            &room,
-            serde_json::from_value(json!({})).unwrap(),
-        )
-        .unwrap();
-    page.items
+    let page = f.server.store.conversation_snapshot(
+        &credential,
+        &room,
+        serde_json::from_value(json!({})).unwrap(),
+    )?;
+    let revision = page
+        .items
         .into_iter()
         .find_map(|item| match item {
             connect_protocol::events::SnapshotItem::Connection(c) if c.connection_id == id => {
@@ -204,5 +220,6 @@ pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
             }
             _ => None,
         })
-        .unwrap_or_else(|| panic!("no ready connection {id}"))
+        .unwrap_or_else(|| panic!("no ready connection {id}"));
+    Ok(revision)
 }
