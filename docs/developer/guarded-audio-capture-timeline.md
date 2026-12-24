@@ -25,6 +25,12 @@ output clock continuously. Real source gaps and discarded PCM advance it by the
 actual missing media duration. Sender-report arrival or NTP correction must not
 rewrite that audio sample timeline.
 
+A source's RTP stamps need not be exact multiples of 20 ms. A frame that is
+still waiting stays when the next stamp of the same source steps by anything
+from one frame back to 200 ms ahead; a larger step starts a new programme. When
+a source repeats a stamp, the output still advances by one quantum per packet,
+and goes on in whole quanta until the source's stamps have caught up.
+
 This metadata holds no packet, route lease, clock predicate, or authorization
 reader between ticks. Every output still uses current source, receiver, scene,
 subscription and route checks. Binding replacement resets the numeric mapping.
