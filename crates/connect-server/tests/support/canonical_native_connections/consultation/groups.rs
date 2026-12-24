@@ -417,6 +417,34 @@ async fn begin_connection_request(
     retained: &str,
     candidate: usize,
 ) -> (TransitionCommand, connect_store::IssuedCredential, String) {
+    let asked = send_connection_request(
+        f,
+        peers,
+        cid,
+        name,
+        primary_identity,
+        primary_participant,
+        primary_connection,
+        retained,
+        candidate,
+    )
+    .await;
+    wait_state(f, &asked.1.id, name, false).await;
+    asked
+}
+/// Everything that asking in private takes, up to the server's decision.
+#[allow(clippy::too_many_arguments)]
+async fn send_connection_request(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    name: &str,
+    primary_identity: &str,
+    primary_participant: &str,
+    primary_connection: &str,
+    retained: &str,
+    candidate: usize,
+) -> (TransitionCommand, connect_store::IssuedCredential, String) {
     let mut ready = prepare_connection_request(
         f,
         peers,
@@ -434,7 +462,6 @@ async fn begin_connection_request(
         .transition(ready.command.clone())
         .await
         .unwrap();
-    wait_state(f, &ready.key.id, &ready.command.operation_id, false).await;
     (ready.command, ready.key, ready.record)
 }
 /// The consultant's own leg is up. Sending the command once more starts it.

@@ -86,8 +86,8 @@ impl control::PreparedControl {
         if !invited {
             let c = store.try_connection()?;
             match handed_phone_pair(store, &c, origin, phone.connection_id()) {
-                Ok(true) => {}
-                Ok(false) => return Ok(None),
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(None),
                 Err(error) if error.code == "forbidden" => return Ok(None),
                 Err(error) => return Err(error),
             }

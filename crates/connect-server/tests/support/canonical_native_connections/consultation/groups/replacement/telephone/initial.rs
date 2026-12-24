@@ -450,6 +450,10 @@ async fn initial_selected_signal_case(
             ("phone-handoff-listener", IdentityKind::Human),
             ("phone-handoff-person", IdentityKind::Human),
         ],
+        Some((_, handoff::Way::Later(_))) => vec![
+            ("phone-handoff-colleague", IdentityKind::Human),
+            ("phone-handoff-person", IdentityKind::Human),
+        ],
         Some((handoff::From::Agent, _)) => vec![("phone-handoff-person", IdentityKind::Human)],
         Some((handoff::From::Ai, _)) => vec![
             ("phone-handoff-ai", IdentityKind::Ai),

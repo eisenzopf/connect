@@ -319,6 +319,35 @@ impl SipNativeSignalRead {
     }
 }
 impl Store {
+    /// A key goes the way the sound goes. After a handoff that kept this phone,
+    /// its record decides: an agent who stays to listen gets the keys of the
+    /// phone and sends none, and the device prepared to take over does both.
+    pub(crate) fn require_sip_native_signal(
+        &self,
+        c: &Connection,
+        phone: &str,
+        native: &NativeMediaOrigin,
+        view: &crate::PeerConnectionProjection,
+        direction: TelephoneSignalDirection,
+    ) -> Result<()> {
+        let private = view.private_consultation.as_deref();
+        let allowed = match crate::peer_authority::handed_phone_pair(self, c, native, phone)? {
+            Some(handed) => match direction {
+                TelephoneSignalDirection::FromTelephone => handed.device_hears,
+                TelephoneSignalDirection::ToTelephone => handed.phone_hears,
+            },
+            None => {
+                self.require_sip_native_pair_context(c, phone, native, private)?;
+                !view.handoff_preparation
+            }
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        }
+    }
+
     /// The signal pair must keep both physical private floors. A Participant
     /// match never lends the registered consultant's authority to a sibling.
     pub(crate) fn require_sip_native_pair_context(
@@ -332,7 +361,7 @@ impl Store {
         use crate::transitions::private_execution::links::media::registration;
         // The handoff that kept this phone decides who it talks with. The
         // private invitation of the person who took over is spent by then.
-        if crate::peer_authority::handed_phone_pair(self, c, native, phone)? {
+        if crate::peer_authority::handed_phone_pair(self, c, native, phone)?.is_some() {
             return Ok(());
         }
         let phone_floor = open_floor(c, phone)?;

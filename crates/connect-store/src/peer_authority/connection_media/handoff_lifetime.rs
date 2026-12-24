@@ -132,6 +132,13 @@ fn kept_phone(store: &Store, c: &Connection, session: &str, phone: &str) -> Resu
     Ok(Some(cut.record))
 }
 
+/// What a handoff gave a device and a phone it put together. Never nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct HandedPhonePair {
+    pub device_hears: bool,
+    pub phone_hears: bool,
+}
+
 /// Whether a handoff put this device and this phone together. It stands in for
 /// one thing only: having been in the original invitation of the phone. Every
 /// caller still checks both credentials, their recipients, members and roles.
@@ -141,9 +148,9 @@ pub(crate) fn handed_phone_pair(
     c: &Connection,
     native: &NativeMediaOrigin,
     phone: &str,
-) -> Result<bool> {
+) -> Result<Option<HandedPhonePair>> {
     let Some(record) = kept_phone(store, c, native.session_id(), phone)? else {
-        return Ok(false);
+        return Ok(None);
     };
     // A phone inside a private talk belongs to that talk alone.
     if crate::connection_control::private_consultation::replacement_lineage::open_floor(c, phone)?
@@ -153,12 +160,14 @@ pub(crate) fn handed_phone_pair(
     }
     let life = current(store, c, native)?.ok_or_else(Error::forbidden)?;
     let pair = |target: &str, source: &str| life.pairs.contains(&(target.into(), source.into()));
-    if life.record != record
-        || !(pair(native.connection_id(), phone) || pair(phone, native.connection_id()))
-    {
+    let handed = HandedPhonePair {
+        device_hears: pair(native.connection_id(), phone),
+        phone_hears: pair(phone, native.connection_id()),
+    };
+    if life.record != record || !(handed.device_hears || handed.phone_hears) {
         return Err(Error::forbidden());
     }
-    Ok(true)
+    Ok(Some(handed))
 }
 
 pub(super) fn current_except(

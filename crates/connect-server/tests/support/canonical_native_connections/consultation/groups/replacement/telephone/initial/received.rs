@@ -394,7 +394,7 @@ pub(super) async fn rejected_timing(
         }
     }
 }
-async fn send_info(peer: &PeerSip) -> (String, std::net::SocketAddr) {
+pub(super) async fn send_info(peer: &PeerSip) -> (String, std::net::SocketAddr) {
     let dialog = peer.dialog.lock().unwrap().clone().unwrap();
     let index = peer
         .info_sequence
