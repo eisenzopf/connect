@@ -493,6 +493,16 @@ fn phone_handoff_completes_from_its_own_record() {
         assert_eq!(call.written_for(&provider), 4, "everyone hears the AI");
         let (attempt, read) = call.begin(lease);
         drop(read);
+        // Who gets a key is open until the outcome of the switch is known.
+        for device in [&call.gives, &call.takes] {
+            let direction = crate::InitialTelephoneSignalDirection::FromTelephone;
+            let undecided = call.f.store.try_initial_telephone_native_signal_read(
+                call.phone.clone(),
+                device.clone(),
+                direction,
+            );
+            assert_eq!(undecided.unwrap_err().code, "handoff-pending");
+        }
         if disposition == OutgoingDisposition::Leave {
             call.f.retire_offer(&call.gives);
         }
