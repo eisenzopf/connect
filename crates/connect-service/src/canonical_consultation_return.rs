@@ -3,7 +3,7 @@ use crate::{
     canonical_consultation::{
         descriptor, retry_metadata, store_call, MovementWait, ReceiverRetirements,
     },
-    canonical_media::consultation::{AudienceInvocation, AudienceRead},
+    canonical_media::consultation::{changes_nothing_on_error, AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
 };
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
@@ -311,6 +311,7 @@ impl Runtime {
                     revision,
                 )
                 .map_err(|error|{tracing::debug!(target:"connect_service::canonical_consultation",stage="return-plan",?error,"Native return refused");Error::forbidden()})?;
+            changes_nothing_on_error(&plan)?;
             tracing::debug!(target:"connect_service::canonical_consultation",stage="return-planned",current=read.current(),source_count=sources.len(),receiver_count=plan.expected_receiver_revisions().len(),"Native return planning snapshot");
             // EOF can remove a receiver from Core before its original Store
             // lifetime/registry retirement is observed. This is still pure
@@ -398,7 +399,24 @@ impl Runtime {
                 }
             }
         };
-        let (attempt, read) = self.begin_original_return(Arc::new(lease)).await?;
+        let lease = Arc::new(lease);
+        let (attempt, read) = match self.begin_original_return(lease.clone()).await {
+            Ok(begun) => begun,
+            Err(error) => {
+                // No attempt exists that could have entered Core. Whether the
+                // begin was saved is read again by the call that settles it.
+                let settled = self
+                    .keep_recording(origin.record_id(), || {
+                        let lease = lease.clone();
+                        move |store| store.settle_unentered_native_consultation_return(&lease)
+                    })
+                    .await;
+                if let Err(refusal) = settled {
+                    tracing::debug!(target:"connect_service::canonical_consultation",code=%refusal.code,"Native return that never started was not settled");
+                }
+                return Err(error);
+            }
+        };
         tracing::debug!(target:"connect_service::canonical_consultation",stage="return-issued","Native restoration attempt issued");
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
         // Subscribe before the restore can make the private transport
@@ -410,6 +428,8 @@ impl Runtime {
             read: AudienceRead::Return(Arc::new(read)),
             cancel: self.stop.child_token(),
         };
+        // Await Core here and nowhere else, for the reasons given where a
+        // consultation starts. Everybody else stays connected if it refuses.
         let actual = self
             .core
             .change_staged_audio_audience_with_held(
@@ -426,20 +446,19 @@ impl Runtime {
                 tracing::debug!(target:"connect_service::canonical_consultation",stage="return-core",?error,"Actual native return did not complete");
                 drop(invocation);
                 let attempt = Arc::new(attempt);
-                settle_return_recording(MovementWait::new(&self.media.store), &self.stop, || {
-                    let store = self.media.store.clone();
+                self.keep_recording(origin.record_id(), || {
                     let attempt = attempt.clone();
-                    self.owned_store_call(move || {
-                        store.native_consultation_return_uncertain(&attempt)
-                    })
+                    move |store| store.record_native_consultation_return_not_applied(&attempt)
                 })
                 .await?;
                 return Err(Error::new(
-                    "reconciliation-required",
-                    "Native restoration attempt is uncertain",
+                    "conflict",
+                    "Native restoration was refused; the consultation is still private",
                 ));
             }
         };
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
         let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
         let receipt = AppliedReturn {
             receipt: Arc::new(attempt.applied(
@@ -480,10 +499,9 @@ impl Runtime {
         } = applied;
         // A retained receipt may have been saved before its first recording
         // succeeded. Both paths record here, then retry only retirement.
-        let recording = retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
+        let recording = self.keep_recording(receipt.record_id(), || {
             let receipt = receipt.clone();
-            self.owned_store_call(move || store.record_native_consultation_return_applied(&receipt))
+            move |store| store.record_native_consultation_return_applied(&receipt)
         });
         capture.record(recording, &self.stop).await.inspect_err(|error| {
             tracing::debug!(target:"connect_service::canonical_consultation",stage="return-capture",code=%error.code,"Native restoration recording stopped");
@@ -634,42 +652,9 @@ async fn return_planning_pause(
     }
 }
 
-// Only historical metadata retries. The original worker owns the SAME attempt
-// after all cut/IO aliases leave, and never invokes another physical restore.
-async fn settle_return_recording<T, F, Fut>(
-    mut changes: MovementWait<'_>,
-    stop: &tokio_util::sync::CancellationToken,
-    mut record: F,
-) -> Result<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-{
-    loop {
-        if stop.is_cancelled() {
-            return Err(Error::forbidden());
-        }
-        changes.arm()?;
-        match changes.turn(record()).await {
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                ) =>
-            {
-                tokio::select! { biased;
-                    _ = stop.cancelled() => return Err(error),
-                    _ = changes.changed(error.code!="capacity-exceeded") => {},
-                }
-            }
-            result => return result,
-        }
-    }
-}
 #[cfg(test)]
 mod return_recording_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     #[test]
     fn return_waits_for_only_the_absent_original_transport_to_commit() {
         use crate::canonical_media::PhysicalRetirement;
@@ -766,62 +751,6 @@ mod return_recording_tests {
             let result = capture.record(recording, &stop).await;
             assert_eq!(calls, 1);
             assert_eq!(result.as_ref().err().map(|e| e.code.as_str()), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn original_return_capture_stays_owned_through_temporary_recording_pressure() {
-        struct Original(Arc<AtomicUsize>);
-        impl Drop for Original {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let drops = Arc::new(AtomicUsize::new(0));
-        let capture = Arc::new(Original(drops.clone()));
-        let original = capture.clone();
-        let calls = AtomicUsize::new(0);
-        settle_return_recording(
-            MovementWait::Inject(true),
-            &tokio_util::sync::CancellationToken::new(),
-            || {
-                assert!(Arc::ptr_eq(&capture, &original));
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(match n {
-                    0 => Err(Error::new("authority-busy", "Original reader drains")),
-                    1 => Err(Error::storage()),
-                    2 => Err(Error::new("capacity-exceeded", "Original journal full")),
-                    _ => Ok(()),
-                })
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 4);
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        drop(original);
-        drop(capture);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
-    #[tokio::test]
-    async fn return_recording_stops_on_runtime_stop_or_permanent_refusal() {
-        for code in [
-            "authority-busy",
-            "storage-unavailable",
-            "capacity-exceeded",
-            "forbidden",
-        ] {
-            let stop = tokio_util::sync::CancellationToken::new();
-            let calls = AtomicUsize::new(0);
-            let result: Result<()> =
-                settle_return_recording(MovementWait::Inject(true), &stop, || {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    stop.cancel();
-                    std::future::ready(Err(Error::new(code, "Original outcome")))
-                })
-                .await;
-            assert_eq!(result.unwrap_err().code, code);
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
     }
 }

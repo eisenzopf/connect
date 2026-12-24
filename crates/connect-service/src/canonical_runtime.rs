@@ -184,6 +184,7 @@ pub(crate) struct Runtime {
     pub(crate) media: Arc<crate::canonical_media::Policy>,
     pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,
+    pub(crate) recordings: crate::canonical_recording::Recordings,
     pub(crate) consultation_returns: Mutex<
         std::collections::BTreeMap<String, crate::canonical_consultation_return::AppliedReturn>,
     >,
@@ -543,6 +544,7 @@ impl Runtime {
             capacity: limits.connections,
             role_scopes: role_scopes::RoleScopes::new(limits.connections),
             role_projections: std::sync::atomic::AtomicUsize::new(0),
+            recordings: Default::default(),
             consultation_returns: Mutex::new(Default::default()),
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),

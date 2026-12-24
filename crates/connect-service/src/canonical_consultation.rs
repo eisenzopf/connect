@@ -8,7 +8,7 @@ mod scheduling_tests;
 mod session_owner;
 
 use crate::{
-    canonical_media::consultation::{AudienceInvocation, AudienceRead},
+    canonical_media::consultation::{changes_nothing_on_error, AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
 };
 use connect_protocol::{transitions::TransitionCommand, Error, Result};
@@ -395,6 +395,7 @@ impl Runtime {
             original = %record, phase = "classify-session-owner", eligible = session_owner.is_some(),
             "Classified the physical receivers for native Session ownership");
         let preparing = std::time::Instant::now();
+        changes_nothing_on_error(plan.audience())?;
         let descriptor = descriptor(plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
@@ -438,6 +439,18 @@ impl Runtime {
                     store_call(move || store.settle_native_consultation_preparation(&proof))
                 })
                 .await;
+                let settled = match settled {
+                    // It did begin, although the answer was lost. No attempt
+                    // exists that could have entered Core.
+                    Ok(false) => {
+                        self.keep_recording(&record, || {
+                            let proof = preparation.clone();
+                            move |store| store.settle_unentered_native_consultation(&proof)
+                        })
+                        .await
+                    }
+                    settled => settled,
+                };
                 if let Err(refusal) = settled {
                     tracing::debug!(target:"connect_service::canonical_consultation",code=%refusal.code,"Unstarted native consultation settlement deferred");
                 }
@@ -464,8 +477,8 @@ impl Runtime {
                         remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
                         "Started private consultation could not confirm its audience");
                 drop(read);
-                let store = self.media.store.clone();
-                store_call(move || store.native_consultation_uncertain(attempt)).await?;
+                // Core was never entered for this attempt.
+                self.settle_unchanged_consultation(attempt).await?;
                 return Err(error);
             }
         };
@@ -498,6 +511,11 @@ impl Runtime {
                 })
             })
             .collect();
+        // Await Core here and nowhere else. Its call has one publication, with
+        // every check before it and no wait after it, so an ordinary error or
+        // a dropped wait means that nothing changed. In a task of its own a
+        // dropped waiter would prove nothing. A panic records nothing, and
+        // the original then ends `unknown`.
         let applied = self
             .core
             .start_private_consultation_with_held(
@@ -521,12 +539,13 @@ impl Runtime {
                     original = %record, phase = "core-private-audience", ?reason,
                     "Started private consultation could not confirm its audience");
                 drop(invocation);
-                let store = self.media.store.clone();
-                store_call(move || store.native_consultation_uncertain(attempt)).await?;
+                self.settle_unchanged_consultation(attempt).await?;
                 return Err(denied(error));
             }
         };
         let (outcome, handle) = applied;
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
         let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
         let receipt = Arc::new(attempt.applied(
             observation,
@@ -567,6 +586,19 @@ impl Runtime {
         }
         self.settle_consultation(origin.record_id()).await
     }
+    /// Core changed nothing for this attempt. The caller is heard again and the
+    /// consultant's leg ends with the original.
+    async fn settle_unchanged_consultation(
+        &self,
+        attempt: connect_store::NativeConsultationAttempt,
+    ) -> Result<()> {
+        let attempt = Arc::new(attempt);
+        self.keep_recording(attempt.record_id(), || {
+            let attempt = attempt.clone();
+            move |store| store.record_native_consultation_not_applied(&attempt)
+        })
+        .await
+    }
     async fn settle_consultation(&self, record: &str) -> Result<()> {
         let (session, handle, receipt, receivers, carried, expires, session_owner) = {
             let saved = self
@@ -586,34 +618,18 @@ impl Runtime {
         };
         // A recording retry never performs another Core call or reacquires an
         // obsolete command grant. Readers were dropped above.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let mut events = MovementWait::new(&self.media.store);
-        loop {
-            events.arm()?;
-            let store = self.media.store.clone();
+        self.keep_recording(record, || {
             let proof = receipt.clone();
-            match events
-                .turn(store_call(move || {
-                    store.record_native_consultation_applied(&proof)
-                }))
-                .await
-            {
-                Ok(_) => break,
-                Err(e)
-                    if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                        && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::select! {biased;_=tokio::time::sleep_until(deadline)=>return Err(e),_=events.changed(true)=>()}
-                }
-                Err(e) => return Err(e),
-            }
-        }
+            move |store| store.record_native_consultation_applied(&proof)
+        })
+        .await?;
         self.media.keep_private_lineage(&receivers);
         if !carried {
-            let store = self.media.store.clone();
-            let proof = receipt.clone();
-            store_call(move || {
-                store.record_native_consultation_interrupted(&proof, "native-confirmation-lost")
+            self.keep_recording(record, || {
+                let proof = receipt.clone();
+                move |store| {
+                    store.record_native_consultation_interrupted(&proof, "native-confirmation-lost")
+                }
             })
             .await?;
             return Err(Error::new(
@@ -644,32 +660,17 @@ impl Runtime {
         };
         let enrollment = session_owner.as_ref().filter(|_| failure.is_none());
         let mut installing = enrollment.and_then(|owner| owner.begin());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let mut events = MovementWait::new(&self.media.store);
-        loop {
-            events.arm()?;
-            let store = self.media.store.clone();
+        self.keep_recording(record, || {
             let proof = receipt.clone();
-            let result = events
-                .turn(store_call(move || match failure {
-                    Some(reason) => store.record_native_consultation_interrupted(&proof, reason),
-                    None => {
-                        store.record_native_consultation_decoded(&proof)?;
-                        store.complete_native_consultation(&proof).map(|_| ())
-                    }
-                }))
-                .await;
-            match result {
-                Ok(()) => break,
-                Err(e)
-                    if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                        && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::select! {biased;_=tokio::time::sleep_until(deadline)=>return Err(e),_=events.changed(true)=>()}
+            move |store| match failure {
+                Some(reason) => store.record_native_consultation_interrupted(&proof, reason),
+                None => {
+                    store.record_native_consultation_decoded(&proof)?;
+                    store.complete_native_consultation(&proof).map(|_| ())
                 }
-                Err(e) => return Err(e),
             }
-        }
+        })
+        .await?;
         if failure.is_none() {
             retry_metadata(&self.media.store, &self.stop, || {
                 let media = self.media.clone();

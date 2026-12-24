@@ -57,6 +57,8 @@ impl HandoffFinalCurrent for Current<'_> {
     ) -> rvoip_core::staged_streams::ControlResult<
         Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
     > {
+        #[cfg(feature = "test-support")]
+        self.i.policy.switch_faults.inside()?;
         if !self.parties.ended()
             && self.public_rtp.is_current()
             && self.private_exit.as_ref().is_none_or(|exit| exit.current())
