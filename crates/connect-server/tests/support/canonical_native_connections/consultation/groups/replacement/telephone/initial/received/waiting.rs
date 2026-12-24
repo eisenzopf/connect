@@ -8,12 +8,21 @@ use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram,
 struct Heard {
     frames: usize,
     longest_gap: Duration,
+    /// Every pause a listener could notice: since the start, and how long.
+    pauses: Vec<(Duration, Duration)>,
 }
 impl Heard {
-    fn frame(&mut self, last: &mut tokio::time::Instant) {
+    fn frame(&mut self, start: tokio::time::Instant, last: &mut tokio::time::Instant) {
         self.frames += 1;
-        self.longest_gap = self.longest_gap.max(last.elapsed());
+        self.pause(start, *last);
         *last = tokio::time::Instant::now();
+    }
+    fn pause(&mut self, start: tokio::time::Instant, last: tokio::time::Instant) {
+        let gap = last.elapsed();
+        self.longest_gap = self.longest_gap.max(gap);
+        if gap > Duration::from_millis(30) {
+            self.pauses.push((last - start, gap));
+        }
     }
 }
 const FRAMES: usize = 110;
@@ -65,13 +74,13 @@ async fn both_speak(
                     let bytes = bytes.unwrap();
                     let packet = unpack_rtp_datagram(&bytes).unwrap();
                     if packet.stream_local_id == native.handle && marked(&packet.rtp.payload) {
-                        to_native.frame(&mut last_native);
+                        to_native.frame(start, &mut last_native);
                     }
                 }
                 packet = peer.media.recv_from(&mut buffer) => {
                     let (n, _) = packet.unwrap();
                     if sip_rtp_payload(&buffer[..n], 0).is_some_and(marked) {
-                        to_phone.frame(&mut last_phone);
+                        to_phone.frame(start, &mut last_phone);
                     }
                 }
                 _ = tokio::time::sleep_until(until) => {}
@@ -79,6 +88,9 @@ async fn both_speak(
         }
     };
     tokio::join!(talk, during);
+    // The last 400 ms are only for packets that are still on their way.
+    to_native.pause(start, last_native);
+    to_phone.pause(start, last_phone);
     [to_native, to_phone]
 }
 

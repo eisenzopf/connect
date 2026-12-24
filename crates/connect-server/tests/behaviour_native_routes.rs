@@ -164,19 +164,23 @@ async fn observer_loses_only_its_send_routes_and_old_generation_stays_invalid() 
 }
 
 /// The new role is saved, but the roster that shows it is lost. The old
-/// roster must not keep the observer's voice in the call, and nobody else
-/// may pay for it.
+/// roster must not keep the observer's voice in the call. The Session cuts
+/// that voice by itself. The Store ends the whole presence, as the contract
+/// says, and only then does the observer stop hearing too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_saved_role_that_could_not_be_shown_still_silences_the_observer() {
     let mut call = call().await;
     pair(&call, true, true).await;
     let service = &call.f.server.service;
     let store = call.f.server.store.clone();
-    let peer = store
-        .membership_snapshot(
-            &store.authenticate(&call.f.client.credential).unwrap(),
-            &call.cid,
-        )
+    let peer = call
+        .old
+        .list_conversations(Default::default())
+        .await
+        .unwrap()
+        .conversations
+        .into_iter()
+        .find(|room| room.id == call.cid)
         .unwrap()
         .participants
         .into_iter()
@@ -203,8 +207,8 @@ async fn a_saved_role_that_could_not_be_shown_still_silences_the_observer() {
     // No waiting: the audio ends before the answer goes out.
     let heard = service.native_audio_pair_for_test(OLD, RETAINED);
     assert!(
-        heard.is_none_or(|(_, back)| back.is_none()),
-        "the observer is still heard: {heard:?}"
+        matches!(heard, None | Some((None, None))),
+        "the observer is still present: {heard:?}"
     );
     finish(call).await;
 }

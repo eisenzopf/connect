@@ -136,11 +136,11 @@ fn assert_lost(f: &Fixture) {
     f.server.store.lose_next_runtime_roster_for_test();
 }
 
-async fn close(f: Fixture, voices: Vec<Voice>) {
+async fn close(f: Fixture, voices: Vec<Voice>) -> anyhow::Result<()> {
     for voice in voices {
         voice.close().await;
     }
-    f.server.shutdown().await.unwrap();
+    f.server.shutdown().await
 }
 
 /// The first handoff leaves an observer behind. The second one makes another.
@@ -202,6 +202,8 @@ async fn a_lost_second_handoff_silences_both_observers() {
         policies.push(audio.policy_record_id().to_string());
         voices.push(Voice::Prepared(audio));
     }
+    // A handoff waits until its target was heard, and that reaches nobody.
+    sounds(&mut voices, &[&[OWNER], &[REMOTE], &[], &[]]).await;
     for (index, policy) in policies.into_iter().enumerate() {
         let (identity, source, connection) = line[index].clone();
         let (_, target, candidate) = line[index + 1].clone();
@@ -246,7 +248,12 @@ async fn a_lost_second_handoff_silences_both_observers() {
         .collect::<Vec<_>>();
     silent(&mut voices, (REMOTE, AI), &forbidden).await;
     assert_lost(&f);
-    close(f, voices).await;
+    // The switch happened, but its result was never settled. Shutdown has to
+    // say so, as it does for every other handoff that ends like this.
+    assert_eq!(
+        close(f, voices).await.unwrap_err().to_string(),
+        "Canonical shutdown failed: canonical runtime retirement; public Session failure: None"
+    );
 }
 
 struct Talk {
@@ -315,7 +322,7 @@ async fn a_lost_private_talk_keeps_the_customer_out() {
     )
     .await;
     assert_lost(&f);
-    close(f, voices).await;
+    close(f, voices).await.unwrap();
 }
 
 /// The consultant leaves when the customer comes back. Losing the roster must
@@ -357,5 +364,5 @@ async fn a_lost_return_keeps_the_consultant_out() {
     )
     .await;
     assert_lost(&f);
-    close(f, voices).await;
+    close(f, voices).await.unwrap();
 }
