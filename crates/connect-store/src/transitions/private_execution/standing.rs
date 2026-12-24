@@ -15,6 +15,14 @@ pub(super) fn attempt(previous: Option<&Attempt>) -> Floor {
     let Some(a) = previous else {
         return Floor::Reserving;
     };
+    if a.unchanged {
+        // Its switch never happened. A return leaves the talk private.
+        return if a.origin.restore {
+            Floor::Private
+        } else {
+            Floor::Public
+        };
+    }
     match (a.origin.restore, a.started, a.applied.is_some()) {
         // An admitted return changes nothing until its one attempt begins.
         (true, false, _) => Floor::Private,
@@ -185,6 +193,30 @@ mod tests {
             ]),
             Some(Floor::Private)
         );
+        assert_eq!(
+            of(vec![Change::Begin, Change::NotApplied]),
+            Some(Floor::Public)
+        );
+    }
+
+    #[test]
+    fn a_return_that_never_switched_leaves_the_consultation_private() {
+        let mut state = State::default();
+        consult(&mut state, vec![Change::Begin, applied()]);
+        come_back(
+            &mut state,
+            "refused",
+            vec![Change::Restore(plan("refused")), Change::Begin],
+        );
+        assert_eq!(state.consultation("consult"), Some(Floor::Restoring));
+        add(&mut state, data(true, "refused", 4, Change::NotApplied));
+        assert_eq!(state.consultation("consult"), Some(Floor::Private));
+        come_back(
+            &mut state,
+            "back",
+            vec![Change::Restore(plan("back")), Change::Begin, applied()],
+        );
+        assert_eq!(state.consultation("consult"), Some(Floor::Public));
     }
 
     #[test]
@@ -222,6 +254,8 @@ mod tests {
             fact_reserved_capacity: true,
             fact_allowed_overlap: true,
             fact_transfer_scope: true,
+            fact_parties_present: true,
+            event_definitely_not_applied: true,
             event_revision: Some(1),
             fact_revision: Some(1),
             event_now: Some(1),
@@ -252,6 +286,11 @@ mod tests {
                 ),
                 ("applied", Event::ConsultApplied, &["journal.recordConsult"]),
                 (
+                    "not applied",
+                    Event::ConsultRefused,
+                    &["adapter.discardCandidate"],
+                ),
+                (
                     "return",
                     Event::SessionConsultReturn,
                     &["core.restoreExactGraph"],
@@ -271,6 +310,11 @@ mod tests {
                     Event::ReturnApplied,
                     &["adapter.joinPrivateCandidate", "journal.recordReturn"],
                 ),
+                (
+                    "return not applied",
+                    Event::ReturnRefusedPartiesPresent,
+                    &["journal.settleOriginal"],
+                ),
             ]
             .into_iter()
             .filter(|(_, event, effects)| select(floor, *event, guards(), effects).is_ok())
@@ -279,13 +323,16 @@ mod tests {
         };
         assert_eq!(accepted(Floor::Public), ["consult"]);
         assert_eq!(accepted(Floor::Reserving), ["reserved"]);
-        assert_eq!(accepted(Floor::Preparing), ["begin"]);
-        assert_eq!(accepted(Floor::Publishing), ["unknown", "applied"]);
-        assert_eq!(accepted(Floor::Uncertain), ["applied"]);
+        assert_eq!(accepted(Floor::Preparing), ["begin", "not applied"]);
+        assert_eq!(
+            accepted(Floor::Publishing),
+            ["unknown", "applied", "not applied"]
+        );
+        assert_eq!(accepted(Floor::Uncertain), ["applied", "not applied"]);
         assert_eq!(accepted(Floor::Private), ["return", "handoff"]);
         assert_eq!(
             accepted(Floor::Restoring),
-            ["return unknown", "return applied"]
+            ["return unknown", "return applied", "return not applied"]
         );
     }
 }
