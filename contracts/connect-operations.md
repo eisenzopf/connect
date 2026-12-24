@@ -105,6 +105,25 @@ Retain conflicting reservations across interruption and uncertainty until safe r
 an [early release](#reservations-of-an-unknown-operation). Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
 
+A backup is another copy of the installation, and the original may still be running.
+A copy never submits, cancels or ends an effect that another copy accepted. An
+effect still queued in the backup becomes `unknown` in the copy and releases its
+reservation there, because the copy never submitted it. An effect already submitted
+in the backup keeps its reservation until a provider read shows that it ended, or,
+where no read exists, until an attested release. A provider read is allowed because
+it changes nothing at the provider.
+
+The original and its copies share one provider account. Only the installation that
+holds the account may search for incoming calls, register for them, or adopt one. A new
+installation holds it. A backup, a restore and a plain copy do not. They refuse an
+incoming call as temporarily unavailable before anything is stored or anyone is
+invited, and never end it. An operator can record in a stopped copy that it takes over,
+stating that the original is stopped for good. Nothing else, no timeout included,
+transfers the account. The copy then takes calls that ring from that moment. It may
+also end a call that another copy accepted, once per provider read that starts after the
+end was requested and finds the call live. The read counts for ten seconds. The copy
+still never submits what another copy queued.
+
 ## External effects
 
 Record each effect's provider correlation key, submission attempt, known state,
@@ -170,6 +189,22 @@ disconnect the affected waiter. Bound the wait by actual leases, authorization
 expiry and request deadlines. On expiry perform only a permitted final read
 or return uncertainty. No periodic status reads or retry ticks. A local wait
 timeout never cancels a durable operation.
+
+**The agent is back with the remote.** When a private consultation loses somebody,
+the server gives the call back and nobody asked for it. The agent's own clients then
+get one more kind of `operation.updated` without `in_reply_to`. It names the original
+consult operation, carries its `record_id`, and adds this object to the payload.
+
+- `consultation.state` is `returning`.
+- `consultation.connection_id` is the agent's connection that hears the remote again.
+- `consultation.remote_continuing` says whether the remote is still connected.
+
+It settles nothing: the consult operation keeps its state and revision, and no waiter
+wakes. Show it to the person at once, because the remote may hear their next word.
+Only the agent's own identity gets it, and only with `session.consult` or a permission
+to read the Session. Nobody else learns of the private consultation. It may arrive
+again when the remote has come or gone since. A client that did not get it learns the
+same from the Session's streams and from the consult operation.
 
 **A refused journal write.** The server keeps the original and its selected
 result when the installation writer refuses to record a settled offer or end.
@@ -302,6 +337,26 @@ original and its outcome before removing access to any answer. Preserve the
 original ID and digest after restart. Identical retries return gone, while
 changed intent conflicts. Account for payloads in the proof. Retirement
 removes access to the answer and does not claim physical erasure.
+
+## Ringing time of outgoing calls
+
+Every initial SIP INVITE carries exactly one `Expires` header. This holds for a
+device move to a phone, a first call from an invitation, a consultation call and
+a Session's own SIP leg. The value is the smaller of the time left to the
+operation's deadline and 180 seconds. The 180 seconds are a working default,
+defined once as `LONGEST_RING` in `crates/connect-store/src/ringing.rs`.
+
+The number is fixed before the first INVITE is sent, and that INVITE states it
+unchanged. For a first call and a consultation call it is fixed when the call is
+recorded. If the preparation takes time, the phone's limit can therefore end a
+little after the server's own deadline. A retry after a 401, 407 or 422 states the
+seconds still left and does not start again. A UDP repeat is byte for byte the
+same request, so its value does not count down.
+
+The value is for the case where the server dies while the phone rings: a phone
+that follows RFC 3261 then ends the ringing by itself. While the server runs, its
+own deadline and CANCEL still apply. **Known gap:** `Expires` does not end a call
+that was answered. If the server dies after the answer, nothing hangs that call up.
 
 ## Reservations of an unknown operation
 

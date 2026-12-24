@@ -324,6 +324,8 @@ impl Store {
 }
 
 #[cfg(test)]
+mod restored_copy_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 
 const RECOVERABLE:&str="j.state='sending' OR (j.state='pending' AND EXISTS(SELECT 1 FROM provider_dispatch d WHERE d.job_id=j.id AND d.state_identity!=?1))";

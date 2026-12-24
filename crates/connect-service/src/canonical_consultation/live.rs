@@ -186,6 +186,46 @@ impl Runtime {
             .map_err(denied)
     }
 
+    /// A telephone call is over: nothing of it is heard or said in Connect any
+    /// more. A Session without an attachment for it learns this only here.
+    pub(crate) fn consultation_call_ended(
+        &self,
+        source: &connect_store::InitialTelephoneSource,
+        call: &rvoip_core::ids::ConnectionId,
+    ) -> Result<()> {
+        let session = &source.session_id;
+        let person = &source.target.participant_id;
+        // A finished move has put the person on another public device. The
+        // consulted person's private device can't be moved.
+        let now = if source.is_private_candidate() {
+            None
+        } else {
+            let phones = self.media.scene_sip_origins(session).map_err(denied)?;
+            let phone = phones
+                .iter()
+                .find(|o| o.participant_id() == person)
+                .map(|o| o.runtime_connection_id().to_owned());
+            phone.or_else(|| {
+                let devices = self.media.scene_origins(session).ok()?;
+                let device = devices.iter().find(|o| o.participant_id() == person)?;
+                Some(device.runtime_connection_id().to_owned())
+            })
+        };
+        let now = now.map(LiveId::new).transpose().map_err(denied)?;
+        let call = LiveId::new(call.as_str()).map_err(denied)?;
+        let owner = self.live_session()?;
+        let slot = match owner.resolve(&self.consultation_session(session)?) {
+            // Nobody has ever been in a consultation there.
+            Err(RuntimeError::UnknownSession) => return Ok(()),
+            known => known.map_err(denied)?,
+        };
+        owner
+            .turn(slot, |s| {
+                (s.consultation_call_ended(&call, now.as_ref()), Vec::new())
+            })
+            .map_err(denied)
+    }
+
     fn consultation_session(&self, session: &str) -> Result<SessionKey> {
         let installation = self.media.store.installation_id()?;
         crate::session_runtime::session_key(Some(&installation), session)

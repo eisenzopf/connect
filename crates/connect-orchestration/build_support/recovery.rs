@@ -70,11 +70,12 @@ impl Catalog {
                     "2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252",
                     // The contact region adds no native handoff inputs or transitions.
                     "185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b",
+                    // One completion row for a cancelled or expired operation. No handoff
+                    // input or transition changes.
+                    "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
                     // Rows for a person who is gone from a private consultation. The two
                     // rows a handoff runs, begin-linked and handoff-published, are unchanged.
-                    // One more completion row for a cancelled or expired operation changes
-                    // no handoff input or transition either.
-                    "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
+                    "d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f",
                 ],
                 _ => &[],
             };

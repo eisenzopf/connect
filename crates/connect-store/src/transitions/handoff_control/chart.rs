@@ -175,6 +175,9 @@ mod tests {
         let proof = || GuardValues {
             event_custody_matches_fact_custody: true,
             event_applied_witness: true,
+            fact_parties_present: true,
+            fact_consultant_present: true,
+            fact_not_remote_alone: true,
             ..GuardValues::default()
         };
         assert!(select(
@@ -212,5 +215,37 @@ mod tests {
             &["journal.recordReturn"]
         )
         .is_err());
+        // Nobody may have left before either audience is recorded.
+        for (floor, event, effects, missing) in [
+            (
+                Floor::Uncertain,
+                Event::ConsultAppliedPartiesPresent,
+                &["journal.recordConsult"][..],
+                GuardValues {
+                    fact_parties_present: false,
+                    ..proof()
+                },
+            ),
+            (
+                Floor::Restoring,
+                Event::ReturnAppliedWithAgent,
+                &["adapter.joinPrivateCandidate", "journal.recordReturn"],
+                GuardValues {
+                    fact_consultant_present: false,
+                    ..proof()
+                },
+            ),
+            (
+                Floor::Restoring,
+                Event::ReturnAppliedWithAgent,
+                &["adapter.joinPrivateCandidate", "journal.recordReturn"],
+                GuardValues {
+                    fact_not_remote_alone: false,
+                    ..proof()
+                },
+            ),
+        ] {
+            assert!(select(floor, event, missing, effects).is_err());
+        }
     }
 }

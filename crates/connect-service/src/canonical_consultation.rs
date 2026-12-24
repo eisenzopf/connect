@@ -2,6 +2,7 @@
 //! AI provider context readiness remains a separate initialization boundary.
 mod ending;
 pub(crate) mod live;
+mod returning;
 #[cfg(test)]
 mod movement_wait_tests;
 #[cfg(test)]
@@ -30,6 +31,8 @@ pub(crate) struct AppliedAudience {
     pub receipt: Arc<connect_store::NativeConsultationApplied>,
     /// The server gave this call back itself. Only its record may be missing.
     ended: Option<Arc<connect_store::ConsultationEndApplied>>,
+    /// The agent was told that the call returns, and whether the remote is there.
+    told: Option<bool>,
     confirmation_carried: bool,
     source_expires_at: i64,
     session_owner: Option<Arc<session_owner::Enrollment>>,
@@ -476,35 +479,31 @@ impl Runtime {
                 return Err(error);
             }
         };
-        let private_seal = if read.private_selection_is_native() {
-            let seal = retry_metadata(&self.media.store, &self.stop, || {
-                std::future::ready(if read.current() {
-                    self.media
-                        .store
-                        .seal_native_private_consultation(&attempt, &read)
-                } else {
-                    Err(Error::forbidden())
-                })
+        let seal = retry_metadata(&self.media.store, &self.stop, || {
+            std::future::ready(if read.current() {
+                self.media
+                    .store
+                    .seal_native_private_consultation(&attempt, &read)
+            } else {
+                Err(Error::forbidden())
             })
-            .await;
-            match seal {
-                Ok(seal) => Some(seal),
-                Err(error) => {
-                    tracing::debug!(target: "connect_service::canonical_consultation",
+        })
+        .await;
+        let private_seal = match seal {
+            Ok(seal) => seal,
+            Err(error) => {
+                tracing::debug!(target: "connect_service::canonical_consultation",
                         original = %record, phase = "store-private-seal", reason = %error.code,
                         elapsed_ms = preparing.elapsed().as_millis() as u64,
                         current = read.current(),
                         remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
                         "Started private consultation could not confirm its audience");
-                    drop(read);
-                    // Core was never entered for this attempt.
-                    self.tell_session(sid.as_str(), &record, Report::Refused);
-                    self.settle_unchanged_consultation(attempt).await?;
-                    return Err(error);
-                }
+                drop(read);
+                // Core was never entered for this attempt.
+                self.tell_session(sid.as_str(), &record, Report::Refused);
+                self.settle_unchanged_consultation(attempt).await?;
+                return Err(error);
             }
-        } else {
-            None
         };
         // The begin is confirmed. It may have come too late, or for people who
         // changed while it was written.
@@ -598,6 +597,7 @@ impl Runtime {
                     handle: handle.clone(),
                     receipt: receipt.clone(),
                     ended: None,
+                    told: None,
                     original_receivers,
                     retirements,
                     source_expires_at: origin.request().expires_at,

@@ -108,7 +108,7 @@ impl Store {
         } else {
             OperationState::Failed
         };
-        tx.execute("UPDATE operations SET state=?2,problem_json=COALESCE(problem_json,?3) WHERE record_id=?1",params![proof.record,next.as_str(),serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"}).to_string()]).map_err(|_|Error::storage())?;
+        crate::operations::update_operation(&tx, crate::operations::Prior::state(row.record.state), "UPDATE operations SET state=?2,problem_json=COALESCE(problem_json,?3) WHERE record_id=?1",params![proof.record,next.as_str(),serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"}).to_string()])?;
         touch(&tx, &proof.record, self)?;
         workers::invalidate(&tx, &proof.record)?;
         tx.commit().map_err(|_| Error::storage())?;
@@ -142,11 +142,12 @@ pub(crate) fn settle_after_provider_closed(c: &Connection, root: &str) -> Result
     let safe:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1 AND n.started=0 AND n.applied_json IS NULL AND e.state='cancelled' AND e.attempt=0)",[root],|r|r.get(0)).map_err(|_|Error::storage())?;
     if safe && !rows::unsettled(c, root)? {
         execution::require_standalone(c)?;
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Unknown),
             "UPDATE operations SET state='failed' WHERE record_id=?1 AND state='unknown'",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
     }
     Ok(())
 }

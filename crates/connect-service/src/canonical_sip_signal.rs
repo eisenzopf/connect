@@ -1,19 +1,92 @@
 //! Actual installed SIP legs shared by native and received signal routing.
+use crate::canonical_media::owner_telephone::line::Line;
+use crate::canonical_runtime::Runtime;
 use crate::initial_telephone::policy::Leg as InitialLeg;
+use connect_protocol::Result;
 use connect_store::SipSignalOrigin;
+use rvoip_core::adapter::ConnectionAdapter;
 use rvoip_core::{dtmf::DtmfWriteError, ids::ConnectionId};
 use std::sync::{Arc, Weak};
+
+/// A telephone the running Session moved a member to, resolved for one signal.
+struct InstalledLeg {
+    line: Arc<Line>,
+    origin: Arc<connect_store::InstalledTelephoneOrigin>,
+    adapter: Arc<rvoip_sip::SipAdapter>,
+    principal: rvoip_core::AuthenticatedPrincipal,
+}
+/// The same leg for async work. A line belongs to the large loop of owners
+/// that `back_reference` describes, and this ends the compiler's walk there.
+#[derive(Clone)]
+pub(crate) struct Installed(Arc<dyn std::any::Any + Send + Sync>);
+impl Installed {
+    fn leg(&self) -> &InstalledLeg {
+        self.0
+            .downcast_ref()
+            .expect("only an installed leg is ever wrapped")
+    }
+    /// Resolves once this exact line has ended.
+    pub(crate) fn retired(&self) -> crate::back_reference::Work<'_, ()> {
+        Box::pin(self.leg().line.retired())
+    }
+    /// Whether the line is still present, without keeping it alive.
+    pub(crate) fn presence(&self) -> Box<dyn Fn() -> bool + Send + Sync> {
+        let line = Arc::downgrade(&self.leg().line);
+        Box::new(move || line.upgrade().is_some_and(|line| line.published_present()))
+    }
+}
+impl Runtime {
+    /// Everyone else on this call who is on a telephone now. One that ended
+    /// or lost its route between the two reads is simply not a recipient.
+    pub(crate) fn installed_dtmf_targets(
+        &self,
+        source: &connect_store::NativeMediaOrigin,
+    ) -> Result<Vec<Installed>> {
+        let Some(owner) = self.session_owner.get() else {
+            return Ok(Vec::new());
+        };
+        Ok(owner
+            .published_telephones(source.session_id())?
+            .into_iter()
+            .filter(|p| {
+                p.conversation == source.conversation_id()
+                    && p.target.participant_id != source.participant_id()
+            })
+            .filter_map(|p| {
+                let (adapter, account) = self.telephone_account(p.line.route_reference()?).ok()?;
+                let origin = p
+                    .line
+                    .signal_origin(
+                        &self.media.store,
+                        &p.conversation,
+                        &p.identity,
+                        &p.target,
+                        &account.route.credential_id,
+                    )
+                    .ok()?;
+                Some(Installed(Arc::new(InstalledLeg {
+                    line: p.line,
+                    origin,
+                    adapter,
+                    principal: account.principal.clone(),
+                })))
+            })
+            .collect())
+    }
+}
 type WriteResult<T> = std::result::Result<T, DtmfWriteError>;
 #[derive(Clone)]
 pub(crate) enum SipLeg {
     Initial(Arc<InitialLeg>),
     Established(Arc<crate::telephone_replacement::media::Policy>),
+    Installed(Installed),
 }
 impl SipLeg {
     pub(crate) fn registration(&self) -> Option<&str> {
         match self {
             Self::Initial(leg) => leg.dtmf_registration.get().map(String::as_str),
             Self::Established(policy) => Some(&policy.dtmf_registration),
+            Self::Installed(leg) => Some(leg.leg().line.public()),
         }
     }
     pub(crate) fn origin(&self) -> WriteResult<SipSignalOrigin> {
@@ -28,6 +101,7 @@ impl SipLeg {
                 .established_origin()
                 .map(SipSignalOrigin::Established)
                 .ok_or(DtmfWriteError::Refused),
+            Self::Installed(leg) => Ok(SipSignalOrigin::Installed(leg.leg().origin.clone())),
         }
     }
     pub(crate) fn matches(&self, origin: &SipSignalOrigin) -> bool {
@@ -39,6 +113,9 @@ impl SipLeg {
             (Self::Established(policy), SipSignalOrigin::Established(origin)) => policy
                 .established_origin()
                 .is_some_and(|actual| Arc::ptr_eq(&actual, origin)),
+            (Self::Installed(leg), SipSignalOrigin::Installed(origin)) => {
+                Arc::ptr_eq(&leg.leg().origin, origin)
+            }
             _ => false,
         }
     }
@@ -46,6 +123,7 @@ impl SipLeg {
         match self {
             Self::Initial(leg) => leg.cancel.is_cancelled(),
             Self::Established(policy) => !policy.established_signal_current(),
+            Self::Installed(leg) => !leg.leg().line.published_present(),
         }
     }
     pub(crate) fn connection(&self) -> WriteResult<ConnectionId> {
@@ -56,6 +134,7 @@ impl SipLeg {
         match self {
             Self::Initial(leg) => Ok(leg.target.principal.clone()),
             Self::Established(policy) => policy.principal().map_err(|_| DtmfWriteError::Refused),
+            Self::Installed(leg) => Ok(leg.leg().principal.clone()),
         }
     }
     pub(crate) fn controller(
@@ -84,6 +163,11 @@ impl SipLeg {
                 }
                 Ok(controller)
             }
+            Self::Installed(leg) => leg
+                .leg()
+                .adapter
+                .staged_controller(leg.leg().line.connection())
+                .ok_or(DtmfWriteError::Refused),
         }
     }
     pub(crate) fn matches_member(&self, member: &connect_protocol::membership::MemberView) -> bool {
@@ -99,6 +183,12 @@ impl SipLeg {
                     && member.membership_epoch == s.membership_epoch
                     && member.identity_id == s.identity_id
             }),
+            Self::Installed(leg) => {
+                let f = leg.leg().origin.facts();
+                member.participant_id == f.participant_id
+                    && member.membership_epoch == f.membership_epoch
+                    && member.identity_id == f.identity_id
+            }
         }
     }
 }

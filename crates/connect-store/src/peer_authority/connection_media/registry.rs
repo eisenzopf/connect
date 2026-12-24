@@ -1,7 +1,7 @@
 //! A weak secondary index into live Session attempts. Never retains a
 //! credential, physical activation, or SQL reader. Publishing the phase and
 //! withdrawing the old roster stamp share one Session-local critical section.
-use super::*;
+use super::{lease_rule, *};
 use crate::runtime_membership::{Generation, Withdrawals};
 use std::{
     collections::HashMap,
@@ -58,6 +58,8 @@ pub(crate) struct HiddenPreparation {
     pub runtime: String,
 }
 
+mod announced;
+
 pub(crate) struct Registry {
     hash: RandomState,
     lanes: [Lane; 64],
@@ -74,6 +76,7 @@ pub(crate) struct Registry {
     // Kept from the admitted offer until this installation closes. Neither
     // a missing readiness nor the end of a connection makes it public.
     hidden: [Mutex<HashMap<String, Vec<HiddenPreparation>>>; 64],
+    announced: announced::Announcements,
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -84,6 +87,7 @@ impl Default for Registry {
             successors: std::array::from_fn(|_| Successors::default()),
             observations: std::array::from_fn(|_| Mutex::default()),
             hidden: std::array::from_fn(|_| Mutex::default()),
+            announced: Default::default(),
         }
     }
 }
@@ -309,15 +313,18 @@ impl Registry {
         let sid = origin.session_id();
         let mut old = Withdrawals::default();
         let mut lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
-        if let Some(session) = lane.get(sid) {
-            if session.conversation != origin.conversation_id() || session.members.contains_key(id)
-            {
-                return Err(Error::new(
-                    "conflict",
-                    "Session already owns this public connection",
-                ));
-            }
+        if lane
+            .get(sid)
+            .is_some_and(|session| session.conversation != origin.conversation_id())
+        {
+            return Err(Error::new(
+                "conflict",
+                "Session already owns this public connection",
+            ));
         }
+        let held = lane.get(sid).is_some_and(|s| s.members.contains_key(id));
+        let signer = origin.lease_signer().ok_or_else(Error::forbidden)?;
+        lease_rule::bind(held, signer, crate::now())?;
         // The caller has consumed the signed activation receipt. Install
         // only the next generation of this exact pair, before notifying
         // anybody or allowing either lease to be removed.
@@ -397,20 +404,19 @@ impl Registry {
             return;
         };
         let name = origin.connection_id();
-        let removed = session
-            .members
-            .get(name)
+        let removed = session.members.get(name).is_some_and(|item| {
+            let now = item.origin.upgrade();
             // A moved device is retired by the signer installed at its end,
             // an original offer by the lease that admitted it.
-            .is_some_and(|item| {
-                let exact = Arc::downgrade(origin);
-                item.lease.ptr_eq(&exact)
-                    || item.origin.ptr_eq(&exact)
-                    || item
-                        .origin
-                        .upgrade()
-                        .is_some_and(|now| now.same_session_lease(origin))
-            });
+            let weak = Arc::downgrade(origin);
+            let exact = item.lease.ptr_eq(&weak)
+                || item.origin.ptr_eq(&weak)
+                || now
+                    .as_ref()
+                    .is_some_and(|now| now.same_session_lease(origin));
+            let signer = now.and_then(|now| now.lease_signer());
+            lease_rule::end(true, exact, signer, crate::now())
+        });
         if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
             let route = session.members.remove(name);
@@ -562,6 +568,29 @@ impl Store {
         })
     }
 
+    /// What the Session owner knows now about the streams of one published
+    /// connection. The caller decides whether its reader may see that parent.
+    /// No answer is an empty list: a gone owner is not evidence of an end.
+    pub(crate) fn session_streams(
+        &self,
+        parent: &mut connect_protocol::events::ConnectionState,
+    ) -> Result<Vec<connect_protocol::events::StreamState>> {
+        let owner = self.require_runtime_owner()?;
+        let origin = match owner
+            .session_offers
+            .lookup(&parent.session_id, &parent.connection_id)
+        {
+            Ok(Some(origin)) => origin,
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) if error.code == "forbidden" => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        if check_original_runtime(&origin, &owner).is_err() {
+            return Ok(Vec::new());
+        }
+        origin.published_streams(parent)
+    }
+
     /// A direct signal listener may survive a change to its media grants.
     /// The caller still needs current named permission under the actual
     /// identity intervals before observing or delivering the signal.
@@ -620,13 +649,12 @@ impl Registry {
         }
         let mut bindings = Vec::with_capacity(pairs.len());
         for (old, next, revision) in pairs {
-            if !locked[&index(old)]
+            let held = locked[&index(old)]
                 .get(old.session_id())
                 .and_then(|s| s.members.get(old.connection_id()))
-                .is_some_and(|r| r.origin.ptr_eq(&Arc::downgrade(old)))
-            {
-                return Err(Error::forbidden());
-            }
+                .is_some_and(|r| r.origin.ptr_eq(&Arc::downgrade(old)));
+            let signer = next.lease_signer().ok_or_else(Error::forbidden)?;
+            lease_rule::refresh(held, old.credential_epoch(), signer, crate::now())?;
             bindings.push(old.bind_session_credential(next, *revision)?);
         }
         for ((old, next, _), publish) in pairs.iter().zip(bindings) {
@@ -668,5 +696,30 @@ impl Registry {
             old.credential_changed();
         }
         Ok(())
+    }
+}
+
+/// The registry's own answers. Its callers check the connection first, so a
+/// test through them cannot tell which of the two refused.
+#[cfg(test)]
+impl crate::Store {
+    pub(crate) fn bind_connection_for_test(&self, origin: &Arc<NativeMediaOrigin>) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        owner.session_offers.publish(origin, None, || Ok(()))
+    }
+    pub(crate) fn end_connection_for_test(&self, origin: &Arc<NativeMediaOrigin>) {
+        let owner = self.require_runtime_owner().unwrap();
+        owner.session_offers.remove(origin, || {});
+    }
+    pub(crate) fn refresh_connection_for_test(
+        &self,
+        old: &Arc<NativeMediaOrigin>,
+        next: &Arc<NativeMediaOrigin>,
+        revision: u64,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        owner
+            .session_offers
+            .rotate_credentials(&[(old.clone(), next.clone(), revision)])
     }
 }

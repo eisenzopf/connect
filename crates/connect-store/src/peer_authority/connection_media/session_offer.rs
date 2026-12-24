@@ -26,6 +26,7 @@ pub(super) use private_scope::{attach_audience_keys, attach_private_keys, requir
 mod selection;
 mod selector;
 mod signed;
+mod streams;
 mod wake;
 pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
@@ -64,6 +65,9 @@ pub(super) struct Active {
     stream_revision: std::sync::atomic::AtomicU64,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
     control: std::sync::Mutex<control_slot::ControlState>,
+    // The same physical streams under every later credential. Changed only
+    // while `control` is held, together with the stream revision.
+    streams: Arc<std::sync::Mutex<streams::Ledger>>,
     audience: Audience,
     topology_floor: std::sync::OnceLock<u64>,
     first_flow: std::sync::OnceLock<Box<NativeConnectionFlowFact>>,
@@ -251,9 +255,18 @@ impl SessionOfferLease {
         }
         // Never run a dependent waker under the Session roster lock.
         if changed {
+            self.announced();
             self.active.phase_changed.notify(usize::MAX);
         }
     }
+
+    /// How each stream ended, for the one record of this release. Call it
+    /// after `retire`, when no later control can be dispatched.
+    pub fn ended_streams(&self) -> Result<Vec<connect_durable::device_ledger::EndedStream>> {
+        let _control = self.active.control.lock().map_err(|_| Error::storage())?;
+        Ok(self.active.streams()?.ended())
+    }
+
     pub fn current(&self) -> bool {
         self.active.current()
             && self
@@ -285,6 +298,16 @@ impl SessionOfferLease {
     /// Caller has observed actual Core readiness and joined the exact
     /// successful writer job. No public command may set a physical phase.
     pub fn publish_ready(&self, record: &OperationRecord) -> Result<()> {
+        self.publish_ready_with(record, None)
+    }
+
+    /// The bindings come from the same Core commit as the readiness. Without
+    /// them the connection is ready, but its streams stay undescribed.
+    pub fn publish_ready_with(
+        &self,
+        record: &OperationRecord,
+        bindings: Option<&[connect_protocol::native_streams::CodecBinding]>,
+    ) -> Result<()> {
         if !self.current()
             || record.op != self.op
             || record.owner != self.principal
@@ -342,14 +365,27 @@ impl SessionOfferLease {
                 .stream_revision
                 .compare_exchange(0, stream_revision, Ordering::AcqRel, Ordering::Acquire)
                 .map_err(|_| Error::forbidden())?;
+            if let Some(bindings) = bindings {
+                self.active
+                    .streams()?
+                    .start(stream_revision, self.origin.generation(), bindings);
+            }
             self.active
                 .phase
                 .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
                 .map(|_| ())
                 .map_err(|_| Error::forbidden())
         })?;
+        self.announced();
         self.active.phase_changed.notify(usize::MAX);
         Ok(())
+    }
+
+    fn announced(&self) {
+        if let Some(owner) = self.origin.owner.upgrade() {
+            let cid = self.origin.conversation_id();
+            owner.session_offers.announced(cid, &self.active);
+        }
     }
 }
 
@@ -433,6 +469,7 @@ impl Store {
             stream_revision: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
+            streams: Default::default(),
             audience: Audience::Offer(prepared.audience()?),
             topology_floor: Default::default(),
             first_flow: Default::default(),
@@ -479,14 +516,20 @@ impl Store {
         if !signal.open() || !active.current() {
             return Err(Error::forbidden());
         }
-        Ok(SessionOfferLease {
+        let lease = SessionOfferLease {
             active,
             origin,
             op: signal.op(),
             principal: signal.owner(),
             confirmation: signal.publication(),
             digest: *signal.digest(),
-        })
+        };
+        proof._owner.session_offers.expect(
+            lease.origin.conversation_id(),
+            &lease.active,
+            signal.publication(),
+        )?;
+        Ok(lease)
     }
 }
 

@@ -12,6 +12,16 @@ member revokes its current resource access and stops its active resource use.
 Re-admission increments the membership epoch; it does not restore access to
 earlier private content automatically. Role and kind labels never grant authority.
 
+Changing roles, adding or inviting people, cancelling another person's invitation
+and removing another member also require one of: the Conversation's creator while
+they are a member, a member with the `manager` role, or administrator permission.
+Only administrator permission removes the creator. Anyone may leave, and a sender
+may cancel their own invitation. The `manager` role is a condition added to the
+credential's scope. It never replaces that scope, so the label alone still grants
+nothing. A Conversation-scoped handoff that changes either person's Conversation role
+needs the same authority. When a sender stops being a member or loses the `manager` role,
+their pending invitations are cancelled. The creator keeps theirs while a member.
+
 Effective access requires an authenticated, unexpired, unrevoked principal; an
 authorized conversation membership/delegation; current operation/resource scope;
 and a matching content audience. All conditions apply to original receipts, queued

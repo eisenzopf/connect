@@ -5,6 +5,7 @@ use crate::changed_rows::Changed as _;
 use crate::{AuthorityWait, PeerAuthorityRequest, PeerCommand};
 use connect_protocol::native_streams::{Command, Intent};
 use std::time::Duration;
+mod connection_lease;
 mod dtmf_gateways;
 mod established_route;
 mod flow_facts;

@@ -759,11 +759,12 @@ impl Store {
                                 &row.record.record_id,
                             )?;
                         }
-                        tx.execute(
+                        crate::operations::update_operation(
+                            &tx,
+                            crate::operations::Prior::cancelled(row.record.cancel_requested),
                             "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                             [&row.record.record_id],
-                        )
-                        .map_err(|_| Error::storage())?;
+                        )?;
                         let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM issued_native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
                         // ORCH-OPERATION/cancel-uncertain requires evidence. Absence of
                         // an effect row cannot prove an unknown attempt was never sent.

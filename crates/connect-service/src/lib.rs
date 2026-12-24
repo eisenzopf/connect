@@ -72,6 +72,7 @@ mod canonical_consultation_return;
 mod canonical_handoff;
 mod canonical_replacement;
 mod initial_telephone;
+pub mod invite_expiry;
 mod telephone_replacement;
 pub use initial_telephone::InitialTelephoneRoute;
 pub use telephone_replacement::TelephoneReplacementRoute;
@@ -494,6 +495,31 @@ impl Service {
             .session(&rvoip_core::ids::SessionId::from_string(session_id))
             .ok_or_else(Error::forbidden)?;
         Ok(session)
+    }
+    /// Be the other change that one connection in a call is in the middle of,
+    /// such as a credential renewal, until the returned permit is dropped.
+    #[cfg(feature = "test-support")]
+    pub fn hold_media_transition_for_test(
+        &self,
+        session_id: &str,
+        connection_id: &str,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let origins = runtime
+            .media
+            .scene_origins(session_id)
+            .map_err(|_| Error::forbidden())?;
+        let origin = origins
+            .iter()
+            .find(|origin| origin.connection_id() == connection_id)
+            .ok_or_else(Error::forbidden)?;
+        runtime
+            .core
+            .hold_staged_member_transition_for_test(
+                &rvoip_core::ids::SessionId::from_string(session_id),
+                &rvoip_core::ids::ConnectionId::from_string(origin.runtime_connection_id()),
+            )
+            .map_err(|_| Error::new("authority-busy", "Another change is under way"))
     }
     /// Observe exact staged controller/ports/codec lifetime without retaining
     /// any strong media owner. The canonical server stays live in these tests.

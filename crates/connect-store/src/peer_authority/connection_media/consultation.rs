@@ -283,11 +283,27 @@ impl NativeConsultationRead {
         self.private_native_origins()
             .find(|origin| Some(origin.connection_id()) != primary)
     }
-    pub fn private_selection_is_native(&self) -> bool {
-        self.selection
+
+    /// Each private phone beside each signed native member of the same pair.
+    pub(super) fn private_sip_pairs(
+        &self,
+    ) -> impl Iterator<Item = (crate::SipCutPeer, Arc<NativeMediaOrigin>)> + '_ {
+        let phones = self
+            .selection
             .private
             .iter()
-            .all(|member| member.native().is_some())
+            .filter_map(ConsultationMediaOrigin::sip);
+        phones.flat_map(|phone| {
+            self.selection
+                .private
+                .iter()
+                .filter_map(move |member| match member {
+                    ConsultationMediaOrigin::Native(native) => {
+                        Some((phone.cut_peer(), native.clone()))
+                    }
+                    ConsultationMediaOrigin::Sip(_) => None,
+                })
+        })
     }
 
     pub fn is_private_sip(&self, id: &str) -> bool {

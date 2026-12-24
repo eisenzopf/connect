@@ -250,11 +250,12 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
     } else {
         OperationState::Failed
     };
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(row.record.state),
         "UPDATE operations SET state=?2 WHERE record_id=?1",
         params![row.record.record_id, next.as_str()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     touch(c, &row.record.record_id, store)?;
     workers::invalidate(c, &row.record.record_id)?;
     Ok(true)

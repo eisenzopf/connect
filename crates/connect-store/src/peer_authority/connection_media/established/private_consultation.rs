@@ -1,6 +1,7 @@
 //! Separate installed authority for the two sides of the original private cut.
 use super::*;
 use crate::connection_control::private_consultation::active;
+use crate::sip_established::{PreparedSipPair, SipPrivateRequest};
 use crate::transitions::private_execution::links::media::registration;
 use std::sync::Weak;
 mod credential_refresh;
@@ -48,6 +49,7 @@ impl NativePrivateConsultationSeal {
 pub(crate) struct PreparedPrivateAudio {
     private: Arc<NativePrivateConsultationSeal>,
     routes: Vec<Seal>,
+    phones: Vec<PreparedSipPair>,
 }
 
 impl PreparedPrivateAudio {
@@ -145,10 +147,27 @@ impl NativePrivateConsultationSeal {
                 routes.push(store.private_audio_base_seal(target, source, held, &private, facts)?);
             }
         }
+        let mut phones = Vec::new();
+        for (phone, native) in read.private_sip_pairs() {
+            let (_, held) = read
+                .sip_receive(native.connection_id(), phone.connection_id())
+                .ok_or_else(Error::forbidden)?;
+            for format in session_media_formats(held.target())
+                .into_iter()
+                .filter(|format| format.medium == "audio")
+            {
+                let request = SipPrivateRequest::for_pair(phone.clone(), native.clone(), format)?;
+                phones.push(store.prepare_sip_private_audio(c, owner, request, &private, read)?);
+            }
+        }
         if !read.current() {
             return Err(Error::forbidden());
         }
-        Ok(PreparedPrivateAudio { private, routes })
+        Ok(PreparedPrivateAudio {
+            private,
+            routes,
+            phones,
+        })
     }
 
     pub(super) fn credential_origin<'a>(
@@ -539,11 +558,7 @@ impl Store {
                 source.map(NativeMediaOrigin::connection_id),
             )
             .ok_or_else(Error::forbidden)?;
-        let prepared = read
-            .private_audio
-            .get()
-            .filter(|p| Arc::ptr_eq(&p.private, private))
-            .ok_or_else(Error::forbidden)?;
+        let prepared = read.prepared_private_audio(private)?;
         // Only the Store-issued origins originally selected for this read can
         // narrow its capture to the actual codec/port footprint supplied by Core.
         let sealed = prepared
@@ -593,7 +608,32 @@ impl Store {
     }
 }
 
-fn same_origin(original: &NativeMediaOrigin, actual: &NativeMediaOrigin) -> bool {
+impl crate::NativeConsultationRead {
+    fn prepared_private_audio(
+        &self,
+        private: &Arc<NativePrivateConsultationSeal>,
+    ) -> Result<&PreparedPrivateAudio> {
+        self.private_audio
+            .get()
+            .filter(|p| Arc::ptr_eq(&p.private, private))
+            .ok_or_else(Error::forbidden)
+    }
+
+    /// The phone facts captured before the Core cut for this exact pair.
+    pub(crate) fn prepared_sip_pair(
+        &self,
+        private: &Arc<NativePrivateConsultationSeal>,
+        request: &SipPrivateRequest,
+    ) -> Result<&PreparedSipPair> {
+        self.prepared_private_audio(private)?
+            .phones
+            .iter()
+            .find(|pair| pair.matches(request))
+            .ok_or_else(Error::forbidden)
+    }
+}
+
+pub(crate) fn same_origin(original: &NativeMediaOrigin, actual: &NativeMediaOrigin) -> bool {
     Arc::ptr_eq(&original.metadata, &actual.metadata)
         && original.credential_epoch() == actual.credential_epoch()
         && original.runtime_connection_id() == actual.runtime_connection_id()

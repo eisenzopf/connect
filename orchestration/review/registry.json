@@ -2999,7 +2999,7 @@
       "right": null
     }
   },
-  "model_sha256": "1653cc9eef35d1bdd4cee80ead2406775f3e831022f37eecabb14258e64edf7c",
+  "model_sha256": "d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -10509,6 +10509,32 @@
     },
     {
       "assign": {
+        "Operation.effect": "applied"
+      },
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.finishOriginalOperation"
+      ],
+      "family": "ORCH-OPERATION",
+      "from": {
+        "Operation.effect": [
+          "cancelling",
+          "expiring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness"
+      ],
+      "id": "ORCH-OPERATION/abort-applied",
+      "on": "effect-completion:applied",
+      "proof": "COS-T06"
+    },
+    {
+      "assign": {
         "Session.consultation": "public"
       },
       "contract_paths": [
@@ -11090,32 +11116,6 @@
       "id": "ORCH-RETURN/restored-remote-alone-consultant-gone",
       "on": "return.applied:remote-alone-consultant-gone",
       "proof": "COS-T02"
-    },
-    {
-      "assign": {
-        "Operation.effect": "applied"
-      },
-      "contract_paths": [
-        "contracts/connect-operations.md",
-        "contracts/connect-transitions.md"
-      ],
-      "emit": [
-        "journal.finishOriginalOperation"
-      ],
-      "family": "ORCH-OPERATION",
-      "from": {
-        "Operation.effect": [
-          "cancelling",
-          "expiring"
-        ]
-      },
-      "guards": [
-        "correlated",
-        "appliedWitness"
-      ],
-      "id": "ORCH-OPERATION/abort-applied",
-      "on": "effect-completion:applied",
-      "proof": "COS-T06"
     }
   ],
   "wire_bindings": {

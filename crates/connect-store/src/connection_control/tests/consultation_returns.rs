@@ -68,7 +68,7 @@ pub(super) fn fixture_full() -> ReturnFixture {
     completed(consultation_audiences::established_fixture())
 }
 
-fn completed(fixture: consultation_audiences::EstablishedFixture) -> ReturnFixture {
+pub(super) fn completed(fixture: consultation_audiences::EstablishedFixture) -> ReturnFixture {
     let (f, .., receipt) = &fixture;
     f.store.record_native_consultation_decoded(receipt).unwrap();
     f.store

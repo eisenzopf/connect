@@ -1451,7 +1451,7 @@ impl MediaPolicy for Policy {
         self.switch_faults.inside()?;
         Ok(matches!(
             invocation.read,
-            consultation::AudienceRead::Consult(_, Some(_))
+            consultation::AudienceRead::Consult(..)
         ))
     }
 

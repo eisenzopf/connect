@@ -24,6 +24,8 @@ struct Party {
     device: Option<(ConnectionId, u64)>,
     /// Their call, when this Session has no attachment for it.
     call: Option<ConnectionId>,
+    /// That call has ended. It never comes back: a new one is a new consultation.
+    hung_up: bool,
 }
 
 impl Party {
@@ -626,6 +628,7 @@ impl Consultations {
             participant: consult.consultant,
             device: None,
             call: None,
+            hung_up: false,
         };
         let distinct = remote.participant != agent.participant
             && remote.participant != consultant.participant
@@ -690,6 +693,27 @@ impl Consultations {
         Ok(done)
     }
 
+    /// A telephone call without an attachment has ended. `now` is where a
+    /// finished move has put the same person instead.
+    fn call_ended(&mut self, session: &Session, call: &ConnectionId, now: Option<&ConnectionId>) {
+        for own in self.live.values_mut() {
+            for party in [&mut own.remote, &mut own.agent, &mut own.consultant] {
+                if party.call.as_ref() != Some(call) {
+                    continue;
+                }
+                let Some(now) = now else {
+                    party.hung_up = true;
+                    continue;
+                };
+                party.device = session
+                    .attachments
+                    .get(now)
+                    .map(|a| (now.clone(), a.generation));
+                party.call = party.device.is_none().then(|| now.clone());
+            }
+        }
+    }
+
     /// Somebody's connection, right or device move changed.
     pub(crate) fn changed(&mut self, session: &Session) -> Vec<(OriginalId, Decision)> {
         let mut done = Vec::new();
@@ -736,6 +760,15 @@ impl Session {
         let done = book.report(self, original, report);
         self.consultations = book;
         Ok(done?.iter().map(|d| d.effect(original)).collect())
+    }
+
+    /// A telephone call has ended that this Session has no attachment for. After
+    /// a finished move the same person is on `now`. Whoever is lost by this is
+    /// found by `consultations_changed`.
+    pub fn consultation_call_ended(&mut self, call: &ConnectionId, now: Option<&ConnectionId>) {
+        let mut book = self.take_consultations();
+        book.call_ended(self, call, now);
+        self.consultations = book;
     }
 
     /// Somebody's connection, right or device move changed.
@@ -792,6 +825,7 @@ impl Session {
                 epoch: self.epoch(participant),
                 device: None,
                 call: Some(connection.clone()),
+                hung_up: false,
             });
         };
         if matches!(leg, Leg::Call { participant, .. } if *participant != a.participant) {
@@ -802,6 +836,7 @@ impl Session {
             epoch: self.epoch(&a.participant),
             device: Some((connection.clone(), a.generation)),
             call: None,
+            hung_up: false,
         };
         (a.state == AttachmentState::Active && !self.gone(&party)).then_some(party)
     }
@@ -824,7 +859,8 @@ impl Session {
 
     /// Whether this person is gone, read now and never taken from a report.
     /// Someone who may still speak or still listen isn't gone. Someone without a
-    /// device can't have lost it: only a newer epoch ends their part.
+    /// device can't have lost it: only the end of their call or a newer epoch
+    /// ends their part.
     fn gone(&self, party: &Party) -> bool {
         // A device move keeps its person's place until its own deadline, and
         // not once nobody can tell whether it happened.
@@ -834,6 +870,9 @@ impl Session {
                 MovePhase::Reserving | MovePhase::Preparing | MovePhase::CutInFlight { .. }
             ) && self.now < m.request.deadline
         };
+        if party.hung_up {
+            return true;
+        }
         party.device.is_some()
             && !(self.allowed(party) && (self.live(party) || self.moves_of(party).any(covered)))
     }
@@ -841,6 +880,9 @@ impl Session {
     /// Whether this person may still be on the call: also while nobody can
     /// tell whether their device move happened.
     fn reachable(&self, party: &Party) -> bool {
+        if party.hung_up {
+            return false;
+        }
         party.call.is_some() || self.allowed(party) && (self.live(party) || self.moving(party))
     }
 

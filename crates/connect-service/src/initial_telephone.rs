@@ -479,6 +479,7 @@ impl Runner {
             media: OnceLock::new(),
             cancel: cancel.clone(),
             deadline,
+            ringing: crate::invite_expiry::Ringing::stating(origin.ring_limit(), deadline),
         });
         let context = route.originate.with_request_write_authority(writer.clone());
         let prepared = runtime
@@ -576,6 +577,11 @@ impl Runner {
         })
         .await;
         runtime.media.remove_initial_telephone(&leg);
+        if let Err(error) =
+            runtime.consultation_call_ended(leg.signal.origin().source(), &leg.connection())
+        {
+            tracing::warn!(target:"connect_service::initial_telephone",code=%error.code,"The Session was not told that a telephone call has ended");
+        }
         if cleanup.is_err() && !observer.confirmed_local_absence() {
             return Err(Error::new(
                 "reconciliation-required",

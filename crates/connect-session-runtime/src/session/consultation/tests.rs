@@ -1137,6 +1137,68 @@ fn a_caller_and_a_consultant_on_the_telephone_are_held_without_an_attachment() {
     );
 }
 
+/// The end of such a call is the only sign that its person is gone.
+#[test]
+fn a_telephone_call_that_ends_takes_its_person_out_of_the_consultation() {
+    let started = || {
+        let mut s = session();
+        s.begin_consultation(Consult {
+            remote: phone("pstn", "caller"),
+            ..consult("k")
+        })
+        .unwrap();
+        s.report_consultation(&o("k"), Report::Reserved).unwrap();
+        let prepared = Report::Prepared {
+            leg: phone("call", "consultant"),
+            generation: 0,
+        };
+        s.report_consultation(&o("k"), prepared).unwrap();
+        s
+    };
+    let mut s = started();
+    s.report_consultation(&o("k"), Report::Applied).unwrap();
+    s.consultation_call_ended(&c("another"), None);
+    assert!(s.consultations_changed().is_empty(), "somebody else's call");
+    // The caller on hold hangs up. That ends nothing.
+    s.consultation_call_ended(&c("pstn"), None);
+    assert_eq!(s.consultations_changed().len(), 1);
+    assert_eq!(s.consultation(&o("k")), Some(At::Private));
+    s.consultation_call_ended(&c("call"), None);
+    assert_eq!(s.consultations_changed().len(), 1);
+    assert_eq!(s.consultation(&o("k")), Some(At::Closing));
+    assert!(s.consultations_changed().is_empty(), "lost once");
+
+    // While the switch is on its way, its answer decides.
+    let mut s = started();
+    s.consultation_call_ended(&c("call"), None);
+    assert!(s.consultations_changed().is_empty());
+    assert!(!s.consultation_may_switch(&o("k")));
+    s.report_consultation(&o("k"), Report::Applied).unwrap();
+    assert_eq!(s.consultation(&o("k")), Some(At::Closing));
+
+    // The agent leaves after the caller's call has ended: nobody is alone.
+    let mut s = started();
+    s.report_consultation(&o("k"), Report::Applied).unwrap();
+    s.consultation_call_ended(&c("pstn"), None);
+    s.detach_device(&c("a"));
+    let rows = s.consultations_changed();
+    assert!(!rows.is_empty());
+    assert_eq!(s.consultation(&o("k")), Some(At::Closing));
+
+    // A finished move carries the person to another phone, or to a device.
+    let mut s = started();
+    s.report_consultation(&o("k"), Report::Applied).unwrap();
+    s.consultation_call_ended(&c("call"), Some(&c("mobile")));
+    assert!(s.consultations_changed().is_empty());
+    s.consultation_call_ended(&c("call"), None);
+    assert!(s.consultations_changed().is_empty(), "the old phone");
+    s.consultation_call_ended(&c("mobile"), Some(&c("b")));
+    assert!(s.consultations_changed().is_empty());
+    s.detach_device(&c("b"));
+    assert_eq!(s.consultations_changed().len(), 1);
+    assert_eq!(s.consultation(&o("k")), Some(At::Closing));
+}
+
 /// An attachment is asked for where one exists, and a phone cannot name it for
 /// somebody else.
 #[test]

@@ -151,7 +151,10 @@ must remain unresolved.
 `complete_native_handoff` projects an already recorded outcome in one transaction.
 Session scope changes only the selected engagement. Conversation scope atomically
 updates the source default to observer, the target default to the captured source
-role and the selected Session; other Sessions retain their admitted roles.
+role and the selected Session; other Sessions retain their admitted roles. It
+changes Conversation roles, so admission refuses it as `forbidden` unless the
+caller is the creator, a `manager` or an administrator, or both people already
+have those roles. An assistant is no exception.
 Observe preserves the source presence as observer. Leave marks that presence
 left and the captured outgoing Connections retiring; physical cleanup remains a
 separate pending result. Conversation membership and historical access remain
@@ -241,7 +244,10 @@ The existing original-private-human profile remains available with that context.
 
 The actual public native test qualifies human-to-AI and AI-to-human takeover,
 including initially Observer targets of both kinds, observe with Session scope
-and leave with Conversation scope. Four scenarios use 23 strict audio probes:
+and leave with Conversation scope. In the AI-to-human case with Conversation scope
+the assistant did not create the Conversation: it is refused as a plain member and
+hands over once it holds the `manager` role. That step was added on December 23,
+2026; earlier runs had no such rule. Four scenarios use 23 strict audio probes:
 the original duplex stays usable through preparation, incoming/retained audio
 flows only after the attributed commit, outgoing Observer never publishes, and
 leave retires its physical port. Each completes one attempt and replays the same
