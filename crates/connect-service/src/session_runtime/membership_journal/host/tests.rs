@@ -5,11 +5,13 @@ use crate::session_runtime::durable_open::TestStore;
 use connect_protocol::membership::{MembershipAction, MembershipRequest};
 use connect_protocol::provisioning::IdentityKind;
 use connect_protocol::session_control::{Action, Request};
+use connect_protocol::transitions::OperationAction;
 use std::time::Duration;
 
 struct Call {
     world: TestStore,
     service: Arc<crate::Service>,
+    invite: Request,
     _directory: tempfile::TempDir,
 }
 
@@ -40,17 +42,39 @@ impl Call {
                 capabilities: serde_json::json!({"audio":["opus"]}),
             },
         };
-        service
-            .runtime_session_command(world.key.clone(), invite, None, None, || true)
-            .await
-            .unwrap();
         let call = Self {
             world,
             service,
+            invite,
             _directory: directory,
         };
+        call.command().await;
         assert_eq!(call.read(), "ok");
         call
+    }
+
+    /// Sending it again returns the first answer.
+    async fn command(&self) {
+        let (key, invite) = (self.world.key.clone(), self.invite.clone());
+        let sent = self
+            .service
+            .runtime_session_command(key, invite, None, None, || true);
+        sent.await.unwrap();
+    }
+
+    async fn status(&self) {
+        let (key, identity) = (&self.world.key, &self.world.owner);
+        let operation_id = self.invite.operation_id.clone();
+        let query = connect_store::PeerOperationClaim {
+            action: OperationAction::Get { operation_id },
+            conversation_id: None,
+            session_id: None,
+            connection_id: None,
+        };
+        let found = self
+            .service
+            .runtime_session_status(key, identity, &query, None);
+        assert!(found.await.unwrap().is_some());
     }
 
     fn server(&self) -> &Arc<Server> {
@@ -168,6 +192,29 @@ async fn an_owner_that_was_replaced_refuses_nobody() {
     call.add("third").await;
     assert_eq!(call.read(), "authority-busy");
     drop(held);
+    call.reads("ok").await;
+    call.service.drain_canonical_runtime().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_command_or_its_status_publishes_the_list_while_the_renewal_is_slow() {
+    let call = Call::open().await;
+    let writer = call.server().membership_writer().unwrap();
+    let slow = writer.host.renewal.lock().await;
+    for (name, by_command) in [("first", true), ("second", false)] {
+        call.add(name).await;
+        assert_eq!(call.read(), "authority-busy");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(call.read(), "authority-busy");
+        if by_command {
+            call.command().await;
+        } else {
+            call.status().await;
+        }
+        assert_eq!(call.read(), "ok");
+    }
+    drop(slow);
+    call.add("third").await;
     call.reads("ok").await;
     call.service.drain_canonical_runtime().await.unwrap();
 }
