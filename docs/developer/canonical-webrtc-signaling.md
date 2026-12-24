@@ -231,8 +231,8 @@ Two answers differ from the earlier browser path, and match native applications:
 - An offer that was answered but not confirmed when the server is killed is
   settled as `unknown`. It was `failed` with `interrupted`. The server cannot
   know whether the browser had taken the answer.
-- After the Endpoint is revoked, a repeated offer is refused with 503
-  (`temporarily_unavailable`). It returned the earlier outcome. That outcome
+- After the Endpoint is revoked, a repeated offer is refused with 403,
+  because a revocation is final. It returned the earlier outcome. That outcome
   stays readable with `operation.get`.
 
 The recorded attempt of a browser command is no longer listed under `effects`

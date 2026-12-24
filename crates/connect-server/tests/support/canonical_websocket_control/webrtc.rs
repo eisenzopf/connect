@@ -443,7 +443,7 @@ async fn current_endpoint_revocation_after_signed_sdp_retires_rtc_and_preserves_
     let refusal = ws.read().await;
     assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
     assert_eq!(refusal.original()["in_reply_to"], replay_id);
-    assert_eq!(refusal.original()["payload"]["code"], 503);
+    assert_eq!(refusal.original()["payload"]["code"], 403);
     assert_eq!(status(&f).state, OperationState::Failed);
     assert_eq!(host.adapter().total_allocations(), 1);
     assert_eq!(host.available_slots(), 1);

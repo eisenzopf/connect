@@ -46,9 +46,9 @@ fn native_directory_is_scoped_by_exact_device_identity_tenant_and_transport() {
         |kind| directory.native(&original.tenant, &original.identity, &original.device, kind);
     assert!(Arc::ptr_eq(&lookup(&Quic).unwrap(), &original));
     assert_eq!(refusal(lookup(&EndpointTransport::Telephone)), "forbidden");
-    assert_eq!(refusal(lookup(&Webrtc)), "not-ready");
+    assert_eq!(refusal(lookup(&Webrtc)), "forbidden");
     let wt = extra_endpoint_for_transport(&f, Webtransport);
-    assert_eq!(refusal(lookup(&Webtransport)), "not-ready");
+    assert_eq!(refusal(lookup(&Webtransport)), "forbidden");
     verify(&f, &wt);
     assert_eq!(lookup(&Webtransport).unwrap().id, wt);
     for (tenant, actor, device) in [
@@ -62,7 +62,7 @@ fn native_directory_is_scoped_by_exact_device_identity_tenant_and_transport() {
     ] {
         assert_eq!(
             refusal(directory.native(tenant, actor, device, &Quic)),
-            "not-ready"
+            "forbidden"
         );
     }
     // Holding the primary writer cannot block the independent directory.
@@ -141,7 +141,8 @@ fn a_second_verification_or_revocation_cannot_temporarily_expose_a_unique_siblin
     assert_eq!(refusal(first()), "not-ready");
     unchanged();
     drop(writer);
-    assert_eq!(refusal(first()), "not-ready");
+    // The revocation is final, so a repeat has nothing to wait for.
+    assert_eq!(refusal(first()), "forbidden");
 }
 
 thread_local! {

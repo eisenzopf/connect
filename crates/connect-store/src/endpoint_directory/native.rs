@@ -91,7 +91,9 @@ impl EndpointDirectory {
         device: &str,
         profile: &EndpointTransport,
     ) -> Result<Arc<VerifiedEndpoint>> {
-        let missing = || Error::new("not-ready", "This Device has no verified native endpoint");
+        // Nothing to wait for: only a new verification grants an endpoint.
+        let missing = || Error::new("forbidden", "This Device has no verified native endpoint");
+        let changing = || Error::new("authority-busy", "Device endpoint verification is pending");
         let index = transport(profile.as_str()).ok_or_else(Error::forbidden)?;
         let registry = self
             .0
@@ -108,16 +110,16 @@ impl EndpointDirectory {
         let members = entries.native.devices[index]
             .get(device)
             .ok_or_else(missing)?;
+        if members.verified.is_empty() && members.pending != 0 {
+            return Err(changing());
+        }
         let first = members
             .verified
             .first()
             .filter(|e| e.tenant == tenant && e.identity == identity)
             .ok_or_else(missing)?;
         if members.pending != 0 {
-            return Err(Error::new(
-                "authority-busy",
-                "Device endpoint verification is pending",
-            ));
+            return Err(changing());
         }
         // Keep suspended siblings in the count. During a revoke neither
         // the pending commit nor its possible rollback may select a peer.
@@ -127,8 +129,12 @@ impl EndpointDirectory {
                 "This Device has ambiguous native endpoints",
             ));
         }
+        // The change of this endpoint may still fail and leave it in place.
         if first.withdrawn() || entries.suspended.contains_key(&first.id) {
-            return Err(missing());
+            return Err(Error::new(
+                "not-ready",
+                "This Device's native endpoint is being changed",
+            ));
         }
         Ok(first.clone())
     }

@@ -733,7 +733,7 @@ fn native_endpoint_selection_refuses_missing_and_ambiguous_profiles_without_crea
                 )
                 .unwrap_err()
                 .code,
-            if ambiguous { "conflict" } else { "not-ready" }
+            if ambiguous { "conflict" } else { "forbidden" }
         );
         assert_eq!(f.count("connections"), 0);
         assert_eq!(f.count("native_offer_operations"), 0);
@@ -1408,7 +1408,7 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
             .select_native_endpoint_with_peer(&f.keys[0], &proof, EndpointTransport::Webtransport)
             .unwrap_err()
             .code,
-        "not-ready"
+        "forbidden"
     );
     assert_eq!(
         f.store
@@ -1585,7 +1585,7 @@ fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_report
             .select_native_endpoint_with_peer(&f.keys[0], &proof, EndpointTransport::Webrtc)
             .unwrap_err()
             .code,
-        "not-ready"
+        "forbidden"
     );
     assert_eq!(
         f.store
