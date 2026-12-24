@@ -5,6 +5,58 @@ use super::*;
 use crate::{canonical_consultation::MovementWait, canonical_runtime::Runtime as Server};
 use connect_protocol::Error;
 
+/// Names the unfinished record of this end for whoever wants it asked again.
+pub(super) fn record_key(sid: &str) -> String {
+    format!("session-end:{sid}")
+}
+
+impl Writer {
+    /// `storage-unavailable` if a later try can record this end, and any other
+    /// code if only a restart can.
+    pub(super) fn end_refused(&self, sid: &str, refusal: Refusal) -> Error {
+        let passes = match refusal {
+            // A removal in progress, a newer directory, a busy or full Store,
+            // or media and hosts that have not confirmed yet.
+            Refusal::Forbidden | Refusal::StaleEpoch | Refusal::Unavailable | Refusal::Capacity => {
+                self.can_still_end(sid)
+            }
+            _ => false,
+        };
+        tracing::warn!(target: "connect_service::membership", session = sid, passes,
+            code = refusal.code(), "The end of a half switched Session was refused");
+        if passes {
+            Error::storage()
+        } else {
+            Error::new("recovery-required", "Only a restart can record this end")
+        }
+    }
+
+    /// A lost directory or roster stays lost until the server restarts.
+    fn can_still_end(&self, sid: &str) -> bool {
+        let Some(directory) = self.delivery.directory(sid) else {
+            return true;
+        };
+        if directory.propagation_failed.load(MemoryOrder::Acquire) {
+            return false;
+        }
+        let Ok(session) = SessionId::new(sid) else {
+            return false;
+        };
+        let key = SessionKey {
+            tenant: directory.tenant.clone(),
+            session,
+        };
+        self.runtime.resolve(&key).is_ok_and(|slot| {
+            // The same interruption again changes nothing.
+            self.runtime
+                .turn(slot, tick(self.clock), |s| {
+                    s.interrupt_member_session().is_ok()
+                })
+                .unwrap_or(false)
+        })
+    }
+}
+
 impl Server {
     /// Nobody can say who hears whom, so nobody is heard once this returns.
     /// Safe to call from a `Drop`.
@@ -66,7 +118,7 @@ impl Server {
             return;
         }
         // Each later try waits for a Store release or commit. No timer.
-        let key = format!("session-end:{sid}");
+        let key = record_key(&sid);
         let recorded = self
             .recordings
             .keep(
@@ -78,14 +130,8 @@ impl Server {
                     if writer.delivery.directory(&sid).is_none() {
                         return Ok(());
                     }
-                    writer
-                        .record_interrupted(&self, &sid, &held)
-                        .await
-                        .map_err(|refusal| {
-                            tracing::warn!(target: "connect_service::membership", session = sid,
-                                code = refusal.code(), "The end of a half switched Session waits");
-                            Error::storage()
-                        })
+                    let recorded = writer.record_interrupted(&self, &sid, &held).await;
+                    recorded.map_err(|refusal| writer.end_refused(&sid, refusal))
                 },
             )
             .await;

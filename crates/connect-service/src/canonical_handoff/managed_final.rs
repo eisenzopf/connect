@@ -163,6 +163,7 @@ pub(super) struct HalfSwitched {
     runtime: Arc<Runtime>,
     session: String,
     switch: Switch,
+    saved: std::sync::atomic::AtomicBool,
 }
 impl HalfSwitched {
     fn new(runtime: &Arc<Runtime>, session: &SessionId) -> Self {
@@ -170,16 +171,20 @@ impl HalfSwitched {
             runtime: runtime.clone(),
             session: session.as_str().to_owned(),
             switch: Switch::Unchanged,
+            saved: Default::default(),
         }
     }
     /// The Store has what Core changed.
-    pub(super) fn answered(mut self) {
-        self.switch = Switch::Unchanged;
+    pub(super) fn saved(&self) {
+        self.saved.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 impl Drop for HalfSwitched {
     fn drop(&mut self) {
-        if self.switch == Switch::Unchanged || self.runtime.stop.is_cancelled() {
+        if self.switch == Switch::Unchanged
+            || *self.saved.get_mut()
+            || self.runtime.stop.is_cancelled()
+        {
             return;
         }
         tracing::error!(target: "connect_service::canonical_handoff", session = self.session,

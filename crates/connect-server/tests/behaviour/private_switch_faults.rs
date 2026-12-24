@@ -250,6 +250,85 @@ async fn a_handoff_that_crashes_before_its_switch_leaves_the_call_alone() {
     scene.close(call).await;
 }
 
+/// After such a crash the engine distrusts these connections. A person who is
+/// removed, or whose key is revoked, still goes silent at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_crash_in_the_engine_losing_access_still_stops_the_sound_at_once() {
+    for removed in [true, false] {
+        let (call, mut scene) = Scene::new().await;
+        let voices = scene.voices();
+        on_air(&call, voices, async {
+            let s = &mut scene;
+            let leg = s.consult(&call, "consult").await;
+            s.private(&leg, PRIVATE, "in private").await;
+            s.faults.arm(SwitchFault::Panics);
+            s.desk.ask_hand_off(&call, &leg, "handoff").await;
+            s.refused(&call, "handoff", REFUSED_HANDOFF).await;
+            s.private(&leg, SECOND, "after the crash").await;
+            let on_leg = (&s.candidate, leg.handle, CONSULTED);
+            speaking(on_leg, s.epoch, async {
+                if removed {
+                    s.desk.remove_consulted(&call).await;
+                } else {
+                    revoke(&call, &s.desk.config.credential).await;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let from = Instant::now();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                for (heard, mark, who) in [
+                    (&s.at_agent, CONSULTED, "the consulted person is heard"),
+                    (&s.at_consulted, SECOND, "the consulted person hears"),
+                    (&s.at_consulted, CALLER, "the consulted person hears"),
+                ] {
+                    let late = of(heard, mark).iter().filter(|at| **at > from).count();
+                    assert_eq!(late, 0, "{who} after losing access, removed {removed}");
+                }
+            })
+            .await;
+            silent(
+                &s.at_caller,
+                &[PRIVATE, SECOND, CONSULTED],
+                "private audio was released",
+            );
+        })
+        .await;
+        scene.close_unsettled(call).await;
+    }
+}
+
+/// The switch is saved, and the Store refuses only what follows it. Who hears
+/// whom is known, so the call goes on and can be ended as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_handoff_that_cannot_be_completed_does_not_end_the_call() {
+    let (mut call, mut scene) = Scene::new().await;
+    let voices = scene.voices();
+    on_air(&call, voices, async {
+        let s = &mut scene;
+        let leg = s.consult(&call, "consult").await;
+        s.private(&leg, PRIVATE, "in private").await;
+        s.faults.refuse_outcomes_after(1);
+        s.desk.ask_hand_off(&call, &leg, "handoff").await;
+        let on_leg = (&s.candidate, leg.handle, TAKEN);
+        speaking(on_leg, s.epoch, async {
+            heard_at_least(&s.at_caller, TAKEN, 50, SOON, "the new speaker").await;
+            let until = Instant::now() + SOON;
+            while !s.faults.refused_an_outcome() {
+                assert!(Instant::now() < until, "nothing was refused");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let from = Instant::now();
+            heard_after(&s.at_caller, TAKEN, from, "the new speaker goes on").await;
+        })
+        .await;
+        assert_ne!(replace_support::session_now(&call).await.state, "ended");
+        silent(&s.at_caller, &[PRIVATE], "private audio was released");
+    })
+    .await;
+    scene.hang_up(&mut call).await;
+    scene.close_unsettled(call).await;
+}
+
 /// The handoff switched and the Store cannot save it. Everything already
 /// follows the new speaker, and a status request saves it later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -360,7 +439,7 @@ async fn a_handoff_that_stops_half_way_ends_the_call() {
             if lost {
                 s.faults.arm(SwitchFault::AnswerLost);
             } else {
-                s.faults.refuse_outcomes();
+                s.faults.refuse_outcomes_after(0);
             }
             s.desk.ask_hand_off(&call, &leg, "handoff").await;
             let until = Instant::now() + SOON;

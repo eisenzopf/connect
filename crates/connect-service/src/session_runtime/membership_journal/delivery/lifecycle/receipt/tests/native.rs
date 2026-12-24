@@ -642,6 +642,34 @@ async fn an_interrupted_session_stays_ended_after_a_restart() {
     assert!(append(&w, &d, late, AT + 2000).await.is_err());
 }
 
+/// What passes brings another try. A lost directory or roster never comes back
+/// in this process, so its record is not tried on every Store commit.
+#[tokio::test]
+async fn the_end_of_an_interrupted_session_stops_asking_once_it_cannot_be_recorded() {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("lost.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let code = |refusal| w.end_refused("call", refusal).code;
+    for passing in [
+        Refusal::Unavailable,
+        Refusal::Forbidden,
+        Refusal::StaleEpoch,
+        Refusal::Capacity,
+    ] {
+        assert_eq!(code(passing), "storage-unavailable");
+    }
+    for lasting in [Refusal::WrongScope, Refusal::WrongState, Refusal::Conflict] {
+        assert_eq!(code(lasting), "recovery-required");
+    }
+    let directory = w.delivery.directory("call").unwrap();
+    directory.propagation_failed.store(true, Ordering::Release);
+    for lost in [Refusal::Forbidden, Refusal::Unavailable] {
+        assert_eq!(code(lost), "recovery-required");
+    }
+}
+
 #[tokio::test]
 async fn warm_session_metadata_pages_see_committed_loss_and_terminal_facts() {
     let tmp = tempfile::tempdir().unwrap();
