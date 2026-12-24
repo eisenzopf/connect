@@ -1082,6 +1082,28 @@ impl Policy {
             tracing::debug!(target:"connect_service::session_runtime","Stale public readiness projection refused");
         }
     }
+    /// The finished record names every Connection that carried audio, private
+    /// ones too. Called once their private audience was applied and recorded.
+    pub(crate) fn keep_private_lineage<'a>(&self, receivers: impl IntoIterator<Item = &'a String>) {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
+            return;
+        };
+        let Some(writer) = owner.membership.get() else {
+            return;
+        };
+        for id in receivers {
+            let Ok(entry) = self.entry(&ConnectionId::from_string(id.clone())) else {
+                continue;
+            };
+            if entry.original_view.private_consultation.is_some() {
+                writer.delivery.consulted(&entry.origin);
+            }
+        }
+    }
     fn project_detach(&self, connection: &Connection) {
         let Some(owner) = self
             .session_owner
