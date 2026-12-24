@@ -4244,6 +4244,12 @@
       "path": "patches/rvoip/connect-webrtc-first-media-flow.patch",
       "sha256": "e00c81050decc2e934a132d7d163d88b7ddcbe5c44c81f516b4fdf1c32565120",
       "source": "Observe the first real packets a WebRTC connection's activated ports carried in each negotiated direction, so its owner can record public flow. SDP, transport state and peer reports never count."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-binding-index-release.patch",
+      "sha256": "4a6e165425e6fa23ba5f436a06f56a880c2db182a24fba3e697db692e17255e0",
+      "source": "Record the release of the received-DTMF binding index and of the audio adoption slot. A final device or handoff cut that another holder refused waits for that release instead of ending; nothing is timed or retried blindly."
     }
   ]
 }
