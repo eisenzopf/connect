@@ -62,23 +62,11 @@ fn numbered(cid: &str, sdp: &str, index: usize) -> Value {
     value
 }
 fn record(f: &Fixture, operation: String) -> connect_protocol::transitions::OperationRecord {
-    let store = &f.server.store;
-    let key = store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    store
-        .execute_operation_action(
-            &key,
-            OperationAction::Get {
-                operation_id: operation,
-            },
-        )
-        .unwrap()
+    original_record(f, &f.client.credential, &operation)
 }
 
 /// The process is killed with SIGKILL, so no shutdown or drop settles
-/// anything, and its successor is killed between two recovery commits.
+/// anything, and its successor is killed as soon as it has settled them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_killed_server_settles_its_webrtc_offers_once_across_two_kills() {
     let mut f = configured("EdDSA", 16, None).await;
@@ -121,7 +109,7 @@ async fn a_killed_server_settles_its_webrtc_offers_once_across_two_kills() {
     let commands = || -> usize {
         journal
             .query_row(
-                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=41",
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=13",
                 [],
                 |r| r.get(0),
             )
@@ -148,8 +136,8 @@ async fn a_killed_server_settles_its_webrtc_offers_once_across_two_kills() {
     journal.execute_batch("ROLLBACK").unwrap();
     println!("second kill after {settled} of {OWED} settlements");
     assert!(
-        (1..OWED).contains(&settled),
-        "the second kill must land inside recovery: {settled} of {OWED}"
+        (1..=OWED).contains(&settled),
+        "the first recovery settles its offers in one commit: {settled} of {OWED}"
     );
 
     f.server = RunningCanonicalServer::start(config)
@@ -157,12 +145,10 @@ async fn a_killed_server_settles_its_webrtc_offers_once_across_two_kills() {
         .expect("the successor must open the killed server's state");
     for index in 0..OWED {
         let record = record(&f, format!("killed-offer-{index}"));
-        assert_eq!(record.state, OperationState::Failed, "{record:?}");
-        assert_eq!(record.effects.len(), 1, "never dispatched again");
-        assert_eq!(
-            record.problem.as_ref().map(|problem| &problem["code"]),
-            Some(&json!("interrupted"))
-        );
+        // Nobody can know whether the browser had taken the answer.
+        assert_eq!(record.state, OperationState::Unknown, "{record:?}");
+        nothing_stored(&record);
+        assert!(record.problem.is_none(), "{record:?}");
     }
     assert_eq!(
         commands(),
@@ -183,7 +169,7 @@ async fn a_killed_server_settles_its_webrtc_offers_once_across_two_kills() {
         update.original()
     );
     assert_eq!(update.original()["in_reply_to"], replay);
-    assert_eq!(update.original()["payload"]["state"], "failed");
+    assert_eq!(update.original()["payload"]["state"], "unknown");
     assert_eq!(ws.read().await.kind(), "ack");
     let sdp = caller.create_offer_and_gather().await.unwrap();
     ws.send(numbered(&cid, &sdp, OWED), true).await;

@@ -81,7 +81,9 @@ pub(super) async fn run(
     // The credential and the device are right, the physical peer is not.
     playing(b, c, async {
         let mut foreign = Peer::open_config(f, config).await;
-        denied_ready(&mut foreign, mute.clone()).await;
+        let mut borrowed = mute.clone();
+        borrowed["id"] = json!(uuid::Uuid::new_v4().to_string());
+        denied_ready(&mut foreign, borrowed).await;
         foreign.socket.close(None).await.unwrap();
     })
     .await;
@@ -162,18 +164,33 @@ pub(super) async fn run(
         )
         .await;
     }
-    // The other browser is still owned by the ledger, so this Session cannot
-    // vouch for it. That is a refusal, never a selection of nobody.
-    let listen = moved.request(
-        "stream.subscribe",
-        "rtc-moved-listen",
-        revision,
-        json!({"subscriptions":[{"from_participant":retained,"kinds":["audio"]}]}),
-    );
-    let refusal = playing(b, c, outcome(target, listen)).await;
-    assert_eq!(refusal["state"], "failed", "{refusal}");
-    assert_eq!(refusal["problem"]["code"], "forbidden", "{refusal}");
-    assert!(refusal.get("result").is_none());
+    // Stop hearing the other browser and hear it again. The person who stayed
+    // hears the moved browser all along.
+    for (kind, operation, payload, silent) in [
+        (
+            "stream.unsubscribe",
+            "rtc-moved-stop",
+            json!({"strm_ids":["rtc-audio-1"]}),
+            true,
+        ),
+        (
+            "stream.subscribe",
+            "rtc-moved-listen",
+            json!({"subscriptions":[{"from_participant":retained,"kinds":["audio"]}]}),
+            false,
+        ),
+    ] {
+        let request = moved.request(kind, operation, revision, payload);
+        let done = playing(b, c, outcome(target, request)).await;
+        assert_eq!(done["state"], "completed", "{operation} {done}");
+        revision += 1;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drain(b);
+        drain(c);
+        opus::tone(&mut c.audio, RETAINED, silent).await;
+        drain(b);
+        opus::tone(&mut b.audio, LIVE, false).await;
+    }
     heard(b, c, true).await;
     revision
 }

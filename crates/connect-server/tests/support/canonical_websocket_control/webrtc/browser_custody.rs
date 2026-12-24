@@ -1,7 +1,6 @@
 //! One browser connection has one name, one operation at a time and one
 //! credential, whichever part of the server owns it.
-use super::super::ice;
-use super::membership_change::{talk, Frames};
+use super::membership_change::{talk, talk_as, Frames};
 use super::*;
 
 /// Both people hear each other now, not only in frames that were waiting.
@@ -12,15 +11,15 @@ async fn both_hear(hears: &mut [Frames; 2]) {
     }
 }
 
-/// A successor credential for the same device and signing key.
-fn successor(f: &Fixture, config: &CanonicalClientConfig, operation: &str) -> (String, String) {
+/// A second credential for the same device and signing key, for `seconds`.
+fn successor(f: &Fixture, config: &CanonicalClientConfig, seconds: i64) -> String {
     let store = &f.server.store;
     let actor = store.authenticate(&config.credential).unwrap();
     let next = store
         .issue(
             &actor.identity_id,
             actor.scope.clone(),
-            chrono::Utc::now().timestamp() + 600,
+            chrono::Utc::now().timestamp() + seconds,
         )
         .unwrap();
     let bound = store
@@ -36,7 +35,7 @@ fn successor(f: &Fixture, config: &CanonicalClientConfig, operation: &str) -> (S
         .signing_key_revision_for_test(&admin, &config.signing_key_id)
         .unwrap();
     let command = ProvisioningCommand::SigningKey {
-        operation_id: operation.into(),
+        operation_id: "browser-successor".into(),
         identity_id: actor.identity_id,
         credential_id: next.id.clone(),
         device_id: config.device_id.clone(),
@@ -48,7 +47,19 @@ fn successor(f: &Fixture, config: &CanonicalClientConfig, operation: &str) -> (S
         expected_revision: Some(revision),
     };
     store.execute_provisioning(&admin, command).unwrap();
-    (next.id, next.token)
+    next.token
+}
+
+/// The first person no longer hears or is heard, at most `within` from now.
+async fn cut_off(hears: &mut [Frames; 2], within: Duration) {
+    let [gone, stays] = hears;
+    let quiet = Duration::from_millis(300);
+    tokio::time::timeout(within, async {
+        while let Ok(Some(_)) = tokio::time::timeout(quiet, gone.recv()).await {}
+    })
+    .await
+    .expect("a browser without a credential keeps its connection");
+    inaudible(stays).await;
 }
 
 async fn refresh(ws: &mut Peer, token: &str) -> Envelope {
@@ -62,65 +73,68 @@ async fn refresh(ws: &mut Peer, token: &str) -> Envelope {
     reply
 }
 
+/// The media side of a browser cannot take a new credential yet. The refusal
+/// must leave the call as it was, and the first credential still decides it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_browser_changes_its_credential_during_a_call_without_losing_audio() {
+async fn a_refused_credential_change_leaves_a_browser_call_as_it_was() {
     let mut talk = talk().await;
-    let (id, token) = successor(&talk.f, &talk.f.client, "browser-successor");
-    let old = talk.f.server.store.authenticate(&talk.f.client.credential);
-    let old = old.unwrap().credential_id;
+    let token = successor(&talk.f, &talk.f.client, 600);
+    let epochs = |f: &Fixture| {
+        BROWSER.map(|id| {
+            let held = f.server.store.held_origin_for_test(SESSION, id).unwrap();
+            held.credential_epoch()
+        })
+    };
+    assert_eq!(epochs(&talk.f), [0, 0]);
     let reply = refresh(&mut talk.sockets[0], &token).await;
-    assert_eq!(reply.kind(), "auth.session", "{:?}", reply.original());
-    let admin = talk.f.server.store.authenticate(&talk.f.admin).unwrap();
-    // The connection now stands on the successor alone.
-    talk.f.server.store.revoke(&admin, &old).unwrap();
+    assert_eq!(reply.kind(), "error", "{:?}", reply.original());
+    assert_eq!(reply.original()["payload"]["code"], 403);
+    assert_eq!(epochs(&talk.f), [0, 0]);
     both_hear(&mut talk.hears).await;
-    let mut config = talk.f.client.clone();
-    config.credential = token;
     let mute = json!({"action":"mute","streams":["rtc-audio-0"]});
     let mute = scoped(
         &talk.cid,
         0,
         "connection.update",
-        "mute-after-refresh",
+        "mute-after-refusal",
         2,
         mute,
     );
     command(&mut talk.sockets[0], mute).await;
-    completed(&talk.f, &config, "mute-after-refresh").await;
-    // Ending the successor ends the audio of this person only.
-    talk.f.server.store.revoke(&admin, &id).unwrap();
-    let [gone, stays] = &mut talk.hears;
-    let quiet = Duration::from_millis(300);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while let Ok(Some(_)) = tokio::time::timeout(quiet, gone.recv()).await {}
-    })
-    .await
-    .expect("a revoked browser keeps its connection");
-    inaudible(stays).await;
+    completed(&talk.f, &talk.f.client, "mute-after-refusal").await;
+    // Ending the first credential ends the audio of this person only.
+    let admin = talk.f.server.store.authenticate(&talk.f.admin).unwrap();
+    let old = talk.f.server.store.authenticate(&talk.f.client.credential);
+    let old = old.unwrap().credential_id;
+    talk.f.server.store.revoke(&admin, &old).unwrap();
+    cut_off(&mut talk.hears, Duration::from_secs(5)).await;
     talk.finish().await;
 }
 
-/// The restart is answered but not yet settled. It holds the connection, so
-/// the credential stays as it was and can change once the restart is done.
+/// A call lasts no longer than the credential it was opened with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_browser_cannot_change_its_credential_inside_a_network_restart() {
-    let mut talk = talk().await;
-    let browser = talk.browsers[0].peer.clone();
-    let sdp = browser.restart_ice_and_gather().await.unwrap();
-    let request = ice::request(&talk.cid, 2, 0, "restart-then-refresh", &sdp);
-    let answer = ice::answer(&mut talk.sockets[0], request).await;
-    let (_, token) = successor(&talk.f, &talk.f.client, "browser-successor");
-    let busy = refresh(&mut talk.sockets[0], &token).await;
-    assert_eq!(busy.kind(), "error", "{:?}", busy.original());
-    eprintln!("refresh inside a restart: {:?}", busy.original()["payload"]);
-    let row = record(&talk.f, &talk.f.client, "restart-then-refresh");
-    assert_eq!(row.state, OperationState::Preparing);
-    browser.set_remote_answer(&answer).await.unwrap();
-    completed(&talk.f, &talk.f.client, "restart-then-refresh").await;
+async fn a_browser_call_ends_for_the_person_whose_credential_expires() {
+    const LIFE: i64 = 30;
+    let mut opened = std::time::Instant::now();
+    let mut talk = talk_as(|f| {
+        opened = std::time::Instant::now();
+        let mut config = f.client.clone();
+        config.credential = successor(f, &f.client, LIFE);
+        config
+    })
+    .await;
     both_hear(&mut talk.hears).await;
-    let reply = refresh(&mut talk.sockets[0], &token).await;
-    assert_eq!(reply.kind(), "auth.session", "{:?}", reply.original());
-    both_hear(&mut talk.hears).await;
+    cut_off(&mut talk.hears, Duration::from_secs(LIFE as u64 + 4)).await;
+    let lasted = opened.elapsed();
+    println!("cut off {lasted:?} after the credential was issued");
+    assert!(lasted > Duration::from_secs(LIFE as u64 - 2), "{lasted:?}");
+    // The other person's connection is still there and still theirs.
+    let held = talk
+        .f
+        .server
+        .store
+        .held_origin_for_test(SESSION, BROWSER[1]);
+    assert!(held.is_ok());
     talk.finish().await;
 }
 
@@ -161,10 +175,11 @@ async fn one_connection_name_offered_twice_at_once_has_one_owner() {
     provision_config(&f, &f.client, 0).await;
     native::quic_endpoint(&f, &other);
     let (cid, _, _) = canonical_webtransport_media::accepted(&f, &other).await;
-    let mut ws = Peer::open(&f).await;
-    let mut app = CanonicalClient::open(other.clone()).await.unwrap();
     let mut winners = [0; 2];
     for round in 0..6 {
+        // An answered offer that nobody confirms keeps its own socket busy.
+        let mut ws = Peer::open(&f).await;
+        let mut app = CanonicalClient::open(other.clone()).await.unwrap();
         let name = format!("contested-{round}");
         let (peer, mut value) = proposal(&cid, 0, "sendrecv").await;
         value["connid"] = json!(name);
@@ -216,14 +231,10 @@ async fn one_connection_name_offered_twice_at_once_has_one_owner() {
         } else {
             assert_eq!(native.kind(), "error", "{:?}", native.original());
         }
-        while tokio::time::timeout(Duration::from_millis(100), ws.socket.next())
-            .await
-            .is_ok()
-        {}
         peer.close().await.unwrap();
+        ws.socket.close(None).await.unwrap();
+        app.shutdown().await.unwrap();
     }
     eprintln!("contested names won by the browser and the app: {winners:?}");
-    ws.socket.close(None).await.unwrap();
-    app.shutdown().await.unwrap();
     f.server.shutdown().await.unwrap();
 }

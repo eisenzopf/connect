@@ -218,6 +218,25 @@ actual peer close before recording Store retirement. SDP and ICE/DTLS leave the
 operation preparing, with no admitted managed Session Connection, media-ready result or fabricated
 lifecycle success. The default host continues to advertise control only.
 
+### One owner for every browser connection
+
+The in-memory Session owner holds a browser's media connection from its offer to
+its end, as it does for QUIC and WebTransport. The choice is made once, when the
+offer is admitted. Subscribe, unsubscribe, hold, mute, codec change, ICE restart
+and `connection.end` follow that owner. Results go to the Session journal; no
+setup state is stored.
+
+Two answers differ from the earlier browser path, and match native applications:
+
+- An offer that was answered but not confirmed when the server is killed is
+  settled as `unknown`. It was `failed` with `interrupted`. The server cannot
+  know whether the browser had taken the answer.
+- After the Endpoint is revoked, a repeated offer is refused with 503
+  (`temporarily_unavailable`). It returned the earlier outcome. That outcome
+  stays readable with `operation.get`.
+
+The recorded attempt of a browser command is no longer listed under `effects`
+of its operation.
 
 Temporary metadata contention grants no IO. RTC setup and answer observations
 wait for fresh read admission within the original preparation/observation deadline,

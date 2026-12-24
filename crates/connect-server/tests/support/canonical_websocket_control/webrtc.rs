@@ -20,6 +20,12 @@ use rvoip_webrtc::{
     WebRtcConfig,
 };
 
+/// The Session owner keeps the attempt of a browser command in memory, so the
+/// public record names no stored effect. Tests count attempts at the adapter.
+fn nothing_stored(record: &connect_protocol::transitions::OperationRecord) {
+    assert!(record.effects.is_empty(), "{record:?}");
+}
+
 fn audio_config() -> WebRtcConfig {
     let mut c = WebRtcConfig::loopback();
     c.capabilities.audio_codecs = vec![CodecInfo::from_name_with_defaults("g.711-mu")];
@@ -130,13 +136,17 @@ fn original_record(
     let owner = f.server.store.authenticate(credential).unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let get = OperationAction::Get {
-            operation_id: operation.into(),
+        let service = &f.server.service;
+        let read = match service.session_operation_for_test(&owner.credential_id, operation) {
+            Ok(Some(live)) => return live,
+            Ok(None) => f.server.store.execute_operation_action(
+                &owner.credential_id,
+                OperationAction::Get {
+                    operation_id: operation.into(),
+                },
+            ),
+            Err(refused) => Err(refused),
         };
-        let read = f
-            .server
-            .store
-            .execute_operation_action(&owner.credential_id, get);
         match read {
             Err(busy) if busy.code == "authority-busy" && std::time::Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5));
@@ -259,7 +269,7 @@ async fn signed_wss_webrtc_answers_original_scope_once_and_joins_rtc_before_reti
         drop(ws);
         retired(&f, &host).await;
         caller.close().await.unwrap();
-        assert_eq!(status(&f).effects.len(), 1);
+        nothing_stored(&status(&f));
         f.server.shutdown().await.unwrap();
     }
 }
@@ -421,28 +431,21 @@ async fn current_endpoint_revocation_after_signed_sdp_retires_rtc_and_preserves_
     .unwrap()
     .unwrap();
     retired(&f, &host).await;
-    assert_eq!(status(&f).effects.len(), 1);
+    nothing_stored(&status(&f));
+    assert_eq!(host.adapter().total_allocations(), 1);
     assert!(status(&f).result.is_none());
     ws.create(&f).await;
     let mut replay = original;
     replay["id"] = json!(uuid::Uuid::new_v4().to_string());
+    // The revoked Endpoint takes no offer, not even a repeated one. The
+    // outcome stays readable as an operation, which grants no media.
     let replay_id = ws.send(replay, true).await;
-    // Exact historical replay remains readable under current credential/member
-    // authorization. It cannot allocate media through the revoked Endpoint.
-    let mut observed = false;
-    for _ in 0..128 {
-        let frame = ws.read().await;
-        assert_eq!(frame.original()["in_reply_to"], replay_id);
-        assert_ne!(frame.kind(), "connection.answer");
-        if frame.kind() == "operation.updated" {
-            assert_eq!(frame.original()["payload"]["state"], "failed");
-            observed = true;
-        }
-        if frame.kind() == "ack" {
-            break;
-        }
-    }
-    assert!(observed);
+    let refusal = ws.read().await;
+    assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+    assert_eq!(refusal.original()["in_reply_to"], replay_id);
+    assert_eq!(refusal.original()["payload"]["code"], 503);
+    assert_eq!(status(&f).state, OperationState::Failed);
+    assert_eq!(host.adapter().total_allocations(), 1);
     assert_eq!(host.available_slots(), 1);
     caller.close().await.unwrap();
     ws.socket.close(None).await.unwrap();
@@ -657,7 +660,7 @@ async fn signed_wss_quarantined_sdp_answer_progresses_under_real_domain_writer()
                 .staged_controller(&core_id)
                 .ok_or_else(|| "original controller missing".to_owned())?;
             let bindings = controller.active_bindings();
-            if completed.effects.len() != 1
+            if !completed.effects.is_empty()
                 || completed.connection_id.as_deref() != Some("wss-webrtc-connection")
                 || completed.result.as_ref().map(|v| &v["streams"])
                     != Some(&json!(["original-audio"]))

@@ -112,6 +112,8 @@ impl Store {
         let mut jobs = Vec::new();
         for origin in origins {
             let active = origin.session_active().ok_or_else(Error::forbidden)?;
+            // A browser's codec needs a new SDP exchange, which no command
+            // starts. It keeps its codec, whoever changes the preference.
             if !matches!(
                 active.view.endpoint_transport,
                 EndpointTransport::Quic | EndpointTransport::Webtransport

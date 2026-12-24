@@ -58,31 +58,33 @@ async fn scenario(stop_while_held: bool) {
         assert_eq!(reply.kind(), "ack");
         assert_eq!(reply.original()["in_reply_to"], request);
     }
-    if stop_while_held {
-        let began = tokio::time::Instant::now();
-        let drain = f.server.service.drain_canonical_runtime();
-        let stopped = tokio::time::timeout(Duration::from_secs(4), drain).await;
-        eprintln!("drain while held: {stopped:?} after {:?}", began.elapsed());
-        drop(held);
+    assert_eq!(host.adapter().total_allocations(), 1);
+    caller.close().await.unwrap();
+    independent.shutdown().await.unwrap();
+    // The Session owner records the end without the conversation, so neither
+    // the outcome nor a stop has to wait for whoever holds it.
+    let held = if stop_while_held {
+        Some(held)
     } else {
         drop(held);
         retired(&f, &host).await;
-        let ended = status(&f);
-        assert_eq!(ended.state, OperationState::Failed);
-        assert_eq!(ended.effects.len(), original.effects.len());
-        for (ended, original) in ended.effects.iter().zip(&original.effects) {
-            assert_eq!(ended.attempt, original.attempt);
+        None
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let ended = status(&f);
+            if ended.state != OperationState::Preparing {
+                break ended;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    }
-    assert_eq!(host.adapter().total_allocations(), 1);
-    caller.close().await.unwrap();
-    let independent = independent.shutdown().await;
-    let server = f.server.shutdown().await;
-    eprintln!("independent {independent:?}, server {server:?}");
-    if !stop_while_held {
-        independent.unwrap();
-        server.unwrap();
-    }
+    })
+    .await
+    .expect("the end of a browser waits for the conversation");
+    assert_eq!(ended.state, OperationState::Failed);
+    nothing_stored(&ended);
+    f.server.shutdown().await.unwrap();
+    drop(held);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -91,6 +93,6 @@ async fn original_rtc_cleanup_wait_retains_one_attempt_and_unrelated_control_pro
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn original_rtc_cleanup_wait_reports_unsettled_custody_at_original_stop_cutoff() {
+async fn a_stop_settles_a_browser_that_left_while_its_conversation_is_held() {
     scenario(true).await;
 }

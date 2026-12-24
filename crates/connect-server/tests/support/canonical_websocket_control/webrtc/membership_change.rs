@@ -18,12 +18,18 @@ pub(super) struct Talk {
 }
 
 pub(super) async fn talk() -> Talk {
-    let f = configured_end_scope("EdDSA", 12, None, true).await;
+    talk_as(|f| f.client.clone()).await
+}
+
+/// The first person speaks with the credential that `first` chooses.
+pub(super) async fn talk_as(first: impl FnOnce(&Fixture) -> CanonicalClientConfig) -> Talk {
+    let mut f = configured_end_scope("EdDSA", 12, None, true).await;
     let _host = host(&f).await;
     let other = canonical_webtransport_media::other(&f);
     provision_config(&f, &f.client, 0).await;
     provision_config(&f, &other, 1).await;
     let (cid, initiator, recipient) = canonical_webtransport_media::accepted(&f, &other).await;
+    f.client = first(&f);
     let mut first = Peer::open(&f).await;
     let mut second = Peer::open_config(&f, &other).await;
     let a = Browser::join(&f, &mut first, &f.client, &cid, 0).await;

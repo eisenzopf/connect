@@ -70,7 +70,11 @@ impl NativeOfferRuntimeObservation for Closed<'_> {
 }
 
 impl Runtime {
-    pub(super) async fn retire_webrtc(&self, mut owned: Owned) -> Result<()> {
+    pub(super) async fn retire_webrtc(
+        &self,
+        mut owned: Owned,
+        explicit_end: Option<Box<dyn crate::canonical_native_streams::end::Claim>>,
+    ) -> Result<()> {
         owned.join_original(self).await?;
         if let (Some(id), Some(entry)) = (&owned.id, &owned.entry) {
             entry.physical_retirement.before_detach(&self.stop).await;
@@ -93,6 +97,9 @@ impl Runtime {
                 operation.released(self, fact.as_ref()).await?;
                 if let Some(token) = retirement {
                     token.committed();
+                }
+                if let (Some(claim), Some(fact)) = (explicit_end, fact) {
+                    claim.released(fact);
                 }
                 if let Some(held) = settlement {
                     held.committed();

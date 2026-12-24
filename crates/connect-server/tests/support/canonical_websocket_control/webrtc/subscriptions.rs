@@ -82,7 +82,7 @@ async fn completed(
         }
         if !matches!(
             r.state,
-            OperationState::Accepted | OperationState::Preparing
+            OperationState::Accepted | OperationState::Preparing | OperationState::Committing
         ) {
             let checkpoint = match op {
                 "rtc-ice-restart-0" => "restart-0",
@@ -122,7 +122,7 @@ async fn completed(
         assert!(
             matches!(
                 r.state,
-                OperationState::Accepted | OperationState::Preparing
+                OperationState::Accepted | OperationState::Preparing | OperationState::Committing
             ),
             "{r:?}"
         );
@@ -138,6 +138,25 @@ async fn completed(
                 .await
                 .is_err();
     }
+}
+/// The outcome of an offer whose media is already gone. The Session owner
+/// releases the media first and then records how the offer ended.
+async fn settled(
+    f: &Fixture,
+    c: &CanonicalClientConfig,
+    op: &str,
+) -> connect_protocol::transitions::OperationRecord {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let ended = record(f, c, op);
+            if ended.state.terminal() {
+                return ended;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a released offer is settled")
 }
 async fn command(ws: &mut Peer, value: Value) {
     let id = ws.send(value, true).await;
@@ -587,7 +606,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
     command(&mut first, replay).await;
     assert_eq!(record(&f, &f.client, "rtc-select-a"), original);
     assert_eq!(controllers[0].revision(), 2);
-    assert_eq!(original.effects.len(), 1);
+    nothing_stored(&original);
     assert_eq!(host.adapter().total_allocations(), 2);
     command(
         &mut first,
@@ -776,7 +795,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         command(&mut first, request.clone()).await;
         let ended = completed(&f, &f.client, "rtc-end-a").await;
         assert_eq!(ended.result.as_ref().unwrap()["ended"], true);
-        assert_eq!(ended.effects.len(), 1);
+        nothing_stored(&ended);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if host.adapter().route_count() == 1

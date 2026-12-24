@@ -3,13 +3,12 @@
 //! so none of them can disagree about who owns a connection.
 use connect_protocol::provisioning::EndpointTransport;
 
-/// Browsers still offer through the ledger, and a phone call is never offered
-/// this way at all. Adding a transport moves only its new connections to the
-/// Session owner; a connection never changes owner afterwards.
+/// Native apps and browsers. A phone call is never offered this way at all.
+/// A connection never changes owner after its first offer.
 pub(in crate::peer_authority) fn session_owned(transport: &EndpointTransport) -> bool {
     matches!(
         transport,
-        EndpointTransport::Quic | EndpointTransport::Webtransport
+        EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
     )
 }
 
@@ -18,12 +17,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_native_media_is_owned_from_its_first_offer() {
+    fn every_signed_media_offer_is_owned_from_its_first_offer() {
         use EndpointTransport::*;
-        for transport in [Quic, Webtransport] {
+        for transport in [Quic, Webtransport, Webrtc] {
             assert!(session_owned(&transport), "{transport:?}");
         }
-        for transport in [Webrtc, Sip, Telephone, Sms, VapiVoice, VapiChat, Connector] {
+        for transport in [Sip, Telephone, Sms, VapiVoice, VapiChat, Connector] {
             assert!(!session_owned(&transport), "{transport:?}");
         }
     }

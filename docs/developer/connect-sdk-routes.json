@@ -4994,7 +4994,7 @@
         "layer": "service",
         "fn": "Runtime::native_stream",
         "ref": "crates/connect-service/src/canonical_native_streams.rs:44",
-        "note": "WebSocket uses webrtc_stream except Session-backed connection.end. ICE restart needs the original WebRTC peer."
+        "note": "A WebSocket command follows the Session owner, as on every other transport. ICE restart needs the original WebRTC peer."
       },
       {
         "layer": "service",
@@ -5426,7 +5426,7 @@
         "layer": "service",
         "fn": "Runtime::native_stream",
         "ref": "crates/connect-service/src/canonical_native_streams.rs:44",
-        "note": "WebSocket uses webrtc_stream except Session-backed connection.end. ICE restart needs the original WebRTC peer."
+        "note": "A WebSocket command follows the Session owner, as on every other transport. ICE restart needs the original WebRTC peer."
       },
       {
         "layer": "service",
@@ -5636,7 +5636,7 @@
         "layer": "service",
         "fn": "Runtime::native_stream",
         "ref": "crates/connect-service/src/canonical_native_streams.rs:44",
-        "note": "WebSocket uses webrtc_stream except Session-backed connection.end. ICE restart needs the original WebRTC peer."
+        "note": "A WebSocket command follows the Session owner, as on every other transport. ICE restart needs the original WebRTC peer."
       },
       {
         "layer": "service",
@@ -5860,7 +5860,7 @@
         "layer": "service",
         "fn": "Runtime::native_stream",
         "ref": "crates/connect-service/src/canonical_native_streams.rs:44",
-        "note": "WebSocket uses webrtc_stream except Session-backed connection.end. ICE restart needs the original WebRTC peer."
+        "note": "A WebSocket command follows the Session owner, as on every other transport. ICE restart needs the original WebRTC peer."
       },
       {
         "layer": "service",
