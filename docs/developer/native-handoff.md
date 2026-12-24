@@ -270,6 +270,37 @@ Cancellation, stale topology, policy denial and uncertainty are not readiness re
 request, declared ready row or generic receipt cannot stand in for actual decoded
 duplex readiness, current policy or the actual role/media commit.
 
+### When the caller is on a phone
+
+The Connection a handoff retains may be a phone that this server called. The
+phone is not called again: its call goes on, and its audio changes hands with the
+same switch as everyone else's.
+
+- **Who hears whom.** The new agent and the phone hear each other. A former agent
+  who stays with `observe` listens to both and is heard by neither. Everyone else
+  who listened before is outside the new audience, as after any handoff, and
+  asking again is refused. Nothing sent before the switch comes out later than
+  200 ms after it.
+- **Why the new agent may.** A phone is normally heard only by those named in the
+  invitation that called it. The completed handoff stands in for that one
+  condition. Both credentials, their recipient lists, memberships and roles are
+  still checked, and a later handoff ends what an earlier one gave.
+- **Key presses** go the way the sound goes. A former agent who listens gets the
+  phone's keys and can send it none. A key held down over the switch reaches at
+  most one side.
+- **Hang-ups and lost permission.** Before the switch the handoff ends as failed,
+  and nothing changes for the others. After it, the sound stops in both
+  directions. If the new agent loses permission before the result is written, the
+  effect is `confirmed` and the operation stays `preparing`, as described above.
+
+These are refused:
+
+- a phone as the outgoing or the incoming side of a handoff: not supported yet;
+- a phone whose call moved to it from another device: not supported yet;
+- a handoff between others that does not name a phone in the same call;
+- a private consultation by the new agent after the handoff. The call goes on as
+  it was.
+
 ### When a prepared handoff can no longer switch
 
 A Rust Session-owned handoff that is reserved but has not switched ends at once
