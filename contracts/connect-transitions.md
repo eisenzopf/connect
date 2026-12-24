@@ -372,6 +372,10 @@ gave the call when it ended that very consultation. Until then it still refuses
 every handoff by that Connection, and a consultation that no completed handoff
 ended still holds its remote.
 
+That agent becomes public at the confirmed commit of the handoff, for presence,
+key tones and device changes too. Accepting or preparing the handoff changes
+nothing, and while its commit is unknown the agent stays private.
+
 A handoff closes the audience of the previous one only while that audience is
 still the public one. Once a consultation has taken the audience over, the
 consultation's own end or return accounts for it, and the next handoff neither

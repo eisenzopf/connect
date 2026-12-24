@@ -53,7 +53,7 @@ impl Fixture {
         // writer must already be gone rather than self-blocking that admission.
         let uuid = store.pending_record_intents(1).unwrap().pop().unwrap();
         store.finalize_record_intent(&uuid,|intent| {
-   let mut rules=vec![json!({"id":"document","metadata_retention":{"kind":"until-deleted"}}),json!({"id":"session.outcome"}),json!({"id":"session.capture"}),json!({"id":"appearance.0"}),json!({"id":"appearance.1"})];
+   let mut rules=vec![json!({"id":"document","metadata_retention":{"kind":"until-deleted"}}),json!({"id":"session.outcome"}),json!({"id":"session.capture"}),json!({"id":"appearance.0","target":{"kind":"party","index":0}}),json!({"id":"appearance.1","target":{"kind":"party","index":1}})];
    let mut epochs=vec![RecordSourceEpoch{source_group:"session".into(),participant_id:"part_a".into(),membership_epoch:1},RecordSourceEpoch{source_group:"session".into(),participant_id:"part_b".into(),membership_epoch:1}];
    if private {rules.push(json!({"id":"connection.0"}));epochs.push(RecordSourceEpoch{source_group:"connection.0".into(),participant_id:"part_b".into(),membership_epoch:1});}
    Ok((RecordBytes{uuid:intent.uuid.clone(),body:serde_json::to_vec(&json!({"uuid":intent.uuid,"parties":[{"connect_participant_id":"part_a"},{"connect_participant_id":"part_b"}],"analysis":[{"body":{"state":"cancelled"}},{"body":{"appearance_omissions":0,"connection_omissions":0,"audience_omissions":0}}]})).unwrap(),manifest:serde_json::to_vec(&json!({"policy":"connect-session-metadata-v1","sources":rules})).unwrap()},epochs))
@@ -752,7 +752,7 @@ fn readiness_document_cutoff_and_unavailable_metadata_refuse_before_retention_wo
         let until = crate::now() + if change == 1 { -1 } else { 30 };
         let mut manifest = json!({"policy":"connect-session-metadata-v1","sources":[
             {"id":"document","target":{"kind":"document"},"metadata_retention":{"kind":"until","until":chrono::DateTime::from_timestamp(until,0).unwrap()}},
-            {"id":"session.outcome"},{"id":"session.capture"},{"id":"appearance.0"},{"id":"appearance.1"}]});
+            {"id":"session.outcome"},{"id":"session.capture"},{"id":"appearance.0","target":{"kind":"party","index":0}},{"id":"appearance.1","target":{"kind":"party","index":1}}]});
         if change == 2 {
             manifest["sources"][0]["state"] = json!("metadata-unavailable");
         }

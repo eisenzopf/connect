@@ -403,14 +403,8 @@ pub(super) fn participant_sources(
         let id = rule["id"].as_str().ok_or_else(Error::storage)?;
         let permit = if matches!(id, "document" | "session.outcome") {
             true
-        } else if let Some(index) = id
-            .strip_prefix("appearance.")
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            let subject = body["parties"]
-                .get(index)
-                .and_then(|p| p["connect_participant_id"].as_str());
-            if let Some(subject) = subject {
+        } else if id.starts_with("appearance.") {
+            if let Some(subject) = mutations::appearance(body, rule)? {
                 let identity = crate::membership::journal::appearance(c, subject)?
                     .filter(|(cid, _)| cid == &intent.conversation_id)
                     .map(|(_, who)| who);
@@ -468,14 +462,8 @@ fn tenant_sources(
         let id = rule["id"].as_str().ok_or_else(Error::storage)?;
         let permit = if matches!(id, "document" | "session.outcome") {
             true
-        } else if let Some(index) = id
-            .strip_prefix("appearance.")
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            if let Some(pid) = body["parties"]
-                .get(index)
-                .and_then(|v| v["connect_participant_id"].as_str())
-            {
+        } else if id.starts_with("appearance.") {
+            if let Some(pid) = mutations::appearance(body, rule)? {
                 let owner = crate::membership::journal::appearance(c, pid)?
                     .filter(|(cid, _)| cid == &intent.conversation_id)
                     .map(|(_, who)| who);
