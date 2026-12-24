@@ -4256,6 +4256,12 @@
       "path": "patches/rvoip/connect-webrtc-first-media-flow.patch",
       "sha256": "e00c81050decc2e934a132d7d163d88b7ddcbe5c44c81f516b4fdf1c32565120",
       "source": "Observe the first real packets a WebRTC connection's activated ports carried in each negotiated direction, so its owner can record public flow. SDP, transport state and peer reports never count."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-uneven-source-stamps.patch",
+      "sha256": "e49e27e0044aff41d96d5e0fc950631b8bd81ae445adc5189854e4c8d813026c",
+      "source": "Keep decoded original frames when a sender's RTP stamps are uneven by less than a quantum or repeat. Give each repeated stamp its own output stamp. Jumps beyond 200 ms or before the previous packet still start a new programme."
     }
   ]
 }
