@@ -314,6 +314,53 @@ async fn operation_grant_keeps_one_exact_read_and_never_turns_eviction_into_acce
     r.stop.cancel();
 }
 
+/// A browser that asks while its finished move is being saved must still
+/// see what the move had reached. An answer without it ends a good call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_answer_describes_the_move_until_its_finished_record_does() {
+    use connect_protocol::transitions::OperationState;
+    let r = rig();
+    let (request, _) = with_command("saving");
+    let key = request.key.clone();
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    prepared(&r, "saving").await;
+    let live = r.replacer.observe_operation(&key).unwrap().unwrap();
+    let record = live.scope.record.clone();
+    let reported = || r.carriers.lock().reported(&record).map(|_| ());
+    let acting = || r.carriers.lock().target(&record).map(|_| ());
+    let status = |facts: &dyn Fn() -> Option<()>| {
+        let (seen, facts) = r
+            .replacer
+            .observed_with(&live, &key, &record, facts)
+            .unwrap();
+        (seen.state, facts)
+    };
+    assert_eq!(status(&reported), (OperationState::Preparing, Some(())));
+    let plan = ready_and_cut(&r, "saving").await;
+    r.sink.hold();
+    let saving = r.sink.finishing.notified();
+    publish_observation(&r, &plan.attempt);
+    saving.await;
+    // Nothing may act on the move any more, but it can still be described.
+    assert_eq!(acting(), None);
+    assert_eq!(status(&reported), (OperationState::Committing, Some(())));
+
+    // The record is read while the save is held. The move then finishes
+    // before its facts are read, so the answer must be the finished one.
+    let finished_between = || {
+        r.sink.release();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while reported().is_some() {
+            assert!(std::time::Instant::now() < until, "the save never ended");
+            std::thread::yield_now();
+        }
+        reported()
+    };
+    let answer = tokio::task::block_in_place(|| status(&finished_between));
+    assert_eq!(answer, (OperationState::Completed, None));
+    r.stop.cancel();
+}
+
 #[tokio::test]
 async fn cancellation_guard_never_waits_or_signals_a_readmitted_replacement() {
     let r = rig();
