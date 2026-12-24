@@ -96,12 +96,18 @@ async fn exercise(algorithm: &str, complete: bool) {
 }
 
 async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool) {
-    exercise_admission(algorithm, complete, pending_signal, false).await
+    exercise_admission(algorithm, complete, pending_signal, false, false).await
+}
+/// The consulted person is on the telephone and hangs up. Nobody asks for the
+/// call back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_hanging_up_gives_the_call_back() {
+    exercise_admission("EdDSA", true, false, false, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_public_sip_original_refuses_receiver_added_after_the_invitation() {
-    exercise_admission("EdDSA", true, false, true).await;
+    exercise_admission("EdDSA", true, false, true, false).await;
 }
 
 // Membership in the conversation is insufficient. The original SIP invitation
@@ -173,7 +179,13 @@ async fn original_receiver(
     }
 }
 
-async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: bool, late: bool) {
+async fn exercise_admission(
+    algorithm: &str,
+    complete: bool,
+    pending_signal: bool,
+    late: bool,
+    hangs_up: bool,
+) {
     let ConfiguredInitial { f, peer, .. } = if complete {
         configured_initial_human(algorithm).await
     } else {
@@ -509,6 +521,7 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
             public_media,
             public_dialog,
             pending_signal,
+            hangs_up,
         )
         .await;
         drop(db);
