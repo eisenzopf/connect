@@ -4250,6 +4250,12 @@
       "path": "patches/rvoip/connect-uneven-source-stamps.patch",
       "sha256": "4e27cd24aad454fce67a36a69ddb9ab98c33646d738120005950544c0b5dd6fa",
       "source": "Keep decoded original frames when a sender's RTP stamps are uneven by less than a quantum or repeat. Give each repeated stamp its own output stamp and go on in whole quanta until the source has caught up. Jumps beyond 200 ms or before the previous packet still start a new programme."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-operation-limit-after-standstill.patch",
+      "sha256": "61db908d3a77b1a10dbd2fc521b4e18e733626768dae6bab07113415159703f9",
+      "source": "Give a SIP operation its time once more when its limit woke at least half a second late, because the process stood still. The second limit is hard."
     }
   ]
 }
