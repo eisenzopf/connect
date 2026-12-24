@@ -21,6 +21,8 @@ use std::sync::{
 use tokio::sync::mpsc;
 #[path = "provider/context_phases.rs"]
 mod context_phases;
+#[path = "provider/handoff.rs"]
+mod handoff;
 #[path = "provider/initialization_failure.rs"]
 mod initialization_failure;
 #[path = "provider/live.rs"]
@@ -77,6 +79,7 @@ pub(super) enum Case {
     AutomaticCancelCreationRecordOutage,
     AutomaticProviderCloseRecordOutage,
     AutomaticAiCaller,
+    AutomaticHandoff,
     AutomaticLostCreationResponse,
     AutomaticRecordWriteCancel,
     AutomaticRecordWriteExpiry,
@@ -113,6 +116,7 @@ impl Case {
                 | Self::AutomaticCancelCreationRecordOutage
                 | Self::AutomaticProviderCloseRecordOutage
                 | Self::AutomaticAiCaller
+                | Self::AutomaticHandoff
                 | Self::AutomaticLostCreationResponse
                 | Self::AutomaticRecordWriteCancel
                 | Self::AutomaticRecordWriteExpiry
@@ -562,6 +566,16 @@ pub(super) async fn case(
     let primary = prior.remove(0);
     let remote = prior.remove(0);
     clients = vec![remote, primary];
+    if mode == Case::AutomaticHandoff {
+        // A handoff needs an active Session, in which every member has spoken.
+        let primary = clients.pop().unwrap();
+        let mut pair = vec![public, primary];
+        let clock = tokio::time::Instant::now();
+        clocked_audio_reaches(&mut pair, public_handle, th, 123000, clock).await;
+        clients.push(pair.pop().unwrap());
+        public = pair.pop().unwrap();
+        assert_eq!(session_now(&f).state, "active");
+    }
     clients[1]
         .send_message(
             "private-provider-history-send",
@@ -1047,7 +1061,16 @@ pub(super) async fn case(
             );
             signed.shutdown().await.unwrap();
         } else {
-            let accepted = client.transition(command.clone()).await.unwrap();
+            // Setting up the private call must not interrupt the public one.
+            let accepted = if mode == Case::AutomaticCancelCreation {
+                let (accepted, ()) = tokio::join!(
+                    client.transition(command.clone()),
+                    clocked_audio(&mut clients, sh, th, 121100, remote_clock, 50)
+                );
+                accepted.unwrap()
+            } else {
+                client.transition(command.clone()).await.unwrap()
+            };
             for _ in 0..2 {
                 assert_eq!(
                     client
@@ -1063,13 +1086,16 @@ pub(super) async fn case(
         // used by consult.return; no Store read supplies the control argument.
         let mut page = None;
         let record = loop {
-            let snapshot = client
-                .conversation_snapshot(
-                    &cid,
-                    serde_json::from_value(json!({"page":page,"limit":100})).unwrap(),
-                )
-                .await
-                .unwrap();
+            // A writer that waits for the setup refuses new readers for a while.
+            let snapshot = live::unbusy_reply(async || {
+                client
+                    .conversation_snapshot(
+                        &cid,
+                        serde_json::from_value(json!({"page":page,"limit":100})).unwrap(),
+                    )
+                    .await
+            })
+            .await;
             let value = serde_json::to_value(snapshot).unwrap();
             if let Some(id) = value["items"]
                 .as_array()
@@ -1895,6 +1921,33 @@ pub(super) async fn case(
             for client in clients {
                 let _ = client.shutdown().await;
             }
+            server.abort();
+            return;
+        }
+        if mode == Case::AutomaticHandoff {
+            handoff::case(
+                &f,
+                &mut clients,
+                &mut public,
+                &private_config.identity_id,
+                &command,
+                &record_id,
+                &fixture,
+                &bridge,
+                [sh, th],
+                [remote_clock, primary_clock],
+            )
+            .await;
+            bridge.shutdown().await.unwrap();
+            assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
+            assert!(provider_closed(&f.config.database, &record_id));
+            let _ = public.shutdown().await;
+            for client in clients {
+                let _ = client.shutdown().await;
+            }
+            f.server.shutdown().await.unwrap();
             server.abort();
             return;
         }

@@ -121,6 +121,24 @@ pub(super) async fn unbusy<T>(mut work: impl FnMut() -> connect_protocol::Result
     }
 }
 
+/// Ask again, as a client does, while a request is refused as busy.
+pub(super) async fn unbusy_reply<T>(
+    mut request: impl AsyncFnMut() -> connect_client::Result<T>,
+) -> T {
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match request().await {
+            Ok(value) => return value,
+            Err(connect_client::ClientError::Application(error))
+                if error.code == "authority-busy" && tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("refused: {error:?}"),
+        }
+    }
+}
+
 /// Request a cancellation as a client does: a busy answer has changed nothing,
 /// and the same command is sent again. A request still under way at the
 /// provider may take five seconds. The decision must not wait for it.
