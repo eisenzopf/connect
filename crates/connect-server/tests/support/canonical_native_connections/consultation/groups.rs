@@ -142,6 +142,44 @@ async fn enroll_kind_with_scope(
     else {
         panic!()
     };
+    let config = if let Some(scope) = scope {
+        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
+    } else if handoff {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.extend([
+            "stream.subscribe".into(),
+            "stream.unsubscribe".into(),
+            "session.handoff".into(),
+        ]);
+        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
+    } else {
+        party_with_capabilities(f, &identity, index, true, vec!["audio".into()])
+    };
+    admit(
+        f,
+        owner,
+        cid,
+        name,
+        index,
+        public_media,
+        kind,
+        identity,
+        config,
+    )
+    .await
+}
+/// Add an existing identity to the conversation and its call.
+async fn admit(
+    f: &Fixture,
+    owner: &mut CanonicalClient,
+    cid: &str,
+    name: &str,
+    index: usize,
+    public_media: bool,
+    kind: IdentityKind,
+    identity: String,
+    config: CanonicalClientConfig,
+) -> Peer {
     let room = owner
         .list_conversations(Default::default())
         .await
@@ -165,19 +203,6 @@ async fn enroll_kind_with_scope(
     let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
     else {
         panic!()
-    };
-    let config = if let Some(scope) = scope {
-        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
-    } else if handoff {
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.extend([
-            "stream.subscribe".into(),
-            "stream.unsubscribe".into(),
-            "session.handoff".into(),
-        ]);
-        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
-    } else {
-        party_with_capabilities(f, &identity, index, true, vec!["audio".into()])
     };
     let mut client = CanonicalClient::open(config.clone()).await.unwrap();
     // Existing invitations preserve their original Session intent/capabilities.
@@ -943,17 +968,22 @@ async fn original_pair(
     ]
 }
 
-async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
+/// A running call between two people who hear each other: `RA` and `PA`.
+async fn public_call() -> (Fixture, Vec<Peer>, String) {
     let codecs::Running {
-        mut f,
+        f,
         clients,
         cid,
         sh,
         th,
     } = codecs::setup().await;
-    let mut peers = original_pair(&f, clients, &cid, sh, th).await;
-    // A signed receiver can select only members in its captured offer
-    // audience. Both ends of B must accept before either offer is admitted.
+    let peers = original_pair(&f, clients, &cid, sh, th).await;
+    (f, peers, cid)
+}
+async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
+    let (mut f, mut peers, cid) = public_call().await;
+    // Both ends of B accept before either offer is admitted, so each offer
+    // addresses the other.
     for (index, name) in [
         (201, "groups-candidate-a"),
         (202, "groups-primary-b"),
@@ -1270,3 +1300,6 @@ mod replacement;
 
 #[path = "groups/sdk_movements.rs"]
 mod sdk_movements;
+
+#[path = "groups/later_guest.rs"]
+mod later_guest;

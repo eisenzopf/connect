@@ -174,7 +174,7 @@ impl crate::NativeSessionCodecRead {
             return Err(Error::forbidden());
         }
         // Policy changes use only existing mutually addressed sources.
-        // They cannot add the later-receiver subscription exception.
+        // They cannot add the exception for somebody who joined later.
         let sources = store.selected_session_sources(receiver, false)?;
         self.require(store)?;
         Ok(sources)
@@ -209,33 +209,34 @@ impl NativeReconciliationRead {
 }
 
 impl Active {
-    // A later signed offer can subscribe to an existing public source
-    // already in its own exact audience. This is current media only: the
-    // later appearance never inherits the publisher's past offer, catalog,
-    // control, or journal. A re-admission is not a new participant.
-    fn later_receiver(&self, publisher: &Active) -> bool {
-        let receiver = &self.view.session;
-        let source = &publisher.view.session;
+    // Whether this offer is from somebody who joined after `earlier` was
+    // offered. The two may select each other's public media when the later
+    // offer addresses the earlier member. This is current media only: the
+    // later appearance never inherits the earlier member's past offer,
+    // catalog, control, or journal. A re-admission is not a new participant.
+    fn joined_after(&self, earlier: &Active) -> bool {
+        let later = &self.view.session;
+        let prior = &earlier.view.session;
         if self.audience.offer().is_none()
-            || publisher.audience.offer().is_none()
-            || receiver.session.id != source.session.id
-            || receiver.conversation_k != source.conversation_k
-            || receiver.session.conversation_id != source.session.conversation_id
-            || receiver.session.topology_revision <= source.session.topology_revision
-            || !self.audience.addressed_to(&receiver.actor)
-            || !publisher.audience.addressed_to(&source.actor)
+            || earlier.audience.offer().is_none()
+            || later.session.id != prior.session.id
+            || later.conversation_k != prior.conversation_k
+            || later.session.conversation_id != prior.session.conversation_id
+            || later.session.topology_revision <= prior.session.topology_revision
+            || !self.audience.addressed_to(&later.actor)
+            || !earlier.audience.addressed_to(&prior.actor)
         {
             return false;
         }
-        publisher.control_audience().is_ok_and(|original| {
+        earlier.control_audience().is_ok_and(|original| {
             original
                 .recipients
-                .binary_search(&receiver.actor.identity_id)
+                .binary_search(&later.actor.identity_id)
                 .is_err()
                 && !original
                     .epochs
                     .iter()
-                    .any(|(id, _)| id == &receiver.actor.participant_id)
+                    .any(|(id, _)| id == &later.actor.participant_id)
         })
     }
 }
@@ -271,10 +272,13 @@ impl Store {
             // selector. A codec change alone cannot authorize a new source.
             // session_media_read and the seal below require both current
             // physical roles and both independent credential ceilings.
-            if !active.audience.addressed_to(&peer.view.session.actor)
-                || !(peer.audience.addressed_to(&active.view.session.actor)
-                    || (subscription && active.later_receiver(peer)))
-            {
+            // Of two offers, only the later one can address somebody the other
+            // doesn't know yet. That is enough for an explicit subscription.
+            let selects = active.audience.addressed_to(&peer.view.session.actor)
+                || (subscription && peer.joined_after(active));
+            let addressed = peer.audience.addressed_to(&active.view.session.actor)
+                || (subscription && active.joined_after(peer));
+            if !selects || !addressed {
                 continue;
             }
             match self.session_media_read(receiver, Some(&origin), None) {
