@@ -424,25 +424,35 @@ pub(in super::super) async fn paused(
     if matches!(case, Case::OrdinaryAlias) {
         // The move becomes an ordinary connection while someone is talking.
         // Its audio may not depend on a Store read made at that moment.
+        let talk = tokio::time::Instant::now();
         let promoted = async {
             tokio::time::sleep(Duration::from_millis(500)).await;
             pause.release();
+            pause.left().await;
+            talk.elapsed()
         };
-        let (across, ()) = tokio::join!(
+        let (across, switched) = tokio::join!(
             heard(peers, 0, 2, "audio-across-ordinary-promotion"),
             promoted
         );
-        // A switch may take 100 ms. The talk before it shows what this
-        // machine loses without one.
+        // The talk lasts two seconds. Half a second of it, at least, has to
+        // come after the switch.
+        assert!(
+            switched < Duration::from_millis(1_500),
+            "the switch took until {switched:?}, too late for this talk"
+        );
+        // A switch may cut 100 ms, the limit that `replace_audio_probe` has for
+        // a device move. The talk before it shows what this machine loses
+        // without one.
         let before = public_before_projection
             .iter()
             .filter(|frame| frame.receiver == 2)
             .map(|frame| frame.number)
             .collect::<Vec<_>>();
-        let (before, across) = (longest_loss(&before, 0), longest_loss(&across, 25));
+        let (before, across) = (losses(&before, 0), losses(&across, 25));
         assert!(
-            across <= 5,
-            "promotion cut {across} frames in a row, the talk before it {before}"
+            across.longest <= 5 && across.total <= 10,
+            "promotion: {across:?}, the talk before it: {before:?}"
         );
     }
     pause.release();
@@ -599,18 +609,24 @@ async fn heard(peers: &mut [Peer], source: usize, receiver: usize, name: &str) -
         .collect()
 }
 
-/// The most frames missing in a row, at or after frame `from`, in a talk of
-/// at least 95 frames.
-fn longest_loss(heard: &[usize], from: usize) -> usize {
-    let mut longest = 0;
-    let mut missing = 0;
+#[derive(Debug)]
+struct Losses {
+    total: usize,
+    longest: usize,
+}
+
+/// The frames missing at or after frame `from`, in a talk of at least 95
+/// frames: all of them, and the most in a row.
+fn losses(heard: &[usize], from: usize) -> Losses {
+    let mut losses = Losses {
+        total: 0,
+        longest: 0,
+    };
+    let mut row = 0;
     for number in from..95 {
-        missing = if heard.contains(&number) {
-            0
-        } else {
-            missing + 1
-        };
-        longest = longest.max(missing);
+        row = if heard.contains(&number) { 0 } else { row + 1 };
+        losses.total += usize::from(row > 0);
+        losses.longest = losses.longest.max(row);
     }
-    longest
+    losses
 }
