@@ -40,10 +40,13 @@ fn envelope(kind: &str, payload: Value) -> Value {
     json!({"v":2,"type":kind,"id":format!("env_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"payload":payload})
 }
 fn signing_key() -> (Sig9421Signer, String) {
+    named_key("device-key")
+}
+fn named_key(id: &str) -> (Sig9421Signer, String) {
     let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
     (
-        Sig9421Signer::ed25519("device-key", bytes.as_ref()).unwrap(),
+        Sig9421Signer::ed25519(id, bytes.as_ref()).unwrap(),
         URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
     )
 }
@@ -1155,4 +1158,153 @@ async fn actual_tcp_blocked_signed_response_holds_revocation_until_key_deadline_
         .unwrap()
         .is_err());
     f.retire(0).await;
+}
+
+/// Sign in on a fresh connection and return the error frame for one command.
+async fn refusal(
+    f: &Fixture,
+    service: &Arc<Service>,
+    (token, device, signer): (&str, &str, &Sig9421Signer),
+    kind: &str,
+    room: &str,
+) -> Value {
+    let (server_signer, _) = signing_key();
+    let config = Arc::new(PeerConfig {
+        methods: Arc::new(AuthenticationMethods::new(Some(StoreValidator::canonical(
+            f.store.clone(),
+        )))),
+        verifier: Arc::new(Sig9421Verifier::new(StoreKeyResolver::new(f.store.clone()))),
+        signer: Arc::new(server_signer),
+        authority: f.policy.clone(),
+        pending_capacity: 8,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let physical = CancellationToken::new();
+    let _close = physical.clone().drop_guard();
+    let handler = CanonicalHandler::physical_factory(service.clone())
+        .handler(NativeTransportContext::new(
+            PeerTransport::Quic,
+            physical.clone(),
+            Instant::now() + Duration::from_secs(30),
+            (),
+        ))
+        .unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, writer) = stream.into_split();
+        CanonicalPeer::new(config, physical)
+            .unwrap()
+            .run(reader, writer, handler.as_ref())
+            .await
+    });
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let hello = json!({"auth_methods":["bearer"],"application_profiles":["connect/2"],"device":{"id":device,"kind":"desktop","platform":"fixture","sdk_version":"fixture"}});
+    write(&mut client, &envelope("auth.hello", hello)).await;
+    let challenge = read(&mut client).await;
+    let mut response = envelope(
+        "auth.response",
+        json!({"method":"bearer","credential":token}),
+    );
+    response["in_reply_to"] = challenge["id"].clone();
+    write(&mut client, &signer.sign(&response).unwrap()).await;
+    assert_eq!(read(&mut client).await["type"], "auth.session");
+    let payload = if kind == "conversation.subscribe" {
+        json!({"live":true})
+    } else {
+        json!({})
+    };
+    let mut command = envelope(kind, payload);
+    command["cid"] = json!(room);
+    write(&mut client, &signer.sign(&command).unwrap()).await;
+    let frame = read(&mut client).await;
+    assert_eq!(frame["type"], "error", "{frame}");
+    assert_eq!(frame["in_reply_to"], command["id"]);
+    frame["payload"].clone()
+}
+
+/// This Store has recorded Session history that no runtime serves, which is
+/// what a member meets while that history is temporarily unavailable. Only a
+/// member may learn it. Anyone else keeps the refusal for an unknown room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unavailable_history_is_temporary_for_a_member_and_a_plain_refusal_for_a_stranger() {
+    use connect_protocol::{Operation, Outcome};
+    let f = Fixture::new(8, 300).await;
+    let service = Service::new(f.store.clone());
+    let Outcome::Conversation(room) = service
+        .execute(
+            f.admin.clone(),
+            Operation::Create {
+                request_id: "room".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![]),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    let now = chrono::Utc::now().timestamp();
+    let stranger = f.store.create_identity("stranger").unwrap().id;
+    let key = f
+        .store
+        .issue(&stranger, Scope::collaboration(vec!["*".into()]), now + 600)
+        .unwrap();
+    let (signer, public_key) = named_key("stranger-key");
+    for command in [
+        ProvisioningCommand::Endpoint {
+            operation_id: "stranger-device".into(),
+            identity_id: stranger.clone(),
+            device: DeviceSpec {
+                id: "stranger-device".into(),
+                kind: "desktop".into(),
+                platform: "fixture".into(),
+            },
+            transport: EndpointTransport::Quic,
+            address: "quic://localhost:4445".into(),
+            capabilities: vec!["data".into()],
+            secret_ref: None,
+        },
+        ProvisioningCommand::SigningKey {
+            operation_id: "stranger-key".into(),
+            identity_id: stranger.clone(),
+            credential_id: key.id.clone(),
+            device_id: "stranger-device".into(),
+            key_id: "stranger-key".into(),
+            algorithm: SigningAlgorithm::EdDSA,
+            public_key,
+            not_before: now - 1,
+            expires_at: now + 300,
+            expected_revision: None,
+        },
+    ] {
+        f.store.execute_provisioning(&f.admin, command).unwrap();
+    }
+    let member = (f.token.as_str(), "device", &f.signer);
+    let other = (key.token.as_str(), "stranger-device", &signer);
+    // A page is read after admission and names the Session itself.
+    for (kind, category, reason) in [
+        ("conversation.get", "state", "session_unavailable"),
+        (
+            "conversation.subscribe",
+            "authorization",
+            "authority_unavailable",
+        ),
+    ] {
+        let temporary = refusal(&f, &service, member, kind, &room.id).await;
+        assert_eq!(temporary["code"], 503, "{kind}: {temporary}");
+        assert_eq!(temporary["category"], category, "{kind}: {temporary}");
+        assert_eq!(temporary["reason"], reason, "{kind}: {temporary}");
+
+        let refused = refusal(&f, &service, other, kind, &room.id).await;
+        assert_eq!(refused["code"], 403, "{kind}: {refused}");
+        assert_eq!(refused["category"], "auth");
+        assert_eq!(refused["reason"], "forbidden");
+        let unknown = format!("conv_{}", uuid::Uuid::new_v4().simple());
+        assert_eq!(
+            refusal(&f, &service, other, kind, &unknown).await,
+            refused,
+            "{kind} told a stranger that the room exists"
+        );
+    }
 }

@@ -580,7 +580,7 @@ impl StorePeerAuthority {
                 replacement::admit(&store, runtime.as_deref(), &request, &credentials, &wait)
                     .map_err(|error| {
                         observe_unavailable("peer-policy", command, "store-admit", &error);
-                        store_error(error)
+                        admission_error(&request.command, error)
                     })?;
             let mut bindings = credentials
                 .iter()
@@ -1097,6 +1097,19 @@ where
     }
 }
 
+/// Clients read `AuthorityUnavailable` as "nothing was recorded". An accepted
+/// command that prepares media repeats this same admission after its own work
+/// has begun and keeps the plain refusal. A subscription records nothing, and
+/// its admission checks the signer's credential, Device, key and current
+/// membership before it reads the history that may be unavailable.
+fn admission_error(command: &PeerCommand, error: connect_protocol::Error) -> DispatchError {
+    match command {
+        PeerCommand::Subscription(_) if error.code == "unavailable" => {
+            DispatchError::AuthorityUnavailable
+        }
+        _ => store_error(error),
+    }
+}
 fn store_error(error: connect_protocol::Error) -> DispatchError {
     match error.code.as_str() {
         "unauthorized" => DispatchError::Authentication,
@@ -1429,5 +1442,39 @@ mod busy_error_tests {
         })
         .await;
         assert_eq!(ended, Err(DispatchError::Authority));
+    }
+
+    #[test]
+    fn only_a_subscription_reports_a_temporary_condition_as_retryable() {
+        let temporary = || Error::new("unavailable", "Session receipt has not been published");
+        let subscription = PeerCommand::Subscription(connect_store::PeerSubscriptionCommand {
+            actor_epoch: None,
+            ceiling: None,
+            conversation_id: "room".into(),
+            query: Default::default(),
+            live: true,
+        });
+        assert_eq!(
+            admission_error(&subscription, temporary()),
+            DispatchError::AuthorityUnavailable
+        );
+        assert_eq!(
+            admission_error(&subscription, Error::forbidden()),
+            DispatchError::Authority
+        );
+        // These may be checked again after the command has recorded something.
+        for other in [
+            PeerCommand::Binding,
+            PeerCommand::Data {
+                conversation_id: "room".into(),
+                command: PeerDataCommand::MessageSend,
+            },
+        ] {
+            assert_eq!(
+                admission_error(&other, temporary()),
+                DispatchError::Authority
+            );
+        }
+        assert_eq!(store_error(temporary()), DispatchError::Authority);
     }
 }
