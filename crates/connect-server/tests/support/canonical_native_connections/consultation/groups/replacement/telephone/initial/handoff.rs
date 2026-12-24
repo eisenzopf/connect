@@ -461,17 +461,20 @@ pub(super) async fn exercise(
         let heard = person_speaks(&peer, &mut peers, GIVES, &[], "former-agent").await;
         assert_eq!(heard, 0, "the phone still hears its former agent");
     }
-    // The new agent's right comes with the handoff, so asking again keeps it,
-    // also for someone who came after the phone was called.
+    // A device that was prepared for a handoff, or asked in private, can't change
+    // what it listens to. That holds beside a caller on a device too. What the
+    // handoff gave its new agent stays.
     assert!(
-        asks_for_the_phone(&f, &mut peers[TAKES], cid, phone_participant).await,
-        "the new agent may not ask for the phone again"
+        !asks_for_the_phone(&f, &mut peers[TAKES], cid, phone_participant).await,
+        "a prepared device changed what it listens to"
     );
     let heard = phone_speaks(&peer, &mut peers).await;
     assert!(
         heard[TAKES] > 10,
         "the new agent lost the phone by asking again: {heard:?}"
     );
+    let heard = person_speaks(&peer, &mut peers, TAKES, hears_the_new_agent, "asked-again").await;
+    assert!(heard > 10, "the phone lost its new agent: {heard}");
     if way == Way::BesideOthers {
         // Nothing but a new permission brings a former listener back.
         let allowed = asks_for_the_phone(&f, &mut peers[2], cid, phone_participant).await;
