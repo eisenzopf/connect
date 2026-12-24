@@ -233,10 +233,7 @@ pub(crate) fn transition_admission_scopes(
     actor: &Actor,
     request: &TransitionRequest,
 ) -> Result<Vec<AuthorityScope>> {
-    actor.require(super::native_returns::scope(
-        request.intent.required_scope(),
-        &request.operation_id,
-    ))?;
+    actor.require(request.intent.required_scope())?;
     let tenant = authority::tenant(c, actor)?;
     if let Some(row) = rows::find(c, &tenant, &actor.identity_id, &request.operation_id)? {
         if row.ledger {

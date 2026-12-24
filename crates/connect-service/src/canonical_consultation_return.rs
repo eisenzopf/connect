@@ -1,7 +1,7 @@
 //! Restore only the actual original Core audience handle under fresh return authority.
 use crate::{
     canonical_consultation::{
-        descriptor, retry_metadata, store_call, MovementWait, ReceiverRetirements,
+        descriptor, outcome_record, retry_metadata, store_call, MovementWait, ReceiverRetirements,
     },
     canonical_media::consultation::{AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
@@ -413,16 +413,37 @@ impl Runtime {
         };
         let id = crate::canonical_consultation::live::original(origin.record_id())?;
         let (applied, unknown) = (Report::ReturnApplied(id.clone()), Report::ReturnUnknown(id));
-        let actual = self
-            .core
-            .change_staged_audio_audience_with_held(
-                &sid,
-                plan,
-                tokio::time::Instant::now() + Duration::from_secs(remaining),
-                invocation.cancel.clone(),
-                &invocation,
-            )
-            .await;
+        // A lock that Core found held for a moment refuses the switch and
+        // changes nothing. That may not end the return: the same attempt is
+        // tried again as soon as the lock is free, until its own deadline.
+        let until = tokio::time::Instant::now() + Duration::from_secs(remaining);
+        let mut busy = MovementWait::new(&self.media.store);
+        let actual = loop {
+            let armed = busy.arm();
+            let attempt = busy
+                .turn(self.core.change_staged_audio_audience_with_held(
+                    &sid,
+                    plan.clone(),
+                    until,
+                    invocation.cancel.clone(),
+                    &invocation,
+                ))
+                .await;
+            let refused = match attempt {
+                Err(error) if crate::canonical_runtime::audience_switch_busy(&error) => error,
+                done => break done,
+            };
+            if armed.is_err() {
+                break Err(refused);
+            }
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                stage = "return-core", ?refused, "The media core was busy and nothing has changed");
+            tokio::select! { biased;
+                _ = invocation.cancel.cancelled() => break Err(refused),
+                _ = tokio::time::sleep_until(until) => break Err(refused),
+                _ = busy.changed(true) => {}
+            }
+        };
         let (outcome, handle) = match actual {
             Ok(result) => result,
             Err(error) => {
@@ -446,7 +467,7 @@ impl Runtime {
         };
         // Core has restored the call. A failed record cannot undo that.
         self.tell_session(sid.as_str(), origin.consultation_record_id(), applied);
-        let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
+        let observation = outcome_record(&outcome);
         let receipt = AppliedReturn {
             receipt: Arc::new(attempt.applied(
                 observation,
@@ -642,7 +663,7 @@ async fn return_planning_pause(
 
 // Only historical metadata retries. The original worker owns the SAME attempt
 // after all cut/IO aliases leave, and never invokes another physical restore.
-async fn settle_return_recording<T, F, Fut>(
+pub(crate) async fn settle_return_recording<T, F, Fut>(
     mut changes: MovementWait<'_>,
     stop: &tokio_util::sync::CancellationToken,
     mut record: F,

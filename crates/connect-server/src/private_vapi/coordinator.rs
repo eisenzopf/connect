@@ -18,6 +18,8 @@ struct Job {
     ready: watch::Receiver<Option<Result<()>>>,
     state: watch::Receiver<PrivateVapiStatus>,
     task: JoinHandle<()>,
+    stop: CancellationToken,
+    silent: CancellationToken,
 }
 pub struct PrivateVapiCoordinator {
     service: Weak<Service>,
@@ -195,6 +197,8 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                 let (tx, rx) = watch::channel(None);
                 let (state, state_rx) = watch::channel(PrivateVapiStatus::Preparing);
                 let stop = self.stop.child_token();
+                let silent = CancellationToken::new();
+                let (cancel, audio) = (stop.clone(), silent.clone().drop_guard());
                 let secrets = self.secrets.clone();
                 let task = tokio::spawn(async move {
                     let origin = request.origin;
@@ -213,6 +217,7 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                         profile.profile.clone(),
                         secrets,
                         stop,
+                        audio,
                     )
                     .await
                     {
@@ -269,6 +274,8 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                         ready: rx.clone(),
                         state: state_rx,
                         task,
+                        stop: cancel,
+                        silent,
                     },
                 );
                 self.registered.notify_waiters();
@@ -281,6 +288,18 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
             }
             tokio::select! {_=self.stop.cancelled()=>return Err(problem("cancelled")),value=ready.changed()=>{value.map_err(|_|Error::storage())?;}}
         }
+    }
+    async fn silence(&self, record_id: &str) -> Result<()> {
+        let silent = {
+            let jobs = self.jobs.lock().map_err(|_| Error::storage())?;
+            let Some(job) = jobs.get(record_id) else {
+                return Ok(());
+            };
+            job.stop.cancel();
+            job.silent.clone()
+        };
+        silent.cancelled().await;
+        Ok(())
     }
     fn cancel(&self) {
         self.stop.cancel();

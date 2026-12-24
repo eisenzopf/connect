@@ -1,6 +1,6 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
-mod consultant;
+mod ending;
 pub(crate) mod live;
 #[cfg(test)]
 mod movement_wait_tests;
@@ -28,6 +28,8 @@ pub(crate) struct AppliedAudience {
     pub session: String,
     pub handle: PrivateConsultationHandle,
     pub receipt: Arc<connect_store::NativeConsultationApplied>,
+    /// The server gave this call back itself. Only its record may be missing.
+    ended: Option<Arc<connect_store::ConsultationEndApplied>>,
     confirmation_carried: bool,
     source_expires_at: i64,
     session_owner: Option<Arc<session_owner::Enrollment>>,
@@ -504,11 +506,6 @@ impl Runtime {
             return Err(preflight_timeout());
         }
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
-        // A telephone consultant holds no credential that can be revoked.
-        let consultant = read
-            .native_candidate()
-            .map(|origin| ConnectionId::from_string(origin.runtime_connection_id()))
-            .and_then(|id| self.media.entry(&id).ok());
         let invocation = AudienceInvocation {
             policy: self.media.clone(),
             plan: plan.audience().clone(),
@@ -561,14 +558,20 @@ impl Runtime {
                 return Err(denied(error));
             }
         };
-        // Core has switched. A failed record cannot undo that.
-        self.tell_session(sid.as_str(), &record, Report::Applied);
         let (outcome, handle) = applied;
-        let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
-        let receipt = Arc::new(attempt.applied(
-            observation,
-            crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())?,
-        )?);
+        let observation = outcome_record(&outcome);
+        let receipt =
+            crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())
+                .and_then(|metadata| attempt.applied(observation, metadata));
+        let receipt = match receipt {
+            Ok(receipt) => Arc::new(receipt),
+            Err(error) => {
+                // Core has switched, and nothing can restore the call later.
+                // The Session refuses a return and ends if somebody is lost.
+                self.tell_session(sid.as_str(), &record, Report::Applied);
+                return Err(error);
+            }
+        };
         self.consultation_audiences
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -578,6 +581,7 @@ impl Runtime {
                     session: sid.as_str().into(),
                     handle: handle.clone(),
                     receipt: receipt.clone(),
+                    ended: None,
                     original_receivers,
                     retirements,
                     source_expires_at: origin.request().expires_at,
@@ -585,6 +589,10 @@ impl Runtime {
                     confirmation_carried: false,
                 },
             );
+        // Core has switched. A failed record cannot undo that. The Session may
+        // answer at once that somebody was lost, so what a restore needs is
+        // kept first.
+        self.tell_session(sid.as_str(), &record, Report::Applied);
 
         // The sealed Core commit pins the exact unchanged native ports. This
         // carries confirmation; it is not another negotiation/readiness claim.
@@ -599,9 +607,6 @@ impl Runtime {
             applied.confirmation_carried = !carry_failed;
         }
         drop(invocation);
-        if let Some(consultant) = consultant {
-            self.watch_consultant(consultant, credential, record);
-        }
         self.settle_consultation(origin.record_id()).await
     }
     async fn settle_consultation(&self, record: &str) -> Result<()> {
@@ -736,6 +741,12 @@ impl Runtime {
         }
         Ok(())
     }
+}
+/// What Core reports about one change of who hears whom.
+pub(super) fn outcome_record(
+    outcome: &rvoip_core::staged_streams::audience::AudioAudienceOutcome,
+) -> serde_json::Value {
+    serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null})
 }
 pub(super) fn descriptor(
     plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,

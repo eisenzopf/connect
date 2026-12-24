@@ -200,6 +200,7 @@ impl Runtime {
         if decided.effects.contains(&Command::JournalSettleOriginal) {
             self.settle_expired_consultation(record);
         }
+        self.run_consultation_row(&decided);
     }
 
     /// Every other end is in the journal already. Only the Session's own

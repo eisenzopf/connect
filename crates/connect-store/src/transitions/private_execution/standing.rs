@@ -23,6 +23,9 @@ pub(super) fn attempt(previous: Option<&Attempt>) -> Floor {
             Floor::Public
         };
     }
+    if a.ended.is_some() {
+        return Floor::Public;
+    }
     match (a.origin.restore, a.started, a.applied.is_some()) {
         // An admitted return changes nothing until its one attempt begins.
         (true, false, _) => Floor::Private,
@@ -256,6 +259,8 @@ mod tests {
             fact_transfer_scope: true,
             fact_parties_present: true,
             event_definitely_not_applied: true,
+            fact_consultant_present: true,
+            fact_not_remote_alone: true,
             event_revision: Some(1),
             fact_revision: Some(1),
             event_now: Some(1),
@@ -284,7 +289,11 @@ mod tests {
                     Event::ConsultUnknown,
                     &["executor.reconcileOriginalCut"],
                 ),
-                ("applied", Event::ConsultApplied, &["journal.recordConsult"]),
+                (
+                    "applied",
+                    Event::ConsultAppliedPartiesPresent,
+                    &["journal.recordConsult"],
+                ),
                 (
                     "not applied",
                     Event::ConsultRefused,
@@ -307,7 +316,7 @@ mod tests {
                 ),
                 (
                     "return applied",
-                    Event::ReturnApplied,
+                    Event::ReturnAppliedWithAgent,
                     &["adapter.joinPrivateCandidate", "journal.recordReturn"],
                 ),
                 (

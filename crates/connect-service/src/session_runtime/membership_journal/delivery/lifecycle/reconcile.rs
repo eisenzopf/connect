@@ -60,6 +60,8 @@ pub(super) struct Snapshot {
     held: BTreeSet<String>,
     started: bool,
     generation: u64,
+    /// The server ended this Session itself and every connection is gone.
+    failed: bool,
 }
 
 fn capabilities(flows: &[Arc<Flow>]) -> Value {
@@ -390,6 +392,7 @@ impl Writer {
                 departures: BTreeMap::new(),
                 started: false,
                 generation: 0,
+                failed: s.member_session_failing() && s.can_release(),
             };
             let mut queue = events.lock();
             let live = queue.sessions.get_mut(sid).ok_or(Refusal::Unavailable)?;
@@ -599,6 +602,14 @@ impl Writer {
             let address = self.runtime.membership_address(slot, &directory.owner)?;
             self.host.publish(&self.views, &directory, address[2])?;
         }
+        if snapshot.failed {
+            let original = OriginalId::new(FAILED_CONSULTATION).map_err(|_| Refusal::WrongScope)?;
+            return self
+                .record_unrequested_end(server, &directory, slot, view, &snapshot, &original, |s| {
+                    s.member_failure_joined(&original)
+                })
+                .await;
+        }
         let Some(timer) = snapshot.timer.as_ref() else {
             return Ok(());
         };
@@ -617,7 +628,7 @@ impl Writer {
         directory: &Arc<Directory>,
         slot: SlotRef,
         timer: &GraceTimer,
-        mut view: SessionSnapshot,
+        view: SessionSnapshot,
         snapshot: &Snapshot,
     ) -> Result<(), Refusal> {
         let sid = view.id.clone();
@@ -637,9 +648,58 @@ impl Writer {
             })
             .map_err(|_| Refusal::Unavailable)??;
         let Some(join) = join else { return Ok(()) };
-        // A fenced offer is still owned by the adapter until release. Only
-        // a successful engine join and the final release receipt can end it.
-        let id = rvoip_core::ids::SessionId::from_string(sid.clone());
+        self.join_physical(server, &view, join).await?;
+        // Grace expiry has now passed the YAML timer and pending-offer
+        // checks and every physical owner has joined. A reconnect before
+        // that point keeps the same appearance. A roster command may have
+        // already closed it with a stronger cause in the earlier batch.
+        let original =
+            OriginalId::new("reconnect-grace-expired").map_err(|_| Refusal::WrongScope)?;
+        self.record_unrequested_end(server, directory, slot, view, snapshot, &original, |s| {
+            s.member_grace_joined(timer, &original)
+        })
+        .await
+    }
+
+    /// Cut everyone off now, because the server could not give the call of a
+    /// private consultation back (ORCH-CONSULT/isolation-failed and
+    /// hold-end-failed). The ordinary reconciler records the end once every
+    /// connection is gone. A Session that already ends keeps its own receipt.
+    pub(crate) async fn end_failed_session(
+        &self,
+        server: &Arc<Server>,
+        sid: &str,
+    ) -> Result<(), Refusal> {
+        let owner = server.session_owner.get().ok_or(Refusal::Unavailable)?;
+        let events = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
+        let view = self.views.session(sid).ok_or(Refusal::WrongScope)?;
+        let key = SessionKey {
+            tenant: server.session_namespace.clone(),
+            session: SessionId::new(sid).map_err(|_| Refusal::WrongScope)?,
+        };
+        let slot = owner.resolve(&key).map_err(|_| Refusal::Unavailable)?;
+        let join = owner
+            .turn(slot, |s| match s.fail_member_session() {
+                Ok(effects) => (Some(owner.joins.fence(slot)), effects),
+                Err(_) => (None, Vec::new()),
+            })
+            .map_err(|_| Refusal::Unavailable)?;
+        let Some(join) = join else { return Ok(()) };
+        self.join_physical(server, &view, join).await?;
+        events.lock().dirty(sid);
+        events.wake.notify_one();
+        Ok(())
+    }
+
+    /// A fenced offer is still owned by the adapter until release. Only
+    /// a successful engine join and the final release receipt can end it.
+    async fn join_physical(
+        &self,
+        server: &Arc<Server>,
+        view: &SessionSnapshot,
+        join: crate::session_runtime::terminal::Release,
+    ) -> Result<(), Refusal> {
+        let id = rvoip_core::ids::SessionId::from_string(view.id.clone());
         let cleanup = async {
             if server.core.session(&id).is_some() {
                 server
@@ -654,7 +714,7 @@ impl Writer {
             let (ended, released, hosts) = tokio::join!(
                 cleanup,
                 join.joined(),
-                server.join_session_initializers(&view.conversation_id, &sid),
+                server.join_session_initializers(&view.conversation_id, &view.id),
             );
             ended?;
             released.map_err(|_| Refusal::Unavailable)?;
@@ -664,13 +724,26 @@ impl Writer {
         tokio::time::timeout(Duration::from_secs(30), physical)
             .await
             .map_err(|_| Refusal::Unavailable)??;
-        let original =
-            OriginalId::new("reconnect-grace-expired").map_err(|_| Refusal::WrongScope)?;
+        Ok(())
+    }
+
+    /// Record an end that nobody asked for. Its reason also names it.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_unrequested_end(
+        &self,
+        server: &Arc<Server>,
+        directory: &Arc<Directory>,
+        slot: SlotRef,
+        mut view: SessionSnapshot,
+        snapshot: &Snapshot,
+        original: &OriginalId,
+        settle: impl FnOnce(
+            &mut connect_session_runtime::Session,
+        ) -> Result<connect_session_runtime::membership::Decision, Refusal>,
+    ) -> Result<(), Refusal> {
+        let sid = view.id.clone();
+        let events = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let now = chrono::Utc::now().timestamp_millis();
-        // Grace expiry has now passed the YAML timer and pending-offer
-        // checks and every physical owner has joined. A reconnect before
-        // that point keeps the same appearance. A roster command may have
-        // already closed it with a stronger cause in the earlier batch.
         let (generation, mut final_events) = {
             let q = events.lock();
             let live = q.sessions.get(&sid).ok_or(Refusal::WrongScope)?;
@@ -720,9 +793,7 @@ impl Writer {
         }
         let decision = self
             .runtime
-            .turn(slot, tick(self.clock), |s| {
-                s.member_grace_joined(timer, &original)
-            })
+            .turn(slot, tick(self.clock), settle)
             .map_err(|_| Refusal::Unavailable)??;
         {
             let mut authority = directory.owner.lock().map_err(|_| Refusal::Unavailable)?;
@@ -790,6 +861,7 @@ fn example_appearance() -> (Snapshot, SessionSnapshot) {
         held: BTreeSet::new(),
         started: true,
         generation: 1,
+        failed: false,
     };
     let view = SessionSnapshot {
         id: "session".into(),

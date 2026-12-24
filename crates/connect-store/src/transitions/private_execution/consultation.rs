@@ -94,11 +94,7 @@ pub(in crate::transitions) fn completion(
             audience: candidate.audience.clone(),
             candidate: candidate.connection.clone(),
             sip,
-            returned: state
-                .returning
-                .get(id)
-                .and_then(|r| state.records.get(r))
-                .is_some_and(|r| r.applied.is_some()),
+            returned: state.returned(id),
         })
     })
 }

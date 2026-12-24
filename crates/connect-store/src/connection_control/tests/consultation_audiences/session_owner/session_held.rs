@@ -182,71 +182,176 @@ async fn a_reserved_handoff_ends_when_an_uninvolved_member_is_removed() {
     reserved_handoff_after(Ended::UninvolvedMember).await;
 }
 
-/// ORCH-CONSULT/consultant-fenced. The server ends what the issuer started,
-/// so it doesn't need the issuer's permission to end a consultation. A client
-/// can't use that: not with its own ID, nor with the server's.
+/// The plan and the read for the server's own end, over everyone who is still
+/// connected. `None` when somebody's return already ended the consultation.
+fn plan_end(
+    scene: &Private,
+    present: &[&crate::SessionOfferLease],
+) -> crate::Result<Option<(crate::NativeReturnRead, Value)>> {
+    let store = &scene.f.store;
+    let Some(origin) = store.consultation_end_origin(&scene.record, crate::now() + 10)? else {
+        return Ok(None);
+    };
+    let sources = present
+        .iter()
+        .map(|offer| offer.origin().clone())
+        .collect::<Vec<_>>();
+    let core = |offer: &crate::SessionOfferLease| offer.origin().runtime_connection_id().to_owned();
+    let revisions = present
+        .iter()
+        .map(|offer| (core(offer), json!(2)))
+        .collect::<serde_json::Map<_, _>>();
+    let private = [&scene.agent, &scene.consultant].map(core);
+    let gone = [&scene.agent, &scene.caller, &scene.consultant]
+        .map(core)
+        .into_iter()
+        .filter(|id| !revisions.contains_key(id))
+        .collect::<Vec<_>>();
+    let plan = json!({"operation_id":origin.record_id(),"consultation_record_id":scene.record,
+        "restore":true,"known_departed_connections":gone,"audience_revision":1,
+        "private_connections":private,"activate_muted":null,"receivers":{},
+        "expected_receiver_revisions":revisions});
+    let read = store.try_native_return_read(&origin, &sources, &[])?;
+    Ok(Some((read, plan)))
+}
+fn lift(
+    scene: &Private,
+    present: &[&crate::SessionOfferLease],
+) -> crate::Result<crate::ConsultationEndApplied> {
+    let (read, plan) = plan_end(scene, present)?.expect("the consultation is still private");
+    let (attempt, read) = scene.f.store.admit_consultation_end(read, plan.clone())?;
+    assert!(read.current());
+    drop(read);
+    let mut observed = super::super::super::consultation_returns::observation(&plan);
+    observed["departed_connections"] = plan["known_departed_connections"].clone();
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    attempt.applied(observed, metadata)
+}
+
+/// ORCH-CONSULT/hold-ended. The credential that asked for the consultation is
+/// revoked too: the server's end is nobody's operation and needs nobody's
+/// rights. Nobody can end the same consultation a second time.
 #[tokio::test]
-async fn the_server_ends_a_consultation_only_after_its_consultant_is_revoked() {
+async fn the_server_ends_a_consultation_without_anybodys_credential() {
     let scene = Private::new().await;
     let store = &scene.f.store;
-    let consultant = scene.consultant.origin();
-    let end = |origin: &NativeMediaOrigin| {
-        store.admit_consultation_fenced_return(&scene.controller, &scene.record, origin)
+    let hears = |target: &crate::SessionOfferLease, source: &crate::SessionOfferLease| {
+        store
+            .try_native_media_read(target.origin(), Some(source.origin()))
+            .is_ok()
     };
-    let forbidden = |result: crate::Result<Option<_>>| {
-        assert!(matches!(result, Err(e) if e.code == "forbidden"));
-    };
-    let issuer = store.revalidate(&scene.controller).unwrap();
-    assert!(issuer.permits("session.consult") && !issuer.permits("session.consult.return"));
-    forbidden(end(consultant));
+    scene.revoke(&scene.controller);
     scene.revoke(&scene.f.keys[2]);
-    scene.consultant.retire();
-    forbidden(end(scene.agent.origin()));
-    let (command, row) = end(consultant).unwrap().unwrap();
-    assert_eq!(row.command_type, "session.consult.return");
-    assert_eq!(end(consultant).unwrap().unwrap().1.record_id, row.record_id);
-    store
-        .native_consultation_return_origin(&scene.controller, command.clone())
-        .unwrap();
-
-    let refused = store
-        .admit_transition_command(&scene.controller, command.clone())
-        .unwrap_err();
-    assert_eq!(refused.code, "invalid-request");
-    let own = TransitionCommand {
-        operation_id: "my-own-return".into(),
-        ..command
-    };
-    let refused = store.admit_transition_command(&scene.controller, own);
-    assert_eq!(refused.unwrap_err().code, "forbidden");
-}
-
-/// An ordinary disconnect leaves the consultation to someone's own return.
-#[tokio::test]
-async fn the_server_does_not_end_a_consultation_whose_consultant_only_disconnected() {
-    let scene = Private::new().await;
-    scene.consultant.retire();
-    let refused = scene.f.store.admit_consultation_fenced_return(
-        &scene.controller,
-        &scene.record,
-        scene.consultant.origin(),
+    let port = store.withdraw_consulted_connection(&scene.record).unwrap();
+    assert_eq!(
+        port.as_deref(),
+        Some(scene.consultant.origin().runtime_connection_id())
     );
-    assert!(matches!(refused, Err(e) if e.code == "forbidden"));
+    // The adapter has closed the route, but nothing has recorded that yet:
+    // the restored call doesn't wait for it.
+    let (read, _) = plan_end(&scene, &[&scene.agent, &scene.caller])
+        .unwrap()
+        .unwrap();
+    let [agent, caller] = [&scene.agent, &scene.caller].map(|o| o.origin().connection_id());
+    assert!(read.media(caller, Some(agent)).is_some());
+    assert!(read.media(agent, Some(caller)).is_some());
+    drop(read);
+    let receipt = lift(&scene, &[&scene.agent, &scene.caller]).unwrap();
+    // The record follows the restored audio. Until then the pair is private.
+    assert!(!hears(&scene.caller, &scene.agent));
+    store.record_consultation_ended(&receipt).unwrap();
+    assert!(hears(&scene.caller, &scene.agent) && hears(&scene.agent, &scene.caller));
+    let facts = || -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM durable_journal_facts", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let before = facts();
+    store.record_consultation_ended(&receipt).unwrap();
+    assert_eq!(facts(), before, "a repeated receipt was recorded again");
+    assert!(store
+        .consultation_end_origin(&scene.record, crate::now() + 10)
+        .unwrap()
+        .is_none());
+    use crate::transitions::private_execution::standing;
+    let c = store.connection().unwrap();
+    assert_eq!(
+        standing::recorded(&c, &scene.record).unwrap(),
+        Some(standing::Floor::Public)
+    );
 }
 
-/// Another person's revocation doesn't end the consultation. A revoked caller
-/// leaves the private talk open (ORCH-CONSULT/remote-fenced).
+/// Shut off first, restore second.
 #[tokio::test]
-async fn the_server_does_not_end_a_consultation_because_its_caller_is_revoked() {
+async fn the_server_does_not_restore_a_call_while_the_consulted_device_can_hear() {
     let scene = Private::new().await;
+    let refused = lift(&scene, &[&scene.agent, &scene.caller, &scene.consultant]);
+    assert_eq!(refused.unwrap_err().code, "conflict");
+    // Leaving that device out of the plan doesn't hide it.
+    let refused = lift(&scene, &[&scene.agent, &scene.caller]);
+    assert_eq!(refused.unwrap_err().code, "conflict");
+    scene
+        .f
+        .store
+        .withdraw_consulted_connection(&scene.record)
+        .unwrap();
+    lift(&scene, &[&scene.agent, &scene.caller]).unwrap();
+}
+
+/// The agent is gone. The caller comes off hold alone, and the plan names both
+/// people who left.
+#[tokio::test]
+async fn the_server_takes_a_caller_off_hold_whose_agent_is_gone() {
+    let scene = Private::new().await;
+    let store = &scene.f.store;
+    scene.agent.retire();
+    store.withdraw_consulted_connection(&scene.record).unwrap();
+    let receipt = lift(&scene, &[&scene.caller]).unwrap();
+    store.record_consultation_ended(&receipt).unwrap();
+    assert!(store
+        .try_native_media_read(scene.caller.origin(), None)
+        .is_ok());
+}
+
+/// Everyone who will hear something again is checked for the right they have
+/// now, although nobody's right to end the consultation is asked for.
+#[tokio::test]
+async fn the_server_restores_nobody_whose_right_was_revoked() {
+    let scene = Private::new().await;
+    scene
+        .f
+        .store
+        .withdraw_consulted_connection(&scene.record)
+        .unwrap();
     scene.revoke(&scene.f.keys[1]);
-    scene.caller.retire();
-    let caller = scene.caller.origin();
-    assert!(caller.session_offer_fenced());
-    let refused =
-        scene
-            .f
-            .store
-            .admit_consultation_fenced_return(&scene.controller, &scene.record, caller);
-    assert!(matches!(refused, Err(e) if e.code == "forbidden"));
+    assert!(lift(&scene, &[&scene.agent, &scene.caller]).is_err());
+}
+
+/// A successor reads the recorded end back: the consultation is over, and
+/// nothing can end it again or make it private again.
+#[tokio::test]
+async fn an_ended_consultation_stays_ended_after_a_restart() {
+    use crate::transitions::private_execution::standing;
+    let scene = Private::new().await;
+    let store = &scene.f.store;
+    store.withdraw_consulted_connection(&scene.record).unwrap();
+    let receipt = lift(&scene, &[&scene.agent, &scene.caller]).unwrap();
+    store.record_consultation_ended(&receipt).unwrap();
+    let Private { f, record, .. } = scene;
+    let next = f.restart();
+    let store = &next.store;
+    let c = store.connection().unwrap();
+    assert_eq!(
+        standing::recorded(&c, &record).unwrap(),
+        Some(standing::Floor::Public)
+    );
+    drop(c);
+    let origin = store.consultation_end_origin(&record, crate::now() + 10);
+    assert!(origin.unwrap().is_none());
+    // The process that saw it end is gone, and its receipt with it.
+    assert!(store.record_consultation_ended(&receipt).is_err());
 }

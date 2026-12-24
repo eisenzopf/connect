@@ -78,6 +78,18 @@ pub(crate) fn participant_observation_busy(
         )
     )
 }
+/// Core refused one audience switch because a lock was held for a moment. It
+/// finishes every check that can fail before its first effect, so nothing has
+/// changed and the same plan may be tried again.
+pub(crate) fn audience_switch_busy(
+    error: &rvoip_core::orchestrator::participant_control::ParticipantControlError,
+) -> bool {
+    use rvoip_core::{
+        orchestrator::participant_control::ParticipantControlError::Media,
+        staged_streams::StreamControlError::{Backpressure, MetadataBusy},
+    };
+    matches!(error, Media(Backpressure | MetadataBusy))
+}
 pub(crate) fn participant_observation_error(
     error: rvoip_core::orchestrator::participant_control::ParticipantControlError,
 ) -> Error {

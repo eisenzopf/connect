@@ -766,9 +766,9 @@ async fn native_return_session_lease_departure_preserves_only_the_original_verif
             let mut c = f.store.connection().unwrap();
             SQL.set(0);
             c.trace(Some(|_| SQL.set(SQL.get() + 1)));
-            read.selection().validate_plan(&c, &plan).unwrap();
+            read.selection().validate_plan(&f.store, &c, &plan).unwrap();
             plan["known_departed_connections"] = json!([]);
-            assert!(read.selection().validate_plan(&c, &plan).is_err());
+            assert!(read.selection().validate_plan(&f.store, &c, &plan).is_err());
             c.trace(None);
             assert_eq!(SQL.get(), 0, "departed Session port lookup queried SQL");
         }

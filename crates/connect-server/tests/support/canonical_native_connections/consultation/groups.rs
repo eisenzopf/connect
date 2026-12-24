@@ -1100,13 +1100,22 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         .expect("revoked private physical connection remained readable");
         peers[CB].live = false;
         wait_slots(&f, 4).await;
-        probe(
-            &mut peers,
-            PB,
-            &[],
-            "revoked-private-primary-cannot-fall-through",
-        )
-        .await;
+        // The server ends a consultation without its consultant itself. Its
+        // own original pair hears each other again, and nobody else does.
+        #[cfg(feature = "test-support")]
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while installed_private_endpoints(&f) != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the consultation outlived its consultant");
+        for (source, receiver, name) in [
+            (PB, RB, "revoked-private-primary-returns-to-its-own-remote"),
+            (RB, PB, "revoked-private-remote-returns-to-its-own-primary"),
+        ] {
+            probe(&mut peers, source, &[receiver], name).await;
+        }
         probe(&mut peers, PA, &[RA], "revoked-private-disjoint-public").await;
         probe(
             &mut peers,

@@ -1,10 +1,10 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
@@ -60,6 +60,9 @@ mod operational;
 mod operations;
 pub mod session_signal;
 mod transitions;
+pub use transitions::consultation_owner::{
+    ConsultationCommand, ConsultationOwner, ConsultationRecord, ConsultationTurn,
+};
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
@@ -68,20 +71,17 @@ pub use transitions::provider_sessions::{
     ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy, ProviderVoiceScan,
     ProviderVoiceScanCapture,
 };
-pub use transitions::consultation_owner::{
-    ConsultationCommand, ConsultationOwner, ConsultationRecord, ConsultationTurn,
-};
 pub use transitions::{
-    CleanupSettlement, EvidenceSource, InitialTelephoneAnswerCapture,
-    InitialTelephoneAnswerRecorded, InitialTelephoneAttempt, InitialTelephoneMediaOrigin,
-    InitialTelephoneMediaRead, InitialTelephoneNativeRead, InitialTelephoneNativeSignalRead,
-    InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephonePolicy, InitialTelephoneRead,
-    InitialTelephoneReadyObservation, InitialTelephoneRuntimeObservation,
-    InitialTelephoneSignalDirection, InitialTelephoneSignalRead, InitialTelephoneSignaling,
-    InitialTelephoneSource, NativeConsultationApplied, NativeConsultationAttempt,
-    NativeConsultationLease, NativeConsultationOrigin, NativeConsultationPreparation,
-    NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
-    NativeConsultationReturnLease, NativeConsultationReturnOrigin,
+    CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
+    InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
+    InitialTelephoneMediaOrigin, InitialTelephoneMediaRead, InitialTelephoneNativeRead,
+    InitialTelephoneNativeSignalRead, InitialTelephoneOrigin, InitialTelephoneParent,
+    InitialTelephonePolicy, InitialTelephoneRead, InitialTelephoneReadyObservation,
+    InitialTelephoneRuntimeObservation, InitialTelephoneSignalDirection,
+    InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
+    NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
+    NativeConsultationOrigin, NativeConsultationPreparation, NativeConsultationReturnApplied,
+    NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
     NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,
@@ -157,7 +157,7 @@ pub use peer_authority::{
     AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
     AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
+    EstablishedRtpFootprint, EstablishedRtpFormat, HandoffSilenceEpoch, NativeAssistantContextRead,
     NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
     NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
     NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
@@ -165,7 +165,7 @@ pub use peer_authority::{
     NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
     NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
     NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    HandoffSilenceEpoch, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
     NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,

@@ -464,11 +464,7 @@ pub(crate) fn applied_lifetime(
         primary: leg.primary.clone(),
         runtime: runtime.into(),
         audience: leg.audience.clone(),
-        restored: state
-            .returning
-            .get(id)
-            .and_then(|v| state.records.get(v))
-            .is_some_and(|r| r.applied.is_some()),
+        restored: state.returned(id),
     }))
 }
 
@@ -494,11 +490,7 @@ pub(crate) fn listeners(c: &Connection, cid: &str, record: &str) -> Result<Strin
     let state = writer.private_executions.0.read().map_err(err)?;
     let (origin, runtime, candidate) = state.links.binding(record).ok_or_else(Error::forbidden)?;
     let attempt = state.records.get(record);
-    let restored = state
-        .returning
-        .get(record)
-        .and_then(|id| state.records.get(id))
-        .is_some_and(|r| r.applied.is_some());
+    let restored = state.returned(record);
     if !owner.current()
         || origin.restore
         || origin.hash != root.digest
