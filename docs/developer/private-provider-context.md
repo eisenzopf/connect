@@ -125,7 +125,9 @@ Current writers wait for an outstanding export reader. An `operation.cancel` of
 an initialization without a media preparation is not such a writer. It locks
 only as a reader of the owner and the Conversation, so it is recorded while the
 request continues. The write transaction orders it against other decisions and
-against the media preparation, and checks there that none has started. If a revocation or an erasure is already waiting
+against the media preparation, and checks there that none has started. Only the
+request already under way continues, for at most its five seconds. Nothing
+private can be read or sent after it. If a revocation or an erasure is already waiting
 for that reader, the cancellation waits behind it for at most two seconds and
 can answer `authority-busy`. Nothing has changed then, and the same command may
 be sent again. Uncertainty can be

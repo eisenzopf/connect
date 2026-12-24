@@ -233,7 +233,7 @@ execution, release an uncertain sibling attempt or revive a retired route.
 Cancel and reconcile receipts preserve `target_operation_id`, `state_at_decision`,
 disposition and any evidence ID. Their own status reference uses the recorded
 decision scope. Authorize before returning an already-settled refusal. Never
-fall back to a different target owner after denial or an absent match.
+fall back to a different target owner after denial or an absent match. A provider request already under way at a cancellation may finish within its own limit, at most five seconds.
 
 **Authority.** Authorize at admission. Reserve bounded capacity for work and
 promised deliveries. Stamp affected grants, epochs, expiries and revisions.
