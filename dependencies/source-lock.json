@@ -4242,8 +4242,8 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-uneven-source-stamps.patch",
-      "sha256": "e49e27e0044aff41d96d5e0fc950631b8bd81ae445adc5189854e4c8d813026c",
-      "source": "Keep decoded original frames when a sender's RTP stamps are uneven by less than a quantum or repeat. Give each repeated stamp its own output stamp. Jumps beyond 200 ms or before the previous packet still start a new programme."
+      "sha256": "4e27cd24aad454fce67a36a69ddb9ab98c33646d738120005950544c0b5dd6fa",
+      "source": "Keep decoded original frames when a sender's RTP stamps are uneven by less than a quantum or repeat. Give each repeated stamp its own output stamp and go on in whole quanta until the source has caught up. Jumps beyond 200 ms or before the previous packet still start a new programme."
     }
   ]
 }

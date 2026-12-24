@@ -1,17 +1,29 @@
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
-index e1945e5..853fa3b 100644
+index e1945e5..dd60a0b 100644
 --- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
-@@ -584,6 +584,16 @@ fn source_timestamp(
+@@ -460,6 +460,8 @@ struct SourceTimeline {
+     previous: CapturePosition,
+     timestamp: u32,
+     remainder: i128,
++    // A repeated stamp put the output stamps ahead of the source's.
++    ahead: bool,
+ }
+ #[derive(Clone)]
+ struct ClockPoint {
+@@ -584,12 +586,26 @@ fn source_timestamp(
          let delta = position.rtp.wrapping_sub(previous.previous.rtp) as i32;
          let input = i128::from(delta) * i128::from(mix_rate)
              + (position.offset - previous.previous.offset) * i128::from(position.rate);
 +        // A sender that repeats a stamp still sent a further 20ms quantum. Two
 +        // output packets can't share a stamp, or the receiver drops the second,
-+        // so continue as if the stamp had advanced by that quantum. The next
-+        // real step is then measured from there and catches up.
++        // so continue as if the stamp had advanced by that quantum. Go on in
++        // whole quanta until the source's stamps have caught up: after stamps
++        // 0, 0, 163 the third packet must not start 3 samples after the second.
 +        let quantum = denominator / 50;
-+        if delta != i32::MIN && (1 - quantum..=0).contains(&input) {
++        let small = if previous.ahead { quantum } else { 1 };
++        if delta != i32::MIN && (1 - quantum..small).contains(&input) {
++            previous.ahead = true;
 +            previous.timestamp = previous.timestamp.wrapping_add(output_rate / 50);
 +            previous.previous.rtp = previous.previous.rtp.wrapping_add(position.rate / 50);
 +            return previous.timestamp;
@@ -19,7 +31,22 @@ index e1945e5..853fa3b 100644
          let scaled = input * i128::from(output_rate) + previous.remainder;
          let step = scaled.div_euclid(denominator);
          if delta != i32::MIN && input >= 0 && step < i128::from(1u32 << 31) {
-@@ -1175,12 +1185,19 @@ impl AudioMember {
+             previous.timestamp = previous.timestamp.wrapping_add(step as u32);
+             previous.previous = position;
+             previous.remainder = scaled.rem_euclid(denominator);
++            previous.ahead = false;
+             return previous.timestamp;
+         }
+     }
+@@ -601,6 +617,7 @@ fn source_timestamp(
+         previous: position,
+         timestamp: fallback,
+         remainder: denominator / 2,
++        ahead: false,
+     });
+     fallback
+ }
+@@ -1175,12 +1192,19 @@ impl AudioMember {
      fn retain_decoded(&mut self, packet: MediaPacket, decoded: DecodedAudio) {
          // Distinct contiguous source-clock intervals are original audio, not
          // a replay. Preserve their order when multiple packets arrive in one
@@ -44,7 +71,7 @@ index e1945e5..853fa3b 100644
                  let clock_quantum = self.codecs.info.clock_rate_hz / 50;
                  let mix_quantum = (self.consumer.mix_rate / 50) as usize;
                  let same_original_clock = |chunk: &Chunk| {
-@@ -1196,8 +1213,8 @@ impl AudioMember {
+@@ -1196,8 +1220,8 @@ impl AudioMember {
                          )
                  };
                  let preserve = clock_quantum != 0
@@ -56,10 +83,10 @@ index e1945e5..853fa3b 100644
                      && decoded.samples.len() == mix_quantum
                      && self.pending.iter().all(|chunk| {
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
-index a1a973b..24a95f6 100644
+index a1a973b..b566f79 100644
 --- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
-@@ -953,6 +953,79 @@ async fn guarded_mixer_contiguous_original_packets_remain_ordered_across_one_tic
+@@ -953,6 +953,110 @@ async fn guarded_mixer_contiguous_original_packets_remain_ordered_across_one_tic
      }
  }
  
@@ -103,6 +130,37 @@ index a1a973b..24a95f6 100644
 +}
 +
 +#[tokio::test]
++async fn guarded_mixer_stamps_after_a_repeated_one_stay_a_frame_apart() {
++    for rate in [8000, 48000] {
++        let s = Scene::new(&four()[..2], rate).await;
++        s.bind(0, true).await;
++        s.bind(1, true).await;
++        let mut out = s.port(1).take_egress().unwrap();
++        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
++        let clock = source_clock(83, 8000, 0, 100u64 << 32, live);
++        // The sender repeats 0, goes on normally, then leaves 60ms out.
++        let mut stamps = Vec::new();
++        for (value, stamp) in [
++            (1000, 0),
++            (7000, 0),
++            (2000, 163),
++            (6000, 322),
++            (3000, 963),
++            (5000, 1123),
++        ] {
++            s.publish_clocked_ms(0, value, stamp, 20, Some(clock.clone()));
++            s.mixer.tick();
++            let frame = mixed_frame(out.try_recv().unwrap()).await;
++            heard_frame(&frame, value);
++            stamps.push(frame.timestamp_rtp);
++        }
++        let steps: Vec<_> = stamps.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
++        // The gap also takes back the 20ms by which the repeat had run ahead.
++        assert_eq!(steps, [160, 160, 160, 483, 160]);
++    }
++}
++
++#[tokio::test]
 +async fn guarded_mixer_uneven_stamps_after_a_real_gap_keep_the_gap() {
 +    let s = Scene::new(&four()[..2], 8000).await;
 +    s.bind(0, true).await;
@@ -139,7 +197,7 @@ index a1a973b..24a95f6 100644
  #[tokio::test]
  async fn guarded_mixer_contiguous_pcm_is_bounded_and_expired_original_samples_do_not_play() {
      let s = Scene::new(&four()[..2], 8000).await;
-@@ -1122,6 +1195,18 @@ fn source_clock(
+@@ -1122,6 +1226,18 @@ fn source_clock(
  fn ntp_ms(base: u64, milliseconds: u64) -> u64 {
      base.wrapping_add(((u128::from(milliseconds) << 32) / 1000) as u64)
  }
