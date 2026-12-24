@@ -307,7 +307,11 @@ fn every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_c
     let (f, target, endpoint, _) = setup(true);
     send(&f, "root-source", "ROOT-ONLY-HISTORY");
     let (context, applied) = root(&f, &target, &endpoint);
-    f.store
+    let Outcome::Accepted {
+        message_id: replacement,
+        ..
+    } = f
+        .store
         .execute(
             &f.keys[0],
             &Operation::Send {
@@ -319,18 +323,15 @@ fn every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_c
                 ),
             },
         )
-        .unwrap();
-    let replacement: String = f
-        .store
-        .connection()
         .unwrap()
-        .query_row(
-            "SELECT id FROM messages WHERE body='PREVIOUSLY-HIDDEN-SOURCE'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    f.store
+    else {
+        panic!("message")
+    };
+    let Outcome::Accepted {
+        message_id: message,
+        ..
+    } = f
+        .store
         .execute(
             &f.keys[0],
             &Operation::Send {
@@ -342,17 +343,10 @@ fn every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_c
                 ),
             },
         )
-        .unwrap();
-    let message: String = f
-        .store
-        .connection()
         .unwrap()
-        .query_row(
-            "SELECT id FROM messages WHERE body='REVOCABLE-UPDATE-MEMORY'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    else {
+        panic!("message")
+    };
     let MembershipOutcome::Sharing { sharing_id, .. } = f
         .store
         .execute_membership(

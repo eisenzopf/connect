@@ -150,6 +150,7 @@ opens the file, or through test-only methods of the owner.
 | The five `private_consultation` tests | ported | Endpoint, device and credential change by command. The one registration is compared whole after each refusal. |
 | `assistant_provider_preserves_one_creation_original_selection_and_exact_ack` | ported | The end is first reported as unknown and then confirmed, as in the old test. The Session path refused that confirmation; this branch repairs it. An end that is confirmed at once is checked as well. |
 | `assistant_provider_cannot_adopt_old_pair_memory_even_when_its_new_selection_is_public`, `context_delivery_begin_and_finish_drain_current_readers_without_provider_io` | ported | Read from the owner and through the public list. |
+| `phases::every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_context` | ported | The two message ids come from the answers to the sends. |
 | The three `phases` tests | ported | The clock reaches the committed deadline; the deadline is not edited. |
 
 ### `connection_control::tests::native_stream_authority`
@@ -195,7 +196,7 @@ tests then failed, and passed again with the check in place.
 | `user_delegation` | The issuer must allow the consent | `consent_refuses_...`, `imported_consent_...`, `installed_consent_replays_...`, `successor_scope_drift_...` |
 | `sessions::presence_tests` | Only active members are listed | `an_invitation_without_its_original_member_...`, `four_party_presence_...` |
 | `private_consultation` | Only the two private people see the candidate | `private_native_leg_preparation_hides_candidate_metadata_...` |
-| `assistant_context` | The context belongs to this exact call, person, endpoint and credential | Nine tests, among them `phases::every_earlier_update_...` and `phases::update_recovery_...` |
+| `assistant_context` | The context belongs to this exact call, person, endpoint and credential | Eight tests, among them `phases::update_recovery_...`. `phases::every_earlier_update_...` was counted here by mistake: it still read a retired table, so it failed either way. It is ported now, and was not part of this check. |
 | `native_stream_authority` | A withdrawn format ends the routes that use it | Five in `established_route`, among them `a_loss_ends_exactly_...` and `a_temporary_read_...` |
 | | Withdrawn Data stops a message | `data_reads::native_data_read_ends_when_data_is_withdrawn_...` |
 | | A person who left loses the route | `established_route::a_loss_ends_exactly_...` |
