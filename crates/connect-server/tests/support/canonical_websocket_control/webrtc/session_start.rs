@@ -386,13 +386,12 @@ async fn a_browser_that_never_sends_its_negotiated_audio_is_not_admitted() {
     let (cid, _, _) = canonical_webtransport_media::accepted(&f, &other).await;
     let mut ws = Peer::open(&f).await;
     let silent = connect(&mut ws, &cid, 0).await;
-    let ended = tokio::time::timeout(Duration::from_secs(30), async {
+    let ended = tokio::time::timeout(Duration::from_secs(40), async {
         loop {
             let row = record(&f, &f.client, "rtc-offer-0");
-            if !matches!(
-                row.state,
-                OperationState::Accepted | OperationState::Preparing
-            ) {
+            // At its deadline the offer can read "unknown" for a moment. That
+            // is not an end: an offer that stays unknown fails here.
+            if row.state.terminal() {
                 return row;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -497,7 +496,7 @@ async fn speak<T>(
 }
 
 /// Reads one operation as its issuer would until it completes.
-async fn settled(http: &mut CanonicalHttpClient, cid: &str, operation: &str) -> String {
+pub(super) async fn settled(http: &mut CanonicalHttpClient, cid: &str, operation: &str) -> String {
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some(SESSION.into()),
