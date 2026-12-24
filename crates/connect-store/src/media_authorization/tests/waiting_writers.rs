@@ -192,3 +192,33 @@ async fn waiting_writers_hold_nothing_and_do_not_stop_each_other() {
     }
     assert!(!blocked(&store, "agent") && !blocked(&store, "caller"));
 }
+
+/// An AI voice that wants to read beside a waiting key press parks once until
+/// the press has had its turn. It must not be told that something is free
+/// while the press still asks, or it would try again and again.
+#[tokio::test]
+async fn an_assistant_read_waits_once_for_a_waiting_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let held = store.try_acquire_authority(&[person("caller")]).unwrap();
+    let mut press = NativeRecoveryWait::default();
+    busy(press.signal_writer(&store, &writes(&["caller"])));
+    let read = || {
+        let guards = store.try_acquire_authority(&[person("caller")])?;
+        store.media_authorization.watch_assistant(&guards)
+    };
+    let (refused, mut turn) = Store::assistant_attempt(read);
+    busy(refused);
+    assert!(turn.blocked());
+    // Others come and go, and the lock itself becomes free.
+    drop(store.try_acquire_authority(&writes(&["agent"])).unwrap());
+    drop(held);
+    let early = tokio::time::timeout(Duration::from_millis(50), turn.released()).await;
+    assert!(early.is_err(), "woken while the key press still asks");
+
+    drop(press.signal_writer(&store, &writes(&["caller"])).unwrap());
+    tokio::time::timeout(SOON, turn.released()).await.unwrap();
+    let (granted, turn) = Store::assistant_attempt(read);
+    drop(granted.unwrap());
+    assert!(!turn.blocked());
+}
