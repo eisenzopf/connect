@@ -514,6 +514,25 @@ fn moved_on(
     }
 }
 
+/// When someone else asks in private later, the two who once talked in private
+/// are bystanders. They are a private pair only until the handoff that ended
+/// their talk, also when both are still in the call afterwards.
+#[test]
+fn two_who_once_talked_in_private_are_ordinary_bystanders_of_a_later_talk() {
+    let talk = PrivateTalk::new();
+    let partners = || {
+        [&talk.first, &talk.colleague, &talk.last]
+            .map(|port| talk.f.store.other_private_partner_for_test(port).unwrap())
+    };
+    let [first, colleague] =
+        [&talk.first, &talk.colleague].map(|port| Some(port.connection_id().to_owned()));
+    assert_eq!(partners(), [colleague, first, None], "they still talk");
+    let (_, before) = talk.taken_by(&talk.colleague);
+    assert_eq!(partners(), [None, None, None], "the handoff ended the talk");
+    talk.pass_on(&before);
+    assert_eq!(partners(), [None, None, None], "nor after another handoff");
+}
+
 /// The colleague who was asked in private got the call. Their old invitation
 /// is spent, so they may hand the call to somebody else like anyone. Before
 /// that handoff the very same invitation still keeps them private.
