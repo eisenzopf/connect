@@ -368,7 +368,9 @@ fn current_admission(
                 r.connection_id.as_deref(),
                 r.intent.retained(),
             )?;
-            let consumed_floor = predecessor.as_ref().map(|prior| prior.parent.as_str());
+            let consumed_floor = predecessor
+                .as_ref()
+                .and_then(|prior| prior.parent.as_deref());
             use super::private_execution::floor;
             let ids = || {
                 [r.connection_id.as_deref(), Some(r.intent.retained())]

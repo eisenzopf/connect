@@ -55,8 +55,8 @@ mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
 use session_offer::{
-    attach_private_keys, held_occupant, held_slot, installed_roster, receiver_revision,
-    require_private_scope,
+    attach_audience_keys, attach_private_keys, held_occupant, held_slot, installed_roster,
+    receiver_revision, require_private_scope,
 };
 pub(crate) use session_offer::{
     connection_participant, held_by, held_connection, held_port_ended, held_port_live,
@@ -763,7 +763,7 @@ fn facts_for_without_connection_dependency_in(
         // The handoff may read its own ports again after a busy switch. Its
         // caller has checked that exact attempt. No other may be unfinished.
         if let Some(own) = own_unpublished_handoff {
-            handoff_lifetime::require_no_other(store, c, origin, own)?;
+            handoff_lifetime::require_no_other(store, c, origin, Some(own))?;
         }
         return active.facts();
     }

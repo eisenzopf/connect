@@ -354,3 +354,31 @@ observation. A Session in grace, an outstanding invitation without acceptance
 or a closing Session cannot prepare either policy change. The negotiation
 rules preserve the exact revision and the same applied-witness requirements
 as their active counterparts.
+
+## Consulting after a handoff
+
+The agent who took a call over may ask a colleague in private. The new private
+audience takes over the audience of the newest completed `session.handoff` whose
+target and retained Connections are exactly the new primary and held remote,
+whether that handoff was direct or ended a consultation, and whether its source
+left or observes. A consultation that such a handoff ended no longer holds the
+retained remote; any other active or uncertain consultation still does. An
+observer hears nothing of the private audience and hears the public call again
+after its return.
+
+An agent who received the call through a consulted handoff may pass it on. A
+private invitation is spent only for the Connection to which a completed handoff
+gave the call when it ended that very consultation. Until then it still refuses
+every handoff by that Connection, and a consultation that no completed handoff
+ended still holds its remote.
+
+A handoff closes the audience of the previous one only while that audience is
+still the public one. Once a consultation has taken the audience over, the
+consultation's own end or return accounts for it, and the next handoff neither
+closes it again nor names it as its predecessor. Everyone who could hear in it
+and has no part in the new audience is excluded from the new one.
+
+An accepted consultation that is refused before its private audience is
+submitted ends as `failed` with a problem code. Missing the short scheduling
+interval gives `preflight-timeout`. An attempt that may have been submitted stays
+`unknown`, and an original whose private Connection is not ready stays `accepted`.

@@ -464,7 +464,7 @@ fn private_call_pending_allocation_prevents_false_parent_failure_until_owned_cle
     };
     assert!(!f
         .store
-        .fail_native_consultation_preflight(&f.keys[0], command)
+        .fail_native_consultation_preflight(parent.record_id(), &command, "forbidden")
         .unwrap());
     assert!(f
         .store

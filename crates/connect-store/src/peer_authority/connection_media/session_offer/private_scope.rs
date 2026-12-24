@@ -174,3 +174,21 @@ pub(in crate::peer_authority::connection_media) fn attach_private_keys(
         keys.extend(names.iter().map(|id| Key::new("private-context", id, None)));
     }
 }
+
+/// A later handoff ends the routes that this one installed for anyone it
+/// leaves out of its own audience. The audio engine alone cannot: it brings
+/// back their old programme when a later private consultation returns.
+pub(in crate::peer_authority::connection_media) fn attach_audience_keys(
+    target: &NativeMediaOrigin,
+    source: &NativeMediaOrigin,
+    keys: &mut BTreeSet<Key>,
+) {
+    for origin in [target, source] {
+        let names = slot(origin);
+        keys.extend(
+            names
+                .iter()
+                .map(|id| Key::new("handoff-audience", id, None)),
+        );
+    }
+}

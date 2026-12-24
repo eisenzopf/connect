@@ -217,7 +217,9 @@ impl Store {
                     Some(primary),
                     origin.request().intent.retained(),
                 )?;
-                if !previous.is_some_and(|p| p.parent == floor.record && floor.candidate) {
+                if !previous
+                    .is_some_and(|p| p.parent.as_ref() == Some(&floor.record) && floor.candidate)
+                {
                     return Err(conflict());
                 }
             }

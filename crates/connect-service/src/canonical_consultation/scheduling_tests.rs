@@ -122,3 +122,19 @@ async fn successor_consultation_defers_busy_receipt_lookup_and_refuses_a_missing
         .unwrap();
     assert_eq!(error.code, "forbidden");
 }
+
+#[test]
+fn a_consultation_that_never_started_names_one_public_reason() {
+    use super::{preflight_timeout, refusal_code, scene_moved};
+    for busy in ["authority-busy", "storage-unavailable"] {
+        assert_eq!(refusal_code(&Error::new(busy, "")), "preflight-timeout");
+    }
+    assert_eq!(refusal_code(&preflight_timeout()), "preflight-timeout");
+    for decided in ["forbidden", "conflict", "unsupported-media-profile"] {
+        assert_eq!(refusal_code(&Error::new(decided, "")), decided);
+        assert_eq!(scene_moved(Error::new(decided, "")).code, decided);
+    }
+    // A changed scene is read again until the scheduling deadline.
+    let moved = scene_moved(Error::new("authority-unavailable", ""));
+    assert_eq!(moved.code, "authority-busy");
+}

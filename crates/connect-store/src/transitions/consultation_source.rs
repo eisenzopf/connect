@@ -163,12 +163,54 @@ impl Store {
         code: &str,
     ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
-        if !owner.current()
-            || origin.runtime != self.runtime_epoch()
+        if origin.runtime != self.runtime_epoch()
             || !origin
                 .owner
                 .upgrade()
                 .is_some_and(|p| Arc::ptr_eq(&p, &owner))
+        {
+            return Err(Error::forbidden());
+        }
+        self.settle_unstarted_consultation(
+            &origin.record,
+            |row| Ok(row.digest == origin.digest && rows::request(row)? == origin.request),
+            code,
+            "native-consultation-initialization",
+        )
+    }
+    /// The worker of an accepted original could not start it. The refusal names
+    /// the original record and its exact command, never the caller's credential:
+    /// that one may be the very reason, and recording needs no permission.
+    pub fn fail_native_consultation_preflight(
+        &self,
+        record: &str,
+        command: &TransitionCommand,
+        code: &str,
+    ) -> Result<bool> {
+        let mut command = command.clone();
+        command.normalize()?;
+        self.settle_unstarted_consultation(
+            record,
+            |row| {
+                let original = rows::request(row)?;
+                Ok(row.record.command_type == "session.consult"
+                    && original == command.with_expiry(original.expires_at))
+            },
+            code,
+            "native-consultation",
+        )
+    }
+    /// Never settles an original whose audience attempt, effect or provider may
+    /// still act. Those keep their own evidence and recovery.
+    fn settle_unstarted_consultation(
+        &self,
+        record: &str,
+        original: impl Fn(&rows::Saved) -> Result<bool>,
+        code: &str,
+        source: &str,
+    ) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        if !owner.current()
             || code.is_empty()
             || code.len() > 64
             || !code
@@ -179,7 +221,7 @@ impl Store {
         }
         {
             let c = self.connection()?;
-            let row = rows::by_record(&c, &origin.record)?;
+            let row = rows::by_record(&c, record)?;
             // These facts are monotonic; ordinary completed media must not
             // acquire a new Conversation writer merely to reject settlement.
             if row.record.state.terminal()
@@ -193,7 +235,7 @@ impl Store {
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.connection()?;
-                let row = rows::by_record(&c, &origin.record)?;
+                let row = rows::by_record(&c, record)?;
                 admission::scopes(&row.owner, row.record.conversation_id.as_deref())
             },
         )?;
@@ -201,20 +243,19 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, &origin.record)?;
+        let row = rows::by_record(&tx, record)?;
         if !self.authority_covers(
             &held,
             &admission::scopes(&row.owner, row.record.conversation_id.as_deref())?,
-        ) || row.digest != origin.digest
-            || rows::request(&row)? != origin.request
+        ) || !original(&row)?
         {
             return Err(Error::forbidden());
         }
-        let mounted = super::native_control::admission(&tx, &origin.record)?.is_some();
+        let mounted = super::native_control::admission(&tx, record)?.is_some();
         if row.record.state.terminal()
             || row.native_consultation
             || !row.record.effects.is_empty()
-            || initialization_outstanding(&tx, &origin.record, mounted)?
+            || initialization_outstanding(&tx, record, mounted)?
         {
             return Ok(false);
         }
@@ -228,9 +269,7 @@ impl Store {
                 self,
                 &tx,
                 &row,
-                Some(
-                    serde_json::json!({"code":code,"source":"native-consultation-initialization"}),
-                ),
+                Some(serde_json::json!({"code":code,"source":source})),
                 None,
             )?;
             pending.commit(self, tx, || Ok(()))?;
@@ -240,57 +279,12 @@ impl Store {
         tx.execute(
             "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
             params![
-                origin.record,
-                serde_json::json!({"code":code,"source":"native-consultation-initialization"})
-                    .to_string()
+                record,
+                serde_json::json!({"code":code,"source":source}).to_string()
             ],
         )
         .map_err(|_| Error::storage())?;
-        workers::invalidate(&tx, &origin.record)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(true)
-    }
-    /// A definitive unsupported local profile before any audience attempt is
-    /// failed intention, never an indefinitely accepted or invented media result.
-    pub fn fail_native_consultation_preflight(
-        &self,
-        credential: &str,
-        command: TransitionCommand,
-    ) -> Result<bool> {
-        let origin = self.native_consultation_origin(credential, command)?;
-        let held = self.transition_admission_authority(credential, origin.request(), None)?;
-        let mut c = self.connection_with_authority(&held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        origin.require(self, &tx)?;
-        let row = rows::by_record(&tx, origin.record_id())?;
-        admission::require_row(self, &held, &row)?;
-        let mounted = super::native_control::admission(&tx, origin.record_id())?.is_some();
-        if row.record.state != OperationState::Accepted
-            || !row.record.effects.is_empty()
-            || initialization_outstanding(&tx, origin.record_id(), mounted)?
-        {
-            return Ok(false);
-        }
-        if mounted {
-            let actor = actor_from_connection(&tx, credential)?;
-            let pending = super::native_control::settle(
-                self,
-                &tx,
-                &row,
-                Some(
-                    serde_json::json!({"code":"unsupported-media-profile","source":"native-consultation"}),
-                ),
-                None,
-            )?;
-            pending.commit(self, tx, || {
-                super::handoff_control::current(actor.expires_at, None, None)
-            })?;
-            return Ok(true);
-        }
-        rows::change(&tx, &row, OperationState::Failed, None, self)?;
-        tx.execute("UPDATE operations SET problem_json=?2 WHERE record_id=?1",params![origin.record_id(),serde_json::json!({"code":"unsupported-media-profile","source":"native-consultation"}).to_string()]).map_err(|_|Error::storage())?;
+        workers::invalidate(&tx, record)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(true)
     }

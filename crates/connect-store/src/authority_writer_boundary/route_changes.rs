@@ -350,6 +350,15 @@ impl State {
         self.stage_journal_change(established::Key::new("private-context", primary, None))
     }
 
+    /// The commit that records a handoff also ends every installed route
+    /// between someone it leaves out of its audience and anyone else.
+    pub(crate) fn stage_outside_audience(&self, bystander: &str) -> Result<()> {
+        for relation in ["private-context", "handoff-audience"] {
+            self.stage_journal_change(established::Key::new(relation, bystander, None))?;
+        }
+        Ok(())
+    }
+
     /// Expiry, refusal and cancellation invalidate exactly the original,
     /// including an admitted handoff that never reached reservation.
     pub(crate) fn stage_handoff_control(&self, record: &str) -> Result<()> {
