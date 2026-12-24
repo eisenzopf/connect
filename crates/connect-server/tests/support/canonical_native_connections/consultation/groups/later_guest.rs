@@ -145,6 +145,53 @@ async fn production_a_later_guest_and_a_private_consultation_hear_nothing_of_eac
 }
 
 #[tokio::test]
+async fn production_a_readmitted_guest_is_heard_only_after_a_new_choice() {
+    let (f, mut peers, cid) = call_with_guest().await;
+    both_hear_the_guest(&f, &mut peers, &cid).await;
+    probe(&mut peers, GUEST, &[RA, PA], "guest-before-removal").await;
+    let room = peers[PA]
+        .client
+        .conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    let gone = peers.remove(GUEST);
+    let removal = json!({"participant_id":gone.participant,"reason":"removed for now"});
+    peers[PA]
+        .client
+        .participant_change(
+            &cid,
+            "remove-guest",
+            Some(room.revision),
+            payload("conversation.participant.remove", removal),
+        )
+        .await
+        .unwrap();
+    wait_slots(&f, 2).await;
+    let _ = gone.client.shutdown().await;
+    let again = admit(
+        &f,
+        &mut peers[PA].client,
+        &cid,
+        "guest-again",
+        233,
+        true,
+        IdentityKind::Human,
+        gone.identity.clone(),
+        party_with_capabilities(&f, &gone.identity, 233, true, vec!["audio".into()]),
+    )
+    .await;
+    peers.push(again);
+    probe(&mut peers, GUEST, &[], "readmitted-guest-not-chosen").await;
+    for (receiver, name) in [(RA, "first-chooses-again"), (PA, "second-chooses-again")] {
+        let other = RA + PA - receiver;
+        let sources = [other, GUEST];
+        hear(&f, &mut peers, &cid, receiver, &sources, name).await;
+    }
+    probe(&mut peers, GUEST, &[RA, PA], "readmitted-guest-heard").await;
+    end_disjoint_private_fixture(f, peers, cid).await;
+}
+
+#[tokio::test]
 async fn production_a_later_guest_who_only_listens_cannot_be_chosen() {
     let (f, mut peers, cid) = public_call().await;
     let mut guest = enroll(&f, &mut peers[PA].client, &cid, "listener", 234, false).await;
