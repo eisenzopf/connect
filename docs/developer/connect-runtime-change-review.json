@@ -2514,10 +2514,6 @@
           "both_replacement_rules_require_published_engagement_before_reservation"
         ],
         [
-          "crates/connect-session-runtime/src/handoff/tests.rs",
-          "linked_and_standalone_handoffs_require_current_engagement"
-        ],
-        [
           "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
           "handoff_rejects_a_withdrawn_generation_at_cut_and_cannot_rebind_a_reserved_original"
         ],

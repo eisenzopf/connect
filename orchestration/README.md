@@ -12,6 +12,7 @@ Run from the workspace root after dependency preparation.
 bash scripts/prepare-dependencies.sh
 cargo test --locked --offline -p connect-orchestration
 python3 scripts/check-orchestration-entries.py
+python3 scripts/check-chart-callers.py
 python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py
 ```
 

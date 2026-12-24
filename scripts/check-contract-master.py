@@ -329,6 +329,14 @@ def graph():
         add('UCTP/'+verb,'Wire',verb,'contracts/schemas/uctp-envelope-2.schema.json#/properties/type/enum',
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
             w['direction']+'. '+(w['notes']+' '+' '.join(w['gaps'])).rstrip()+'\n'+fields,refs+assertions)
+    uncalled=json.loads((ROOT/'docs/developer/connect-chart-callers.json').read_text())['events']
+    # Rows of a private consultation that a test on a running server has applied.
+    served=json.loads((ROOT/'docs/developer/connect-consultation-server-proof.json').read_text())['rows']
+    old=json.loads((ROOT/'orchestration/superseded-v2-rows.json').read_text())
+    retired=set(old['history_only'])|{v['id'] for v in old['rows']}
+    consulting={v['id'] for v in chart['transitions'] if v['id'] not in retired
+                and 'Session.consultation' in {*v['from'],*v['assign']}}
+    assert served.keys()<=consulting,'Server proof names a row that no consultation runs: '+str(served.keys()-consulting)
     for row,number in zip(chart['transitions'],mapping['ruleLines'],strict=True):
         flow=mapping['ruleFlows'].get(row['id'], family[row['family'].removeprefix('ORCH-')])
         match=[key for verb,key in by_wire.items() if row['on']==verb or row['on'].startswith(verb+':')]
@@ -355,8 +363,15 @@ def graph():
             flows.append('handoff')
         elif row['on'] == 'move.session-ended' and 'draining' in selection:
             flows.append('replace')
+        # A rule that no product code asks for proves nothing about the server.
+        reason=uncalled.get(row['on'])
+        said='Not proven. No server code asks the chart for this rule. '+reason+' · ' if reason else ''
+        if not reason and row['id'] in consulting:
+            seen=served.get(row['id'])
+            said='Applied on a running server by '+', '.join(seen)+'. · ' if seen else 'Not proven on a server: no test on a running server has applied this rule. · '
+            reason=not seen
         add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
-            'Scope',row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
+            'Open' if reason else 'Scope',said+row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
             ' · '+', '.join(row['contract_paths'])+'. Verify actual dispatch in the transaction audit.')
     for q in ledger['verification']['requirements']:
         flows=[t[0] for t in mapping['tx'] if int(q['id'][4:]) in map(int,t[3].split())]
