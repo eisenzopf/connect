@@ -119,6 +119,11 @@ fn plan_error(error: ParticipantControlError) -> Error {
         other => denied(other),
     }
 }
+/// The switch is saved, and only the new roles wait for a later revision.
+const AWAITS_ROLES: &str = "Known handoff awaits current role projection";
+fn awaits_roles(error: &Error) -> bool {
+    error.code == "reconciliation-required" && error.message == AWAITS_ROLES
+}
 fn role(value: &ParticipantRole) -> String {
     match value {
         ParticipantRole::Custom(s) => s.clone(),
@@ -897,7 +902,9 @@ impl Runtime {
             )
             .await?;
         let settled = self.settle_handoff(receipt, result_capacity).await;
-        half.answered();
+        if settled.as_ref().map_or_else(awaits_roles, |()| true) {
+            half.answered();
+        }
         settled?;
         if let Some(held) = held_record {
             held.committed();
@@ -1069,10 +1076,7 @@ impl Runtime {
             })
             .await?;
         if complete.is_none() {
-            return Err(Error::new(
-                "reconciliation-required",
-                "Known handoff awaits current role projection",
-            ));
+            return Err(Error::new("reconciliation-required", AWAITS_ROLES));
         }
         pilot_mark("durable_receipt");
         #[cfg(feature = "test-support")]

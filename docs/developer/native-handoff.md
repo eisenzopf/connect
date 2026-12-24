@@ -135,11 +135,14 @@ A published handoff that waits to be saved keeps the next Session revision, so
 `session.end` answers `conflict` until it is saved. That refusal asks the Store
 again.
 
-If the switch began and the server can't learn or save what Core did, because the
-worker died or Core could not say, nobody knows who hears whom. The server then
-ends the Session itself: it stops all its media at once and records the end with
-the reason `handoff-interrupted` and no participant as its author. The handoff
-stays `unknown`. A handoff that only waits for a busy Store does not end the call.
+If the switch began and the server can't learn or save what Core did, nobody knows
+who hears whom. That is so when the worker died, when Core could not say, or when
+the Store refuses the result for good. The server then ends the Session itself. It
+fences all media at once, waits until the media has stopped, and records the end
+with the reason `handoff-interrupted` and no participant as its author. If that
+record can't be written, the call stays silent and the next Store release or commit
+brings the next try. The handoff ends `unknown`. The call does not end when a handoff
+only waits for a busy Store, or when the switch is saved and only its roles wait.
 Consultations and returns that stop this way keep their reservation, and
 `session.end` works for them.
 

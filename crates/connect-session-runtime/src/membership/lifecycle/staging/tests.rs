@@ -443,6 +443,70 @@ fn a_disconnected_appearance_can_be_reissued_once_without_stealing_a_reconnect()
     .unwrap();
 }
 
+/// The server's own fence never waits for the journal. What the journal is
+/// writing at that moment still settles, and then the end can be recorded.
+#[test]
+fn an_interruption_fences_at_once_while_a_write_is_outstanding() {
+    use crate::membership::INTERRUPTED;
+    for result in [MembershipWrite::Committed, MembershipWrite::RolledBack] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&["guest"]));
+        commit(
+            &r,
+            slot,
+            command("guest", "accept", 0, MembershipAction::Accept),
+        );
+        let role = |id| {
+            command(
+                "host",
+                id,
+                1,
+                MembershipAction::Role {
+                    target: p("guest"),
+                    role: Role::observer(),
+                },
+            )
+        };
+        let stamp = write(&r, slot, role("listen"));
+        r.precommit_membership(&stamp, 5, true).unwrap();
+        let interrupt = || r.turn(slot, 6, |s| s.interrupt_member_session()).unwrap();
+        let (held, _) = interrupt().unwrap();
+        assert!(r.read(slot, |s| s.fenced_for_end()).unwrap());
+        let id = orig(INTERRUPTED).id;
+        let end = |held| {
+            r.turn(slot, 7, |s| s.member_interruption_joined(held, &id))
+                .unwrap()
+        };
+        assert_eq!(end(&held).err(), Some(Refusal::Unavailable));
+        let decided = r.finish_membership(&stamp, 8, result).unwrap();
+        assert_eq!(decided.is_some(), result == MembershipWrite::Committed);
+        // It is still the same interruption, and nothing new can begin.
+        assert!(interrupt().is_ok());
+        assert!(matches!(
+            r.stage_membership(slot, 8, role("again")),
+            Err(Refusal::Ended | Refusal::StaleRevision)
+        ));
+        end(&held).unwrap();
+        let reason = r
+            .read_membership(slot, |m| m.ending().map(|e| e.reason.to_string()))
+            .unwrap();
+        assert_eq!(reason.as_deref(), Some(INTERRUPTED));
+    }
+}
+
+/// A command that had not reached the journal is refused by the fence.
+#[test]
+fn an_interruption_refuses_a_command_that_was_not_yet_written() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    let accept = command("guest", "accept", 0, MembershipAction::Accept);
+    let stamp = write(&r, slot, accept);
+    r.turn(slot, 2, |s| s.interrupt_member_session())
+        .unwrap()
+        .unwrap();
+    assert!(r.precommit_membership(&stamp, 3, true).is_err());
+}
+
 #[test]
 fn authority_loss_is_immediate_while_the_role_write_is_outstanding() {
     let (r, slot) = setup();

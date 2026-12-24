@@ -284,16 +284,11 @@ impl Session {
             owner.live.grace_expiry(s, timer, authorized_pending)
         })
     }
-    /// The server ends this Session itself. A decision that is being written
-    /// settles first.
+    /// The server ends this Session itself. The fence never waits. A decision
+    /// that the journal is writing now still settles inside the ended Session.
     pub fn interrupt_member_session(&mut self) -> Result<(Interruption, Vec<Effect>), Refusal> {
-        // A participant's own end may already be waiting for the same cut.
-        self.release_uncertain_handoffs();
         self.with_membership(|owner, s| {
             owner.current()?;
-            if owner.pending.is_some() {
-                return Err(Refusal::Unavailable);
-            }
             owner.live.interrupt(s)
         })
     }
@@ -304,6 +299,9 @@ impl Session {
     ) -> Result<Decision, Refusal> {
         self.with_membership(|owner, s| {
             owner.current()?;
+            if owner.awaiting_write() {
+                return Err(Refusal::Unavailable);
+            }
             owner
                 .live
                 .interruption_joined(s, interruption, original, s.can_release())

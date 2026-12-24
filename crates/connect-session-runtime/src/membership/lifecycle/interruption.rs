@@ -31,6 +31,8 @@ impl SessionMembership {
         session: &mut Session,
     ) -> Result<(Interruption, Vec<Effect>), Refusal> {
         self.require_routes(session)?;
+        // A participant's own end may already be waiting for the same cut.
+        session.release_uncertain_handoffs();
         if let Some(Joining::Interrupted(held)) = &self.joining {
             return Ok((held.clone(), Vec::new()));
         }

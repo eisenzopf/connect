@@ -157,7 +157,8 @@ impl Switch {
 }
 /// Ends the Session when this handoff stops after Core was entered and before
 /// anybody knows and has saved what it changed. That covers a worker that
-/// panics. A stopping server ends all its Sessions anyway.
+/// panics and a Store that refuses the result for good. A stopping server
+/// ends all its Sessions anyway.
 pub(super) struct HalfSwitched {
     runtime: Arc<Runtime>,
     session: String,
@@ -171,7 +172,7 @@ impl HalfSwitched {
             switch: Switch::Unchanged,
         }
     }
-    /// The answer of Core reached the Store, or was refused by it for good.
+    /// The Store has what Core changed.
     pub(super) fn answered(mut self) {
         self.switch = Switch::Unchanged;
     }
@@ -183,9 +184,7 @@ impl Drop for HalfSwitched {
         }
         tracing::error!(target: "connect_service::canonical_handoff", session = self.session,
             switch = ?self.switch, "A handoff stopped half way, so its Session ends");
-        if let Ok(writer) = self.runtime.membership_writer() {
-            writer.delivery.interrupt(&self.session);
-        }
+        self.runtime.end_half_switched(&self.session);
     }
 }
 pub(super) enum Outcome {
