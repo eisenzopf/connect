@@ -378,13 +378,21 @@ pub(crate) struct Call {
 }
 
 pub(crate) async fn call() -> Call {
-    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    call_with(&[]).await
+}
+
+/// The same call, in which both people have these permissions as well.
+pub(crate) async fn call_with(extra: &[&str]) -> Call {
+    let f = Fixture::with_extra_scopes("EdDSA", 16, true, true, true, extra).await;
     super::canonical_native_connections::ready_endpoint_with_capabilities(&f, vec!["audio".into()])
         .await;
     let mut scope_all = Scope::collaboration(vec!["*".into()]);
     scope_all
         .operations
         .extend(["stream.subscribe".into(), "stream.unsubscribe".into()]);
+    scope_all
+        .operations
+        .extend(extra.iter().map(|name| (*name).to_owned()));
     let retained_config = super::canonical_native_connections::party_with_scope(
         &f,
         &f.peer.identity_id,

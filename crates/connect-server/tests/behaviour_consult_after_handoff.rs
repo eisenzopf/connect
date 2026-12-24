@@ -495,3 +495,175 @@ async fn a_consultation_that_cannot_start_ends_as_failed_with_a_reason() {
     let _ = call.retained.shutdown().await;
     call.f.server.shutdown().await.unwrap();
 }
+
+/// To whom the server says it gave the key tone that this connection sent.
+async fn key_tone_reaches(
+    (f, cid): (&Fixture, &str),
+    client: &mut CanonicalClient,
+    side: &Side,
+    digit: &str,
+) -> Result<Vec<String>, String> {
+    let operation = &format!("tone-{digit}");
+    let scope = replace_support::scope(cid, Some(&side.connection), Some(operation));
+    let sent = client.send_native_dtmf(scope, digit, 100, "info").await;
+    if let Err(error) = sent {
+        return Err(format!("{error:?}"));
+    }
+    let mut may = Scope::collaboration(vec!["*".into()]);
+    may.operations.push("dtmf.send".into());
+    let until = chrono::Utc::now().timestamp() + 600;
+    let store = &f.server.store;
+    let key = store.issue(&side.identity, may, until).unwrap();
+    let mut own = replace_support::http_as(f, &key.token).await;
+    let ends = ["completed", "failed", "cancelled", "unknown"];
+    let who = (f, side.identity.as_str());
+    let record =
+        replace_support::wait_state(who, &mut own, cid, None, operation, &ends, SOON).await;
+    if record["state"] != "completed" {
+        return Err(record.to_string());
+    }
+    let mut reached: Vec<_> = record["result"]["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["connection_id"].as_str().unwrap().to_owned())
+        .collect();
+    reached.sort();
+    Ok(reached)
+}
+
+/// The key tones that really arrived here, in order.
+async fn key_tones_at(client: &mut CanonicalClient) -> String {
+    let mut digits = String::new();
+    let quiet = Duration::from_millis(500);
+    while let Ok(Ok(frame)) = tokio::time::timeout(quiet, client.receive()).await {
+        if frame.kind() == "dtmf.received" {
+            digits += frame.original()["payload"]["digits"].as_str().unwrap();
+        }
+    }
+    digits
+}
+
+/// Key tones go where the sender's voice goes: to everybody in the public call
+/// after the private talk that led to the handoff, and to the colleague alone
+/// while a later private talk lasts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn key_tones_follow_the_call_after_a_consulted_handoff() {
+    logs();
+    let mut call = replace_support::call_with(&["dtmf.send", "dtmf.receive"]).await;
+    let floor = Floor::new(&mut call).await;
+    let may = [
+        "stream.subscribe",
+        "stream.unsubscribe",
+        "session.handoff",
+        "dtmf.send",
+        "dtmf.receive",
+    ];
+    let mut second = floor.agent_who_may(&mut call, "second", 221, &may).await;
+    let mut third = floor.agent_who_may(&mut call, "third", 222, &may).await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let caller = AtomicU8::new(BEFORE);
+    let agent = [FIRST_AGENT, SECOND_AGENT, THIRD_AGENT].map(AtomicU8::new);
+    let at_first = listen(&call.old);
+    let at_second = listen(&second.client);
+    let at_third = listen(&third.client);
+
+    let first = floor.first().clone();
+    let (handle, record) = consult(&call, &first, &mut second, "consult-first").await;
+    let own = second.leg();
+    tokio::select! {
+        () = async {
+            consulting(&call, &first, "consult-first").await;
+            let outgoing = OutgoingDisposition::Observe;
+            floor
+                .hand_off_after(&call, FIRST, &own, outgoing, "handoff", Some(&record))
+                .await;
+            let handed = Instant::now();
+            caller.store(BETWEEN, Ordering::Release);
+            agent[1].store(SILENCE, Ordering::Release);
+            heard_after(&at_second, BETWEEN, handed, "agent 2 in the public call").await;
+            heard_after(&at_first, BETWEEN, handed, "the observer in the public call").await;
+        } => {}
+        () = speaker(&call.old, call.old_handle, &agent[0], epoch) => unreachable!(),
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent[1], epoch) => unreachable!(),
+    }
+    let own = own.side;
+    let remote = Side {
+        identity: call.f.peer.identity_id.clone(),
+        participant: String::new(),
+        connection: REMOTE.into(),
+    };
+    let expected = |all: &[&Side]| {
+        let mut all: Vec<_> = all.iter().map(|side| side.connection.clone()).collect();
+        all.sort();
+        Ok::<_, String>(all)
+    };
+    macro_rules! tone {
+        ($digit:literal, $client:expr, $side:expr) => {
+            key_tone_reaches((&call.f, &call.cid), &mut $client, $side, $digit).await
+        };
+    }
+    let public = expected(&[&remote, &first]);
+    assert_eq!(tone!("1", second.client, &own), public);
+    let from_the_caller = expected(&[&own, &first]);
+    assert_eq!(tone!("2", call.retained, &remote), from_the_caller);
+    let from_the_observer = tone!("3", call.old, &first);
+    assert!(from_the_observer.is_err(), "an observer has nobody to call");
+
+    // Agent 2 now asks agent 3 in private.
+    let speaking = Instant::now();
+    agent[1].store(PRIVATE, Ordering::Release);
+    caller.store(SILENCE, Ordering::Release);
+    let (handle_of_third, record) = {
+        let quiet = speaker(&call.retained, call.retained_handle, &caller, epoch);
+        tokio::select! {
+            asked = consult(&call, &own, &mut third, "consult-again") => asked,
+            () = quiet => unreachable!(),
+            () = speaker(&second.client, handle, &agent[1], epoch) => unreachable!(),
+        }
+    };
+    tokio::select! {
+        () = async {
+            consulting(&call, &own, "consult-again").await;
+            heard_after(&at_third, PRIVATE, speaking, "agent 3 in private").await;
+            heard_after(&at_second, THIRD_AGENT, speaking, "agent 2 in private").await;
+        } => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent[1], epoch) => unreachable!(),
+        () = speaker(&third.client, handle_of_third, &agent[2], epoch) => unreachable!(),
+    }
+    let guest = Side {
+        connection: "consult-again-leg".into(),
+        ..third.leg().side
+    };
+    assert_eq!(tone!("4", second.client, &own), expected(&[&guest]));
+    assert_eq!(tone!("5", third.client, &guest), expected(&[&own]));
+    // Whoever may still get it, neither of the two in private does. What
+    // really arrived is counted at the end.
+    let on_hold = format!("{:?}", tone!("6", call.retained, &remote));
+    for private in [&own, &guest] {
+        assert!(!on_hold.contains(&private.connection), "{on_hold}");
+    }
+    assert!(tone!("7", call.old, &first).is_err());
+    assert_eq!(key_tones_at(&mut third.client).await, "4", "agent 3");
+
+    // Back in the public call.
+    tokio::select! {
+        () = give_back(&call, &own, &record, "return-again") => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent[1], epoch) => unreachable!(),
+        () = speaker(&third.client, handle_of_third, &agent[2], epoch) => unreachable!(),
+    }
+    assert_eq!(tone!("8", second.client, &own), public);
+    assert_eq!(key_tones_at(&mut second.client).await, "25", "agent 2");
+    assert_eq!(key_tones_at(&mut call.retained).await, "18", "the caller");
+    let observed = key_tones_at(&mut call.old).await.replace('6', "");
+    assert_eq!(observed, "128", "the observer");
+
+    let _ = third.client.shutdown().await;
+    let _ = second.client.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}

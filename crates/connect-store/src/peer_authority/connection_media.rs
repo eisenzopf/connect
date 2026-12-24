@@ -56,7 +56,7 @@ pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
 use session_offer::{
     attach_audience_keys, attach_private_keys, held_occupant, held_slot, installed_roster,
-    receiver_revision, require_private_scope,
+    receiver_revision, require_private_scope, require_signal_scope,
 };
 pub(crate) use session_offer::{
     connection_participant, held_by, held_connection, held_port_ended, held_port_live,
@@ -1184,7 +1184,7 @@ impl Store {
                 if to.handoff_preparation || from.handoff_preparation {
                     return Err(Error::forbidden());
                 }
-                require_private_scope(&owner, target, source)?;
+                require_signal_scope(c, &owner, target, source)?;
                 require_pair_recipient_ceilings(&receiver, &sender, &to, &from)?;
                 scopes.extend(dependencies);
                 (
