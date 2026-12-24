@@ -23,6 +23,11 @@ pub(super) fn blocks(
             continue;
         }
         if claim.candidate {
+            // An earlier handoff ended this very invitation by giving this
+            // Connection the call. It is spent, whatever followed.
+            if occupancy::admitted_from(c, runtime, &request.session_id, &claim.record, id)? {
+                continue;
+            }
             if let Some(parent) = parent.filter(|_| request.connection_id.as_deref() == Some(id)) {
                 if predecessor(c, runtime, parent, &request.session_id, &claim.record, id)? {
                     continue;

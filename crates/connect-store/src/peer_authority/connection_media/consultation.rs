@@ -267,7 +267,7 @@ impl NativeConsultationRead {
         self.selection
             .predecessor
             .as_ref()
-            .map(|prior| prior.record.as_str())
+            .and_then(ConsultationPredecessor::standing)
     }
 
     pub(super) fn private_native_origins(&self) -> impl Iterator<Item = &NativeMediaOrigin> {
@@ -384,6 +384,45 @@ impl NativeConsultationRead {
         self.reads
             .get(&(target.into(), source.map(str::to_owned)))
             .map(Arc::as_ref)
+    }
+}
+/// Who a bystander of a consultation or its return is talking to in another
+/// private one. A talk that a completed handoff ended is over: its two people
+/// are ordinary bystanders, whoever has the call since.
+pub(super) fn other_private_partner(
+    store: &Store,
+    c: &Connection,
+    session: &str,
+    bystander: &str,
+) -> Result<Option<String>> {
+    use crate::connection_control::private_consultation::private_partner;
+    use crate::runtime_membership::topology::attempts::occupancy::{consumed, Lookup};
+    use crate::transitions::private_execution::floor;
+    if !floor::mounted(c, bystander)? {
+        return private_partner(c, bystander);
+    }
+    let mut partner = None;
+    for claim in floor::restrictions(c, bystander)? {
+        match consumed(c, store.runtime_epoch(), session, &claim.record)? {
+            Lookup::Mounted(true) => {}
+            Lookup::Historical => return private_partner(c, bystander),
+            Lookup::Mounted(false) => {
+                if partner.replace(claim.partner).is_some() {
+                    return Err(Error::forbidden());
+                }
+            }
+        }
+    }
+    Ok(partner)
+}
+#[cfg(test)]
+impl Store {
+    pub(crate) fn other_private_partner_for_test(
+        &self,
+        bystander: &NativeMediaOrigin,
+    ) -> Result<Option<String>> {
+        let c = self.connection()?;
+        other_private_partner(self, &c, bystander.session_id(), bystander.connection_id())
     }
 }
 fn selected_views(
@@ -662,10 +701,8 @@ fn selected_views(
     // only their already authorized physical partner pairs, under fresh current
     // views; never add a route from either group into the new private pair.
     for target in outside {
-        let Some(partner) = crate::connection_control::private_consultation::private_partner(
-            c,
-            target.connection_id(),
-        )?
+        let Some(partner) =
+            other_private_partner(store, c, &request.session_id, target.connection_id())?
         else {
             continue;
         };

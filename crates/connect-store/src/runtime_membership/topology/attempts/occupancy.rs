@@ -363,19 +363,125 @@ pub(crate) fn consumed(
     })
 }
 
-pub(crate) fn members(
+/// Private consultations that a completed handoff ended while it kept this
+/// same physical remote. They no longer hold it. Any other one still does.
+pub(crate) fn ended_beside(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    retained: &str,
+) -> Result<Lookup<BTreeSet<String>>> {
+    let ends = read(c, runtime, session, |group, records, _| {
+        let mut ends = Vec::new();
+        for (record, audience) in &group.confirmed {
+            let Some(consultation) = &audience.consultation else {
+                continue;
+            };
+            let attempt = records.by_record.get(record).ok_or_else(Error::storage)?;
+            let plan: Value = serde_json::from_str(&attempt.binding.plan).map_err(err)?;
+            let port = plan["handoff"]["retained"].as_str();
+            if port.is_some()
+                && audience.selected.iter().any(|slot| {
+                    slot["connection_id"] == retained
+                        && slot["runtime_connection_id"].as_str() == port
+                })
+            {
+                ends.push((record.clone(), consultation.clone()));
+            }
+        }
+        Ok(ends)
+    })?;
+    let Lookup::Mounted(ends) = ends else {
+        return Ok(Lookup::Historical);
+    };
+    // The receipts have their own lock. Never read them under the ledger's.
+    let mut ended = BTreeSet::new();
+    if !ends.is_empty() {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        for (record, consultation) in ends {
+            if super::super::completed::completed(&owner, &record)? {
+                ended.insert(consultation);
+            }
+        }
+    }
+    Ok(Lookup::Mounted(ended))
+}
+
+/// Whether a completed handoff ended this private consultation by giving the
+/// call to exactly this physical candidate. Its private invitation is then
+/// spent: the candidate speaks in public by that handoff.
+pub(crate) fn admitted_from(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    consultation: &str,
+    candidate: &str,
+) -> Result<bool> {
+    let found = read(c, runtime, session, |group, records, _| {
+        for (record, audience) in &group.confirmed {
+            if audience.consultation.as_deref() != Some(consultation) {
+                continue;
+            }
+            let attempt = records.by_record.get(record).ok_or_else(Error::storage)?;
+            let plan: Value = serde_json::from_str(&attempt.binding.plan).map_err(err)?;
+            let port = plan["handoff"]["incoming"].as_str();
+            if port.is_some()
+                && audience.selected.iter().any(|slot| {
+                    slot["connection_id"] == candidate
+                        && slot["runtime_connection_id"].as_str() == port
+                })
+            {
+                return Ok(Some(record.clone()));
+            }
+        }
+        Ok(None)
+    })?;
+    let Lookup::Mounted(Some(record)) = found else {
+        return Ok(false);
+    };
+    // The receipts have their own lock. Never read them under the ledger's.
+    Ok(super::super::completed::settled(c, &record)?
+        .is_some_and(|decision| decision.admitted_first(session, candidate)))
+}
+
+/// The handoff whose audience this port last belonged to, and its members.
+pub(crate) fn last_audience(
     c: &Connection,
     runtime: &str,
     session: &str,
     source: &str,
-) -> Result<Lookup<BTreeSet<String>>> {
+) -> Result<Lookup<Option<(String, BTreeSet<String>)>>> {
     read(c, runtime, session, |group, _, _| {
-        Ok(group
-            .audiences
-            .get(source)
-            .map(|g| g.members.clone())
-            .unwrap_or_default())
+        let Some(last) = group.audiences.get(source) else {
+            return Ok(None);
+        };
+        let (record, _) = group
+            .confirmed
+            .iter()
+            .find(|(_, audience)| Arc::ptr_eq(audience, last))
+            .ok_or_else(Error::storage)?;
+        Ok(Some((record.clone(), last.members.clone())))
     })
+}
+
+/// Whether a later recorded handoff put this port into its own audience. What
+/// the earlier one allowed it to send or hear is then over, for whoever that
+/// later one left behind as well.
+pub(crate) fn superseded(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    record: &str,
+    port: &str,
+) -> Result<bool> {
+    let found = read(c, runtime, session, |group, _, _| {
+        let own = group.confirmed.get(record);
+        let last = group.audiences.get(port);
+        Ok(own
+            .zip(last)
+            .is_some_and(|(own, last)| own.rank < last.rank))
+    })?;
+    Ok(matches!(found, Lookup::Mounted(true)))
 }
 
 pub(crate) struct Cut {

@@ -298,6 +298,17 @@ impl HandoffSeal {
         if source.is_none() && target_view.presence_role == "observer" {
             return Err(Error::forbidden());
         }
+        for port in std::iter::once(target).chain(source) {
+            if attempts::occupancy::superseded(
+                c,
+                store.runtime_epoch(),
+                port.session_id(),
+                &self.record,
+                port.runtime_connection_id(),
+            )? {
+                return Err(Error::forbidden());
+            }
+        }
         let target_actor = subscription_actor(c, target)?;
         let may_subscribe = target_actor.permits("stream.subscribe");
         let source_view = if let Some(source) = source {
@@ -327,10 +338,12 @@ impl HandoffSeal {
         attach_keys(c, target, &target_view, &mut keys)?;
         if let Some((source, view)) = source.zip(source_view.as_ref()) {
             attach_keys(c, source, view, &mut keys)?;
+            attach_audience_keys(target, source, &mut keys);
         }
         // The immutable cut record is retained for the runtime. Settling or
         // cancelling its receipt cannot revoke an already published route;
-        // live identity/credential/member/format changes still revoke exactly.
+        // live identity/credential/member/format changes still revoke exactly,
+        // and so does a later handoff.
         Ok(CheckedFacts {
             captured: Capture {
                 target: Rights::capture(&target_view)?,

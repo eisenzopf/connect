@@ -68,7 +68,7 @@ impl Job {
     ) -> Result<Option<T>> {
         loop {
             let candidate = retry_metadata(&runtime.media.store, &runtime.stop, || {
-                std::future::ready(plan())
+                std::future::ready(plan().map_err(scene_moved))
             })
             .await?;
             if candidate.is_some() {
@@ -139,19 +139,30 @@ impl Runtime {
             return;
         };
         work.spawn(self.drive_admitted(async move {
-            let result = runtime
-                .apply_consultation(credential.clone(), command.clone(), record, &mut job)
-                .await;
-            if let Err(error)=result {
-                if error.code=="unsupported-media-profile" {
-                    let recorded=retry_metadata(&runtime.media.store, &runtime.stop,|| {
-                        let store=runtime.media.store.clone();
-                        let credential=credential.clone();let command=command.clone();
-                        store_call(move||store.fail_native_consultation_preflight(&credential,command))
-                    }).await;
-                    if let Err(refusal)=recorded {tracing::debug!(target:"connect_service::canonical_consultation",code=%refusal.code,"Native consultation refusal recording stopped");}
-                }
-                tracing::debug!(target:"connect_service::canonical_consultation",code=%error.code,detail=%error.message,"Native consultation did not apply");
+            let Err(error) = runtime
+                .apply_consultation(credential, command.clone(), record.clone(), &mut job)
+                .await
+            else {
+                return;
+            };
+            tracing::debug!(target: "connect_service::canonical_consultation", %record,
+                code = %error.code, detail = %error.message, "Native consultation did not apply");
+            // A stopping server refuses work that the next one may still judge.
+            if runtime.stop.is_cancelled() {
+                return;
+            }
+            // The Store keeps an attempt that may have reached the engine. Any
+            // other original ends here, so its issuer never waits for nothing.
+            let code = refusal_code(&error);
+            let recorded = retry_metadata(&runtime.media.store, &runtime.stop, || {
+                let store = runtime.media.store.clone();
+                let (record, command, code) = (record.clone(), command.clone(), code.clone());
+                store_call(move || store.fail_native_consultation_preflight(&record, &command, &code))
+            })
+            .await;
+            if let Err(refusal) = recorded {
+                tracing::warn!(target: "connect_service::canonical_consultation", %record,
+                    code = %refusal.code, "Consultation refusal unavailable; recover by original operation ID");
             }
         }));
     }
@@ -388,8 +399,16 @@ impl Runtime {
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
         let store = self.media.store.clone();
-        let Some(lease) =
-            store_call(move || store.prepare_native_consultation(read, descriptor)).await?
+        let until = read.expires_at();
+        let Some(lease) = store_call(move || store.prepare_native_consultation(read, descriptor))
+            .await
+            .map_err(|error| {
+                if chrono::Utc::now().timestamp() < until {
+                    error
+                } else {
+                    preflight_timeout()
+                }
+            })?
         else {
             return Ok(());
         };
@@ -549,7 +568,7 @@ impl Runtime {
         self.settle_consultation(origin.record_id()).await
     }
     async fn settle_consultation(&self, record: &str) -> Result<()> {
-        let (session, handle, receipt, carried, expires, session_owner) = {
+        let (session, handle, receipt, receivers, carried, expires, session_owner) = {
             let saved = self
                 .consultation_audiences
                 .lock()
@@ -559,6 +578,7 @@ impl Runtime {
                 SessionId::from_string(a.session.clone()),
                 a.handle.clone(),
                 a.receipt.clone(),
+                a.original_receivers.clone(),
                 a.confirmation_carried,
                 a.source_expires_at,
                 a.session_owner.clone(),
@@ -588,6 +608,7 @@ impl Runtime {
                 Err(e) => return Err(e),
             }
         }
+        self.media.keep_private_lineage(&receivers);
         if !carried {
             let store = self.media.store.clone();
             let proof = receipt.clone();
@@ -874,6 +895,29 @@ impl<'a> MovementWait<'a> {
                 }
             }
         }
+    }
+}
+
+fn preflight_timeout() -> Error {
+    Error::new(
+        "preflight-timeout",
+        "The consultation scene could not be confirmed in time",
+    )
+}
+/// Someone joined or left while the scene was read. Read it again.
+fn scene_moved(error: Error) -> Error {
+    if error.code == "authority-unavailable" {
+        Error::new("authority-busy", &error.message)
+    } else {
+        error
+    }
+}
+/// What the issuer reads on a consultation that never started. A wait that ran
+/// out is one public reason, whichever reader was busy last.
+fn refusal_code(error: &Error) -> String {
+    match error.code.as_str() {
+        "authority-busy" | "storage-unavailable" => preflight_timeout().code,
+        code => code.to_owned(),
     }
 }
 

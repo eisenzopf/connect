@@ -266,6 +266,30 @@ pub(crate) fn selection(
     plan.map(|p| json(&p.selection)).transpose()
 }
 
+/// Whether a consultation that took over this handoff's audience with the same
+/// held remote has returned. The return leaves no closed audience behind.
+pub(crate) fn returned_after(c: &Connection, remote: &str, handoff: &str) -> Result<bool> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let state = writer.private_executions.0.read().map_err(err)?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    for record in state.remotes.get(remote).into_iter().flatten() {
+        if state.holding(record).is_some() {
+            continue;
+        }
+        let Some(plan) = state.attempt(record).and_then(|a| a.plan.as_ref()) else {
+            continue;
+        };
+        if json(&plan.selection)?["predecessor_handoff_record"] == handoff {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn content(c: &Connection, id: &str) -> Result<Option<Floor>> {
     let mut items = claims(c, id)?;
     if items.len() > 1 {

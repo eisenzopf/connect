@@ -1630,11 +1630,11 @@ mod tests {
                 cut
             };
             let members = |id: &str| {
-                let Lookup::Mounted(group) = occupancy::members(&c, runtime, "s", id).unwrap()
+                let Lookup::Mounted(last) = occupancy::last_audience(&c, runtime, "s", id).unwrap()
                 else {
                     panic!("unexpected historical audience")
                 };
-                group
+                last.map(|(_, group)| group).unwrap_or_default()
             };
             publish(&attempt);
             assert!(find(runtime, "s", "incumbent", None).is_none());
