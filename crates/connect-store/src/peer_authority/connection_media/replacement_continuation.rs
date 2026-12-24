@@ -151,15 +151,7 @@ fn pending_facts(
         return Err(Error::forbidden());
     }
     for id in [old, origin.connection_id()] {
-        if crate::connection_control::private_consultation::for_connection(
-            store,
-            c,
-            id,
-            crate::connection_control::private_consultation::Purpose::Media,
-        )?
-        .is_some()
-            || crate::connection_control::private_consultation::private_partner(c, id)?.is_some()
-        {
+        if crate::connection_control::private_consultation::open_partner(c, id)?.is_some() {
             return Err(Error::forbidden());
         }
     }

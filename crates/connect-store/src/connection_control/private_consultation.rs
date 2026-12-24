@@ -410,7 +410,14 @@ pub(crate) fn for_connection(
     connection: &str,
     purpose: Purpose,
 ) -> Result<Option<Context>> {
-    let floor = replacement_lineage::floor(c, connection)?;
+    // Media keeps refusing a talk that a handoff ended: only that handoff's own
+    // audience may carry it. Signals and presence follow the call as it is now.
+    let floor = match purpose {
+        Purpose::Signal | Purpose::Presence => replacement_lineage::open_floor(c, connection)?,
+        Purpose::Media | Purpose::CurrentMedia | Purpose::InstalledMedia => {
+            replacement_lineage::floor(c, connection)?
+        }
+    };
     let record = if let Some(floor) = floor {
         let sip = if crate::transitions::private_execution::floor::mounted(c, connection)? {
             crate::transitions::private_execution::links::binding(
@@ -616,7 +623,7 @@ pub(crate) fn observation_allowed(
     if !super::handoff_preparation::observation_allowed(c, connection, selected)? {
         return Ok(false);
     }
-    let audience = replacement_lineage::floor(c, connection)?.map(|floor| floor.audience);
+    let audience = replacement_lineage::open_floor(c, connection)?.map(|floor| floor.audience);
     let Some(audience) = audience else {
         return Ok(true);
     };
@@ -648,6 +655,11 @@ pub(crate) fn observation_source_current(
 
 pub(crate) fn private_partner(c: &Connection, connection: &str) -> Result<Option<String>> {
     Ok(replacement_lineage::floor(c, connection)?.map(|floor| floor.partner))
+}
+
+/// Like `private_partner`, for a talk that is still going on.
+pub(crate) fn open_partner(c: &Connection, connection: &str) -> Result<Option<String>> {
+    Ok(replacement_lineage::open_floor(c, connection)?.map(|floor| floor.partner))
 }
 
 pub(crate) fn require_connection_context(c: &Connection, session: &str) -> Result<()> {

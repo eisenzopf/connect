@@ -400,6 +400,14 @@ fn has_private_ancestor(c: &Connection, connection: &str) -> Result<bool> {
 fn context_consumed(c: &Connection, record: &str) -> Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL) OR EXISTS(SELECT 1 FROM issued_native_handoffs h JOIN handoff_operations o ON o.record_id=h.operation_record_id JOIN handoff_effects e ON e.id=h.effect_id AND e.operation_record_id=h.operation_record_id AND e.state='confirmed' WHERE h.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())
 }
+/// The floor that still binds this Connection. See `floor::open`.
+pub(crate) fn open_floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
+    use crate::transitions::private_execution::floor;
+    if floor::mounted(c, connection)? {
+        return floor::open(c, connection);
+    }
+    self::floor(c, connection)
+}
 pub(crate) fn floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
     use crate::transitions::private_execution::floor;
     if floor::mounted(c, connection)? {
@@ -489,7 +497,7 @@ pub(crate) fn capture(
     expires_at: i64,
     held: &crate::AuthorityGuardSet,
 ) -> Result<Option<Successor>> {
-    let Some(floor) = floor(c, source)? else {
+    let Some(floor) = open_floor(c, source)? else {
         let held_remote:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM confirmed_private_lifetimes v WHERE v.runtime_epoch=?1 AND v.restored_at IS NULL AND json_extract(v.selection_json,'$.remote.connection_id')=?2)", params![store.runtime_epoch(),source], |r|r.get(0)).map_err(|_|Error::storage())?;
         if held_remote {
             return Err(Error::new(

@@ -1,6 +1,7 @@
 //! Fresh complete private-route planning views. These do not reserve an engine attempt.
 use super::consultation_sip;
 use super::*;
+use crate::connection_control::private_consultation::open_partner;
 use crate::{NativeConsultationOrigin, SipAudienceOrigin, SipAudienceRead};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -364,35 +365,6 @@ impl NativeConsultationRead {
             .map(Arc::as_ref)
     }
 }
-/// Who a bystander of a consultation or its return is talking to in another
-/// private one. A talk that a completed handoff ended is over: its two people
-/// are ordinary bystanders, whoever has the call since.
-pub(super) fn other_private_partner(
-    store: &Store,
-    c: &Connection,
-    session: &str,
-    bystander: &str,
-) -> Result<Option<String>> {
-    use crate::connection_control::private_consultation::private_partner;
-    use crate::runtime_membership::topology::attempts::occupancy::{consumed, Lookup};
-    use crate::transitions::private_execution::floor;
-    if !floor::mounted(c, bystander)? {
-        return private_partner(c, bystander);
-    }
-    let mut partner = None;
-    for claim in floor::restrictions(c, bystander)? {
-        match consumed(c, store.runtime_epoch(), session, &claim.record)? {
-            Lookup::Mounted(true) => {}
-            Lookup::Historical => return private_partner(c, bystander),
-            Lookup::Mounted(false) => {
-                if partner.replace(claim.partner).is_some() {
-                    return Err(Error::forbidden());
-                }
-            }
-        }
-    }
-    Ok(partner)
-}
 #[cfg(test)]
 impl Store {
     pub(crate) fn other_private_partner_for_test(
@@ -400,7 +372,7 @@ impl Store {
         bystander: &NativeMediaOrigin,
     ) -> Result<Option<String>> {
         let c = self.connection()?;
-        other_private_partner(self, &c, bystander.session_id(), bystander.connection_id())
+        open_partner(&c, bystander.connection_id())
     }
 }
 fn selected_views(
@@ -679,9 +651,7 @@ fn selected_views(
     // only their already authorized physical partner pairs, under fresh current
     // views; never add a route from either group into the new private pair.
     for target in outside {
-        let Some(partner) =
-            other_private_partner(store, c, &request.session_id, target.connection_id())?
-        else {
+        let Some(partner) = open_partner(c, target.connection_id())? else {
             continue;
         };
         if let Some(source) = outside.iter().find(|s| s.connection_id() == partner) {
