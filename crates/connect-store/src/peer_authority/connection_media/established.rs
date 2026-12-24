@@ -11,9 +11,9 @@ mod sip_peer;
 use crate::media_authorization::established::{Key, Route};
 use connect_protocol::provisioning::EndpointTransport;
 use negotiated::NegotiatedRtp;
-pub(crate) use private_consultation::same_origin;
 pub use private_consultation::NativePrivateConsultationSeal;
 pub(super) use private_consultation::PreparedPrivateAudio;
+pub(crate) use private_consultation::{attach_physical_bindings, same_origin};
 pub(crate) use replacement_cut::CutRoutes;
 pub use replacement_cut::{NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest};
 pub(crate) use sip_peer::EstablishedSipPeer;
@@ -405,18 +405,28 @@ pub(super) fn attach_origin_keys(
         return Ok(());
     }
     for id in &origin.binding.credentials {
-        keys.insert(Key::new("credential", id, None));
-        let delegation = crate::user_delegation::parent(c, id)?;
-        if let Some((issuer, identity)) = delegation {
-            keys.insert(Key::new("credential", &issuer, None));
-            keys.insert(Key::new("identity", &identity, None));
-        }
-        let enrollment = crate::enrollment::credential_binding(c, id)?
-            .map(|binding| (binding.enrollment_id, binding.completion_record_id));
-        if let Some((enrollment, record)) = enrollment {
-            keys.insert(Key::new("enrollment", &enrollment, None));
-            keys.insert(Key::new("offer", &record, None));
-        }
+        attach_credential_keys(c, id, keys)?;
+    }
+    Ok(())
+}
+
+/// A credential also depends on whoever delegated it and on its enrollment.
+pub(crate) fn attach_credential_keys(
+    c: &Connection,
+    id: &str,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
+    keys.insert(Key::new("credential", id, None));
+    let delegation = crate::user_delegation::parent(c, id)?;
+    if let Some((issuer, identity)) = delegation {
+        keys.insert(Key::new("credential", &issuer, None));
+        keys.insert(Key::new("identity", &identity, None));
+    }
+    let enrollment = crate::enrollment::credential_binding(c, id)?
+        .map(|binding| (binding.enrollment_id, binding.completion_record_id));
+    if let Some((enrollment, record)) = enrollment {
+        keys.insert(Key::new("enrollment", &enrollment, None));
+        keys.insert(Key::new("offer", &record, None));
     }
     Ok(())
 }

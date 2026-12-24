@@ -357,6 +357,9 @@ impl Writer {
         let delivery = self.delivery.clone();
         let subject = sid.clone();
         let terminal = events.iter().any(|e| e.terminal);
+        // Nobody stays in a call that has ended, so there is no roster to
+        // compare. A start, a join and a loss take nothing from anybody.
+        let ended = terminal.then(|| host::Loss::new(&self.host, &sid, None));
         let state = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let _pending = events
             .iter()
@@ -433,6 +436,9 @@ impl Writer {
                         directory
                             .propagation_failed
                             .store(true, MemoryOrder::Release);
+                        if let Some(loss) = &ended {
+                            loss.silence(false);
+                        }
                         return Err(Refusal::Unavailable);
                     }
                 }
@@ -445,7 +451,8 @@ impl Writer {
         if !confirmed {
             return Err(Refusal::Unavailable);
         }
-        let publish = || -> Result<(), Refusal> {
+        let mut projected = false;
+        let mut publish = || -> Result<(), Refusal> {
             for (event, seq) in events.into_iter().zip(sequences) {
                 event.fold(
                     state
@@ -482,6 +489,7 @@ impl Writer {
                             occurred_ms,
                             Some(&v.reason),
                         )?;
+                        projected = true;
                         self.host.publish(&self.views, directory, address[2])?;
                     }
                     _ => {}
@@ -498,11 +506,16 @@ impl Writer {
             }
             Ok(())
         };
-        publish().inspect_err(|_| {
+        let published = publish();
+        if published.is_err() {
             directory
                 .propagation_failed
-                .store(true, MemoryOrder::Release)
-        })
+                .store(true, MemoryOrder::Release);
+            if let Some(loss) = &ended {
+                loss.silence(projected);
+            }
+        }
+        published
     }
 
     /// Recovery already folded observations in source order. No old device,

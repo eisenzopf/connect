@@ -1,5 +1,6 @@
 //! Explicit actual native assistant destination and its current public audience.
 use super::*;
+use crate::runtime_membership::Generation;
 use serde_json::Value;
 mod admission;
 mod provider;
@@ -8,9 +9,9 @@ pub use provider::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
 };
 pub(crate) use ready::register as register_assistant_ready;
 
@@ -25,6 +26,7 @@ pub struct NativeAssistantContextRead {
     json: String,
     endpoint: Value,
     audience: Vec<(String, String, u64)>,
+    group: Generation,
     routing: Option<(
         crate::DiscoveryRuntime,
         connect_protocol::routing::ReachabilityPolicy,
@@ -113,6 +115,8 @@ struct Facts {
     delegate: crate::Actor,
     endpoint: Value,
     audience: Vec<(String, String, u64)>,
+    /// Ends when somebody joins or leaves after `audience` was read.
+    group: Generation,
 }
 /// A live connection's grants name only its own dependencies. Memory is read
 /// from, and transcripts are published to, the whole Conversation, so an
@@ -130,7 +134,21 @@ fn assistant_facts(
     )?);
     Ok((view, AuthorityScope::merged(&scopes)?, expires))
 }
+/// One short read of the current facts.
 fn resolve(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    context: &str,
+    endpoint: &str,
+) -> Result<Facts> {
+    let mut facts = resolve_installed(store, c, origin, context, endpoint)?;
+    facts.expires = facts.expires.min(crate::now() + 5);
+    Ok(facts)
+}
+/// The same facts with only their own deadlines. The caller must be told of
+/// every change to them.
+fn resolve_installed(
     store: &Store,
     c: &Connection,
     origin: &NativeMediaOrigin,
@@ -167,6 +185,8 @@ fn resolve(
         ));
     }
     crate::runtime_membership::adapters::ready(c, cid, origin.session_id())?;
+    // Taken first, so that nobody can join unseen after this read.
+    let group = crate::runtime_membership::adapters::audience(c, origin.session_id())?;
     let mut audience = crate::runtime_membership::adapters::roster(c, origin.session_id())?
         .into_iter()
         .map(|m| (m.identity, m.participant, m.epoch))
@@ -211,10 +231,7 @@ fn resolve(
     } else {
         c.query_row("SELECT e.id,e.revision,e.address,e.secret_ref,e.device_id,d.kind,d.platform FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport='vapi-voice' AND e.verification_state='verified' AND e.secret_ref IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio')",params![endpoint,delegate.identity_id],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,u64>(1)?,"address":r.get::<_,String>(2)?,"secret_ref":r.get::<_,String>(3)?,"device_id":r.get::<_,String>(4)?,"device_kind":r.get::<_,String>(5)?,"device_platform":r.get::<_,String>(6)?}))).map_err(|_|Error::forbidden())?
     };
-    expires = expires
-        .min(actor.expires_at)
-        .min(delegate.expires_at)
-        .min(crate::now() + 5);
+    expires = expires.min(actor.expires_at).min(delegate.expires_at);
     Ok(Facts {
         view,
         scopes,
@@ -223,6 +240,7 @@ fn resolve(
         delegate,
         endpoint,
         audience,
+        group,
     })
 }
 impl Store {
@@ -380,6 +398,7 @@ impl Store {
             json,
             endpoint: f.endpoint,
             audience: f.audience,
+            group: f.group,
             routing,
         };
         if !read.current() {

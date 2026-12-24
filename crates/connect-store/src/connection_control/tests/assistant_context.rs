@@ -1,6 +1,7 @@
 //! Controlled Store origins only; no physical provider/media claim.
 use super::*;
 use std::sync::Arc;
+mod media_route;
 mod observation_sources;
 mod phases;
 /// The first person the Session invited, as the Rust owner publishes it.

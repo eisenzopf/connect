@@ -8,7 +8,7 @@ pub use topology::{
 };
 mod assistant;
 pub(crate) mod releases;
-pub use assistant::AssistantJoin;
+pub use assistant::{AssistantGroup, AssistantJoin};
 mod controller;
 mod controls;
 mod ending;
@@ -97,6 +97,8 @@ struct Session {
     controls: OnceLock<Generation>,
     connection_ends: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
+    /// The exact people present. A role or topology change keeps it.
+    audience: OnceLock<Generation>,
 }
 
 impl Session {
@@ -178,6 +180,9 @@ struct Installed {
     // A later joined handle cannot raise the original installation bound.
     limits: Limits,
     directory: RwLock<Directory>,
+    /// The next roster publication is lost, as after a storage fault.
+    #[cfg(any(test, feature = "test-support"))]
+    lose_next: std::sync::atomic::AtomicBool,
 }
 
 /// A pending ticket ceases to match if a later writer replaces it.
@@ -341,6 +346,8 @@ impl Store {
             owner: Arc::downgrade(&owner),
             standalone_retention: RwLock::new(retention),
             limits: self.limits().clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            lose_next: Default::default(),
             directory: RwLock::new(Directory {
                 providers,
                 ..Default::default()

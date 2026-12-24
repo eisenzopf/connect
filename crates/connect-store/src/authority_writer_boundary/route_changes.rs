@@ -299,13 +299,19 @@ impl State {
     /// History access changes must wake authorization readers on commit.
     /// No participant generation changed, so the current Session and its
     /// native media remain valid. Rollback clears the pending notice.
-    pub(crate) fn stage_history_access(&self) -> Result<()> {
+    pub(crate) fn stage_history_access(&self, cid: &str) -> Result<()> {
+        self.stage_given_content(cid)?;
         let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
         if !slot.active || slot.failed || slot.owner.is_none() {
             return Err(Error::storage());
         }
         slot.pending_changes.session_authority = true;
         Ok(())
+    }
+
+    /// A model may lose something it was already given in this Conversation.
+    pub(crate) fn stage_given_content(&self, cid: &str) -> Result<()> {
+        self.stage_journal_change(established::Key::given_content(cid))
     }
 
     /// The installed grant reducer has no participant UPDATE to trigger these
@@ -342,6 +348,11 @@ impl State {
             return Ok(());
         };
         self.stage_journal_change(key)
+    }
+
+    /// What a public assistant was given, or how its provider call stands.
+    pub(crate) fn stage_assistant_context(&self, instance: &str) -> Result<()> {
+        self.stage_journal_change(established::Key::assistant_context(instance))
     }
 
     /// The commit that opens a private consultation also ends every installed
@@ -406,8 +417,21 @@ impl State {
             // Before the new state can be seen, not after.
             slot.state_change = Some(crate::authority_facts::Change::begin(slot.owner.clone()));
         }
-        if let Some(order) = slot.journal_order() {
-            if order.propose(slot.connection).is_err() {
+        let rooms = match slot.journal_order() {
+            Some(order) => {
+                if order.propose(slot.connection).is_err() {
+                    return true;
+                }
+                let Ok(rooms) = order.take_lost(slot.connection) else {
+                    return true;
+                };
+                rooms
+            }
+            None => Vec::new(),
+        };
+        for room in rooms {
+            let key = established::Key::room_content(room);
+            if !record_key(&mut slot.established_changes, key) {
                 return true;
             }
         }

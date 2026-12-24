@@ -74,13 +74,15 @@ fn capture(s: &AudioProvider, message: &Value) -> Value {
 async fn audio_socket(mut ws: WebSocket, s: AudioProvider) {
     let mut message = s.initial.lock().unwrap().clone();
     let mut acked = false;
+    // Later content must not hold back audio that is already allowed.
+    let mut started = false;
     let mut ticker = tokio::time::interval(Duration::from_millis(20));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _=ticker.tick(),if message.is_some()=>{
                 if !acked && s.acknowledge.load(Ordering::SeqCst) {
-                    if ws.send(Message::Text(json!({"type":"conversation-update","messagesOpenAIFormatted":[message.clone().unwrap()]}).to_string().into())).await.is_err(){return;}acked=true;
+                    if ws.send(Message::Text(json!({"type":"conversation-update","messagesOpenAIFormatted":[message.clone().unwrap()]}).to_string().into())).await.is_err(){return;}acked=true;started=true;
                 }
                 // Deliberately send speech before context acknowledgment too.
                 if !s.audio_enabled.load(Ordering::SeqCst){continue;}
@@ -99,7 +101,7 @@ async fn audio_socket(mut ws: WebSocket, s: AudioProvider) {
                         let _=ws.send(Message::Text(json!({"type":"status-update","status":"ended"}).to_string().into())).await;
                     }
                 },
-                Some(Ok(Message::Binary(bytes)))=>{assert!(acked,"native audio exported before exact context ACK");if bytes.iter().any(|b|!matches!(*b,0xff|0x7f)){s.received.fetch_add(1,Ordering::SeqCst);}},
+                Some(Ok(Message::Binary(bytes)))=>{assert!(started,"native audio exported before exact context ACK");if bytes.iter().any(|b|!matches!(*b,0xff|0x7f)){s.received.fetch_add(1,Ordering::SeqCst);}},
                 Some(Ok(Message::Close(frame)))=>{let _=ws.send(Message::Close(frame)).await;return;},
                 None|Some(Err(_))=>return,_=>{}
             }
@@ -288,6 +290,7 @@ async fn verify_one(
         .unwrap()
         .unwrap();
     let received = duplex(public, handle, clock, sequence, &provider, 16, &job).await;
+    storage_held::verify(f, cid, public, handle, clock, sequence, &provider.received).await;
     provider.audio_enabled.store(false, Ordering::SeqCst);
     quiet(public).await;
     let marker = format!("UPDATED-PUBLIC-VOICE-HISTORY-{index}");
@@ -333,21 +336,22 @@ async fn verify_one(
                 _=tokio::time::sleep(Duration::from_millis(10))=>{},
             }
         }
-        let before = provider.received.load(Ordering::SeqCst);
         provider.audio_enabled.store(true, Ordering::SeqCst);
-        let window = tokio::time::sleep(Duration::from_millis(400));
-        tokio::pin!(window);
-        loop {
-            tokio::select! {
-                _=&mut window=>break,
-                result=&mut update=>panic!("update completed before exact ACK: {result:?}"),
-                packet=public.receive_native_media_datagram()=>{let p=rvoip_uctp::substrate::unpack_rtp_datagram(&packet.unwrap()).unwrap();assert!(p.rtp.payload.iter().all(|b|matches!(*b,0xff|0x7f)),"provider speech escaped during an unacknowledged context update");}
-            }
-        }
-        assert_eq!(
-            provider.received.load(Ordering::SeqCst),
-            before,
-            "native audio continued during context update"
+        // Both sides go on talking while the provider has not answered.
+        let (heard, before) = tokio::select! {
+            result=&mut update=>panic!("update completed before exact ACK: {result:?}"),
+            talked=async {
+                use storage_held::talk;
+                talk(public, handle, clock, sequence, Duration::from_millis(250)).await;
+                let before = provider.received.load(Ordering::SeqCst);
+                (talk(public, handle, clock, sequence, Duration::from_secs(1)).await, before)
+            }=>talked,
+        };
+        let received = provider.received.load(Ordering::SeqCst) - before;
+        println!("Update not answered for 1 s: assistant heard {received}, people heard {heard}");
+        assert!(
+            received >= storage_held::HEARD && heard >= storage_held::HEARD,
+            "audio stopped during a context update: assistant heard {received}, people heard {heard}"
         );
         provider.acknowledge.store(true, Ordering::SeqCst);
         tokio::time::timeout(Duration::from_secs(5), &mut update)

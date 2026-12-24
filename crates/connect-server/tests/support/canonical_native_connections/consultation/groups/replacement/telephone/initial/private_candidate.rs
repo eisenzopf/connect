@@ -41,6 +41,17 @@ async fn production_private_sip_candidate_revocation_stops_installed_audio_both_
     exercise_admission("EdDSA", true, Ending::PhoneRevoked, false).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_audio_goes_on_across_a_credential_refresh_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: true };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_refresh_without_listening_silences_both_sides_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: false };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+
 /// What ends the private pair once its audio is established.
 #[derive(Clone, Copy, PartialEq)]
 enum Ending {
@@ -49,6 +60,10 @@ enum Ending {
     PhoneRevoked,
     /// Nothing but the end of the Session, whose record is then read.
     Record,
+    /// The person at the device signs in again during the private call.
+    CallerRefreshed {
+        listens: bool,
+    },
 }
 
 async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> {
@@ -98,6 +113,19 @@ async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> 
         }
     }
     counts
+}
+
+/// When a client last heard the phone, counted from the start of the wait.
+async fn last_marked(clients: &mut [Peer], duration: Duration) -> Duration {
+    let start = tokio::time::Instant::now();
+    let mut last = Duration::ZERO;
+    while start.elapsed() < duration {
+        let heard = observe_marked(clients, Duration::from_millis(10)).await;
+        if heard.iter().any(|count| *count > 0) {
+            last = start.elapsed();
+        }
+    }
+    last
 }
 
 async fn marked(peer: &PeerSip, clients: &mut [Peer]) -> Vec<usize> {

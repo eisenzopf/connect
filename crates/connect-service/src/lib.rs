@@ -67,7 +67,9 @@ pub mod canonical_webrtc;
 pub use canonical_runtime::CanonicalRuntimeSnapshot;
 mod assistant_context;
 mod assistant_observations;
-pub use assistant_context::{AssistantContextRead, AssistantProviderContextRead};
+pub use assistant_context::{
+    AssistantAudioRoute, AssistantContextRead, AssistantProviderContextRead,
+};
 pub use assistant_observations::ProviderObservationSource;
 mod canonical_consultation;
 mod canonical_consultation_return;

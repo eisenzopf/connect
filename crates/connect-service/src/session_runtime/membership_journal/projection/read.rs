@@ -326,6 +326,66 @@ impl Views {
         {
             return Err(Refusal::WrongScope);
         }
+        self.roster(directory, key, live)
+    }
+
+    /// The roster these staged commands will publish, in their order. A
+    /// first opening has none before it, and nobody to lose.
+    pub(in crate::session_runtime::membership_journal) fn foresee(
+        &self,
+        directory: &Directory,
+        staged: &[&Proposal],
+    ) -> Option<RuntimeRoster> {
+        let key = staged.first()?.key;
+        let mut live = self.state.read().ok()?.sessions.get(&key)?.clone();
+        for proposal in staged {
+            live.session = proposal.session.clone();
+            for row in &proposal.changes {
+                live.participants
+                    .insert(row.member.participant.clone(), row.clone());
+            }
+            if terminal(&live.session.state) {
+                live.retire();
+            }
+        }
+        self.roster(directory, key, &live).ok()
+    }
+
+    /// The same for a confirmed cut. A handoff of the conversation role also
+    /// changes the two defaults, which the directory learns only later.
+    pub(in crate::session_runtime::membership_journal) fn foresee_topology(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        effect: &connect_store::ConfirmedTopology,
+        at: i64,
+    ) -> Option<RuntimeRoster> {
+        let key = (directory.tenant_k, session_k);
+        let mut live = self.state.read().ok()?.sessions.get(&key)?.clone();
+        live.moved(effect, at).ok()?;
+        let mut roster = self.roster(directory, key, &live).ok()?;
+        if let Some(h) = effect
+            .handoff
+            .as_ref()
+            .filter(|h| h.conversation_revision.is_some())
+        {
+            for row in &mut roster.members {
+                if row.member.participant_id == h.incoming {
+                    row.member.role = h.role.clone();
+                } else if row.member.participant_id == h.outgoing {
+                    row.member.role = "observer".into();
+                }
+            }
+        }
+        Some(roster)
+    }
+
+    fn roster(
+        &self,
+        directory: &Directory,
+        key: Key,
+        live: &Live,
+    ) -> Result<RuntimeRoster, Refusal> {
         let mut members = live
             .participants
             .values()

@@ -71,9 +71,9 @@ impl Rows {
             if p.seed.parent.is_some()
                 || !p.delivered
                 || !p.live()
-                || &p.seed.target != t
+                || !p.seed.target.same_call(t)
                 || (p.tenant, p.actor, p.room) != (d.tenant, d.actor, d.room)
-                || *p.principals != a.principals
+                || !p.remain(&t.audience, &a.principals)
             {
                 return Err(Error::forbidden());
             }

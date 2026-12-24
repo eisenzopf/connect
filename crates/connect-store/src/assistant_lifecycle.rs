@@ -53,6 +53,16 @@ pub(crate) struct Target {
     pub ready_sequence: i64,
     pub audience: Vec<(String, String, u64)>,
 }
+impl Target {
+    /// Everything but the listeners is the same.
+    fn same_call(&self, other: &Self) -> bool {
+        let other = Self {
+            audience: self.audience.clone(),
+            ..other.clone()
+        };
+        &other == self
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Seed {
@@ -195,6 +205,18 @@ impl Row {
             t.endpoint_json.clone(),
             serde_json::to_string(&t.audience).map_err(err)?,
         ))
+    }
+    /// Each of these listeners already belongs to the call. Some may have left.
+    fn remain(&self, audience: &[(String, String, u64)], principals: &[i64]) -> bool {
+        let listens = |who| {
+            self.seed
+                .target
+                .audience
+                .iter()
+                .zip(self.principals.iter())
+                .any(|known| known == who)
+        };
+        audience.len() == principals.len() && audience.iter().zip(principals).all(listens)
     }
     fn held(&self) -> bool {
         self.seed.parent.is_none()
@@ -513,6 +535,12 @@ fn append(
                 row.seed.target.session.clone(),
             )
         });
+    if let Some(row) = provider {
+        let instance = row.seed.parent.as_deref().unwrap_or(id);
+        store
+            .authority_writer_boundary
+            .stage_assistant_context(instance)?;
+    }
     tx.commit().map_err(err)?;
     debit.committed();
     next.publish(&mut rows, &d, digest);

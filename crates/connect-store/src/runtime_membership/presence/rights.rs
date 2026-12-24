@@ -49,6 +49,30 @@ pub(crate) fn data(media: &[String], offered: Option<&Value>, accepted: &Value) 
         && supports(accepted)
 }
 
+/// Whether this person may still use every medium and format as before.
+pub(super) fn keeps(
+    before: &SessionView,
+    prior: &Member,
+    after: &SessionView,
+    next: &Member,
+) -> bool {
+    let none = Formats::new();
+    let kept = formats(after, next.accepted.as_deref(), &none);
+    let may_send = |session: &SessionView, member: &Member| {
+        member.accepted.as_deref().is_some_and(|accepted| {
+            data(
+                &session.media,
+                session.capabilities_offer.as_ref(),
+                accepted,
+            )
+        })
+    };
+    formats(before, prior.accepted.as_deref(), &none)
+        .keys()
+        .all(|format| kept.contains_key(format))
+        && (!may_send(before, prior) || may_send(after, next))
+}
+
 /// Whether the change can be judged format by format and message by message.
 /// Any other change to what this person may use ends the whole appearance.
 pub(super) fn comparable(

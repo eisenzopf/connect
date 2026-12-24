@@ -382,3 +382,18 @@ outcome, so waiters keep waiting.
   from another copy needs a named person. This holds for a telephone dial only. For a
   consultation, handoff or return, a deadline or a restart is still no evidence.
   This rule is off for a trunk until that trunk has been checked for it.
+
+### A committed change that cannot be shown
+
+A Session change can commit while the live roster that shows it never reaches
+its readers. Before the answer, end every presence that the new roster would
+have ended or narrowed. Grant nothing that only the new roster would have
+given. Everybody else keeps established audio. Without a roster to compare,
+or when the Session itself has ended, everybody in the Session loses presence.
+
+When nobody can say whether the change committed, treat it as committed for
+taking a right away and as not committed for giving one. No later roster
+restores a presence ended in this way. That person returns only through a fresh
+Conversation membership, or after a restart has recovered the Session from the
+journal. Ordinary contention cannot lead here: a busy writer refuses the change
+before it commits, and that refusal is a proven rollback.

@@ -155,20 +155,31 @@ pub(crate) fn endpoint_of(f: &Fixture, device: &str) -> String {
     std::fs::read_to_string(endpoint_note(f, device)).expect("provisioned native party")
 }
 
+/// A read taken while someone saves is refused as busy, and a client asks
+/// again. Every other refusal is an answer.
+fn read<T>(mut ask: impl FnMut() -> connect_protocol::Result<T>) -> connect_protocol::Result<T> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match ask() {
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            answer => return answer,
+        }
+    }
+}
+
 fn reader(f: &Fixture) -> (String, String) {
     let store = &f.server.store;
-    let credential = store
-        .authenticate(&f.client.credential)
+    let credential = read(|| store.authenticate(&f.client.credential))
         .unwrap()
         .credential_id;
-    let rooms = store
-        .list_conversations(&credential, serde_json::from_value(json!({})).unwrap())
-        .unwrap()
-        .conversations;
+    let rooms =
+        read(|| store.list_conversations(&credential, serde_json::from_value(json!({})).unwrap()))
+            .unwrap()
+            .conversations;
     let mut found = rooms.iter().filter(|room| {
-        store
-            .session_view(&credential, &room.id, "native-session")
-            .is_ok()
+        read(|| store.session_view(&credential, &room.id, "native-session")).is_ok()
     });
     let room = found.next().expect("one room holds the native session");
     assert!(found.next().is_none());
@@ -178,10 +189,8 @@ fn reader(f: &Fixture) -> (String, String) {
 /// The Session as its owner reports it now.
 pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::SessionView {
     let (credential, room) = reader(f);
-    f.server
-        .store
-        .session_view(&credential, &room, "native-session")
-        .unwrap()
+    let store = &f.server.store;
+    read(|| store.session_view(&credential, &room, "native-session")).unwrap()
 }
 
 /// The receiver revision of a ready connection as its owner reports it now.
@@ -227,15 +236,12 @@ fn try_connection_stream_revision(f: &Fixture, id: &str) -> connect_protocol::Re
 /// A participant's Session role as the Session's owner reports it now.
 pub(crate) fn session_role(f: &Fixture, participant: &str) -> String {
     let (credential, room) = reader(f);
-    let page = f
-        .server
-        .store
-        .conversation_snapshot(
-            &credential,
-            &room,
-            serde_json::from_value(json!({})).unwrap(),
-        )
-        .unwrap();
+    let store = &f.server.store;
+    let page = read(|| {
+        let page = serde_json::from_value(json!({})).unwrap();
+        store.conversation_snapshot(&credential, &room, page)
+    })
+    .unwrap();
     page.items
         .into_iter()
         .find_map(|item| match item {

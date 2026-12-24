@@ -18,6 +18,7 @@ pub struct AssistantProviderContext {
     attempt: String,
     runtime: String,
     initialization: bool,
+    listeners: Listeners,
     routing: Option<(
         crate::DiscoveryRuntime,
         connect_protocol::routing::ReachabilityPolicy,
@@ -27,6 +28,8 @@ pub struct AssistantProviderRead {
     interest: Option<crate::media_authorization::assistant_reads::Interest>,
     context: AssistantProviderContext,
     read: NativeAssistantContextRead,
+    /// Somebody the call was made for has left.
+    smaller: bool,
     provider_ref: Option<String>,
     initialization_admitted: bool,
     update: Option<String>,
@@ -47,14 +50,20 @@ pub struct AssistantProviderExport {
 pub struct AssistantProviderApplied {
     context: AssistantProviderContext,
     reference: String,
+    /// The update whose exact outcome this instance's owner is waiting for.
+    sending: std::sync::Mutex<Option<String>>,
 }
 macro_rules! redacted {($($t:ty),*)=>{$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 mod initialization;
 mod installed;
+mod listeners;
+mod media_route;
 use crate::assistant_lifecycle::{self as journal, Change};
+use listeners::{still_visible, Listeners};
 mod observations;
 mod updates;
 pub use initialization::AssistantProviderInitialization;
+pub use media_route::AssistantProviderMediaRoute;
 pub use observations::{
     AssistantContextFailure, AssistantProviderClosed, AssistantProviderEnd,
     AssistantProviderRejected,
@@ -185,6 +194,7 @@ impl AssistantProviderExport {
         Ok(AssistantProviderApplied {
             context: self.context.clone(),
             reference: self.reference.clone(),
+            sending: Default::default(),
         })
     }
 }
@@ -194,6 +204,26 @@ impl AssistantProviderApplied {
     }
     pub fn provider_ref(&self) -> &str {
         &self.reference
+    }
+    /// Call before the export of `update` begins. Installed audio then also
+    /// needs the right to the new content, and goes on until the provider's
+    /// answer. An export nobody waits for still ends the audio.
+    pub fn sending(&self, update: &AssistantProviderUpdate) -> Result<()> {
+        if !update.belongs_to(self) {
+            return Err(Error::forbidden());
+        }
+        let mut sending = self.sending.lock().map_err(|_| Error::storage())?;
+        *sending = Some(update.delivery_id().into());
+        Ok(())
+    }
+    /// The update that may be on its way to the provider now.
+    fn exporting(&self, c: &Connection) -> Result<Option<String>> {
+        let sending = self.sending.lock().map_err(|_| Error::storage())?.clone();
+        let Some(id) = sending else {
+            return Ok(None);
+        };
+        let row = journal::get(c, &id)?;
+        Ok(row.is_some_and(|row| row.exporting.is_some()).then_some(id))
     }
 }
 fn bound(c: &Connection, context: &AssistantProviderContext) -> Result<()> {
@@ -340,6 +370,43 @@ impl Store {
         context: &AssistantProviderContext,
         applied: &AssistantProviderApplied,
     ) -> Result<crate::events::observations::memory::Facts> {
+        let facts = resolve(
+            self,
+            c,
+            &context.origin,
+            &context.credential,
+            &context.endpoint,
+        )?;
+        let update = applied.exporting(c)?;
+        let expires = self.assistant_memory(c, context, applied, &facts, update.as_deref())?;
+        let target = facts.view.connection;
+        Ok(crate::events::observations::memory::Facts {
+            cid: target.conversation_id,
+            sid: target.session_id,
+            connection: target.connection_id,
+            pid: target.participant_id,
+            epoch: target.membership_epoch,
+            generation: target.generation,
+            audience: facts
+                .audience
+                .into_iter()
+                .map(|(_, pid, epoch)| (pid, epoch))
+                .collect(),
+            scopes: facts.scopes,
+            expires_at: expires,
+        })
+    }
+    /// Check everything this instance was given against the current facts.
+    /// `own` names an update that may be on its way to the provider. Returns
+    /// when the first of these rights ends.
+    fn assistant_memory(
+        &self,
+        c: &Connection,
+        context: &AssistantProviderContext,
+        applied: &AssistantProviderApplied,
+        facts: &Facts,
+        own: Option<&str>,
+    ) -> Result<i64> {
         original_runtime(self, context)?;
         bound(c, context)?;
         if applied.context.delivery != context.delivery
@@ -358,21 +425,15 @@ impl Store {
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         ).map_err(|_| Error::forbidden())?
         };
-        let facts = resolve(
-            self,
-            c,
-            &context.origin,
-            &context.credential,
-            &context.endpoint,
-        )?;
         if crate::now() >= facts.expires
             || endpoint != crate::provisioning::canonical_json(&facts.endpoint)?
-            || audience != serde_json::to_string(&facts.audience).map_err(|_| Error::storage())?
         {
             return Err(Error::forbidden());
         }
-        updates::validate_saved(self, c, &facts, context, &json)?;
-        updates::validate_rows(self, c, &facts, context, None)?;
+        let listeners = &applied.context.listeners;
+        let smaller = listeners.keep(&audience, &facts.audience, &facts.group)?;
+        updates::validate_saved(self, c, facts, context, &json, smaller)?;
+        updates::validate_rows(self, c, facts, context, own, smaller)?;
         if crate::now() >= facts.expires {
             return Err(Error::new(
                 "authority-busy",
@@ -384,22 +445,7 @@ impl Store {
         if crate::now() >= expires {
             return Err(Error::forbidden());
         }
-        let target = facts.view.connection;
-        Ok(crate::events::observations::memory::Facts {
-            cid: target.conversation_id,
-            sid: target.session_id,
-            connection: target.connection_id,
-            pid: target.participant_id,
-            epoch: target.membership_epoch,
-            generation: target.generation,
-            audience: facts
-                .audience
-                .into_iter()
-                .map(|(_, pid, epoch)| (pid, epoch))
-                .collect(),
-            scopes: facts.scopes,
-            expires_at: expires,
-        })
+        Ok(expires)
     }
     /// Control reservation writes the Conversation's provider ledger and
     /// depends on the same live physical Connection from the selected context.
@@ -510,6 +556,7 @@ impl Store {
                 attempt: row.seed.attempt.clone(),
                 runtime: self.runtime_epoch().into(),
                 initialization: timing == AssistantProviderTiming::Initialization,
+                listeners: Listeners::new(&facts.group),
                 routing,
             };
             installed::check(&tx, &context, &row).map_err(|_| {
@@ -580,6 +627,7 @@ impl Store {
                     attempt,
                     runtime,
                     initialization,
+                    listeners: Listeners::new(&facts.group),
                     routing,
                 });
             }
@@ -619,6 +667,7 @@ impl Store {
             attempt: format!("aca_{}", uuid::Uuid::new_v4()),
             runtime: self.runtime_epoch().into(),
             initialization,
+            listeners: Listeners::new(&facts.group),
             routing,
         };
         if journal::installed(&tx).is_some() {
@@ -793,7 +842,11 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        self.native_assistant_provider_read(context, Some(&receipt.reference), None)
+        let update = {
+            let c = self.assistant_connection()?;
+            receipt.exporting(&c)?
+        };
+        self.native_assistant_provider_read(context, Some(&receipt.reference), update.as_deref())
     }
     fn native_assistant_provider_read(
         &self,
@@ -837,19 +890,19 @@ impl Store {
                 )?;
             }
         }
-        if endpoint != crate::provisioning::canonical_json(&read.endpoint)?
-            || audience != serde_json::to_string(&read.audience).map_err(|_| Error::storage())?
-        {
+        if endpoint != crate::provisioning::canonical_json(&read.endpoint)? {
             return Err(Error::forbidden());
         }
-        if serde_json::from_str::<Value>(&read.json).map_err(|_| Error::storage())?
-            != serde_json::to_value(saved).map_err(|_| Error::storage())?
-        {
+        let smaller = context
+            .listeners
+            .keep(&audience, &read.audience, &read.group)?;
+        let current = serde_json::from_str(&read.json).map_err(|_| Error::storage())?;
+        if !still_visible(&saved, &current, smaller)? {
             return Err(Error::forbidden());
         }
         read.json = json;
         if memory.is_some() {
-            self.validate_assistant_updates(&context, &read, allow_update)?;
+            self.validate_assistant_updates(&context, &read, allow_update, smaller)?;
         }
         let c = self.assistant_connection()?;
         if let Some(until) = memory_deadline(&c, context)? {
@@ -871,6 +924,7 @@ impl Store {
             interest,
             context: context.clone(),
             read,
+            smaller,
             provider_ref: reference,
             initialization_admitted: false,
             update: None,

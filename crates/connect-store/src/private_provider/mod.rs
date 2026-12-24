@@ -16,10 +16,7 @@ use crate::transitions::private_execution::provider::{
 use authority::*;
 pub(crate) use authority::{ready, ready_until, require_for_native};
 mod media;
-pub use media::{
-    PrivateProviderMediaEpoch, PrivateProviderMediaLease, PrivateProviderMediaRead,
-    PrivateProviderMediaSnapshot,
-};
+pub use media::{PrivateProviderMediaRead, PrivateProviderMediaRoute};
 mod observations;
 pub(crate) use observations::{recover_one, recovery_disposition};
 

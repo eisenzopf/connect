@@ -209,8 +209,7 @@ pub(in crate::peer_authority::connection_media) fn attach_private_keys(
     keys: &mut BTreeSet<Key>,
 ) {
     for origin in [target, source] {
-        let names = slot(origin);
-        keys.extend(names.iter().map(|id| Key::new("private-context", id, None)));
+        attach_private_key(origin, keys);
     }
 }
 
@@ -230,4 +229,14 @@ pub(in crate::peer_authority::connection_media) fn attach_audience_keys(
                 .map(|id| Key::new("handoff-audience", id, None)),
         );
     }
+}
+
+/// The same for a pair whose other end is a phone. A phone cannot open a
+/// consultation, so only the signed end of the pair can close it this way.
+pub(in crate::peer_authority::connection_media) fn attach_private_key(
+    origin: &NativeMediaOrigin,
+    keys: &mut BTreeSet<Key>,
+) {
+    let names = slot(origin);
+    keys.extend(names.iter().map(|id| Key::new("private-context", id, None)));
 }

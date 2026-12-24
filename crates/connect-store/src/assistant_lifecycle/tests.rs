@@ -26,6 +26,9 @@ fn target() -> Target {
     }
 }
 fn prepare(target: Target, child: bool) -> Change {
+    prepare_for(target, child, vec![4, 3])
+}
+fn prepare_for(target: Target, child: bool, principals: Vec<i64>) -> Change {
     let seed = Seed {
         target,
         operation: if child { "update" } else { "start" }.into(),
@@ -40,7 +43,7 @@ fn prepare(target: Target, child: bool) -> Change {
     Prepare {
         admission: Box::new(Admission {
             seed,
-            principals: vec![4, 3],
+            principals,
             anchor: 12,
         }),
     }
@@ -289,4 +292,81 @@ fn imported_sequence_gaps_and_both_operation_names_survive_without_provider_auth
     c.execute_batch("INSERT INTO native_assistant_context_updates VALUES('owner','start')")
         .unwrap();
     assert!(import_prior(&c, &mut Rows::default()).is_err());
+}
+
+#[test]
+fn an_update_names_the_same_listeners_or_fewer_and_never_others() {
+    let mut rows = Rows::default();
+    let mut t = target();
+    let listener = |name: &str, epoch| (name.to_owned(), format!("{name}-participant"), epoch);
+    t.audience
+        .extend([listener("third", 4), listener("fourth", 6)]);
+    original(&mut rows, prepare_for(t.clone(), false, vec![4, 3, 8, 9])).unwrap();
+    let provider = || String::from("provider");
+    original(&mut rows, Create { until: 120 }).unwrap();
+    original(
+        &mut rows,
+        Created {
+            reference: provider(),
+        },
+    )
+    .unwrap();
+    original(
+        &mut rows,
+        Export {
+            reference: provider(),
+            until: 130,
+        },
+    )
+    .unwrap();
+    original(
+        &mut rows,
+        Delivered {
+            reference: provider(),
+        },
+    )
+    .unwrap();
+    let present = |rest: &[(String, String, u64)]| Target {
+        audience: [&t.audience[..2], rest].concat(),
+        ..t.clone()
+    };
+    let (third, fourth) = (listener("third", 4), listener("fourth", 6));
+    for (what, rest, principals) in [
+        ("somebody new", vec![listener("new", 1)], vec![4, 3, 10]),
+        (
+            "somebody new in place of a listener",
+            vec![third.clone(), listener("new", 1)],
+            vec![4, 3, 8, 9],
+        ),
+        (
+            "somebody who came back",
+            vec![listener("third", 5)],
+            vec![4, 3, 8],
+        ),
+        (
+            "another person's receipt",
+            vec![third.clone()],
+            vec![4, 3, 9],
+        ),
+        ("a missing receipt", vec![third.clone()], vec![4, 3]),
+        ("an extra receipt", vec![third.clone()], vec![4, 3, 8, 9]),
+    ] {
+        let update = prepare_for(present(&rest), true, principals);
+        assert!(
+            apply(&mut rows, "child", "first", update).is_err(),
+            "accepted {what}"
+        );
+    }
+    let mut other = present(std::slice::from_ref(&fourth));
+    other.session = "elsewhere".into();
+    let update = prepare_for(other, true, vec![4, 3, 9]);
+    assert!(apply(&mut rows, "child", "first", update).is_err());
+
+    let update = prepare_for(present(&[fourth]), true, vec![4, 3, 9]);
+    apply(&mut rows, "child", "first", update).unwrap();
+    let receipts = rows.by_id["child"].deliveries().unwrap();
+    assert_eq!(
+        receipts.iter().map(|d| d.recipient_k).collect::<Vec<_>>(),
+        vec![3, 4, 9]
+    );
 }

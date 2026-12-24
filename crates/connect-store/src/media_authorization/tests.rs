@@ -3,6 +3,7 @@ mod control_prepare;
 mod dormant_slots;
 mod lifetime_wakes;
 mod probe_metadata;
+mod waiting_writers;
 use super::*;
 use crate::authority_fences::{AuthorityMode, AuthorityWait, Manager};
 use std::sync::{atomic::AtomicUsize, mpsc};

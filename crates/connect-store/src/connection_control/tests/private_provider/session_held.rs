@@ -132,3 +132,29 @@ async fn another_ai_in_the_same_call_cannot_speak_for_the_consulted_one() {
         "forbidden"
     );
 }
+
+/// Once the AI hangs up, its owner no longer holds the connection. The
+/// original live calls refuse first, so the database view is never asked.
+#[tokio::test]
+async fn an_ai_whose_call_ended_can_neither_speak_nor_be_transcribed() {
+    let held = held().await;
+    held.audio().unwrap();
+    held.ai.retire();
+    let rows: u64 = held
+        .f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM current_native_connections WHERE id=?1",
+            [held.ai.origin().connection_id()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert_eq!(held.audio().unwrap_err().code, "forbidden");
+    assert_eq!(
+        held.transcript("after-the-end").unwrap_err().code,
+        "forbidden"
+    );
+}

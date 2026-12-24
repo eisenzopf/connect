@@ -644,6 +644,50 @@ async fn warm_session_metadata_pages_see_committed_loss_and_terminal_facts() {
     assert_eq!(w.views.session("call").unwrap().state, "ended");
 }
 
+/// The end is saved, but the roster that shows it is lost. Nobody may go on
+/// talking in a call that is over.
+#[tokio::test]
+async fn a_lost_automatic_end_silences_everybody_and_a_shown_one_nobody() {
+    for lost in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = writer(&tmp.path().join("lost-end.sqlite"));
+        let d = room();
+        accepted(&w, &d, 2).await;
+        if lost {
+            w.host = Arc::new(host::Host::without_store());
+        }
+        let end = terminal(&w, &d, AT + 1000);
+        let answer = append(&w, &d, end, AT + 1000).await;
+        assert_eq!(answer.is_err(), lost);
+        assert_eq!(page(&w, 0, 8).await.len(), 1, "the end is saved either way");
+        assert_eq!(
+            w.host.silenced.load(MemoryOrder::Acquire),
+            usize::from(lost)
+        );
+    }
+}
+
+/// The journal stops, so neither the end nor the look for it gets an answer.
+/// The call may be over, and that is enough to end its audio.
+#[tokio::test]
+async fn an_unclear_automatic_end_silences_everybody() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("unclear-end.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let end = terminal(&w, &d, AT + 1000);
+    let stopped = w
+        .journal
+        .read(|_| -> connect_durable::Result<()> { panic!("the journal worker stops") })
+        .await;
+    assert!(stopped.is_err());
+    let answer = append(&w, &d, end, AT + 1000).await;
+    assert_eq!(answer.unwrap_err(), Refusal::Unavailable);
+    assert_eq!(w.host.silenced.load(MemoryOrder::Acquire), 1);
+    assert!(d.propagation_failed.load(MemoryOrder::Acquire));
+    assert_eq!(w.views.session("call").unwrap().state, "accepted");
+}
+
 #[tokio::test]
 async fn session_activation_can_publish_observed_join_before_start_without_reviving_terminal_session(
 ) {

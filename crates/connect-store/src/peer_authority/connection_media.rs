@@ -9,7 +9,9 @@ pub(crate) use established::handoff_cut::{
     HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts,
 };
 pub(crate) use established::CutRoutes;
-pub(crate) use established::{same_origin, EstablishedSipPeer};
+pub(crate) use established::{
+    attach_credential_keys, attach_physical_bindings, same_origin, EstablishedSipPeer,
+};
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
@@ -28,9 +30,10 @@ pub use assistant::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, NativeAssistantContextRead,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    NativeAssistantContextRead,
 };
 mod consultation;
 mod consultation_successor;
@@ -56,8 +59,8 @@ mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
 use session_offer::{
-    attach_audience_keys, attach_private_keys, held_occupant, held_slot, installed_roster,
-    receiver_revision, require_private_scope, require_signal_scope,
+    attach_audience_keys, attach_private_key, attach_private_keys, held_occupant, held_slot,
+    installed_roster, receiver_revision, require_private_scope, require_signal_scope,
 };
 pub(crate) use session_offer::{
     connection_participant, held_by, held_connection, held_port_ended, held_port_live,

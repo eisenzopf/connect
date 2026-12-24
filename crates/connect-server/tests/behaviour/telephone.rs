@@ -289,6 +289,25 @@ async fn natives_still_talk(call: &mut Call, what: &str) {
     );
 }
 
+/// The Session's topology revision, as its members read it.
+async fn session_revision(owner: &mut CanonicalClient, cid: &str) -> u64 {
+    let page = owner
+        .conversation_snapshot(cid, serde_json::from_value(json!({"limit":100})).unwrap())
+        .await
+        .unwrap();
+    page.items
+        .into_iter()
+        .find_map(|item| {
+            match serde_json::from_value::<connect_protocol::events::SnapshotItem>(item).unwrap() {
+                connect_protocol::events::SnapshotItem::Session(s) if s.id == SESSION => {
+                    Some(s.topology_revision)
+                }
+                _ => None,
+            }
+        })
+        .unwrap()
+}
+
 async fn settle(controller: &mut Controller, command: &TransitionCommand) -> OperationUpdated {
     let until = Instant::now() + Duration::from_secs(25);
     loop {
@@ -2176,25 +2195,7 @@ async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_befo
     let mut owner = CanonicalClient::open(transfer.reader.clone())
         .await
         .unwrap();
-    let page = owner
-        .conversation_snapshot(
-            &call.cid,
-            serde_json::from_value(json!({"limit":100})).unwrap(),
-        )
-        .await
-        .unwrap();
-    let revision = page
-        .items
-        .into_iter()
-        .find_map(|item| {
-            match serde_json::from_value::<connect_protocol::events::SnapshotItem>(item).unwrap() {
-                connect_protocol::events::SnapshotItem::Session(s) if s.id == SESSION => {
-                    Some(s.topology_revision)
-                }
-                _ => None,
-            }
-        })
-        .unwrap();
+    let revision = session_revision(&mut owner, &call.cid).await;
     assert_eq!(revision, transfer.command.expected_revision + 1);
     let outcome = owner
         .session_command(Request {
@@ -2318,5 +2319,41 @@ async fn an_invitation_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_
     );
     peer.cancelled().await;
     client.close();
+    host.finish().await;
+}
+
+/// The phone becomes an observer. The change is saved, but the roster that
+/// shows it is lost. Its sound must not go on under the old role.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_role_that_could_not_be_shown_still_silences_the_phone() {
+    use connect_client::session_control::{Action, Request};
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let (transfer, _) = transfer_to_phone(&host, &call, &route, "phone-lost-role").await;
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    let mut owner = CanonicalClient::open(transfer.reader.clone())
+        .await
+        .unwrap();
+    let revision = session_revision(&mut owner, &call.cid).await;
+    host.server().store.lose_next_runtime_roster_for_test();
+    let answer = owner
+        .session_command(Request {
+            operation_id: "phone-lost-role-observer".into(),
+            conversation_id: call.cid.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: call.owner_participant.clone(),
+                role: "observer".into(),
+            },
+        })
+        .await;
+    assert!(answer.is_err(), "a lost roster is not a success");
+    assert_eq!(hears_phone(&route.phone, &mut call.remote).await, 0);
+    let _ = owner.shutdown().await;
+    close(call).await;
     host.finish().await;
 }

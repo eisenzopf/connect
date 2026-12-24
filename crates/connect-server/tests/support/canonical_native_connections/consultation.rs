@@ -1624,6 +1624,18 @@ async fn production_private_ai_uses_fresh_provider_context_and_actual_bidirectio
     .await;
 }
 #[tokio::test]
+async fn production_private_ai_audio_continues_while_the_writer_or_sql_is_held() {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::StorageHeld),
+    )
+    .await;
+}
+#[tokio::test]
 async fn production_private_ai_missing_context_ack_does_not_apply_audience_or_repeat_creation() {
     private_candidate_case(
         false,

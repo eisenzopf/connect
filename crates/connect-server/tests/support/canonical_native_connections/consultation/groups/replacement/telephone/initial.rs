@@ -803,6 +803,11 @@ async fn initial_selected_signal_case(
         received::restart::exercise(f, peer, native, &room.id, algorithm).await;
         return;
     }
+    if signal == Some("received-waiting") {
+        let native = &mut native[0];
+        received::waiting::audio_beside_a_waiting_key_press(&f, &peer, native, &room.id).await;
+        return;
+    }
     if signal == Some("received-fanout") {
         received::fanout::exercise(&f, &peer, &mut native[0], &room.id, algorithm).await;
     }
