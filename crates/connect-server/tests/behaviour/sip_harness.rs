@@ -42,6 +42,9 @@ struct Dialog {
     call_id: String,
 }
 
+/// The `Min-SE` in a carrier's 422, in seconds.
+pub const CARRIER_MINIMUM: u32 = 3600;
+
 /// What the carrier does while a call is running.
 #[derive(Clone, Copy)]
 pub struct Carrier {
@@ -56,6 +59,9 @@ pub struct Carrier {
     pub refusals: usize,
     /// Its Contact is another address than the one we dialled.
     pub moved_contact: bool,
+    /// How many dials it refuses with 422, because it wants a session time of
+    /// at least [`CARRIER_MINIMUM`].
+    pub too_small: usize,
 }
 impl Default for Carrier {
     fn default() -> Self {
@@ -66,6 +72,7 @@ impl Default for Carrier {
             reinvite: 200,
             refusals: usize::MAX,
             moved_contact: false,
+            too_small: 0,
         }
     }
 }
@@ -151,6 +158,7 @@ impl Phone {
                 let mut data = [0; 16384];
                 let mut other = [0; 16384];
                 let mut original = None;
+                let mut too_small = carrier.too_small;
                 loop {
                     // The carrier's Contact may be another address of its own.
                     let (wire, received) = tokio::select! {
@@ -224,6 +232,24 @@ impl Phone {
                         }
                         _ => None,
                     };
+                    if request.method() == Method::Invite && !running && too_small > 0 {
+                        too_small -= 1;
+                        invites
+                            .lock()
+                            .unwrap()
+                            .push(request.call_id().unwrap().value());
+                        let mut response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
+                            &request,
+                            StatusCode::from_u16(422).unwrap(),
+                        );
+                        response.headers.push(rvoip_sip_core::TypedHeader::MinSE(
+                            rvoip_sip_core::types::min_se::MinSE::new(CARRIER_MINIMUM),
+                        ));
+                        let _ = wire
+                            .send_to(&Message::Response(response).to_bytes(), from)
+                            .await;
+                        continue;
+                    }
                     if let Some(status) = refusal {
                         refreshed.lock().unwrap().push((request.method(), status));
                         if status == 0 {

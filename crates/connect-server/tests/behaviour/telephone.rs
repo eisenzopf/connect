@@ -667,6 +667,74 @@ async fn a_dial_offers_a_session_time() {
     close(call).await;
     host.finish().await;
 }
+/// RFC 4028 section 6: a carrier that wants a longer session time refuses the
+/// dial with 422, and we dial again with its minimum. Our permission to write
+/// must cover that second INVITE, and the phone rings once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_wants_a_longer_session_time_gets_a_second_dial() {
+    let carrier = Carrier {
+        session_expires: Some(CARRIER_MINIMUM),
+        too_small: 1,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "longer-transfer").await;
+    let timers = route.phone.timers.lock().unwrap().clone();
+    let dials = route.phone.invites.lock().unwrap().clone();
+    observe("longer-session-time", format!("{timers:?} {dials:?}"));
+    let offered: Vec<_> = timers
+        .iter()
+        .map(|[expires, ..]| expires.as_deref())
+        .collect();
+    assert_eq!(
+        offered,
+        [Some("1800;refresher=uac"), Some("3600;refresher=uac")]
+    );
+    assert_eq!(timers[1][1].as_deref(), Some("3600"));
+    assert_eq!(
+        dials[0], dials[1],
+        "the second INVITE belongs to the same call"
+    );
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    close(call).await;
+    host.finish().await;
+}
+/// A carrier that refuses its own minimum as well ends the dial, not the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_refuses_every_session_time_fails_the_transfer() {
+    let carrier = Carrier {
+        too_small: usize::MAX,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let mut transfer = start_transfer(&host, &call, &route, "refused-time").await;
+    let done = settle(&mut transfer.controller, &transfer.command).await;
+    // No later INVITE either.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let timers = route.phone.timers.lock().unwrap().clone();
+    observe(
+        "refused-session-time",
+        format!("{timers:?} {}", serde_json::to_value(&done).unwrap()),
+    );
+    assert_eq!(state_of(&done), "failed");
+    assert!((2..=3).contains(&timers.len()), "{timers:?}");
+    assert!(!route.phone.received(Method::Bye));
+    assert_eq!(
+        connection_state(&transfer.reader, &call.cid, OLD)
+            .await
+            .map(|s| s.0),
+        Some("ready".into()),
+        "the native device keeps the call"
+    );
+    natives_still_talk(&mut call, "after the refused dial").await;
+    close(call).await;
+    host.finish().await;
+}
 /// The phone's side vanished without a hang-up. The call ends once nobody
 /// answers our refreshes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
