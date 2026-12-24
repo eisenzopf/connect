@@ -781,6 +781,7 @@ impl Runtime {
             Ok(done) => done,
         };
         *stage = HandoffStage::Settlement;
+        let mut held_record = None;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::NotApplied { attempt, error } => {
                 if let Some(shadow) = &owner_shadow {
@@ -841,7 +842,7 @@ impl Runtime {
                     } else {
                         shadow.settle(true);
                     }
-                    shadow.hold_for_record(record.as_str());
+                    held_record = Some(shadow.hold_for_record(record.as_str()));
                 }
                 (attempt, outcome, handle, observed, cleanup)
             }
@@ -852,7 +853,6 @@ impl Runtime {
             phase = "physical-published-pending-ledger",
             "Native handoff published; durable settlement follows"
         );
-        let held_record = record.clone();
         let p = outcome
             .media
             .participant_handoff
@@ -895,10 +895,10 @@ impl Runtime {
             )
             .await?;
         let settled = self.settle_handoff(receipt, result_capacity).await;
-        if let Some(shadow) = &owner_shadow {
-            shadow.release_record(&held_record, settled.is_ok());
-        }
         settled?;
+        if let Some(held) = held_record {
+            held.committed();
+        }
         if carry_failed {
             return Err(Error::new(
                 "native-confirmation-lost",

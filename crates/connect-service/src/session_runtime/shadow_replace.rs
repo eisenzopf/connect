@@ -418,8 +418,19 @@ impl ShadowReplace {
     }
 
     /// A published handoff cut holds the next topology revision for its own
-    /// signed commit. Name the Store record that commit will carry.
-    pub(crate) fn hold_for_record(&self, record: &str) {
+    /// signed commit. Name the Store record that commit will carry. The
+    /// worker that saves it keeps the guard: however that worker ends, the
+    /// Session can then be changed and ended again.
+    pub(crate) fn hold_for_record(self: &Arc<Self>, record: &str) -> HeldRecord {
+        self.reserve_for_record(record);
+        HeldRecord {
+            shadow: self.clone(),
+            record: record.to_owned(),
+            committed: false,
+        }
+    }
+
+    fn reserve_for_record(&self, record: &str) {
         let (Some(owner), Some(attempt)) = (self.owner.upgrade(), self.attempt.get()) else {
             return;
         };
@@ -436,7 +447,7 @@ impl ShadowReplace {
 
     /// The signed commit happened (`committed`) or the handoff failed after
     /// publication. A failure returns the owner to the journal's revision.
-    pub(crate) fn release_record(&self, record: &str, committed: bool) {
+    fn release_record(&self, record: &str, committed: bool) {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -492,6 +503,25 @@ impl ShadowReplace {
             tracing::warn!(target: TARGET, original = %self.original, point, phase,
                 "Shadow replace disagreed");
         }
+    }
+}
+
+/// The next topology revision, held for one published handoff.
+pub(crate) struct HeldRecord {
+    shadow: Arc<ShadowReplace>,
+    record: String,
+    committed: bool,
+}
+
+impl HeldRecord {
+    pub(crate) fn committed(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for HeldRecord {
+    fn drop(&mut self) {
+        self.shadow.release_record(&self.record, self.committed);
     }
 }
 
