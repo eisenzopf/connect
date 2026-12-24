@@ -346,6 +346,9 @@ impl Runtime {
             .map_err(|error| {
                 tracing::debug!(target: "connect_service::canonical_consultation",
                     original = %record, ?error, "Core did not give the call back");
+                if crate::canonical_runtime::audience_switch_busy(&error) {
+                    return Error::new("authority-busy", "The media core was busy");
+                }
                 crate::canonical_runtime::participant_observation_error(error)
             })?;
         // The people hear each other from here on. Nothing below may undo or

@@ -413,16 +413,37 @@ impl Runtime {
         };
         let id = crate::canonical_consultation::live::original(origin.record_id())?;
         let (applied, unknown) = (Report::ReturnApplied(id.clone()), Report::ReturnUnknown(id));
-        let actual = self
-            .core
-            .change_staged_audio_audience_with_held(
-                &sid,
-                plan,
-                tokio::time::Instant::now() + Duration::from_secs(remaining),
-                invocation.cancel.clone(),
-                &invocation,
-            )
-            .await;
+        // A lock that Core found held for a moment refuses the switch and
+        // changes nothing. That may not end the return: the same attempt is
+        // tried again as soon as the lock is free, until its own deadline.
+        let until = tokio::time::Instant::now() + Duration::from_secs(remaining);
+        let mut busy = MovementWait::new(&self.media.store);
+        let actual = loop {
+            let armed = busy.arm();
+            let attempt = busy
+                .turn(self.core.change_staged_audio_audience_with_held(
+                    &sid,
+                    plan.clone(),
+                    until,
+                    invocation.cancel.clone(),
+                    &invocation,
+                ))
+                .await;
+            let refused = match attempt {
+                Err(error) if crate::canonical_runtime::audience_switch_busy(&error) => error,
+                done => break done,
+            };
+            if armed.is_err() {
+                break Err(refused);
+            }
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                stage = "return-core", ?refused, "The media core was busy and nothing has changed");
+            tokio::select! { biased;
+                _ = invocation.cancel.cancelled() => break Err(refused),
+                _ = tokio::time::sleep_until(until) => break Err(refused),
+                _ = busy.changed(true) => {}
+            }
+        };
         let (outcome, handle) = match actual {
             Ok(result) => result,
             Err(error) => {
