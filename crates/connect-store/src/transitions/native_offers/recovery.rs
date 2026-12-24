@@ -22,6 +22,33 @@ impl NativeOfferRuntimeObservation for Observation<'_> {
         self.source.observe_retired(self.id, self.generation)
     }
 }
+#[cfg(test)]
+impl Store {
+    /// The original lease of a started offer whose holder dropped it.
+    pub(crate) fn native_offer_lease_for_test(&self, connection: &str) -> NativeOfferLease {
+        let c = self.connection().unwrap();
+        c.query_row(
+            "SELECT o.record_id,n.attempt_id,n.effect_id,n.attempt_runtime,o.operation_id,o.connection_id,m.runtime_connection_id,n.generation,o.expires_at,n.source_expires_at FROM current_native_admissions n JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN current_native_offers m ON m.connection_id=o.connection_id WHERE o.connection_id=?1",
+            [connection],
+            |r| {
+                Ok(NativeOfferLease {
+                    acceptance: None,
+                    record: r.get(0)?,
+                    attempt: r.get(1)?,
+                    effect: r.get(2)?,
+                    runtime: r.get(3)?,
+                    operation: r.get(4)?,
+                    connection: r.get(5)?,
+                    core_connection: r.get(6)?,
+                    generation: r.get(7)?,
+                    expires_at: r.get(8)?,
+                    source_expires_at: r.get(9)?,
+                })
+            },
+        )
+        .unwrap()
+    }
+}
 impl Store {
     /// Called before successor intake. The retained kernel installation owner
     /// excludes a still-owned predecessor; a recorded epoch alone is no proof.

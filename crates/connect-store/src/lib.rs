@@ -177,8 +177,8 @@ pub use peer_authority::{
     SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{
-    ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
-    RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+    AnsweredOffer, ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl,
+    RuntimeCandidate, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};

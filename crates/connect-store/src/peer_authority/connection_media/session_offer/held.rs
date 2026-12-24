@@ -501,7 +501,7 @@ impl SessionOffers {
             .as_ref()
             .and_then(|origin| origin.session_active())
         {
-            let _control = active.control.lock().unwrap_or_else(|p| p.into_inner());
+            let control = active.control.lock().unwrap_or_else(|p| p.into_inner());
             let moved = active
                 .stream_revision
                 .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
@@ -509,6 +509,9 @@ impl SessionOffers {
             if moved {
                 let mut streams = active.streams.lock().unwrap_or_else(|p| p.into_inner());
                 streams.audience(from, to, gates);
+                drop(streams);
+                drop(control);
+                active.revision_changed.notify(usize::MAX);
             }
         }
     }

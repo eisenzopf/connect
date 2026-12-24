@@ -713,6 +713,97 @@ async fn wait_slots(f: &Fixture, expected: usize) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+/// Send one tone packet every 20 ms and count the audio frames the other
+/// person receives before, during and after `change`, on the same connections.
+/// Any refused stretch of audio shows as a gap.
+async fn audio_through_change<T>(
+    source: &CanonicalClient,
+    target: &CanonicalClient,
+    source_handle: u16,
+    target_handle: u16,
+    first: u32,
+    change: impl std::future::Future<Output = T>,
+) -> T {
+    use rvoip_uctp::substrate::{
+        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
+    };
+    const FRAMES: u32 = 200;
+    let sending = source.claim_native_datagrams().unwrap();
+    let mut receiving = target.claim_native_datagrams().unwrap();
+    let send = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        for seq in first..first + FRAMES {
+            tick.tick().await;
+            let packet = RtpDatagram {
+                flags: 0,
+                stream_local_id: source_handle,
+                seq,
+                rtp: RtpMediaPayload {
+                    payload: (0..160)
+                        .map(|n| if n % 16 < 8 { 0x80 } else { 0x00 })
+                        .collect::<Vec<u8>>()
+                        .into(),
+                    payload_type: 0,
+                    sequence_number: seq as u16,
+                    timestamp: seq.wrapping_mul(160),
+                    ssrc: 0x4736_0001,
+                },
+            };
+            sending.send(&pack_rtp_datagram(&packet).unwrap()).unwrap();
+        }
+    };
+    let mut heard = Vec::new();
+    let receive = async {
+        while let Ok(Ok(bytes)) =
+            tokio::time::timeout(Duration::from_millis(1500), receiving.receive()).await
+        {
+            let packet = unpack_rtp_datagram(&bytes).unwrap();
+            if packet.rtp.payload_type == 0
+                && packet.stream_local_id == target_handle
+                && packet.rtp.payload.iter().any(|v| *v != 0xff && *v != 0x7f)
+            {
+                heard.push(tokio::time::Instant::now());
+            }
+            if heard.len() as u32 >= FRAMES {
+                break;
+            }
+        }
+    };
+    let changing = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let began = tokio::time::Instant::now();
+        let result = change.await;
+        (result, began, tokio::time::Instant::now())
+    };
+    let listening = tokio::time::timeout(Duration::from_secs(8), receive);
+    let (_, _, (result, began, ended)) = tokio::join!(send, listening, changing);
+    let longest = heard
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0], pair[0]))
+        .max()
+        .expect("audio reached the other person");
+    let after = heard.iter().filter(|at| **at > ended).count();
+    println!(
+        "audio through the change: sent {FRAMES}, heard {}, after it {after}, longest gap {:?} \
+         starting {:?} after the change began, change took {:?}",
+        heard.len(),
+        longest.0,
+        longest.1.saturating_duration_since(began),
+        ended - began
+    );
+    assert!(after >= 50, "audio stopped with the change: {after} frames");
+    assert!(
+        heard.len() as u32 >= FRAMES * 95 / 100,
+        "lost {} of {FRAMES} frames",
+        FRAMES - heard.len() as u32
+    );
+    assert!(
+        longest.0 < Duration::from_millis(200),
+        "audio stopped for {:?}",
+        longest.0
+    );
+    result
+}
 async fn assert_audio_reaches_other_participant(
     clients: &mut [CanonicalClient],
     source_handle: u16,
@@ -3024,11 +3115,15 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
     );
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(source_config.clone()).await.unwrap();
-    let cid = session_with_media(
+    let formats = json!({"audio":["g.711-mu"],"video":["vp8"]});
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "voice",
-        json!({"audio":["g.711-mu"],"video":["vp8"]}),
+        formats.clone(),
+        formats,
     )
     .await;
     let target_audio=negotiate_av(&mut target,&cid,"upgrade-target-audio-offer","upgrade-target-audio",json!([{"id":"upgrade-monitor-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
@@ -3117,7 +3212,21 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
             media: vec!["video".into()],
         },
     };
-    let outcome = clients[1].session_command(upgrade.clone()).await.unwrap();
+    let outcome = {
+        // The person who listens asks for video while the other one speaks.
+        let mut asking = CanonicalClient::open(f.client.clone()).await.unwrap();
+        let (source, target) = clients.split_at(1);
+        audio_through_change(
+            &source[0],
+            &target[0],
+            source_audio_handle,
+            target_audio_handle,
+            20000,
+            async { asking.session_command(upgrade.clone()).await },
+        )
+        .await
+        .unwrap()
+    };
     let Outcome::SessionControl(outcome) = outcome else {
         panic!()
     };
@@ -3487,7 +3596,16 @@ async fn native_screen_case(refusal: u8, participant_selector: bool) {
     } else {
         caps.clone()
     };
-    let cid = session_with_acceptance(&f, &mut target, "voice", caps, accepted).await;
+    let cid = session_with_peer(
+        &f,
+        &mut target,
+        Some(&mut source),
+        "native",
+        "voice",
+        caps,
+        accepted,
+    )
+    .await;
     let target_audio=negotiate_av(&mut target,&cid,"screen-target-audio-offer","screen-target-audio",json!([{"id":"screen-monitor-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
     let source_audio=negotiate_av(&mut source,&cid,"screen-source-audio-offer","screen-source-audio",json!([{"id":"screen-source-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
     wait_native_operation(&f, &f.client.credential, &cid, "screen-target-audio-offer").await;
@@ -3671,11 +3789,15 @@ async fn production_native_reliable_data_capability_cannot_grant_an_unknown_prot
     );
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(source_config.clone()).await.unwrap();
-    let cid = session_with_media(
+    let formats = json!({"audio":["g.711-mu"],"data":["reliable-ordered"]});
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "voice",
-        json!({"audio":["g.711-mu"],"data":["reliable-ordered"]}),
+        formats.clone(),
+        formats,
     )
     .await;
     let target_audio=negotiate_av(&mut target,&cid,"data-target-audio-offer","data-target-audio",json!([{"id":"data-monitor-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;

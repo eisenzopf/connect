@@ -190,19 +190,34 @@ impl Registered {
         {
             return Err(Error::forbidden());
         }
-        Ok(Confirmation(Arc::downgrade(&self.inner)))
+        Ok(Confirmation {
+            active: Arc::downgrade(&self.inner),
+            offer: None,
+        })
     }
 }
 
-pub(crate) struct Confirmation(Weak<Active>);
+pub(crate) struct Confirmation {
+    active: Weak<Active>,
+    /// The media this answer lets the person receive.
+    offer: Option<connect_store::AnsweredOffer>,
+}
 
 impl Confirmation {
+    pub(crate) fn adding(mut self, offer: connect_store::AnsweredOffer) -> Self {
+        self.offer = Some(offer);
+        self
+    }
+
     pub(crate) fn answered(&self, operation: &str, revision: u64) -> Result<()> {
-        let active = self.0.upgrade().ok_or_else(Error::forbidden)?;
+        let active = self.active.upgrade().ok_or_else(Error::forbidden)?;
         if active.scope.operation != operation
             || active.open.request.source.expected_revision != Some(revision)
         {
             return Err(Error::forbidden());
+        }
+        if let Some(offer) = &self.offer {
+            offer.confirm()?;
         }
         active.committing()
     }

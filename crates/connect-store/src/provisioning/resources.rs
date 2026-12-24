@@ -148,6 +148,21 @@ impl Directory {
             id.into(),
         )))
     }
+    /// Devices, endpoints, signing keys, and credentials bound to those keys.
+    #[cfg(test)]
+    pub(crate) fn counts_for_test(&self) -> (u64, u64, u64, u64) {
+        let state = self.state.read().unwrap();
+        (
+            state.devices.len() as u64,
+            state.endpoints.len() as u64,
+            state.keys.len() as u64,
+            state
+                .by_credential
+                .values()
+                .map(BTreeSet::len)
+                .sum::<usize>() as u64,
+        )
+    }
     pub(crate) fn endpoint(&self, id: &str) -> Result<Option<Endpoint>> {
         Ok(self.state.read().map_err(err)?.endpoints.get(id).cloned())
     }

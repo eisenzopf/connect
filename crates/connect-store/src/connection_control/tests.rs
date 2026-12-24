@@ -673,13 +673,6 @@ impl Fixture {
         roster.session.topology_revision += 1;
         self.store.publish_runtime_roster(roster).unwrap();
     }
-    /// Give this grant another end.
-    fn set_expiry(&self, key: &str, at: i64) {
-        let owner = self.store.revalidate(key).unwrap().identity_id;
-        self.store
-            .set_credential_expiry_for_test(&owner, key, at)
-            .unwrap();
-    }
     /// Setup steps of `phase` held in memory (decision D4).
     fn held(
         &self,

@@ -198,6 +198,7 @@ impl NativeMediaOrigin {
             admission: old.admission.clone(),
             pending_controller: old.pending_controller.clone(),
             stream_revision: revision.into(),
+            revision_changed: old.revision_changed.clone(),
             catalog: arc_swap::ArcSwapOption::new(old.catalog.load_full()),
             control: std::sync::Mutex::new(control.clone()),
             streams: old.streams.clone(),

@@ -4,7 +4,9 @@ use super::*;
 use crate::session_lifecycle::Capture;
 use connect_durable as durable;
 use connect_protocol::native_streams::{Command, SelectionObservation};
+mod answered;
 mod publication;
+pub use answered::AnsweredOffer;
 
 /// The slot and selector change under one lock. A selection can change
 /// without advancing the stream revision if no port needed replacement.
@@ -15,6 +17,7 @@ pub(super) struct ControlState {
     pub(super) held: Option<Weak<OfferAudience>>,
     pub(super) selector: Option<Arc<str>>,
     pub(super) hint: Option<Arc<connect_protocol::native_streams::ReconciliationHint>>,
+    pub(super) answered: answered::Received,
 }
 
 impl Active {
@@ -42,17 +45,19 @@ pub struct ControlSlot {
 
 impl Drop for ControlSlot {
     fn drop(&mut self) {
-        if self.dispatched.is_none() || self.resolved {
-            let mut control = self
-                .active
-                .control
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if control
-                .held
-                .as_ref()
-                .is_some_and(|item| item.ptr_eq(&self.audience))
-            {
+        let mut control = self
+            .active
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if control
+            .held
+            .as_ref()
+            .is_some_and(|item| item.ptr_eq(&self.audience))
+        {
+            // An answer that led to no recorded result adds no media.
+            control.answered.withdraw();
+            if self.dispatched.is_none() || self.resolved {
                 control.held = None;
             }
         }

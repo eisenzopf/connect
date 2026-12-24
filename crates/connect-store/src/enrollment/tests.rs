@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{authority_facts::retired_history, Scope, SCHEMA_VERSION};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use p256::ecdsa::signature::{RandomizedSigner, Signer};
@@ -50,9 +51,19 @@ impl Fixture {
         Self::setup(algorithm, transport, true)
     }
     fn setup(algorithm: SigningAlgorithm, transport: EnrollmentTransport, installed: bool) -> Self {
+        Self::over(algorithm, transport, installed, |_| ())
+    }
+    /// `earlier` writes what the installation held before its owner opened it.
+    fn over(
+        algorithm: SigningAlgorithm,
+        transport: EnrollmentTransport,
+        installed: bool,
+        earlier: impl FnOnce(&Store),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+        earlier(&store);
         let store = Arc::new(if installed {
             store.owned_for_test().unwrap()
         } else {
@@ -109,6 +120,12 @@ impl Fixture {
             request,
         }
     }
+    fn reopen(&mut self) {
+        let path = self.store.path().to_owned();
+        // Release the installation before its successor opens it.
+        self.store = Arc::new(Store::open_administration(&path, Default::default()).unwrap());
+        self.store = Arc::new(Store::open_owned_for_test(&path, Default::default()).unwrap());
+    }
     fn offer(&self) -> EnrollmentOffer {
         self.store
             .approve_enrollment(&self.admin.credential_id, self.request.clone())
@@ -139,7 +156,36 @@ impl Fixture {
             .unwrap()
             .clone()
     }
+    /// What the mounted owner has issued. With an owner no enrollment writes a
+    /// row, so an unchanged row count proves nothing.
     fn counts(&self) -> (u64, u64, u64, u64, u64, u64) {
+        let index =
+            crate::operations::application::installed(&self.store.connection().unwrap()).unwrap();
+        let (devices, endpoints, keys, bindings) = index.resources.counts_for_test();
+        (
+            index.credentials.count_for_test(),
+            devices,
+            endpoints,
+            keys,
+            bindings,
+            index.count_for_test(),
+        )
+    }
+    /// The enrollment as the owner holds it.
+    fn row(&self, id: &str) -> Row {
+        load(&self.store.connection().unwrap(), id).unwrap()
+    }
+    /// Change one copied installation behind its owner's back, then try to
+    /// serve it. The same copy must open when nothing was changed.
+    fn opens_after(&self, name: &str, change: impl FnOnce(&Connection)) -> Result<Store> {
+        let copy = self.dir.path().join(name);
+        self.store.backup(&copy).unwrap();
+        let c = Connection::open(&copy).unwrap();
+        change(&c);
+        drop(c);
+        Store::open_owned_for_test(&copy, Default::default())
+    }
+    fn rows(&self) -> (u64, u64, u64, u64, u64, u64) {
         self.store.connection().unwrap().query_row("SELECT (SELECT COUNT(*) FROM credentials),(SELECT COUNT(*) FROM devices),(SELECT COUNT(*) FROM endpoints),(SELECT COUNT(*) FROM peer_signing_keys),(SELECT COUNT(*) FROM credential_signing_keys),(SELECT COUNT(*) FROM operations)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap()
     }
 }
@@ -152,7 +198,7 @@ fn both_algorithms_and_all_transports_issue_one_bound_credential_and_recover_ori
             EnrollmentTransport::Webtransport,
             EnrollmentTransport::WssWebrtc,
         ] {
-            let f = Fixture::new(algorithm, transport);
+            let mut f = Fixture::new(algorithm, transport);
             let before = f.counts();
             let offer = f.offer();
             let approved = f.counts();
@@ -198,16 +244,33 @@ fn both_algorithms_and_all_transports_issue_one_bound_credential_and_recover_ori
                 .unwrap();
             assert_eq!(binding.transport, transport);
             assert_eq!(binding.browser_origin, f.request.browser_origin);
-            let fresh = Store::open_administration(f.store.path(), Default::default()).unwrap();
-            let resigned = f.claim(&offer);
-            let recovered = fresh
-                .claim_enrollment(resigned, offer.request.browser_origin.as_deref())
+            // The next installation of the same file recovers the original too.
+            f.reopen();
+            let recovered = f
+                .store
+                .claim_enrollment(f.claim(&offer), offer.request.browser_origin.as_deref())
                 .unwrap();
             assert_eq!(recovered.outcome().unwrap(), &value);
             drop(recovered);
             assert_eq!(f.counts(), count);
-            let (intent,receipt,request,hash):(String,String,String,String)=f.store.connection().unwrap().query_row("SELECT o.intent_json,o.result_json,e.request_json,e.challenge_hash FROM client_enrollments e JOIN operations o ON o.operation_id=e.complete_operation_id AND o.owner_id=e.issuer_identity_id WHERE e.id=?1",[&offer.enrollment_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-            for text in [intent, receipt, request, hash] {
+            let c = f.store.connection().unwrap();
+            let facts = c
+                .prepare("SELECT CAST(body AS TEXT) FROM durable_journal_facts")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            drop(c);
+            // Approval, acceptance and completion each name this enrollment.
+            assert_eq!(
+                facts
+                    .iter()
+                    .filter(|text| text.contains(&offer.enrollment_id))
+                    .count(),
+                3
+            );
+            for text in facts {
                 assert!(!text.contains(&offer.challenge));
                 assert!(!text.contains(&value.credential.credential));
             }
@@ -226,16 +289,9 @@ fn stolen_challenge_without_device_key_exhausts_bounded_attempts_without_grant()
         stolen.signature = URL_SAFE_NO_PAD.encode([0; 64]);
         for attempt in 1..=5 {
             assert!(f.store.claim_enrollment(stolen.clone(), None).is_err());
-            let (state, attempts): (String, u32) = f
-                .store
-                .connection()
-                .unwrap()
-                .query_row(
-                    "SELECT state,attempts FROM client_enrollments WHERE id=?1",
-                    [&offer.enrollment_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
+            let Row {
+                state, attempts, ..
+            } = f.row(&offer.enrollment_id);
             assert_eq!(attempts, attempt);
             assert_eq!(state, if attempt == 5 { "exhausted" } else { "pending" });
             assert_eq!(f.counts(), before);
@@ -272,58 +328,84 @@ fn changed_targets_origin_or_logical_ids_cannot_claim_or_mutate_attempts() {
     for origin in [None, Some("null"), Some("https://other.fixture.invalid")] {
         assert!(f.store.claim_enrollment(good.clone(), origin).is_err());
     }
-    let attempts: u32 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT attempts FROM client_enrollments WHERE id=?1",
-            [&offer.enrollment_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(attempts, 0);
+    assert_eq!(f.row(&offer.enrollment_id).attempts, 0);
     f.complete(&offer);
 }
 
 #[test]
 fn foreign_device_and_resource_collisions_roll_back_every_grant_row() {
-    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
-    let foreign = f.store.create_identity("foreign").unwrap();
-    f.store
-        .execute_provisioning(
-            &f.admin.credential_id,
-            ProvisioningCommand::Endpoint {
-                operation_id: "foreign-device".into(),
-                identity_id: foreign.id,
-                device: f.request.device.clone(),
-                transport: EndpointTransport::Quic,
-                address: "quic://foreign.fixture.invalid:4444".into(),
-                capabilities: vec!["control".into()],
-                secret_ref: None,
-            },
-        )
-        .unwrap();
-    let offer = f.offer();
-    let before = f.counts();
-    assert!(f.store.claim_enrollment(f.claim(&offer), None).is_err());
-    assert_eq!(f.counts(), before);
-    let state: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state FROM client_enrollments WHERE id=?1",
-            [&offer.enrollment_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "pending");
+    for approved_first in [false, true] {
+        let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+        let foreign = f.store.create_identity("foreign").unwrap();
+        let offer = approved_first.then(|| f.offer());
+        f.store
+            .execute_provisioning(
+                &f.admin.credential_id,
+                ProvisioningCommand::Endpoint {
+                    operation_id: "foreign-device".into(),
+                    identity_id: foreign.id,
+                    device: f.request.device.clone(),
+                    transport: EndpointTransport::Quic,
+                    address: "quic://foreign.fixture.invalid:4444".into(),
+                    capabilities: vec!["control".into()],
+                    secret_ref: None,
+                },
+            )
+            .unwrap();
+        let before = f.counts();
+        let Some(offer) = offer else {
+            // The owner already knows whose device this is.
+            assert_eq!(
+                f.store
+                    .approve_enrollment(&f.admin.credential_id, f.request.clone())
+                    .unwrap_err()
+                    .code,
+                "conflict"
+            );
+            assert_eq!(f.counts(), before);
+            continue;
+        };
+        assert_eq!(
+            f.store
+                .claim_enrollment(f.claim(&offer), None)
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
+        assert_eq!(f.counts(), before);
+        let row = f.row(&offer.enrollment_id);
+        assert_eq!((row.state.as_str(), row.attempts), ("pending", 0));
+        assert!(row.credential.is_none());
+    }
 }
 
 #[test]
 fn approval_rechecks_issuer_scope_tenant_key_validity_and_original_namespace() {
-    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+    // No command creates a person in a second tenant. One comes only from rows
+    // an installation already had when its owner first imported them.
+    let f = Fixture::over(
+        SigningAlgorithm::EdDSA,
+        EnrollmentTransport::Quic,
+        true,
+        |store| {
+            let id = store.create_identity("foreign-tenant-client").unwrap().id;
+            let scope = AuthorityScope::identity(&id, AuthorityMode::Write).unwrap();
+            let held = store.try_acquire_authority(&[scope]).unwrap();
+            let c = store.connection_with_authority(&held).unwrap();
+            c.execute("INSERT INTO tenants(id) VALUES('tnt_other')", [])
+                .changed();
+            c.execute(
+                "UPDATE identities SET tenant_id='tnt_other' WHERE id=?1",
+                [&id],
+            )
+            .changed();
+        },
+    );
+    let foreign = crate::operations::application::installed(&f.store.connection().unwrap())
+        .unwrap()
+        .identities
+        .person_for_test("foreign-tenant-client");
+    assert_eq!(foreign.tenant_id, "tnt_other");
     let before = f.counts();
     for algorithm in [SigningAlgorithm::EdDSA, SigningAlgorithm::ES256] {
         let mut request = f.request.clone();
@@ -354,14 +436,8 @@ fn approval_rechecks_issuer_scope_tenant_key_validity_and_original_namespace() {
         .store
         .approve_enrollment(&limited.id, f.request.clone())
         .is_err());
-    {
-        let c = f.store.connection().unwrap();
-        c.execute("INSERT INTO tenants(id) VALUES('tnt_other')", [])
-            .unwrap();
-        c.execute("INSERT INTO identities(id,alias,tenant_id,capabilities) SELECT 'foreign-tenant-client','foreign-tenant-client','tnt_other',capabilities FROM identities WHERE id=?1",[&f.request.identity_id]).unwrap();
-    }
     let mut cross_tenant = f.request.clone();
-    cross_tenant.identity_id = "foreign-tenant-client".into();
+    cross_tenant.identity_id = foreign.id;
     let count = f.counts();
     assert!(f
         .store
@@ -560,11 +636,7 @@ fn rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding()
         .is_some());
     assert_eq!(f.complete(&next), new);
     let check = |f: &Fixture| {
-        assert_eq!(
-            f.counts().2,
-            0,
-            "rotation cannot recreate a legacy endpoint"
-        );
+        assert_eq!(f.rows().2, 0, "rotation cannot recreate a legacy endpoint");
         let c = f.store.connection().unwrap();
         let index = crate::operations::application::installed(&c).unwrap();
         let rows = index
@@ -657,7 +729,7 @@ fn original_recovery_refuses_revoked_issuer_child_key_endpoint_and_tombstone() {
                     )
                     .unwrap();
                 let c = f.store.connection_with_authority(&writer).unwrap();
-                c.execute("UPDATE operations SET tombstoned=1,intent_json=NULL,result_json=NULL WHERE owner_id=?1 AND operation_id=?2",params![f.admin.identity_id,f.request.completion_operation_id]).unwrap();
+                c.execute("UPDATE operations SET tombstoned=1,intent_json=NULL,result_json=NULL WHERE owner_id=?1 AND operation_id=?2",params![f.admin.identity_id,f.request.completion_operation_id]).changed();
                 drop(c);
                 drop(writer);
                 _mounted = Some(crate::artifacts::bind_test_writer(
@@ -738,24 +810,35 @@ fn snapshot_includes_enrollment_and_unsupported_schema_is_never_implicitly_upgra
         Store::inspect_snapshot(&f.dir.path().join("completed.sqlite3")).unwrap(),
         completed
     );
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE client_enrollments SET request_json='{}' WHERE id=?1",
-            [&offer.enrollment_id]
-        )
-        .is_err());
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE client_enrollments SET state='pending' WHERE id=?1",
-            [&offer.enrollment_id]
-        )
-        .is_err());
+    // The request and the decision are sealed. A copy changed in either is not
+    // served; the same copy without a change is.
+    f.opens_after("unchanged.sqlite3", |_| ()).unwrap();
+    for (name, change) in [
+        (
+            "request.sqlite3",
+            "json_set(CAST(body AS TEXT),'$.enrollment.approval_row.request.operations','[]')",
+        ),
+        (
+            "decision.sqlite3",
+            "json_set(CAST(body AS TEXT),'$.enrollment.approval_row.state','completed')",
+        ),
+    ] {
+        let opened = f.opens_after(name, |c| {
+            assert_eq!(
+                c.execute(
+                    &format!(
+                        "UPDATE durable_journal_facts SET body=CAST({change} AS BLOB)
+                         WHERE json_extract(CAST(body AS TEXT),
+                            '$.enrollment.approval_row.id')=?1"
+                    ),
+                    [&offer.enrollment_id],
+                )
+                .unwrap(),
+                1
+            );
+        });
+        assert!(opened.is_err(), "{name}");
+    }
     assert_eq!(f.complete(&offer), value);
     let copy = f.dir.path().join("old.sqlite3");
     f.store.backup(&copy).unwrap();
@@ -808,13 +891,12 @@ fn bounded_pending_and_receipt_capacity_refuse_without_partial_approval() {
         "capacity-exceeded"
     );
     assert_eq!(limited.counts(), before);
-    let rows: u64 = limited
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM client_enrollments", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 0);
+    let c = limited.store.connection().unwrap();
+    let index = crate::operations::application::installed(&c).unwrap();
+    assert!(!index
+        .enrollment_rows
+        .reserved(&limited.request.key_id)
+        .unwrap());
 }
 
 #[test]
@@ -843,37 +925,71 @@ fn late_key_collision_rolls_back_the_new_credential_after_endpoint_reuse() {
             crate::now() + 600,
         )
         .unwrap();
-    f.store
-        .execute_provisioning(
-            &f.admin.credential_id,
-            ProvisioningCommand::SigningKey {
-                operation_id: "late-key".into(),
-                identity_id: f.request.identity_id.clone(),
-                credential_id: other.id,
-                device_id: f.request.device.id.clone(),
-                key_id: f.request.key_id.clone(),
-                algorithm: f.request.algorithm,
-                public_key: f.request.public_key.clone(),
-                not_before: crate::now(),
-                expires_at: f.request.credential_expires_at,
-                expected_revision: None,
-            },
-        )
-        .unwrap();
+    let key = |operation: &str| ProvisioningCommand::SigningKey {
+        operation_id: operation.into(),
+        identity_id: f.request.identity_id.clone(),
+        credential_id: other.id.clone(),
+        device_id: f.request.device.id.clone(),
+        key_id: f.request.key_id.clone(),
+        algorithm: f.request.algorithm,
+        public_key: f.request.public_key.clone(),
+        not_before: crate::now(),
+        expires_at: f.request.credential_expires_at,
+        expected_revision: None,
+    };
     let before = f.counts();
-    assert!(f.store.claim_enrollment(f.claim(&offer), None).is_err());
+    // The approval reserves the key's name, so the collision is refused when
+    // the other key arrives, not when the enrollment is claimed.
+    assert_eq!(
+        f.store
+            .execute_provisioning(&f.admin.credential_id, key("late-key"))
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
     assert_eq!(f.counts(), before);
-    let credential: Option<String> = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT credential_id FROM client_enrollments WHERE id=?1",
-            [&offer.enrollment_id],
-            |r| r.get(0),
+    assert!(f.row(&offer.enrollment_id).credential.is_none());
+    let value = f.complete(&offer);
+    let after = f.counts();
+    // The endpoint and device already existed.
+    assert_eq!(
+        after,
+        (
+            before.0 + 1,
+            before.1,
+            before.2,
+            before.3 + 1,
+            before.4 + 1,
+            before.5
         )
-        .unwrap();
-    assert!(credential.is_none());
+    );
+    let resolve = |credential: &str| {
+        f.store.resolve_peer_signing_key(
+            credential,
+            "tnt_default",
+            &f.request.key_id,
+            f.request.algorithm.as_str(),
+        )
+    };
+    assert!(resolve(&value.credential.credential_id).is_ok());
+    assert!(resolve(&other.id).is_err());
+
+    // A key that exists first refuses the approval, with nothing issued.
+    let g = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+    let first = g.offer();
+    g.complete(&first);
+    let mut again = g.request.clone();
+    again.operation_id = "approve-same-key".into();
+    again.completion_operation_id = "claim-same-key".into();
+    let before = g.counts();
+    assert_eq!(
+        g.store
+            .approve_enrollment(&g.admin.credential_id, again)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    assert_eq!(g.counts(), before);
 }
 
 #[test]
@@ -1156,10 +1272,25 @@ fn committed_enrollment_survives_failed_reply_read_without_reissue_or_validity_r
         )
         .is_err());
     let c = f.store.connection().unwrap();
-    let original:(String,String)=c.query_row("SELECT state,json_extract(result_json,'$.credential_id') FROM operations WHERE owner_id=?1 AND operation_id=?2",params![f.admin.identity_id,f.request.completion_operation_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let record = crate::operations::application::find(
+        &c,
+        "tnt_default",
+        &f.admin.identity_id,
+        &f.request.completion_operation_id,
+    )
+    .unwrap()
+    .unwrap();
+    let original = crate::operations::application::row(&c, &record)
+        .unwrap()
+        .unwrap()
+        .record;
     assert_eq!(
-        original,
-        ("completed".into(), value.credential.credential_id)
+        original.state,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    assert_eq!(
+        original.result.unwrap()["credential_id"],
+        value.credential.credential_id
     );
     drop(c);
     assert_eq!(f.counts(), before);
@@ -1170,10 +1301,38 @@ fn pending_enrollment_birth_cannot_bind_existing_credential_or_forge_completed_o
     let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
     let offer = f.offer();
     let before = f.counts();
-    let c = f.store.connection().unwrap();
-    assert!(c.execute("UPDATE client_enrollments SET state='completed',credential_id=?2,issued_at=?3 WHERE id=?1",params![offer.enrollment_id,f.admin.credential_id,crate::now()]).is_err());
-    assert!(c.execute("INSERT OR REPLACE INTO client_enrollments SELECT id,tenant_id,issuer_identity_id,issuer_credential_id,identity_id,device_id,key_id,endpoint_id,approve_operation_id,complete_operation_id,request_json,intent_digest,challenge_hash,challenge_expires_at,credential_expires_at,state,attempts,credential_id,issued_at FROM client_enrollments WHERE id=?1",[&offer.enrollment_id]).is_err(),"REPLACE collision victims still need their exact writer");
-    drop(c);
+    // The pending birth is sealed: nobody can write an existing credential into
+    // it, or a second approval over it, and then have the copy served.
+    f.opens_after("unchanged.sqlite3", |_| ()).unwrap();
+    let forged = f.opens_after("completed.sqlite3", |c| {
+        c.execute(
+            "UPDATE durable_journal_facts SET body=CAST(json_set(CAST(body AS TEXT),
+                '$.enrollment.decision',json(?2)) AS BLOB)
+             WHERE json_extract(CAST(body AS TEXT),'$.enrollment.enrollment_id')=?1
+               AND json_extract(CAST(body AS TEXT),'$.enrollment.decision')='accepted'",
+            params![
+                offer.enrollment_id,
+                serde_json::json!({"completed":{"credential":f.admin.credential_id,
+                    "device":f.request.device.id,"key":f.request.key_id}})
+                .to_string()
+            ],
+        )
+        .changed();
+    });
+    assert!(forged.is_err());
+    let replaced = f.opens_after("replaced.sqlite3", |c| {
+        c.execute(
+            "INSERT INTO durable_journal_facts
+             SELECT (SELECT max(seq)+1 FROM durable_journal_facts),tenant_k,conversation_k,
+                session_k,subject_kind,subject_k,revision,kind,format_version,occurred_ms,actor_k,
+                'approve-again',digest,(SELECT max(seq)+1 FROM durable_journal_facts),attempt_seq,
+                terminal,body,ordinary_anchor FROM durable_journal_facts
+             WHERE json_extract(CAST(body AS TEXT),'$.enrollment.approval_row.id')=?1",
+            [&offer.enrollment_id],
+        )
+        .changed();
+    });
+    assert!(replaced.is_err());
     assert_eq!(f.counts(), before);
     let value = f.complete(&offer);
     let held = f
@@ -1275,13 +1434,10 @@ fn human_consent_issuance_and_issuer_revocation_drain_exact_subject_readers() {
     assert!(f.store.try_acquire_authority(&[child_scope]).is_ok());
     assert!(f.store.authenticate(&issued.credential.token).is_err());
     assert!(f.store.revalidate(&issuer).is_err());
-    let c = f.store.connection().unwrap();
-    let count: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM user_delegations WHERE issuer_credential_id=?1",
-            [&issuer],
-            |row| row.get(0),
-        )
+    let count = crate::operations::application::installed(&f.store.connection().unwrap())
+        .unwrap()
+        .credentials
+        .delegation_count()
         .unwrap();
     assert_eq!(
         count, 1,
@@ -1345,15 +1501,10 @@ fn enrollment_cannot_create_a_delegating_issuer_and_revokes_only_its_original_cr
         .store
         .authenticate(&enrolled.credential.credential)
         .is_err());
-    let count: u64 = f
-        .store
-        .connection()
+    let count = crate::operations::application::installed(&f.store.connection().unwrap())
         .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM user_delegations WHERE issuer_credential_id=?1",
-            [&enrolled.credential.credential_id],
-            |row| row.get(0),
-        )
+        .credentials
+        .delegation_count()
         .unwrap();
     assert_eq!(
         count, 0,
@@ -1381,14 +1532,14 @@ fn installed_approval_and_completion_keep_originals_in_the_journal() {
             )
             .unwrap()
     };
-    let before = f.counts();
+    let before = f.rows();
     let start = receipts();
     let offer = f.offer();
     assert_eq!(receipts(), start + 2);
     assert_eq!(f.offer().enrollment_id, offer.enrollment_id);
     let first = f.complete(&offer);
     assert_eq!(receipts(), start + 3);
-    let issued = f.counts();
+    let issued = f.rows();
     assert_eq!(
         issued, before,
         "installed enrollment may only append journal facts"
@@ -1408,7 +1559,7 @@ fn installed_approval_and_completion_keep_originals_in_the_journal() {
         replay.credential.credential_id,
         first.credential.credential_id
     );
-    assert_eq!(f.counts(), issued);
+    assert_eq!(f.rows(), issued);
     assert_eq!(receipts(), start + 3);
     let token = &first.credential.credential;
     let owner = f.store.require_runtime_owner().unwrap();
@@ -1471,7 +1622,7 @@ fn installed_approval_and_completion_keep_originals_in_the_journal() {
         .claim_enrollment(f.claim(&offer), offer.request.browser_origin.as_deref())
         .is_err());
     assert_eq!(receipts(), start + 5);
-    assert_eq!(f.counts(), before);
+    assert_eq!(f.rows(), before);
     assert_eq!(no_rows(), 0);
 }
 
@@ -1549,7 +1700,7 @@ fn installed_bad_claims_exhaust_one_original_without_creating_sql_parents() {
         &f.store,
         &[&f.admin.identity_id, &f.request.identity_id],
     );
-    let initial = f.counts();
+    let initial = f.rows();
     let offer = f.offer();
     let mut stolen = f.claim(&offer);
     stolen.signature = URL_SAFE_NO_PAD.encode([0; 64]);
@@ -1567,7 +1718,7 @@ fn installed_bad_claims_exhaust_one_original_without_creating_sql_parents() {
         );
     }
     assert!(f.store.claim_enrollment(f.claim(&offer), None).is_err());
-    assert_eq!(initial, f.counts());
+    assert_eq!(initial, f.rows());
 }
 
 #[test]
@@ -1615,12 +1766,6 @@ fn enrollment_without_an_owner_is_refused_and_records_nothing() {
 /// imported from before the owner was mounted and those the owner issued.
 #[test]
 fn restart_never_restores_an_enrolled_credential_of_a_revoked_endpoint_or_device() {
-    let reopen = |f: &mut Fixture| {
-        let path = f.store.path().to_owned();
-        // Release the installation before its successor opens it.
-        f.store = Arc::new(Store::open_administration(&path, Default::default()).unwrap());
-        f.store = Arc::new(Store::open_owned_for_test(&path, Default::default()).unwrap());
-    };
     for issued_by_owner in [false, true] {
         for revoked in [None, Some("endpoint"), Some("device")] {
             let case = format!("{revoked:?}, issued by owner: {issued_by_owner}");
@@ -1639,7 +1784,7 @@ fn restart_never_restores_an_enrolled_credential_of_a_revoked_endpoint_or_device
             } else {
                 retired_history::import(issue)
             };
-            reopen(&mut f);
+            f.reopen();
             assert!(f.store.authenticate(&child.credential).is_ok(), "{case}");
             if let Some(resource) = revoked {
                 let command = if resource == "endpoint" {
@@ -1659,7 +1804,7 @@ fn restart_never_restores_an_enrolled_credential_of_a_revoked_endpoint_or_device
                     .execute_provisioning(&f.admin.credential_id, command)
                     .unwrap();
             }
-            reopen(&mut f);
+            f.reopen();
             let restored = crate::identity::direct::Directory::admission(
                 &f.store.connection().unwrap(),
                 &child.credential_id,
@@ -1709,7 +1854,7 @@ fn installed_rotation_uses_the_exact_bootstrap_route_and_denies_after_identity_l
         panic!("expected endpoint")
     };
     let _writer = crate::artifacts::bind_test_writer(&f.store, &[&f.admin.identity_id, target]);
-    let before = f.counts();
+    let before = f.rows();
     f.store.revoke(&f.admin, &withdrawn.id).unwrap();
     f.store.revoke(&f.admin, &withdrawn.id).unwrap();
     assert!(f.store.authenticate(&withdrawn.token).is_err());
@@ -1741,7 +1886,7 @@ fn installed_rotation_uses_the_exact_bootstrap_route_and_denies_after_identity_l
     assert!(f.store.authenticate(&child.credential.credential).is_err());
     assert!(f.store.authenticate(&old.token).is_err());
     assert!(f.store.claim_enrollment(f.claim(&offer), None).is_err());
-    assert_eq!(f.counts(), before);
+    assert_eq!(f.rows(), before);
     let c = f.store.connection().unwrap();
     let physical: (bool, bool, bool, String) = c
         .query_row(

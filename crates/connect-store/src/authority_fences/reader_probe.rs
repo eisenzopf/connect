@@ -1,5 +1,6 @@
 //! Hold one real watcher read on the exact identity while a try-writer
-//! runs once. Neither edge injects a lock conflict or changes a media grant.
+//! runs once. The watcher reads only when a route needs it, so the caller
+//! prompts one. Neither edge injects a lock conflict or changes a media grant.
 use super::{AuthorityScope, Manager};
 use std::{
     sync::{mpsc::sync_channel, Arc, Mutex},
@@ -18,6 +19,7 @@ impl Manager {
         &self,
         scope: &AuthorityScope,
         phase: Phase,
+        prompt: impl FnOnce(),
         action: impl FnOnce() -> T,
     ) -> T {
         let key = self.name(&(scope.kind, scope.id.clone())).unwrap();
@@ -37,6 +39,7 @@ impl Manager {
             }
         }));
         drop(slot);
+        prompt();
         ready.recv_timeout(limit).unwrap();
         self.file_identity_probe.lock().unwrap().take();
         let result = action();

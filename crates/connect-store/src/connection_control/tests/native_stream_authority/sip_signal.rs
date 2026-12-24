@@ -402,33 +402,106 @@ fn sip_native_signal_pair_rechecks_native_physical_authority_and_both_recipient_
         "native-member",
         "native-endpoint",
     ] {
-        let (f, native, phone) = fixture();
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        match fault {
-            "native-recipients" => c.execute("UPDATE credentials SET recipients='[]' WHERE id=?1", [&f.keys[0]]),
-            "phone-recipients" => c.execute("UPDATE credentials SET recipients='[]' WHERE id=?1", [&f.keys[1]]),
-            "native-device" => c.execute("UPDATE devices SET revoked=1 WHERE id=(SELECT device_id FROM endpoints WHERE id=?1)", [&f.endpoints[0]]),
-            "native-key" => c.execute("UPDATE peer_signing_keys SET revoked=1 WHERE key_id=(SELECT key_id FROM connection_offers WHERE connection_id=?1)", [native.connection_id()]),
-            "native-credential" => c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]]),
-            "native-generation" => c.execute("UPDATE connections SET generation=generation+1 WHERE id=?1", [native.connection_id()]),
-            "native-member" => c.execute("UPDATE participants SET active=0 WHERE participant_id=?1", [&f.pids[0]]),
-            "native-endpoint" => c.execute("UPDATE endpoints SET verification_state='revoked' WHERE id=?1", [&f.endpoints[0]]),
-            _ => unreachable!(),
-        }.unwrap();
-        drop(c);
-        drop(writer);
+        let setup = signal_fixture::setup(true);
+        let (f, native) = (setup.f, setup.native);
+        let phone = answered(
+            &f,
+            setup.invite,
+            setup.phone.expect("provisioned telephone"),
+            &f.keys[1],
+            &f.admin,
+        );
+        let read = |direction| {
+            f.store.try_initial_telephone_native_signal_read(
+                phone.clone(),
+                native.clone(),
+                direction,
+            )
+        };
         for direction in [FromTelephone, ToTelephone] {
-            assert!(
-                f.store
-                    .try_initial_telephone_native_signal_read(
-                        phone.clone(),
-                        native.clone(),
-                        direction
-                    )
-                    .is_err(),
-                "{fault} {direction:?}"
+            assert!(read(direction).unwrap().current(), "{fault} {direction:?}");
+        }
+        let nobody = |actor: usize| {
+            let held = f.store.revalidate(&f.keys[actor]).unwrap();
+            let mut scope = held.scope.clone();
+            scope.recipients.clear();
+            f.store.observe_credential_for_test(
+                &held.identity_id,
+                &f.keys[actor],
+                Some(scope),
+                None,
             );
+        };
+        let provision = |command| f.store.execute_provisioning(&f.admin, command).unwrap();
+        match fault {
+            "native-recipients" => nobody(0),
+            "phone-recipients" => nobody(1),
+            "native-device" => drop(provision(ProvisioningCommand::RevokeDevice {
+                operation_id: fault.into(),
+                device_id: "device-0".into(),
+                expected_revision: 0,
+            })),
+            "native-key" => drop(provision(ProvisioningCommand::RevokeSigningKey {
+                operation_id: fault.into(),
+                key_id: setup.request.key_id.clone(),
+                expected_revision: 0,
+            })),
+            "native-credential" => f.revoke_key(&f.keys[0]),
+            // The person ends their own connection. The engine reports it gone
+            // and the service then releases its slot.
+            "native-generation" => end_native(&f, &setup.request, &native),
+            "native-member" => drop(f.remove_member(0)),
+            "native-endpoint" => drop(provision(ProvisioningCommand::RevokeEndpoint {
+                operation_id: fault.into(),
+                endpoint_id: f.endpoints[0].clone(),
+                expected_revision: 1,
+            })),
+            _ => unreachable!(),
+        }
+        for direction in [FromTelephone, ToTelephone] {
+            assert!(read(direction).is_err(), "{fault} {direction:?}");
         }
     }
+}
+
+fn end_native(f: &Fixture, request: &PeerAuthorityRequest, native: &crate::NativeMediaOrigin) {
+    struct Gone(crate::NativeOfferObservation);
+    impl crate::NativeOfferRuntimeObservation for Gone {
+        fn observe(&self) -> connect_protocol::Result<crate::NativeOfferObservation> {
+            Ok(self.0.clone())
+        }
+    }
+    let mut operations = f.store.revalidate(&f.keys[0]).unwrap().scope.operations;
+    operations.push("connection.end".into());
+    f.set_operations(&f.keys[0], &operations);
+    let mut request = request.clone();
+    request.command = PeerCommand::NativeStream(Intent {
+        operation_id: "end-native".into(),
+        conversation_id: native.conversation_id().into(),
+        session_id: native.session_id().into(),
+        connection_id: native.connection_id().into(),
+        expected_revision: None,
+        by_participant: None,
+        command: Command::End,
+        payload: json!({"reason_code":200,"reason":"normal-clearing"}),
+    });
+    let proof = admit(f, &request).unwrap();
+    f.store
+        .accept_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    let (lease, _) = f
+        .store
+        .begin_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
+    drop(proof);
+    let gone = Gone(crate::NativeOfferObservation::Retired {
+        runtime_connection_id: native.runtime_connection_id().into(),
+        generation: 1,
+    });
+    f.store
+        .complete_native_stream(&lease.ended(&gone).unwrap())
+        .unwrap();
+    let offer = f.store.native_offer_lease_for_test(native.connection_id());
+    f.store.settle_native_offer_cleanup(&offer, &gone).unwrap();
 }

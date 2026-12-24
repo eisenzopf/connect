@@ -197,150 +197,241 @@ fn private_sources_do_not_enter_history_inbox_counts_or_model_exports() {
         .unwrap();
 }
 
+/// One conversation of Alice and Bob that holds one source of each kind, all
+/// made by the normal commands. Carol and the agent are not in it.
+pub(crate) struct EveryKind {
+    f: Fixture,
+    host: crate::connection_control::TaskSessionHost,
+    pub(crate) sources: Vec<ContentRef>,
+    pub(crate) session: connect_protocol::Session,
+}
+impl EveryKind {
+    pub(crate) fn new() -> Self {
+        let (mut f, host) = Fixture::mounted();
+        for who in 0..4 {
+            let mut scope = Scope::collaboration(vec!["*".into()]);
+            scope.operations.push("record_get".into());
+            f.keys[who] = f
+                .store
+                .issue(&f.ids[who], scope, chrono::Utc::now().timestamp() + 600)
+                .unwrap()
+                .id;
+        }
+        let (_, record) = f.ready_record();
+        let message = f.send(0, "fact", "ORIGINAL");
+        let session = f.session("session", 1);
+        let Outcome::Artifact(artifact) = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::ArtifactBegin {
+                    to: connect_protocol::messages::MessageAudience::all(),
+                    request_id: "file".into(),
+                    conversation_id: f.cid.clone(),
+                    name: "fixture.txt".into(),
+                    media_type: "text/plain".into(),
+                    size: 5,
+                    sha256: hex::encode(sha2::Sha256::digest(b"hello")),
+                    expires_at: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("artifact")
+        };
+        f.store
+            .execute(
+                &f.keys[0],
+                &Operation::ArtifactAppend {
+                    request_id: "append".into(),
+                    conversation_id: f.cid.clone(),
+                    artifact_id: artifact.id.clone(),
+                    offset: 0,
+                    data: "aGVsbG8=".into(),
+                },
+            )
+            .unwrap();
+        f.store
+            .execute(
+                &f.keys[0],
+                &Operation::ArtifactFinish {
+                    request_id: "finish".into(),
+                    conversation_id: f.cid.clone(),
+                    artifact_id: artifact.id.clone(),
+                },
+            )
+            .unwrap();
+        let mut sources = vec![
+            f.source(ContentKind::Message, &message),
+            f.source(ContentKind::Artifact, &artifact.id),
+            f.source(ContentKind::Session, &session.id),
+        ];
+        let transcript = f
+            .store
+            .record_session_transcript(&session.id, "final-one", "user", "final", "Public final")
+            .unwrap()
+            .unwrap();
+        let outcome = f
+            .store
+            .record_session_outcome(
+                &session.id,
+                "call-summary",
+                &serde_json::json!({"summary":"Public result"}),
+            )
+            .unwrap();
+        let selected = f
+            .store
+            .context_for_session(&f.keys[0], &session.id)
+            .unwrap();
+        let delivery = f
+            .store
+            .begin_context_delivery(&f.keys[0], &session.id, "vapi", &selected)
+            .unwrap();
+        f.store
+            .finish_context_delivery(&delivery, "delivered", None)
+            .unwrap();
+        let admin = f
+            .store
+            .issue(&f.ids[0], Scope::operator(), crate::now() + 600)
+            .unwrap();
+        f.store
+            .configure_voice_route(
+                &admin.id,
+                &crate::VoiceRoute {
+                    id: "voice".into(),
+                    conversation_id: f.cid.clone(),
+                    identity_id: f.ids[1].clone(),
+                    assistant_id: "12345678-1234-1234-1234-123456789012".into(),
+                    phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
+                    destinations: vec!["+15555550101".into()],
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        let Outcome::Call(call) = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::CallStart {
+                    request_id: "dial-voice".into(),
+                    conversation_id: f.cid.clone(),
+                    route_id: "voice".into(),
+                    destination: "+15555550101".into(),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("voice")
+        };
+        let Outcome::SipLeg(leg) = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::SipDial {
+                    request_id: "dial-sip".into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: session.id.clone(),
+                    destination: "sip:fixture@127.0.0.1:5099".into(),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("sip")
+        };
+        sources.extend([
+            f.source(ContentKind::Call, &call.id),
+            f.source(ContentKind::SipLeg, &leg.id),
+            f.source(ContentKind::ContextDelivery, &delivery),
+            f.source(ContentKind::Record, &record),
+            f.source(ContentKind::Transcript, &transcript.id),
+            f.source(ContentKind::Observation, &outcome.id),
+        ]);
+        Self {
+            f,
+            host,
+            sources,
+            session,
+        }
+    }
+    pub(crate) fn id(&self, kind: ContentKind) -> &str {
+        &self.sources.iter().find(|s| s.kind == kind).unwrap().id
+    }
+    pub(crate) fn store(&self) -> &std::sync::Arc<Store> {
+        &self.f.store
+    }
+    pub(crate) fn conversation(&self) -> &str {
+        &self.f.cid
+    }
+    pub(crate) fn identity(&self, who: usize) -> &str {
+        &self.f.ids[who]
+    }
+    pub(crate) fn key(&self, who: usize) -> &str {
+        &self.f.keys[who]
+    }
+    pub(crate) fn member(&self, who: usize) -> MemberView {
+        self.f.member(who)
+    }
+    /// Admit someone and let the Session owner republish its unchanged roster.
+    pub(crate) fn join(&self, who: usize, op: &str) -> MemberView {
+        let member = self.f.join(who, op);
+        self.host
+            .republish(&self.f.keys[0], &self.f.cid, &self.session.id)
+            .unwrap();
+        member
+    }
+    pub(crate) fn share(&self, op: &str, sources: Vec<ContentRef>, to: &MemberView) -> String {
+        self.f.share(op, sources, &to.participant_id)
+    }
+    pub(crate) fn unshare(&self, op: &str, sharing_id: String) {
+        self.f
+            .apply(0, op, MembershipAction::RevokeHistoryShare { sharing_id });
+    }
+    /// Remove someone who is in no Session.
+    pub(crate) fn remove(&self, who: usize, op: &str) {
+        self.f.apply(
+            0,
+            op,
+            MembershipAction::Remove {
+                participant_id: self.f.member(who).participant_id,
+                reason: None,
+            },
+        );
+        self.host
+            .republish(&self.f.keys[0], &self.f.cid, &self.session.id)
+            .unwrap();
+    }
+    /// Remove Bob, who is in the Session, and readmit him in a new epoch.
+    pub(crate) fn readmit_bob(&self, between: impl FnOnce()) -> MemberView {
+        let withdrawn = self.f.retire_bob(&self.host, &self.session.id);
+        between();
+        let member = self.f.join(1, "readmit-bob");
+        self.f.publish_withdrawal(withdrawn);
+        member
+    }
+    pub(crate) fn start_session(&self, op: &str, who: usize) -> connect_protocol::Session {
+        self.f.session(op, who)
+    }
+}
+
 #[test]
 fn current_authority_matrix_covers_all_source_kinds_and_preserves_other_members() {
-    let (mut f, _host) = Fixture::mounted();
-    for who in 0..4 {
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.push("record_get".into());
-        f.keys[who] = f
-            .store
-            .issue(&f.ids[who], scope, chrono::Utc::now().timestamp() + 600)
-            .unwrap()
-            .id;
-    }
-    let (_, record) = f.ready_record();
-    let message = f.send(0, "fact", "ORIGINAL");
-    let session = f.session("session", 1);
-    let Outcome::Artifact(artifact) = f
-        .store
-        .execute(
-            &f.keys[0],
-            &Operation::ArtifactBegin {
-                to: connect_protocol::messages::MessageAudience::all(),
-                request_id: "file".into(),
-                conversation_id: f.cid.clone(),
-                name: "fixture.txt".into(),
-                media_type: "text/plain".into(),
-                size: 5,
-                sha256: hex::encode(sha2::Sha256::digest(b"hello")),
-                expires_at: None,
-            },
-        )
-        .unwrap()
-    else {
-        panic!("artifact")
-    };
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::ArtifactAppend {
-                request_id: "append".into(),
-                conversation_id: f.cid.clone(),
-                artifact_id: artifact.id.clone(),
-                offset: 0,
-                data: "aGVsbG8=".into(),
-            },
-        )
-        .unwrap();
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::ArtifactFinish {
-                request_id: "finish".into(),
-                conversation_id: f.cid.clone(),
-                artifact_id: artifact.id.clone(),
-            },
-        )
-        .unwrap();
-    let mut sources = vec![
-        f.source(ContentKind::Message, &message),
-        f.source(ContentKind::Artifact, &artifact.id),
-        f.source(ContentKind::Session, &session.id),
-    ];
-    let transcript = f
-        .store
-        .record_session_transcript(&session.id, "final-one", "user", "final", "Public final")
-        .unwrap()
-        .unwrap();
-    let outcome = f
-        .store
-        .record_session_outcome(
-            &session.id,
-            "call-summary",
-            &serde_json::json!({"summary":"Public result"}),
-        )
-        .unwrap();
-    let selected = f
-        .store
-        .context_for_session(&f.keys[0], &session.id)
-        .unwrap();
-    let delivery = f
-        .store
-        .begin_context_delivery(&f.keys[0], &session.id, "vapi", &selected)
-        .unwrap();
-    f.store
-        .finish_context_delivery(&delivery, "delivered", None)
-        .unwrap();
-    let admin = f
-        .store
-        .issue(&f.ids[0], Scope::operator(), crate::now() + 600)
-        .unwrap();
-    f.store
-        .configure_voice_route(
-            &admin.id,
-            &crate::VoiceRoute {
-                id: "voice".into(),
-                conversation_id: f.cid.clone(),
-                identity_id: f.ids[1].clone(),
-                assistant_id: "12345678-1234-1234-1234-123456789012".into(),
-                phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
-                destinations: vec!["+15555550101".into()],
-                enabled: true,
-            },
-        )
-        .unwrap();
-    let Outcome::Call(call) = f
-        .store
-        .execute(
-            &f.keys[0],
-            &Operation::CallStart {
-                request_id: "dial-voice".into(),
-                conversation_id: f.cid.clone(),
-                route_id: "voice".into(),
-                destination: "+15555550101".into(),
-            },
-        )
-        .unwrap()
-    else {
-        panic!("voice")
-    };
-    let Outcome::SipLeg(leg) = f
-        .store
-        .execute(
-            &f.keys[0],
-            &Operation::SipDial {
-                request_id: "dial-sip".into(),
-                conversation_id: f.cid.clone(),
-                session_id: session.id.clone(),
-                destination: "sip:fixture@127.0.0.1:5099".into(),
-            },
-        )
-        .unwrap()
-    else {
-        panic!("sip")
-    };
-    sources.extend([
-        f.source(ContentKind::Call, &call.id),
-        f.source(ContentKind::SipLeg, &leg.id),
-        f.source(ContentKind::ContextDelivery, &delivery),
-        f.source(ContentKind::Record, &record),
-        f.source(ContentKind::Transcript, &transcript.id),
-        f.source(ContentKind::Observation, &outcome.id),
-    ]);
+    let kinds = EveryKind::new();
+    let id = |kind| kinds.id(kind).to_owned();
+    let message = id(ContentKind::Message);
+    let transcript = id(ContentKind::Transcript);
+    let outcome = id(ContentKind::Observation);
+    let artifact = id(ContentKind::Artifact);
+    let leg = id(ContentKind::SipLeg);
+    let delivery = id(ContentKind::ContextDelivery);
+    let EveryKind {
+        f,
+        host: _host,
+        sources,
+        session,
+    } = kinds;
     for (kind, id) in [
-        (ContentKind::Observation, &transcript.id),
-        (ContentKind::Transcript, &outcome.id),
+        (ContentKind::Observation, &transcript),
+        (ContentKind::Transcript, &outcome),
         (ContentKind::Observation, &message),
     ] {
         assert!(f
@@ -411,7 +502,7 @@ fn current_authority_matrix_covers_all_source_kinds_and_preserves_other_members(
             .unwrap();
             assert_eq!(event.source.kind, "history-share");
             assert_eq!(event.audience[0].membership_epoch, carol.membership_epoch);
-            if event.source.correlation_id == leg.id {
+            if event.source.correlation_id == leg {
                 assert_eq!(event.revision, 1);
                 checked += 1;
             } else if event.source.correlation_id == delivery {
@@ -432,7 +523,7 @@ fn current_authority_matrix_covers_all_source_kinds_and_preserves_other_members(
     }
     let file_read = Operation::ArtifactGet {
         conversation_id: f.cid.clone(),
-        artifact_id: artifact.id.clone(),
+        artifact_id: artifact.clone(),
         offset: 0,
         limit: 5,
     };

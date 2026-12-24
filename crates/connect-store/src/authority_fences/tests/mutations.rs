@@ -113,6 +113,9 @@ fn ordinary_close_privacy_and_artifact_deletion_wait_for_current_delivery() {
     for action in ["close", "privacy", "delete"] {
         let f = Fixture::new();
         let cid = conversation(&f);
+        // The Conversation owner closes the room. The Store part, which waits
+        // for a delivery, is the admission that takes its writer.
+        let _host = f.store.session_host_for_test();
         let op = match action {
             "close" => Operation::Close {
                 request_id: "close".into(),
@@ -135,13 +138,31 @@ fn ordinary_close_privacy_and_artifact_deletion_wait_for_current_delivery() {
         let before = Store::inspect_snapshot(f.store.path()).unwrap();
         let peer = f.peer();
         let admin = f.admin.clone();
-        let writer = std::thread::spawn(move || peer.execute(&admin, &op));
+        let user = f.user.clone();
+        let writer = std::thread::spawn(move || {
+            if action != "close" {
+                return peer.execute(&admin, &op).map(Some);
+            }
+            let (proof, room, cut) = peer.admit_conversation_close(&admin, &op, None)?;
+            assert!(proof.current() && !room.closed);
+            // No delivery can start while the owner holds the cut.
+            let refused = peer.read_authority(
+                &user,
+                Some(&room.id),
+                &AuthorityWait::new(Duration::from_millis(25)),
+            );
+            assert_eq!(refused.unwrap_err().code, "authority-busy");
+            drop(cut);
+            Ok(None)
+        });
         waiting(&f.store, &f.scope(AuthorityMode::Write));
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
         drop(read);
-        let outcome = writer.join().unwrap().unwrap();
+        let Some(outcome) = writer.join().unwrap().unwrap() else {
+            assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+            continue;
+        };
         match outcome {
-            Outcome::Conversation(c) => assert!(c.closed),
             Outcome::ReceiptPreferences(p) => assert!(!p.read && !p.delivery),
             Outcome::Artifact(a) => assert_eq!(a.state, "deleted"),
             _ => panic!("unexpected outcome"),
@@ -154,10 +175,10 @@ fn ordinary_close_privacy_and_artifact_deletion_wait_for_current_delivery() {
 fn held_write_proof_reuses_exact_scope_and_refuses_read_upgrade_partial_and_foreign_proofs() {
     let f = Fixture::new();
     let cid = conversation(&f);
-    let op = Operation::Close {
-        request_id: "close".into(),
+    let op = Operation::ArtifactDelete {
+        request_id: "delete".into(),
         conversation_id: cid.clone(),
-        options: Default::default(),
+        artifact_id: artifact(&f, &cid),
     };
     let read = hold(&f, &cid);
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
@@ -480,194 +501,230 @@ fn shared_engine_refuses_authority_mutation_without_a_current_owned_write_proof(
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
 }
 
-#[test]
-fn ordinary_session_authority_changes_wait_for_delivery_and_recheck_original_state() {
-    for action in ["accept", "reject", "cancel", "end"] {
-        let f = Fixture::new();
-        let other = f.store.create_identity("other").unwrap().id;
-        let other_key = f
-            .store
-            .issue(&other, Scope::operator(), crate::now() + 300)
-            .unwrap();
-        let Outcome::Conversation(c) = f
-            .store
-            .execute(
-                &f.admin,
-                &Operation::Create {
-                    request_id: "conversation".into(),
-                    request: connect_protocol::conversations::CreateRequest::persistent(vec![
-                        other.clone(),
-                    ]),
-                },
-            )
-            .unwrap()
-        else {
-            panic!()
-        };
-        let Outcome::Session(session) = f
-            .store
-            .execute(
-                &f.admin,
-                &Operation::SessionInvite {
-                    request_id: "invite".into(),
-                    conversation_id: c.id.clone(),
-                    participant_id: other.clone(),
-                    media: vec!["audio".into()],
-                },
-            )
-            .unwrap()
-        else {
-            panic!()
-        };
-        if action == "end" {
-            f.store
-                .execute(
-                    &other_key.id,
-                    &Operation::SessionAccept {
-                        request_id: "accepted".into(),
-                        conversation_id: c.id.clone(),
-                        session_id: session.id.clone(),
-                    },
-                )
-                .unwrap();
-        }
-        let credential = if matches!(action, "accept" | "reject") {
-            other_key.id
-        } else {
-            f.admin.clone()
-        };
-        let op = match action {
-            "accept" => Operation::SessionAccept {
-                request_id: "change".into(),
-                conversation_id: c.id.clone(),
-                session_id: session.id.clone(),
+/// Two people in one room and an invited Session, with the Session owner that
+/// serves its commands.
+struct Call {
+    _host: crate::connection_control::TaskSessionHost,
+    cid: String,
+    sid: String,
+    guest: String,
+}
+fn call(f: &Fixture) -> Call {
+    let other = f.store.create_identity("other").unwrap().id;
+    let guest = f
+        .store
+        .issue(&other, Scope::operator(), crate::now() + 300)
+        .unwrap()
+        .id;
+    let Outcome::Conversation(c) = f
+        .store
+        .execute(
+            &f.admin,
+            &Operation::Create {
+                request_id: "conversation".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![
+                    other.clone()
+                ]),
             },
-            "reject" => Operation::SessionReject {
-                request_id: "change".into(),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let host = f.store.session_host_for_test();
+    let Outcome::Session(session) = f
+        .store
+        .execute(
+            &f.admin,
+            &Operation::SessionInvite {
+                request_id: "invite".into(),
                 conversation_id: c.id.clone(),
-                session_id: session.id.clone(),
-                reason: None,
+                participant_id: other,
+                media: vec!["audio".into()],
             },
-            "cancel" => Operation::SessionCancel {
-                request_id: "change".into(),
-                conversation_id: c.id.clone(),
-                session_id: session.id.clone(),
-            },
-            _ => Operation::SessionEnd {
-                request_id: "change".into(),
-                conversation_id: c.id.clone(),
-                session_id: session.id.clone(),
-                reason: None,
-            },
-        };
-        let read = hold(&f, &c.id);
-        let before = Store::inspect_snapshot(f.store.path()).unwrap();
-        let peer = f.peer();
-        let writer = std::thread::spawn(move || peer.execute(&credential, &op));
-        waiting(
-            &f.store,
-            &AuthorityScope::identity(std::cmp::min(&other, &f.identity), AuthorityMode::Write)
-                .unwrap(),
-        );
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-        drop(read);
-        let Outcome::Session(updated) = writer.join().unwrap().unwrap() else {
-            panic!()
-        };
-        assert_eq!(
-            updated.state,
-            match action {
-                "accept" => "accepted",
-                "reject" => "rejected",
-                "cancel" => "cancelled",
-                _ => "ended",
-            }
-        );
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    Call {
+        _host: host,
+        cid: c.id,
+        sid: session.id,
+        guest,
     }
 }
 
+/// The Session owner decides a command from the admission it was given. A
+/// delivery in progress does not delay that, the Store writes nothing for it,
+/// and withdrawing the issuer ends the admission it already gave.
 #[test]
-fn trusted_bind_unbind_and_session_end_wait_for_current_delivery() {
-    for action in ["bind", "unbind", "end"] {
+fn session_commands_do_not_wait_for_delivery_and_need_a_current_issuer() {
+    use connect_protocol::session_control::{Action, Request};
+    for action in ["accept", "reject", "cancel", "end"] {
         let f = Fixture::new();
-        let other = f.store.create_identity("other").unwrap().id;
-        let other_key = f
-            .store
-            .issue(&other, Scope::operator(), crate::now() + 300)
-            .unwrap();
-        let Outcome::Conversation(c) = f
-            .store
-            .execute(
-                &f.admin,
-                &Operation::Create {
-                    request_id: "conversation".into(),
-                    request: connect_protocol::conversations::CreateRequest::persistent(vec![
-                        other.clone(),
-                    ]),
-                },
-            )
-            .unwrap()
-        else {
-            panic!()
+        let call = call(&f);
+        let accept = |request_id: &str| Operation::SessionAccept {
+            request_id: request_id.into(),
+            conversation_id: call.cid.clone(),
+            session_id: call.sid.clone(),
         };
-        let Outcome::Session(session) = f
-            .store
-            .execute(
-                &f.admin,
-                &Operation::SessionInvite {
-                    request_id: "invite".into(),
-                    conversation_id: c.id.clone(),
-                    participant_id: other.clone(),
-                    media: vec!["audio".into()],
-                },
-            )
-            .unwrap()
-        else {
-            panic!()
-        };
-        f.store
-            .execute(
-                &other_key.id,
-                &Operation::SessionAccept {
-                    request_id: "accept".into(),
-                    conversation_id: c.id.clone(),
-                    session_id: session.id.clone(),
-                },
-            )
-            .unwrap();
-        if action != "bind" {
-            f.store
-                .bind_session_connection(&f.admin, &session.id, "physical")
-                .unwrap();
+        if action == "end" {
+            f.store.execute(&call.guest, &accept("accepted")).unwrap();
         }
-        let read = hold(&f, &c.id);
+        let command = Request {
+            operation_id: "change".into(),
+            conversation_id: call.cid.clone(),
+            session_id: call.sid.clone(),
+            by_participant: None,
+            expected_revision: Some(u64::from(action == "end")),
+            action: match action {
+                "accept" => Action::Accept {
+                    capabilities: serde_json::json!({"audio":["opus"]}),
+                },
+                "reject" => Action::Reject {
+                    reason_code: 0,
+                    reason: "busy".into(),
+                },
+                "cancel" => Action::Cancel {
+                    reason_code: 0,
+                    reason: "no longer needed".into(),
+                },
+                _ => Action::End {
+                    reason_code: 0,
+                    reason: "done".into(),
+                },
+            },
+        };
+        let issuer = if matches!(action, "accept" | "reject") {
+            &call.guest
+        } else {
+            &f.admin
+        };
+        // The same person with exactly these permissions, and without the
+        // one this command needs.
+        let identity = f.store.revalidate(issuer).unwrap().identity_id;
+        let [named, narrow] = [true, false].map(|granted| {
+            let mut scope = Scope::operator();
+            scope.operations = ["accept", "reject", "cancel", "end"]
+                .into_iter()
+                .filter(|operation| granted || *operation != action)
+                .map(|operation| format!("session.{operation}"))
+                .collect();
+            f.store
+                .issue(&identity, scope, crate::now() + 300)
+                .unwrap()
+                .id
+        });
+        let read = hold(&f, &call.cid);
         let before = Store::inspect_snapshot(f.store.path()).unwrap();
         let peer = f.peer();
-        let key = f.admin.clone();
-        let writer = std::thread::spawn(move || match action {
-            "bind" => peer.bind_session_connection(&key, &session.id, "physical"),
-            "unbind" => peer
-                .unbind_session_connection("physical")
-                .map(|v| v.unwrap()),
-            _ => peer.end_routed_inbound_session(&session.id, "fixture-end"),
-        });
-        waiting(
-            &f.store,
-            &AuthorityScope::identity(std::cmp::min(&other, &f.identity), AuthorityMode::Write)
-                .unwrap(),
+        let admitted = peer.admit_runtime_session(issuer, &command, None).unwrap();
+        assert!(admitted.current(), "{action}");
+        drop(peer.admit_runtime_session(&named, &command, None).unwrap());
+        assert!(
+            peer.admit_runtime_session(&narrow, &command, None).is_err(),
+            "{action}"
         );
+        let changed = match action {
+            "accept" => Some(peer.execute(issuer, &accept("change"))),
+            "end" => Some(peer.execute(
+                issuer,
+                &Operation::SessionEnd {
+                    request_id: "change".into(),
+                    conversation_id: call.cid.clone(),
+                    session_id: call.sid.clone(),
+                    reason: None,
+                },
+            )),
+            // The service owns these two. Its proof is
+            // `invitation_delivery` in connect-service.
+            _ => None,
+        };
+        if let Some(changed) = changed {
+            let Outcome::Session(updated) = changed.unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                updated.state,
+                if action == "end" { "ended" } else { "accepted" }
+            );
+        }
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
         drop(read);
-        let updated = writer.join().unwrap().unwrap();
-        assert_eq!(
-            updated.state,
-            match action {
-                "bind" => "ready",
-                "unbind" => "accepted",
-                _ => "ended",
-            }
+        // Withdrawing the issuer waits for the admission in use, and then
+        // nothing admits the command again.
+        let owner = f.store.revalidate(&f.admin).unwrap();
+        let credential = issuer.clone();
+        let store = f.store.clone();
+        let revoked = std::thread::spawn(move || store.revoke(&owner, &credential));
+        waiting(
+            &f.store,
+            &AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap(),
         );
+        assert!(!revoked.is_finished(), "{action}");
+        drop(admitted);
+        revoked.join().unwrap().unwrap();
+        assert!(peer.admit_runtime_session(issuer, &command, None).is_err());
     }
+}
+
+/// A media socket is an observation of this process. Recording one neither
+/// waits for a delivery nor changes the file, and grants nobody a Session.
+#[test]
+fn trusted_bind_and_unbind_do_not_wait_for_delivery_or_change_the_file() {
+    let f = Fixture::new();
+    let call = call(&f);
+    let stranger = f.store.create_identity("stranger").unwrap().id;
+    let stranger = f
+        .store
+        .issue(&stranger, Scope::operator(), crate::now() + 300)
+        .unwrap()
+        .id;
+    f.store
+        .execute(
+            &call.guest,
+            &Operation::SessionAccept {
+                request_id: "accept".into(),
+                conversation_id: call.cid.clone(),
+                session_id: call.sid.clone(),
+            },
+        )
+        .unwrap();
+    let read = hold(&f, &call.cid);
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    let peer = f.peer();
+    let bind = |key: &str| peer.bind_session_connection(key, &call.sid, "physical");
+    assert_eq!(bind(&stranger).unwrap_err().code, "forbidden");
+    assert_eq!(bind(&f.admin).unwrap().state, "ready");
+    assert_eq!(
+        peer.unbind_session_connection("physical")
+            .unwrap()
+            .unwrap()
+            .state,
+        "accepted"
+    );
+    assert!(peer
+        .unbind_session_connection("physical")
+        .unwrap()
+        .is_none());
+    // Only a Session that a route opened can end through its route.
+    assert!(peer
+        .end_routed_inbound_session(&call.sid, "fixture-end")
+        .is_err());
+    assert_eq!(
+        f.store
+            .authorize_session_binding(&f.admin, &call.sid)
+            .unwrap()
+            .state,
+        "accepted"
+    );
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    drop(read);
+    f.store
+        .revoke(&f.store.revalidate(&f.admin).unwrap(), &call.guest)
+        .unwrap();
+    assert!(bind(&call.guest).is_err());
 }
 
 #[test]

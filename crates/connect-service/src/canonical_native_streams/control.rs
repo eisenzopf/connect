@@ -167,6 +167,12 @@ impl Armed {
         self.dispatch(turn, false)
     }
 
+    /// The person has signed the answer to this selection's new offer. The
+    /// Store lets them receive exactly the media it named.
+    pub(crate) fn answered(&self, streams: &[serde_json::Value]) -> Result<()> {
+        self.slot.offer(&self.prepared, streams)?.confirm()
+    }
+
     pub(crate) fn dispatch_reconciliation(
         &mut self,
         runtime: &Runtime,
@@ -182,7 +188,14 @@ impl Armed {
             .then(|| self.registered.await_parameters())
             .transpose()?;
         self.dispatch(turn, resources)?;
-        Ok(answer)
+        answer
+            .map(|answer| {
+                let streams = self.prepared.intent().payload["plan"]["streams"]
+                    .as_array()
+                    .ok_or_else(Error::forbidden)?;
+                Ok(answer.adding(self.slot.offer(&self.prepared, streams)?))
+            })
+            .transpose()
     }
 
     fn dispatch(&mut self, turn: ControlTurn, awaiting_answer: bool) -> Result<()> {

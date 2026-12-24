@@ -125,6 +125,7 @@ impl SignedRole {
             admission: member.generation,
             pending_controller: None,
             stream_revision: Default::default(),
+            revision_changed: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
             streams: Default::default(),

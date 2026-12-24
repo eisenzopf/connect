@@ -31,7 +31,7 @@ mod wake;
 pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
 mod control_slot;
-pub use control_slot::ControlSlot;
+pub use control_slot::{AnsweredOffer, ControlSlot};
 pub(super) use successor::{SignedRole, Successor};
 
 const PENDING: u8 = 0;
@@ -63,6 +63,7 @@ pub(super) struct Active {
     // slot is confirmed the current pair or handoff authorizes media.
     pending_controller: Option<RuntimeCredentialWitness>,
     stream_revision: std::sync::atomic::AtomicU64,
+    revision_changed: Arc<event_listener::Event>,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
     control: std::sync::Mutex<control_slot::ControlState>,
     // The same physical streams under every later credential. Changed only
@@ -475,6 +476,7 @@ impl Store {
             admission: plan.generation.clone(),
             pending_controller: plan.controller.clone(),
             stream_revision: Default::default(),
+            revision_changed: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
             streams: Default::default(),

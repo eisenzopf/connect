@@ -64,7 +64,8 @@ pub(crate) use session_offer::{
     hidden_preparation,
 };
 pub use session_offer::{
-    ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+    AnsweredOffer, ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime,
+    SessionOfferLease,
 };
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;

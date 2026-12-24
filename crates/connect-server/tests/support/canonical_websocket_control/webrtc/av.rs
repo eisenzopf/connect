@@ -6,7 +6,7 @@ use rvoip_core::stream::MediaFrame;
 use rvoip_webrtc::media::{from_tracks, WebRtcMediaStream};
 use std::path::{Path, PathBuf};
 
-fn config() -> WebRtcConfig {
+pub(super) fn config() -> WebRtcConfig {
     let mut c = WebRtcConfig::loopback();
     c.require_vp8_audio_video_profile = true;
     c.capabilities.audio_codecs = vec![CodecInfo::from_name_with_defaults("opus")];
@@ -14,7 +14,7 @@ fn config() -> WebRtcConfig {
     c.opus_settings.max_average_bitrate_bps = 32000;
     c
 }
-fn request(cid: &str, i: usize, sdp: &str) -> Value {
+pub(super) fn request(cid: &str, i: usize, sdp: &str) -> Value {
     scoped(
         &cid,
         i,
@@ -29,7 +29,7 @@ fn request(cid: &str, i: usize, sdp: &str) -> Value {
         }),
     )
 }
-fn video_producer(
+pub(super) fn video_producer(
     peer: &Arc<RvoipPeerConnection>,
     frame: Vec<u8>,
 ) -> (CancellationToken, tokio::task::JoinHandle<u64>) {

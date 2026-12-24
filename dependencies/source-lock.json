@@ -4250,6 +4250,12 @@
       "path": "patches/rvoip/connect-dtmf-source-lock-release.patch",
       "sha256": "e942705304bffa0f0d6b4b6b623c73df149ff87ad646eb37d5875c3bae030f02",
       "source": "Give the confirmed revision that signal writes check its own release-recording lock beside NativeFlow.state, whose packet path stays unchanged. A refused signal write waits for the refusing lock's own release or its deadline and never counts as a pass."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-first-media-flow.patch",
+      "sha256": "e00c81050decc2e934a132d7d163d88b7ddcbe5c44c81f516b4fdf1c32565120",
+      "source": "Observe the first real packets a WebRTC connection's activated ports carried in each negotiated direction, so its owner can record public flow. SDP, transport state and peer reports never count."
     }
   ]
 }

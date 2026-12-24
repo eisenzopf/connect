@@ -1,7 +1,7 @@
 //! A terminal result may advance only the same physical owner, command,
 //! enrollment and stream revision that were reserved before dispatch.
 use super::*;
-use connect_protocol::native_streams::QualityObservation;
+use connect_protocol::native_streams::{CodecBinding, QualityObservation};
 use streams::Change;
 
 /// What one successful control moves together.
@@ -9,20 +9,31 @@ struct Next {
     revision: u64,
     capture: Option<Arc<Capture>>,
     streams: Change,
+    /// Every stream the connection has after a selection.
+    selected: Option<Vec<CodecBinding>>,
 }
 impl Next {
-    fn unchanged(revision: u64) -> Self {
+    fn new(revision: u64, capture: Option<Arc<Capture>>, streams: Change) -> Self {
         Self {
             revision,
-            capture: None,
-            streams: Change::Keep,
+            capture,
+            streams,
+            selected: None,
         }
     }
+    fn unchanged(revision: u64) -> Self {
+        Self::new(revision, None, Change::Keep)
+    }
     fn selection(observed: SelectionObservation) -> Result<Self> {
+        let selected = observed.stream_bindings.clone();
+        let streams = Change::selection(&observed);
         Ok(Self {
-            revision: observed.stream_revision,
-            streams: Change::selection(&observed),
-            capture: Capture::selection(observed)?,
+            selected,
+            ..Self::new(
+                observed.stream_revision,
+                Capture::selection(observed)?,
+                streams,
+            )
         })
     }
 }
@@ -92,21 +103,21 @@ impl PreparedControl {
                         self.origin().generation(),
                         Some(observed.codec_bindings.clone()),
                     )?;
-                    return Ok(Next {
-                        revision: observed.stream_revision,
-                        capture: Some(capture),
-                        streams: Change::Replace(observed.codec_bindings),
-                    });
+                    return Ok(Next::new(
+                        observed.stream_revision,
+                        Some(capture),
+                        Change::Replace(observed.codec_bindings),
+                    ));
                 }
                 if wire.quality_interval_ms().is_none() {
                     let observed: connect_protocol::native_gates::GateObservation =
                         serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
                     self.require_gate(&observed)?;
-                    return Ok(Next {
-                        revision: observed.stream_revision,
-                        capture: None,
-                        streams: Change::Gates(observed.gate_streams),
-                    });
+                    return Ok(Next::new(
+                        observed.stream_revision,
+                        None,
+                        Change::Gates(observed.gate_streams),
+                    ));
                 }
                 let observed: QualityObservation =
                     serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
@@ -154,6 +165,7 @@ impl ControlSlot {
             revision,
             capture,
             streams,
+            selected,
         } = next;
         let selector = matches!(
             control.intent().command,
@@ -203,6 +215,7 @@ impl ControlSlot {
         } else {
             false
         };
+        current.answered.record(selected.as_deref());
         if selector.is_some()
             || revision != self.revision
             || control.intent().command == Command::Reconcile
@@ -217,6 +230,9 @@ impl ControlSlot {
         }
         self.resolved = true;
         drop(current);
+        if revision != self.revision {
+            self.active.revision_changed.notify(usize::MAX);
+        }
         if recovered {
             let origin = control.origin();
             if let Some(owner) = origin.owner.upgrade() {

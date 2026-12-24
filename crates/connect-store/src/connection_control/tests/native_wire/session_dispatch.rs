@@ -7,6 +7,7 @@ use std::sync::Arc;
 mod catalog;
 mod end;
 mod lifetime_wake;
+mod negotiated_media;
 mod quality;
 mod reconciliation;
 mod role_wake;
