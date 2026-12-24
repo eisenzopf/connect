@@ -383,6 +383,33 @@ async fn begin_connection_request(
     retained: &str,
     candidate: usize,
 ) -> (TransitionCommand, connect_store::IssuedCredential, String) {
+    let asked = send_connection_request(
+        f,
+        peers,
+        cid,
+        name,
+        primary_identity,
+        primary_participant,
+        primary_connection,
+        retained,
+        candidate,
+    )
+    .await;
+    wait_state(f, &asked.1.id, name, false).await;
+    asked
+}
+/// Everything that asking in private takes, up to the server's decision.
+async fn send_connection_request(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    name: &str,
+    primary_identity: &str,
+    primary_participant: &str,
+    primary_connection: &str,
+    retained: &str,
+    candidate: usize,
+) -> (TransitionCommand, connect_store::IssuedCredential, String) {
     let mut grant = Scope::collaboration(vec!["*".into()]);
     grant.operations.extend([
         "session.consult".into(),
@@ -452,7 +479,6 @@ async fn begin_connection_request(
     wait_native_operation(f, &cfg.credential, cid, &op).await;
     peers[candidate].handle = handle(&answer);
     controller.transition(command.clone()).await.unwrap();
-    wait_state(f, &key.id, &command.operation_id, false).await;
     (command, key, origin.record_id().into())
 }
 async fn restore(f: &Fixture, peers: &mut [Peer], cid: &str, group: &Group) {

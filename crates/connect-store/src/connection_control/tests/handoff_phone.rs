@@ -482,5 +482,20 @@ fn phone_handoff_completes_from_its_own_record() {
             result["admitted_connection_ids"],
             json!([call.takes.connection_id()])
         );
+        // An AI that takes the call writes down what the caller says. Those of
+        // this handoff may read it, and nobody else in the call.
+        let c = call.f.store.connection().unwrap();
+        let readers: std::collections::BTreeSet<_> =
+            crate::runtime_membership::topology::attempts::receivers::current(&c, "session", new)
+                .unwrap()
+                .into_iter()
+                .map(|(participant, _)| participant)
+                .collect();
+        assert_eq!(
+            readers,
+            [GIVES, PHONE, TAKES]
+                .map(|actor| call.f.pids[actor].clone())
+                .into()
+        );
     }
 }

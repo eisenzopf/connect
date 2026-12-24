@@ -2,6 +2,12 @@
 //! Every claim is about audio at the phone or at a person's device.
 use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
+#[path = "handoff/keys.rs"]
+mod keys;
+#[path = "handoff/later.rs"]
+mod later;
+#[path = "handoff/queued.rs"]
+mod queued;
 #[path = "handoff/stopped.rs"]
 mod stopped;
 
@@ -21,6 +27,12 @@ pub(super) enum Way {
     /// Direct, while two others are in the call: one who hears the phone, and
     /// one who came after it was called and may not.
     BesideOthers,
+    /// Direct, the agent leaves, and the phone holds a key down meanwhile.
+    WhileAKeyIsHeld,
+    /// Direct, the agent leaves, and goes on talking with full queues.
+    WhileSoundIsQueued,
+    /// Direct, and then the new agent does something more with the call.
+    Later(later::Later),
     /// The caller hangs up, or a permission is taken away.
     Stopped(stopped::Stop),
 }
@@ -30,6 +42,12 @@ impl Way {
             Self::Stopped(stop) => stop.after_private_talk,
             way => way == Self::AfterPrivateTalk,
         }
+    }
+    fn giver_leaves(self) -> bool {
+        matches!(
+            self,
+            Self::AndTheAgentLeaves | Self::WhileAKeyIsHeld | Self::WhileSoundIsQueued
+        )
     }
 }
 
@@ -41,9 +59,19 @@ pub(super) fn case(signal: Option<&str>) -> Option<(From, Way)> {
         "handoff-agent-consulted" => (From::Agent, Way::AfterPrivateTalk),
         "handoff-agent-leaves" => (From::Agent, Way::AndTheAgentLeaves),
         "handoff-agent-beside-others" => (From::Agent, Way::BesideOthers),
+        "handoff-agent-key-held" => (From::Agent, Way::WhileAKeyIsHeld),
+        "handoff-ai-key-held" => (From::Ai, Way::WhileAKeyIsHeld),
+        "handoff-agent-sound-queued" => (From::Agent, Way::WhileSoundIsQueued),
+        "handoff-ai-sound-queued" => (From::Ai, Way::WhileSoundIsQueued),
         "handoff-ai-direct" => (From::Ai, Way::Direct),
         "handoff-ai-consulted" => (From::Ai, Way::AfterPrivateTalk),
-        other => (From::Agent, Way::Stopped(stopped::case(other)?)),
+        other => (
+            From::Agent,
+            match later::case(other) {
+                Some(later) => Way::Later(later),
+                None => Way::Stopped(stopped::case(other)?),
+            },
+        ),
     })
 }
 async fn run(signal: &str) {
@@ -86,12 +114,35 @@ async fn production_phone_caller_is_handed_on_by_an_agent_who_leaves() {
 async fn production_phone_caller_is_handed_on_while_others_are_in_the_call() {
     run("handoff-agent-beside-others").await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_is_handed_on_by_an_agent_while_a_key_is_held() {
+    run("handoff-agent-key-held").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_is_handed_on_by_an_ai_while_a_key_is_held() {
+    run("handoff-ai-key-held").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_is_handed_on_by_an_agent_who_goes_on_talking() {
+    run("handoff-agent-sound-queued").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_is_handed_on_by_an_ai_that_goes_on_talking() {
+    run("handoff-ai-sound-queued").await;
+}
 
 pub(super) fn scope() -> Scope {
     let mut scope = Scope::collaboration(vec!["*".into()]);
-    scope
-        .operations
-        .extend(["stream.subscribe", "stream.unsubscribe", "session.handoff"].map(str::to_owned));
+    scope.operations.extend(
+        [
+            "stream.subscribe",
+            "stream.unsubscribe",
+            "session.handoff",
+            "dtmf.send",
+            "dtmf.receive",
+        ]
+        .map(str::to_owned),
+    );
     scope
 }
 
@@ -265,6 +316,74 @@ async fn only_the_ai_stays(
     ai
 }
 
+/// A handoff that is ready to be sent, and the credential that may send it.
+struct Handover {
+    key: String,
+    controller: CanonicalHttpClient,
+    command: TransitionCommand,
+}
+
+async fn hand_over(
+    f: &Fixture,
+    peers: &mut [Peer],
+    (gives, takes): (usize, usize),
+    cid: &str,
+    phone: &str,
+    operation: &str,
+    outgoing: OutgoingDisposition,
+    consultation: Option<String>,
+) -> Handover {
+    let prepared = format!("offer-{}", peers[takes].id);
+    let policy = peers[takes]
+        .client
+        .operation_get(
+            &prepared,
+            CommandScope {
+                conversation_id: Some(cid.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let policy = serde_json::to_value(policy).unwrap()["record_id"].clone();
+    let key = f
+        .server
+        .store
+        .issue(
+            &peers[gives].identity,
+            scope(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let mut config = canonical_http_config(f);
+    config.credential = key.token.clone();
+    let controller = CanonicalHttpClient::open(config).await.unwrap();
+    let command = TransitionCommand {
+        operation_id: operation.into(),
+        conversation_id: cid.into(),
+        session_id: "native-session".into(),
+        connection_id: Some(peers[gives].id.clone()),
+        expected_revision: revision(f),
+        intent: TransitionIntent::Handoff {
+            source_participant: peers[gives].participant.clone(),
+            target_participant: peers[takes].participant.clone(),
+            retained_connid: phone.into(),
+            candidate_connid: Some(peers[takes].id.clone()),
+            outgoing,
+            role_scope: RoleScope::Session,
+            expected_conversation_revision: None,
+        },
+        payload_extensions: std::iter::once(("policy_ref".to_owned(), policy))
+            .chain(consultation.map(|id| ("consultation_record_id".to_owned(), json!(id))))
+            .collect(),
+    };
+    Handover {
+        key: key.id,
+        controller,
+        command,
+    }
+}
+
 pub(super) async fn exercise(
     f: Fixture,
     peer: PeerSip,
@@ -343,6 +462,21 @@ pub(super) async fn exercise(
         assert!(heard > 10, "the phone lost its agent: {heard}");
         let heard = person_speaks(&peer, &mut peers, TAKES, &[], "prepared-speaks").await;
         assert_eq!(heard, 0, "the phone hears the prepared person");
+        let hears: &[usize] = if peers.len() > 2 {
+            &[GIVES, 2]
+        } else {
+            &[GIVES]
+        };
+        let keys = keys::pressed(&peer, &mut peers, cid, hears).await;
+        assert_eq!(keys[GIVES], "57", "the agent gets the keys: {keys:?}");
+        assert_eq!(keys[TAKES], "", "the prepared person gets a key: {keys:?}");
+        if let [_, _, listener, _] = &keys[..] {
+            assert_eq!(listener, "57", "the listener gets the keys: {keys:?}");
+        }
+        for (who, digit, may) in [(GIVES, "1", true), (TAKES, "2", false)] {
+            let reached = keys::reaches_the_phone(&peer, &mut peers[who], cid, digit).await;
+            assert_eq!(reached, may, "a key from {who} before the switch");
+        }
         None
     } else {
         let (_, _, record) = begin_request(
@@ -361,65 +495,45 @@ pub(super) async fn exercise(
         }
         let heard = phone_speaks(&peer, &mut peers).await;
         assert_eq!(heard, [0, 0], "the phone on hold reaches the private talk");
+        let keys = keys::pressed(&peer, &mut peers, cid, &[]).await;
+        assert_eq!(keys, ["", ""], "a key on hold reaches the private talk");
         Some(record)
     };
 
-    let prepared = format!("offer-{}", peers[TAKES].id);
-    let policy = peers[TAKES]
-        .client
-        .operation_get(
-            &prepared,
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let policy = serde_json::to_value(policy).unwrap()["record_id"].clone();
-    let key = f
-        .server
-        .store
-        .issue(
-            &peers[GIVES].identity,
-            scope(),
-            chrono::Utc::now().timestamp() + 600,
-        )
-        .unwrap();
-    let mut config = canonical_http_config(&f);
-    config.credential = key.token.clone();
-    let mut controller = CanonicalHttpClient::open(config).await.unwrap();
-    let command = TransitionCommand {
-        operation_id: "hand-the-phone-caller-over".into(),
-        conversation_id: cid.into(),
-        session_id: "native-session".into(),
-        connection_id: Some(peers[GIVES].id.clone()),
-        expected_revision: revision(&f),
-        intent: TransitionIntent::Handoff {
-            source_participant: peers[GIVES].participant.clone(),
-            target_participant: peers[TAKES].participant.clone(),
-            retained_connid: phone.clone(),
-            candidate_connid: Some(peers[TAKES].id.clone()),
-            outgoing: if way == Way::AndTheAgentLeaves {
-                OutgoingDisposition::Leave
-            } else {
-                OutgoingDisposition::Observe
-            },
-            role_scope: RoleScope::Session,
-            expected_conversation_revision: None,
-        },
-        payload_extensions: std::iter::once(("policy_ref".to_owned(), policy))
-            .chain(consultation.map(|id| ("consultation_record_id".to_owned(), json!(id))))
-            .collect(),
+    let staying = if way.giver_leaves() {
+        OutgoingDisposition::Leave
+    } else {
+        OutgoingDisposition::Observe
     };
+    let Handover {
+        key,
+        mut controller,
+        command,
+    } = hand_over(
+        &f,
+        &mut peers,
+        (GIVES, TAKES),
+        cid,
+        &phone,
+        "hand-the-phone-caller-over",
+        staying,
+        consultation,
+    )
+    .await;
     if let Way::Stopped(stop) = way {
-        return stopped::exercise(f, peer, peers, controller, &key.id, command, &phone, stop).await;
+        return stopped::exercise(f, peer, peers, controller, &key, command, &phone, stop).await;
     }
-    controller.transition(command.clone()).await.unwrap();
+    if way == Way::WhileAKeyIsHeld {
+        keys::held_over_the_switch(&f, &peer, &mut peers, &mut controller, &command).await;
+    } else if way == Way::WhileSoundIsQueued {
+        queued::over_the_switch(&f, &peer, &mut peers, &mut controller, &command).await;
+    } else {
+        controller.transition(command.clone()).await.unwrap();
+    }
     let done = with_live_media(
         &mut peers,
-        None,
-        wait_state(&f, &key.id, &command.operation_id, true),
+        way.giver_leaves().then_some(GIVES),
+        wait_state(&f, &key, &command.operation_id, true),
     )
     .await;
     let result = done.result.as_ref().unwrap();
@@ -431,7 +545,16 @@ pub(super) async fn exercise(
 
     // After it. A former agent who stays listens and is heard by nobody. One
     // who leaves is gone in both directions.
-    let stays = way != Way::AndTheAgentLeaves;
+    let stays = !way.giver_leaves();
+    let mut held = keys::arrive(&mut peers, cid).await;
+    if way == Way::WhileAKeyIsHeld {
+        let new = held.pop().unwrap();
+        let former = held.pop().unwrap();
+        assert!(
+            former.len() + new.len() <= 1,
+            "one key went to both sides: {former:?} and {new:?}"
+        );
+    }
     peers[GIVES].live = stays;
     let heard = phone_speaks(&peer, &mut peers).await;
     assert!(
@@ -461,6 +584,16 @@ pub(super) async fn exercise(
         let heard = person_speaks(&peer, &mut peers, GIVES, &[], "former-agent").await;
         assert_eq!(heard, 0, "the phone still hears its former agent");
     }
+    let hears: &[usize] = if stays { &[GIVES, TAKES] } else { &[TAKES] };
+    let keys = keys::pressed(&peer, &mut peers, cid, hears).await;
+    assert_eq!(keys[TAKES], "57", "the new agent gets the keys: {keys:?}");
+    assert_eq!(keys[GIVES], if stays { "57" } else { "" }, "{keys:?}");
+    assert!(keys[2..].iter().all(String::is_empty), "{keys:?}");
+    assert!(keys::reaches_the_phone(&peer, &mut peers[TAKES], cid, "3").await);
+    assert!(
+        !keys::reaches_the_phone(&peer, &mut peers[GIVES], cid, "4").await,
+        "a key of the former agent reaches the phone"
+    );
     // A device that was prepared for a handoff, or asked in private, can't change
     // what it listens to. That holds beside a caller on a device too. What the
     // handoff gave its new agent stays.
@@ -475,6 +608,18 @@ pub(super) async fn exercise(
     );
     let heard = person_speaks(&peer, &mut peers, TAKES, hears_the_new_agent, "asked-again").await;
     assert!(heard > 10, "the phone lost its new agent: {heard}");
+    if let Way::Later(later) = way {
+        later::exercise(
+            &f,
+            &peer,
+            &mut peers,
+            others.pop().unwrap(),
+            &phone,
+            cid,
+            later,
+        )
+        .await;
+    }
     if way == Way::BesideOthers {
         // Nothing but a new permission brings a former listener back.
         let allowed = asks_for_the_phone(&f, &mut peers[2], cid, phone_participant).await;
