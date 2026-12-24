@@ -579,8 +579,29 @@ fn audio_probe_category(name: &str) -> &'static str {
         _ => "other",
     }
 }
+/// Samples in one 20 ms frame, and in each of its seven number marks.
+const FRAME: usize = 160;
+const MARK: usize = 16;
+/// Loud audio that carries the number of its frame, so a receiver can tell
+/// which frames are missing. The marks survive the server's resampling.
+fn numbered_frame(number: usize) -> Vec<u8> {
+    let loud = |high: bool| if high { 0x80 } else { 0x00 };
+    (0..FRAME)
+        .map(|at| match at / MARK {
+            bit if bit < 7 => loud(number >> bit & 1 == 1),
+            _ => loud(at % MARK < MARK / 2),
+        })
+        .collect()
+}
+fn frame_number(payload: &[u8]) -> usize {
+    (0..7)
+        .filter(|bit| payload[MARK * bit + MARK / 2] >= 0x80)
+        .fold(0, |number, bit| number | 1 << bit)
+}
 struct NativeProbeSequence {
     receiver: usize,
+    /// Its place in the talk, counted by the sender from zero.
+    number: usize,
     handle: u16,
     sequence: u32,
     decoded_samples: usize,
@@ -682,14 +703,17 @@ async fn observe_audio(
                     stream_local_id: p.handle,
                     seq: p.sequence,
                     rtp: RtpMediaPayload {
-                        payload: (0..160)
-                            .map(|i| if i % 16 < 8 { 0x80 } else { 0x00 })
-                            .collect::<Vec<_>>()
-                            .into(),
+                        payload: numbered_frame(sent_packets).into(),
                         payload_type: 0,
                         sequence_number: p.sequence as u16,
                         timestamp: {
-                            let timestamp = (p.clock.elapsed().as_micros() * 8 / 1000) as u32;
+                            // A device counts samples, so its stamps are whole
+                            // frames apart. A new talk moves on to the time
+                            // that passed in silence.
+                            let timestamp = previous_timestamp.map_or_else(
+                                || (p.clock.elapsed().as_millis() / 20) as u32 * FRAME as u32,
+                                |last: u32| last.wrapping_add(FRAME as u32),
+                            );
                             if let Some(previous) = previous_timestamp {
                                 let step = timestamp.wrapping_sub(previous);
                                 timestamp_steps = Some(match timestamp_steps {
@@ -751,6 +775,7 @@ async fn observe_audio(
                     assert!(original_sequences.len() < 2048);
                     original_sequences.push(NativeProbeSequence {
                         receiver: i,
+                        number: frame_number(&packet.rtp.payload),
                         handle: packet.stream_local_id,
                         sequence: packet.seq,
                         decoded_samples: pcm.len(),
