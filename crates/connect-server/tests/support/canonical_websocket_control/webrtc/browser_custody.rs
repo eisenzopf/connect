@@ -127,7 +127,13 @@ async fn an_idle_browser_renews_its_credential_beside_a_call() {
     let old = old.unwrap().credential_id;
     talk.f.server.store.revoke(&admin, &old).unwrap();
     cut_off(&mut talk.hears, Duration::from_secs(5)).await;
-    let id = idle.send(envelope("auth.keepalive", json!({})), true).await;
+    let session = &reply.original()["payload"]["session_token"];
+    let id = idle
+        .send(
+            envelope("auth.keepalive", json!({"session_token":session})),
+            true,
+        )
+        .await;
     let reply = idle.read().await;
     assert_eq!(reply.kind(), "ack", "{:?}", reply.original());
     assert_eq!(reply.original()["in_reply_to"], id);
