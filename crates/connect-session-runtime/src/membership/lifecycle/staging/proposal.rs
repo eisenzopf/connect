@@ -375,6 +375,8 @@ impl Proposal {
         } else {
             candidate.grace = current.grace.clone();
             candidate.grace_generation = current.grace_generation;
+            // The server may have ended the Session while this was written.
+            candidate.joining = current.joining.take();
             // Media observations can arrive between stage and acknowledgement.
             // Carry only connections of the same still-current appearance.
             candidate.connections.clear();

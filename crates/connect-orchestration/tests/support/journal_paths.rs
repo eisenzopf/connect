@@ -277,7 +277,7 @@ fn return_refusal_preserves_the_private_leg_and_stale_cuts_cannot_publish() {
     let denied = decide(&pending.state, "return.refused:parties-present", "");
     assert_eq!(denied.state, private);
     assert_eq!(denied.effects, [Effect::JournalSettleOriginal]);
-    let restored = decide(&pending.state, "return.applied", "");
+    let restored = decide(&pending.state, "return.applied:with-agent", "");
     assert_eq!(
         restored.effects,
         [

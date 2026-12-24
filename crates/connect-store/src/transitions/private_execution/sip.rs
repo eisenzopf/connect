@@ -238,6 +238,11 @@ pub(super) struct Directory {
     decisions: HashMap<String, (String, native_control::Decision, i64, String)>,
 }
 impl Directory {
+    /// The Core port of the private call of this consultation.
+    pub(super) fn port(&self, parent: &str) -> Option<String> {
+        self.children.get(parent)?.core.clone()
+    }
+
     /// Ready already verified the connected event's core, stream revision
     /// and private audio. Match this selection to that exact live child.
     pub(super) fn require_private_ready(

@@ -39,6 +39,9 @@ pub(in crate::session_runtime::membership_journal) use receipt::Replay;
 
 pub(in crate::session_runtime::membership_journal) use connect_durable::session_journal::SUBJECT_LIFECYCLE;
 pub(crate) type Hint = Arc<Published>;
+/// The public reason of a Session that ended because its call could not be
+/// given back after a private consultation.
+const FAILED_CONSULTATION: &str = "consultation-end-failed";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]

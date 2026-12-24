@@ -502,6 +502,7 @@ fn mounted_return_roster_rejects_an_omitted_live_phone_without_sql() {
             &[],
             ["primary".into(), "held".into()],
             Some("partner"),
+            false,
         )
     };
     native_only("pure-native").unwrap();

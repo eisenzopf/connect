@@ -4,13 +4,17 @@ use super::*;
 use crate::NativeReturnRead;
 
 pub(super) struct PrivateReturn {
-    record: String,
     consultation: String,
     runtime: String,
+    primary: String,
+    /// The one attempt of somebody's return. The server's own end has none.
+    attempt: Option<Attempt>,
+}
+struct Attempt {
+    record: String,
     attempt: String,
     effect: String,
     plan: String,
-    primary: String,
 }
 
 impl PrivateReturn {
@@ -18,6 +22,13 @@ impl PrivateReturn {
         if store.runtime_epoch() != self.runtime {
             return Err(Error::forbidden());
         }
+        let Some(own) = &self.attempt else {
+            return Ok(crate::transitions::private_execution::floor::server_end(
+                c,
+                &self.consultation,
+            )?
+            .is_some());
+        };
         c.query_row(
             "SELECT n.applied_json IS NOT NULL FROM issued_native_returns n
              JOIN private_execution_operations o ON o.record_id=n.operation_record_id
@@ -28,7 +39,7 @@ impl PrivateReturn {
                AND e.attempt=1 AND e.submission_generation=1
                AND ((n.applied_json IS NULL AND e.state IN ('submitting','unknown'))
                     OR (n.applied_json IS NOT NULL AND e.state='confirmed'))",
-            params![self.record,self.consultation,self.runtime,self.attempt,self.effect,self.plan,self.primary],
+            params![own.record,self.consultation,self.runtime,own.attempt,own.effect,own.plan,self.primary],
             |row| row.get(0),
         ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)
     }
@@ -192,30 +203,39 @@ impl Store {
             .connection_id
             .clone()
             .ok_or_else(Error::forbidden)?;
-        let (attempt, effect, plan): (String, String, String) = c
-            .query_row(
-                "SELECT attempt_id,effect_id,plan_digest FROM issued_native_returns
+        let attempt = if context.server() {
+            None
+        } else {
+            let own = c
+                .query_row(
+                    "SELECT attempt_id,effect_id,plan_digest FROM issued_native_returns
              WHERE operation_record_id=?1 AND consultation_record_id=?2 AND runtime_epoch=?3
                AND original_digest=?4 AND started=1 AND applied_json IS NULL",
-                params![
-                    context.record_id(),
-                    context.consultation_record_id(),
-                    self.runtime_epoch(),
-                    context.digest
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?;
+                    params![
+                        context.record_id(),
+                        context.consultation_record_id(),
+                        self.runtime_epoch(),
+                        context.command()?.1
+                    ],
+                    |row| {
+                        Ok(Attempt {
+                            record: context.record_id().to_owned(),
+                            attempt: row.get(0)?,
+                            effect: row.get(1)?,
+                            plan: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|_| Error::storage())?
+                .ok_or_else(Error::forbidden)?;
+            Some(own)
+        };
         let returned = Arc::new(PrivateReturn {
-            record: context.record_id().to_owned(),
             consultation: context.consultation_record_id().to_owned(),
             runtime: self.runtime_epoch().to_owned(),
-            attempt,
-            effect,
-            plan,
             primary,
+            attempt,
         });
         if returned.applied(self, &c)? {
             return Err(Error::forbidden());

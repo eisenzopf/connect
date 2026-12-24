@@ -8,7 +8,7 @@ The chart format has no note field on transitions (unknown fields are rejected),
 
 ## Approved rules that replace a V2 rule for the same input
 
-The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. `orchestration/superseded-v2-rows.json` (SHA-256 `6d3595cd473c8ffc99381b3f1d3c9e19d7241f908a75b27872064456d7169843`, pinned by `crates/connect-orchestration/tests/v3_runtime_rules.rs`) lists these V2 rows by ID, each under an approved rule (D1–D14, C2, ALIGN-004 or ALIGN-018) with either the V3 rows that replace it or a `refused` reason. Runtime transition groups (`Model::runtime_group`, `Model::decide_runtime`) and the generated typed step functions exclude them. Every listed row stays in V3, because release 3 reads V1 and V2 originals: a listed row may be removed (with any event, guard or effect only removed rows used) only in a release whose catalog entry reads neither. Removing or changing any other V2 row is always rejected by the superset checks.
+The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. `orchestration/superseded-v2-rows.json` (SHA-256 `8d29c58fdb7ade85d199744993865f48cc9c37caa86c75a1b3fd9c3cfcc81758`, pinned by `crates/connect-orchestration/tests/v3_runtime_rules.rs`) lists these V2 rows by ID, each under an approved rule (D1–D14, C2, ALIGN-004 or ALIGN-018) with either the V3 rows that replace it or a `refused` reason. Runtime transition groups (`Model::runtime_group`, `Model::decide_runtime`) and the generated typed step functions exclude them. Every listed row stays in V3, because release 3 reads V1 and V2 originals: a listed row may be removed (with any event, guard or effect only removed rows used) only in a release whose catalog entry reads neither. Removing or changing any other V2 row is always rejected by the superset checks.
 
 | D-id | V2 row kept for the existing path | V3 row stating the approved rule |
 | --- | --- | --- |
@@ -378,10 +378,10 @@ defines the words.
 The guards read the present state. None of these rows has `currentBinding`,
 because an old report of a true loss must not be refused.
 
-`history_only` lists ten replaced V3 rows. Two more, the V2 rows
-`consult.applied` and `ORCH-RETURN/restored`, are still what the Store runs.
-The change that makes the server answer the question retires them. Until then
-no server code runs the new rows, and they prove nothing about the server.
+`history_only` lists the ten replaced V3 rows, and the two V2 rows
+`consult.applied` and `ORCH-RETURN/restored`. The Store records with their
+replacements. The server runs `party-gone` to `hold-end-failed` for each
+consultation that the live Session holds.
 
 [The rows were searched](../../crates/connect-orchestration/tests/party_gone.rs)
 for a caller who stays on hold or is alone without notice, a device that is not

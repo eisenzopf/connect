@@ -346,7 +346,7 @@ impl Session {
             closing_epochs: None,
             moves: HashMap::new(),
             busy: HashMap::new(),
-            consultations: consultation::Consultations::without_losses(),
+            consultations: consultation::Consultations::default(),
             receipts: ReceiptIndex::new(receipt_capacity),
             work: SessionWork::default(),
             scheduled: Vec::new(),

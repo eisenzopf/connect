@@ -17,7 +17,7 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
     MaybeTlsStream, WebSocketStream,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 mod audio;
 pub(crate) use audio::AudioQueue;
 mod coordinator;
@@ -75,6 +75,7 @@ impl PrivateVapiBridge {
             profile,
             secrets,
             CancellationToken::new(),
+            CancellationToken::new().drop_guard(),
         )
         .await
     }
@@ -84,6 +85,7 @@ impl PrivateVapiBridge {
         profile: PrivateVapiProfile,
         secrets: ProviderSecrets,
         stop: CancellationToken,
+        audio: DropGuard,
     ) -> Result<Self> {
         profile.validate()?;
         if stop.is_cancelled() {
@@ -99,7 +101,10 @@ impl PrivateVapiBridge {
         let token = stop.clone();
         let (tx, status) = watch::channel(PrivateVapiStatus::Preparing);
         let task = tokio::spawn(async move {
-            let result = run(service, invocation, profile, secrets, origin, token, &tx).await;
+            let result = run(
+                service, invocation, profile, secrets, origin, token, audio, &tx,
+            )
+            .await;
             tx.send_replace(PrivateVapiStatus::Stopped {
                 problem: result.as_ref().err().map(|e| e.code.clone()),
             });
@@ -186,6 +191,8 @@ async fn record(
     })
     .await
 }
+// `audio` is dropped as soon as this consultation can carry no more sound.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     service: Arc<Service>,
     i: PrivateVapiInvocation,
@@ -193,6 +200,7 @@ async fn run(
     secrets: ProviderSecrets,
     origin: connect_store::NativeConsultationOrigin,
     stop: CancellationToken,
+    audio: DropGuard,
     status: &watch::Sender<PrivateVapiStatus>,
 ) -> Result<()> {
     let record_id = origin.record_id().to_owned();
@@ -285,6 +293,7 @@ async fn run(
                     &mut native,
                     &mut socket,
                     &stop,
+                    audio,
                     &mut capture,
                 )
                 .await;

@@ -168,26 +168,6 @@ impl SessionMembership {
         if grace(Engagement::Ending, Event::SessionJoined, &inputs) != Ok(GraceChange::RecordEnd) {
             return Err(Refusal::WrongState);
         }
-        let recipients = self.end_recipients();
-        let (ending, mut effects, releases) =
-            self.finish(session, EndKind::Ended, "reconnect-grace-expired");
-        self.advance(session, &mut effects);
-        let intent = self.intent(
-            original,
-            None,
-            Fact::SessionEnded {
-                by: None,
-                reason_code: 0,
-                recipients,
-                ending,
-            },
-        );
-        Ok(Decision {
-            revision: self.revision,
-            intent: Some(intent),
-            effects,
-            releases,
-            ..Default::default()
-        })
+        Ok(self.unrequested_end(session, original, "reconnect-grace-expired"))
     }
 }

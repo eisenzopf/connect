@@ -1,7 +1,7 @@
 //! Restore only the actual original Core audience handle under fresh return authority.
 use crate::{
     canonical_consultation::{
-        descriptor, retry_metadata, store_call, MovementWait, ReceiverRetirements,
+        descriptor, outcome_record, retry_metadata, store_call, MovementWait, ReceiverRetirements,
     },
     canonical_media::consultation::{AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
@@ -446,7 +446,7 @@ impl Runtime {
         };
         // Core has restored the call. A failed record cannot undo that.
         self.tell_session(sid.as_str(), origin.consultation_record_id(), applied);
-        let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
+        let observation = outcome_record(&outcome);
         let receipt = AppliedReturn {
             receipt: Arc::new(attempt.applied(
                 observation,
@@ -642,7 +642,7 @@ async fn return_planning_pause(
 
 // Only historical metadata retries. The original worker owns the SAME attempt
 // after all cut/IO aliases leave, and never invokes another physical restore.
-async fn settle_return_recording<T, F, Fut>(
+pub(crate) async fn settle_return_recording<T, F, Fut>(
     mut changes: MovementWait<'_>,
     stop: &tokio_util::sync::CancellationToken,
     mut record: F,

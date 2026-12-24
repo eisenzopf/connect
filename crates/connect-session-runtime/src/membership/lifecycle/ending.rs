@@ -10,6 +10,8 @@ use std::sync::Weak;
 pub(super) enum Joining {
     Grace(GraceTimer, Weak<crate::RouteView>),
     Requested(Arc<Pending>),
+    /// The server could not give a call back after a private consultation.
+    Failed(Weak<crate::RouteView>),
 }
 
 pub(super) struct Pending {
@@ -161,6 +163,67 @@ impl SessionMembership {
             .collect::<Vec<_>>();
         recipients.sort_unstable_by(|a, b| a.identity.cmp(&b.identity));
         recipients.into_boxed_slice()
+    }
+
+    /// The chart ends the Session because its call can't be restored
+    /// (ORCH-CONSULT/isolation-failed and hold-end-failed). Nobody asked for
+    /// this end, so there is no operation and nobody's right to check.
+    pub(super) fn fail(&mut self, session: &mut Session) -> Result<Vec<Effect>, Refusal> {
+        self.require_routes(session)?;
+        // An end that is already under way has its own receipt, also while the
+        // journal still writes it.
+        if session.fenced_for_end() {
+            return Err(Refusal::Ended);
+        }
+        self.end_from()?;
+        self.joining = Some(Joining::Failed(Arc::downgrade(&session.route_view())));
+        self.grace = None;
+        Ok(session.end())
+    }
+
+    pub(super) fn failing(&self, session: &Session) -> bool {
+        matches!(&self.joining, Some(Joining::Failed(owner))
+            if owner.ptr_eq(&Arc::downgrade(&session.route_view())))
+    }
+
+    /// Like every end, this is recorded only once all connections are gone.
+    pub(super) fn failure_joined(
+        &mut self,
+        session: &mut Session,
+        reason: &OriginalId,
+    ) -> Result<Decision, Refusal> {
+        self.require_routes(session)?;
+        EndTurn(()).joined(self.failing(session), session.can_release())?;
+        Ok(self.unrequested_end(session, reason, reason.as_str()))
+    }
+
+    /// The record of an end that nobody asked for.
+    pub(super) fn unrequested_end(
+        &mut self,
+        session: &mut Session,
+        original: &OriginalId,
+        reason: &str,
+    ) -> Decision {
+        let recipients = self.end_recipients();
+        let (ending, mut effects, releases) = self.finish(session, EndKind::Ended, reason);
+        self.advance(session, &mut effects);
+        let intent = self.intent(
+            original,
+            None,
+            Fact::SessionEnded {
+                by: None,
+                reason_code: 0,
+                recipients,
+                ending,
+            },
+        );
+        Decision {
+            revision: self.revision,
+            intent: Some(intent),
+            effects,
+            releases,
+            ..Default::default()
+        }
     }
 
     pub fn begin_end(

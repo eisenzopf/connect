@@ -36,6 +36,7 @@ pub(crate) fn bind(
         || origin.generation() != 1
         || origin.runtime_connection_id().is_empty()
         || state.native_candidates.contains_key(parent)
+        || state.shut_off.contains(parent)
     {
         return Err(Error::forbidden());
     }
@@ -51,15 +52,19 @@ pub(crate) fn bind(
 
 /// An applied return ends the consultant's private leg. Withdraw only that
 /// original. Its adapter then closes the route and records the release that
-/// completion waits for. A telephone leg has no signed offer here.
-pub(crate) fn withdraw(owner: &InstallationOwnership, parent: &str) -> Result<()> {
+/// completion waits for. Returns the port that has to disappear. A telephone
+/// leg has no signed offer here: its own host ends that call.
+pub(crate) fn withdraw(owner: &InstallationOwnership, parent: &str) -> Result<Option<String>> {
     let Some(index) = owner.private_executions.get() else {
-        return Ok(());
+        return Ok(None);
     };
     let (session, connection, port) = {
-        let state = index.0.read().map_err(err)?;
+        let mut state = index.0.write().map_err(err)?;
+        if state.links.binding(parent).is_some() {
+            state.shut_off.insert(parent.into());
+        }
         let Some(issued) = state.native_candidates.get(parent) else {
-            return Ok(());
+            return Ok(state.sip.port(parent));
         };
         let (control, _, leg) = state.links.binding(parent).ok_or_else(Error::forbidden)?;
         (
@@ -70,7 +75,16 @@ pub(crate) fn withdraw(owner: &InstallationOwnership, parent: &str) -> Result<()
     };
     owner
         .session_offers
-        .withdraw_private(&session, &connection, &port, parent)
+        .withdraw_private(&session, &connection, &port, parent)?;
+    Ok(Some(port))
+}
+
+/// Whether this process has shut off the private device of `parent`.
+pub(crate) fn shut_off(owner: &InstallationOwnership, parent: &str) -> Result<bool> {
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(false);
+    };
+    Ok(index.0.read().map_err(err)?.shut_off.contains(parent))
 }
 
 fn matches_port(port: &Value, expected: &str, leg: &links::Candidate) -> bool {

@@ -182,7 +182,6 @@ pub(crate) struct Consultation {
     /// The hold has ended while a device move of the agent was still running.
     /// If that move loses them, the application is told.
     unsettled: bool,
-    asks: bool,
 }
 
 /// Who is missing, asked once for every row of one turn.
@@ -242,9 +241,6 @@ impl Consultation {
     }
 
     fn missing(&self, session: &Session) -> Missing {
-        if !self.asks {
-            return Missing::default();
-        }
         let agent = session.gone(&self.agent);
         Missing {
             remote: session.gone(&self.remote),
@@ -529,7 +525,9 @@ impl Consultation {
     /// own fence runs. Its answer asks again.
     fn losses(&mut self, session: &Session) -> Vec<Decision> {
         use SessionConsultation as At;
-        if !self.asks {
+        // Everyone is cut off by the end of the Session, which closes every
+        // device itself. Nobody was lost, and there is no call to give back.
+        if session.fenced_for_end() {
             return Vec::new();
         }
         let missing = self.missing(session);
@@ -592,31 +590,12 @@ impl Consultation {
 /// The consultations of one Session. A finished one is dropped, and kept only
 /// while a device move of its agent can still leave the remote alone. The
 /// journal answers a repeated command, not this list.
+#[derive(Default)]
 pub(crate) struct Consultations {
     live: BTreeMap<OriginalId, Consultation>,
-    asks: bool,
-}
-
-impl Default for Consultations {
-    fn default() -> Self {
-        Self {
-            live: BTreeMap::new(),
-            asks: true,
-        }
-    }
 }
 
 impl Consultations {
-    /// Without the question whether anyone is gone. The server runs like this
-    /// until it can shut a private device off: a consultation in `closing`
-    /// that nobody closes would keep its people for ever.
-    pub(crate) fn without_losses() -> Self {
-        Self {
-            asks: false,
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn get(&self, original: &OriginalId) -> Option<&Consultation> {
         self.live.get(original)
     }
@@ -682,7 +661,6 @@ impl Consultations {
             request: None,
             requests: 0,
             unsettled: false,
-            asks: self.asks,
         };
         let done = new.run(State::default(), event, guards)?;
         self.live.insert(consult.original, new);
@@ -799,7 +777,7 @@ impl Session {
 
     /// The book reads the Session while it runs a row, so it stands beside it.
     fn take_consultations(&mut self) -> Consultations {
-        std::mem::replace(&mut self.consultations, Consultations::without_losses())
+        std::mem::take(&mut self.consultations)
     }
 
     fn party(&self, leg: &Leg) -> Option<Party> {

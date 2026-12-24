@@ -1081,10 +1081,16 @@ fn a_confirmation_that_comes_too_late_starts_nothing() {
         s.report_consultation(&k, Report::Refused).unwrap();
         assert_eq!(s.consultation(&k), None);
     }
-    // Until the server can shut a device off, a loss changes no state.
     let mut s = started();
     s.report_consultation(&k, Report::Applied).unwrap();
     s.permit(&p("consultant"), None);
+    assert_eq!(s.consultations_changed().len(), 1);
+    assert_eq!(s.consultation(&k), Some(At::Closing));
+    // The end of the whole Session is nobody's loss. It closes every device
+    // itself, and there is no call to give back.
+    let mut s = started();
+    s.report_consultation(&k, Report::Applied).unwrap();
+    assert!(!s.end().is_empty());
     assert!(s.consultations_changed().is_empty());
     assert_eq!(s.consultation(&k), Some(At::Private));
 }

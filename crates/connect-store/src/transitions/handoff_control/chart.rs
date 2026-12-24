@@ -193,21 +193,21 @@ mod tests {
         .is_err());
         assert!(select(
             Floor::Uncertain,
-            Event::ConsultApplied,
+            Event::ConsultAppliedPartiesPresent,
             proof(),
             &["journal.recordConsult"]
         )
         .is_ok());
         assert!(select(
             Floor::Restoring,
-            Event::ReturnApplied,
+            Event::ReturnAppliedWithAgent,
             proof(),
             &["adapter.joinPrivateCandidate", "journal.recordReturn"]
         )
         .is_ok());
         assert!(select(
             Floor::Restoring,
-            Event::ReturnApplied,
+            Event::ReturnAppliedWithAgent,
             proof(),
             &["journal.recordReturn"]
         )

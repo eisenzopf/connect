@@ -468,6 +468,15 @@ pub(crate) fn hydrate(
 
 pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
     let p = &parent.progress;
+    if matches!(e.change, Change::Ended(_)) {
+        // The consultation's own operation may be long completed or unknown.
+        // The end changes neither its state nor its revision.
+        if p.command != "session.consult" || origin_for(parent) != e.origin || e.progress.is_some()
+        {
+            return Err(Error::storage());
+        }
+        return dispatch(parent, e, previous);
+    }
     let prior = parent.revision + previous.map_or(0, |a| a.events.len() as u64);
     if !matches!(
         p.command.as_str(),
@@ -543,7 +552,13 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
     use crate::transitions::handoff_control::chart::select;
     use connect_orchestration::typed::connection_selection::{Event, GuardValues};
     let from = standing::attempt(previous);
+    // The journal records what happened to the audio. Whether somebody was
+    // gone by then is for the live Session, which chose the row that
+    // followed. All rows of one answer record the same.
     let mut grant = GuardValues {
+        fact_parties_present: true,
+        fact_consultant_present: true,
+        fact_not_remote_alone: true,
         event_custody_matches_fact_custody: origin_for(parent) == e.origin,
         event_now: Some(e.at.try_into().map_err(err)?),
         ..GuardValues::default()
@@ -599,18 +614,32 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
             if e.origin.restore {
                 select(
                     from,
-                    Event::ReturnApplied,
+                    Event::ReturnAppliedWithAgent,
                     grant,
                     &["adapter.joinPrivateCandidate", "journal.recordReturn"],
                 )?;
             } else {
                 select(
                     from,
-                    Event::ConsultApplied,
+                    Event::ConsultAppliedPartiesPresent,
                     grant,
                     &["journal.recordConsult"],
                 )?;
             }
+        }
+        Change::Ended(end) => {
+            // Shutting the device off is never recorded, so the hold is ended
+            // from the state in which Core restores the call.
+            if from != standing::Floor::Private {
+                return Err(Error::storage());
+            }
+            grant.event_applied_witness = json(&end.observation)?.is_object();
+            select(
+                standing::Floor::Lifting,
+                Event::ConsultHoldEnded,
+                grant,
+                &["journal.recordConsultEnded"],
+            )?;
         }
         _ => (),
     }
