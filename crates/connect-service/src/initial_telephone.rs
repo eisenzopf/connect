@@ -25,6 +25,9 @@ use tokio_util::sync::CancellationToken;
 pub struct InitialTelephoneRoute {
     pub policy: InitialTelephonePolicy,
     pub originate: SipOriginateContext,
+    /// The operator's check of a trunk: no answer is recorded, so none is
+    /// acknowledged either.
+    pub withhold_ack: bool,
 }
 impl std::fmt::Debug for InitialTelephoneRoute {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -112,7 +115,7 @@ impl LastAttempt {
 /// next commit or release. Storage can also recover without either, so the
 /// deadline makes one last attempt. The step never dials or admits.
 async fn until_stored<T: Send + 'static>(
-    store: &connect_store::Store,
+    store: &Arc<connect_store::Store>,
     stops: [&CancellationToken; 2],
     deadline: tokio::time::Instant,
     step: impl Fn(&connect_store::Store) -> Result<T> + Send + Sync + 'static,
@@ -601,6 +604,7 @@ impl Runner {
             &runtime.media.store,
             observer.hold_answer().map_err(|_| Error::forbidden())?,
             signal.clone(),
+            route.withhold_ack,
         );
         let result = self
             .call(
@@ -689,8 +693,10 @@ impl Runner {
             ).await
         }
             .map_err(|error| { tracing::debug!(target:"connect_service::initial_telephone",?error,"Owned initial activation refused"); Error::forbidden() })?;
-        let answer::Stored { recorded, codec: planned } =
-            recorder.stored(deadline, &cancel).await?;
+        let answer::Stored {
+            recorded,
+            codec: planned,
+        } = recorder.stored(deadline, &cancel).await?;
         // The ACK was allowed after that write. Only then does the library
         // report the answer and start the media.
         let answer = observer

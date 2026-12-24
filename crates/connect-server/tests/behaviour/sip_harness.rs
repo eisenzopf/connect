@@ -459,6 +459,7 @@ pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -
             media_port_end: base + 63,
             outbound: None,
             initial: vec![],
+            unanswered_check: false,
             routes: vec![
                 connect_server::canonical_telephone::CanonicalTelephoneRoute {
                     credential_id: route_key.id.clone(),

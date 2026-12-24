@@ -15,6 +15,7 @@ fn listener_config(credential_id: String) -> CanonicalTelephoneConfig {
         media_port_end: 20163,
         outbound: None,
         initial: vec![],
+        unanswered_check: false,
         routes: vec![CanonicalTelephoneRoute {
             credential_id,
             policy: TelephoneReplacementPolicy {

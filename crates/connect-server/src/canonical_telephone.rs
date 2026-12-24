@@ -35,6 +35,10 @@ pub struct CanonicalTelephoneConfig {
     pub routes: Vec<CanonicalTelephoneRoute>,
     #[serde(default)]
     pub initial: Vec<InitialTelephonePolicy>,
+    /// Check of a trunk before `release_unanswered` is switched on for it: this
+    /// server neither records nor acknowledges the answer of an initial call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered_check: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -248,6 +252,9 @@ impl TelephoneTransport {
                 )
                 .context("Cannot install canonical telephone routes")?;
         }
+        if config.unanswered_check {
+            tracing::warn!("Telephone check: no outgoing call of this server can be answered");
+        }
         if !config.initial.is_empty() {
             service
                 .install_initial_telephone_host(
@@ -258,6 +265,7 @@ impl TelephoneTransport {
                         .map(|policy| InitialTelephoneRoute {
                             policy: policy.clone(),
                             originate: SipOriginateContext::default(),
+                            withhold_ack: config.unanswered_check,
                         })
                         .collect(),
                 )
@@ -317,6 +325,7 @@ mod tests {
             media_port_end: 20063,
             outbound: None,
             initial: Vec::new(),
+            unanswered_check: false,
             routes: vec![CanonicalTelephoneRoute {
                 credential_id: "credential_fixture".into(),
                 policy: TelephoneReplacementPolicy {

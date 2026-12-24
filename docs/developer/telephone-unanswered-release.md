@@ -207,7 +207,8 @@ lost calls as today. The guide says this, and names the reason: after a crash no
 the carrier ends such a call.
 
 The setting is `release_unanswered = true` in the trunk's entry of `telephone.initial`. The
-check mode of step 1 is not written yet.
+check mode of step 1 is `telephone.unanswered_check = true`. It counts for every outgoing
+call of that server, so it is not for a server that people use. Remove it afterwards.
 
 ## What the code does differently
 

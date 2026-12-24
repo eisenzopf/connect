@@ -36,9 +36,10 @@ pub(super) struct Recorder {
 impl Recorder {
     /// Take the hold before the INVITE leaves.
     pub(super) fn start(
-        store: &Store,
+        store: &Arc<Store>,
         hold: SipInitialAnswerHold,
         signal: Arc<InitialTelephoneSignaling>,
+        withhold: bool,
     ) -> Self {
         let (sender, outcome) = watch::channel(None);
         let over = CancellationToken::new();
@@ -48,12 +49,19 @@ impl Recorder {
                 codec = hold.answered() => codec,
                 _ = ended.cancelled() => return,
             };
-            let stored = record(&store, signal, codec).await.and_then(|stored| {
-                // Too late: the call counts as answered and gets no ACK.
-                hold.release()
-                    .then_some(stored)
-                    .ok_or_else(Error::forbidden)
-            });
+            let stored = if withhold {
+                Err(Error::new(
+                    "forbidden",
+                    "The telephone check withholds every ACK",
+                ))
+            } else {
+                record(&store, signal, codec).await.and_then(|stored| {
+                    // Too late: the call counts as answered and gets no ACK.
+                    hold.release()
+                        .then_some(stored)
+                        .ok_or_else(Error::forbidden)
+                })
+            };
             if let Err(error) = &stored {
                 tracing::warn!(code=%error.code, "An answered telephone call was not acknowledged");
             }
@@ -91,7 +99,7 @@ impl Recorder {
 }
 
 async fn record(
-    store: &Store,
+    store: &Arc<Store>,
     signal: Arc<InitialTelephoneSignaling>,
     codec: Option<String>,
 ) -> Result<Stored> {

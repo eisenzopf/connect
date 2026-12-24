@@ -13,6 +13,10 @@ struct Ringing {
 
 async fn ringing() -> Ringing {
     let ConfiguredInitial { f, peer, .. } = configured_initial(None, 30).await;
+    ringing_on(f, peer).await
+}
+
+async fn ringing_on(f: Fixture, peer: PeerSip) -> Ringing {
     peer.acks_need_record.store(true, Ordering::Release);
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut input =
@@ -125,6 +129,53 @@ async fn production_an_answer_that_crosses_the_cancel_is_recorded_before_its_ack
     r.peer.wait_method(Method::Ack).await;
     r.peer.wait_method(Method::Bye).await;
     assert_eq!(journal::answers(&r.db, &r.call), 1);
+    assert!(!r.peer.task.is_finished(), "external SIP fixture failed");
+    let Ringing { f, client, .. } = r;
+    client.close();
+    f.server.shutdown().await.unwrap();
+}
+
+/// What an operator runs before switching the server's own release on for a
+/// trunk: the answer is left alone, and one BYE without an ACK ends the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_the_trunk_check_records_and_acknowledges_no_answer() {
+    let ConfiguredInitial { f, peer, .. } = configured_initial(None, 30).await;
+    let Fixture {
+        temp,
+        mut config,
+        server,
+        mut client,
+        peer: peer_config,
+        admin,
+        key_revision,
+    } = f;
+    server.shutdown().await.unwrap();
+    config.telephone.as_mut().unwrap().unanswered_check = true;
+    let server = RunningCanonicalServer::start(config.clone()).await.unwrap();
+    client.endpoint = server.address;
+    let f = Fixture {
+        temp,
+        config,
+        server,
+        client,
+        peer: peer_config,
+        admin,
+        key_revision,
+    };
+    let r = ringing_on(f, peer).await;
+    r.peer.answer("phone").await;
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    r.peer.answer("phone").await;
+    tokio::time::timeout(Duration::from_secs(45), async {
+        while r.peer.count(Method::Bye) == 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(r.peer.count(Method::Bye), 1);
+    assert_eq!(r.peer.count(Method::Ack), 0);
+    assert_eq!(journal::answers(&r.db, &r.call), 0);
     assert!(!r.peer.task.is_finished(), "external SIP fixture failed");
     let Ringing { f, client, .. } = r;
     client.close();

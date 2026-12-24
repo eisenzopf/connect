@@ -344,6 +344,7 @@ async fn configured_initial_at(
             outbound: None,
             routes: vec![],
             initial: vec![policy],
+            unanswered_check: false,
         },
     );
     let path = temp.path().join("initial-canonical.toml");
