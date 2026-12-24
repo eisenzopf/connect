@@ -1432,6 +1432,22 @@ impl Store {
 
     /// Recording-only retry of the original unknown attempt. Never enters Core.
     pub fn record_native_handoff_uncertain(&self, attempt: &NativeHandoffAttempt) -> Result<()> {
+        self.settle_native_handoff_attempt(attempt, false)
+    }
+
+    /// Core was never entered for this attempt, or refused it before its first
+    /// effect, and the prepared switch is gone. Both people keep what they had
+    /// and the next movement may follow. An `unknown` that was already written
+    /// stays final.
+    pub fn record_native_handoff_not_applied(&self, attempt: &NativeHandoffAttempt) -> Result<()> {
+        self.settle_native_handoff_attempt(attempt, true)
+    }
+
+    fn settle_native_handoff_attempt(
+        &self,
+        attempt: &NativeHandoffAttempt,
+        not_applied: bool,
+    ) -> Result<()> {
         let lease = &attempt.lease;
         let owner = self.require_runtime_owner()?;
         let origin = &lease.selection.origin;
@@ -1467,6 +1483,15 @@ impl Store {
         } else {
             tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND runtime_epoch=?4 AND plan_digest=?5 AND started=1)",params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash],|r|r.get(0)).map_err(|_|Error::storage())?
         };
+        if exact
+            && not_applied
+            && matches!(
+                row.record.state,
+                OperationState::Failed | OperationState::Cancelled
+            )
+        {
+            return Ok(());
+        }
         if !exact
             || !matches!(
                 row.record.state,
@@ -1478,6 +1503,14 @@ impl Store {
         if native_control::admission(&tx, &origin.record)?.is_some() {
             if row.record.state == OperationState::Unknown {
                 return Ok(());
+            }
+            if not_applied {
+                let problem = serde_json::json!({"code":"native-handoff-not-applied","source":"native-handoff"});
+                return native_control::not_applied(self, &tx, &row, problem)?.commit(
+                    self,
+                    tx,
+                    || Ok(()),
+                );
             }
             return native_control::settle(self, &tx, &row, None, None)?.commit(
                 self,

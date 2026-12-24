@@ -64,6 +64,17 @@ impl NativeConsultationLease {
     }
 }
 impl NativeConsultationAttempt {
+    pub(crate) fn proof(&self) -> execution::NotApplied<'_> {
+        let origin = &self.lease.selection.origin;
+        execution::NotApplied {
+            owner: &origin.owner,
+            runtime: &origin.runtime,
+            record: &origin.record,
+            attempt: &self.lease.attempt,
+            effect: &self.lease.effect,
+            digest: &self.lease.hash,
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at
     }
@@ -765,11 +776,13 @@ impl Store {
             &self.require_runtime_owner()?,
             lease.record_id(),
         )?;
+        let handed_out = execution::hand_out(&tx, lease.record_id())?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
+        handed_out.done()?;
         Ok((NativeConsultationAttempt { lease, reporter }, read))
     }
     /// An engine error after attempt admission is uncertainty, never permission
@@ -820,6 +833,15 @@ impl Store {
             return execution::commit(self, tx, Some(pending));
         }
         Err(Error::storage())
+    }
+    /// The media engine was never entered for this attempt, or refused it before
+    /// its first effect. Everybody is heard as before, and the consultant's leg
+    /// is over.
+    pub fn record_native_consultation_not_applied(
+        &self,
+        attempt: &NativeConsultationAttempt,
+    ) -> Result<()> {
+        self.record_private_switch_not_applied(attempt.proof())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.

@@ -32,6 +32,8 @@ use connect_protocol::transitions::{EffectState, OperationAction, OperationState
 use std::sync::Arc;
 #[path = "consultation_attempts/crashes.rs"]
 mod crashes;
+#[path = "consultation_attempts/refused.rs"]
+mod refused;
 fn plan(sources: &[Arc<NativeMediaOrigin>], origin: &NativeConsultationOrigin) -> Value {
     let (p, r, c) = (
         sources[0].runtime_connection_id(),

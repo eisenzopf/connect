@@ -149,6 +149,16 @@ pub(super) fn due(
         return Ok(None);
     }
     if row.record.command_type != "session.handoff" {
+        let physical = private_execution::physical(c, &row.record.record_id)?;
+        let unchanged = physical.is_some_and(|p| p.unchanged);
+        if unchanged && !native_control::ending(c, &row.record.record_id)? {
+            // The switch changed nothing. What the consultation started beside
+            // it, a provider or a telephone leg, is all that can still be open.
+            let spent = physical.is_some_and(|p| p.spent);
+            return Ok(Some((!spent).then(|| {
+                private_execution::not_applied(&row.record.command_type)
+            })));
+        }
         if native_control::ending(c, &row.record.record_id)? {
             // No deadline settles a cancelled or stopped original while the
             // provider's owner is still here to report its end.
@@ -156,9 +166,19 @@ pub(super) fn due(
                 return Ok(None);
             }
             // The provider reported its end, and no switch was submitted.
-            if private_execution::physical(c, &row.record.record_id)?.is_some_and(|p| !p.spent) {
-                let stopped = row.native_consultation && !row.record.cancel_requested;
-                return Ok(Some(stopped.then(native_consultations::preflight_stopped)));
+            if physical.is_some_and(|p| !p.spent) {
+                if row.record.cancel_requested {
+                    return Ok(Some(None));
+                }
+                if unchanged {
+                    return Ok(Some(Some(private_execution::not_applied(
+                        &row.record.command_type,
+                    ))));
+                }
+                return Ok(Some(
+                    row.native_consultation
+                        .then(native_consultations::preflight_stopped),
+                ));
             }
         }
         let interrupted =
