@@ -29,12 +29,22 @@ pub struct CanonicalTelephoneConfig {
     pub media_public_ip: Option<IpAddr>,
     pub media_port_start: u16,
     pub media_port_end: u16,
+    /// SIP session interval (RFC 4028) that each dial offers. A carrier that
+    /// agrees is asked at half of it whether the call still exists. 0 offers none.
+    #[serde(default = "default_session_interval_seconds")]
+    pub session_interval_seconds: u32,
     #[serde(default)]
     pub outbound: Option<crate::config::SipOutboundConfig>,
     #[serde(default)]
     pub routes: Vec<CanonicalTelephoneRoute>,
     #[serde(default)]
     pub initial: Vec<InitialTelephonePolicy>,
+}
+/// The shortest interval that RFC 4028 (section 5) allows.
+const MIN_SESSION_INTERVAL_SECONDS: u32 = 90;
+/// RFC 4028 (section 4) advises against offering less than this.
+fn default_session_interval_seconds() -> u32 {
+    1800
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +88,11 @@ impl CanonicalTelephoneConfig {
                 "Invalid SIP public RTP address or family"
             );
         }
+        anyhow::ensure!(
+            self.session_interval_seconds == 0
+                || (MIN_SESSION_INTERVAL_SECONDS..=86_400).contains(&self.session_interval_seconds),
+            "A SIP session interval is 0 for none, or 90 to 86400 seconds"
+        );
         anyhow::ensure!(
             self.media_port_start >= 1024
                 && self.media_port_start <= self.media_port_end
@@ -147,6 +162,10 @@ impl CanonicalTelephoneConfig {
         );
         listener.media_port_start = self.media_port_start;
         listener.media_port_end = self.media_port_end;
+        // This listener only dials, so the timers never reach an incoming call.
+        listener.session_timer_secs =
+            (self.session_interval_seconds != 0).then_some(self.session_interval_seconds);
+        listener.session_timer_min_se = MIN_SESSION_INTERVAL_SECONDS;
         if let Some(ip) = self.media_public_ip {
             let public = NativeNetworkProfile::canonical_address(SocketAddr::new(ip, 0));
             listener = listener.with_media_public_addr(public);
@@ -315,6 +334,7 @@ mod tests {
             media_public_ip: None,
             media_port_start: 20000,
             media_port_end: 20063,
+            session_interval_seconds: 1800,
             outbound: None,
             initial: Vec::new(),
             routes: vec![CanonicalTelephoneRoute {
@@ -367,6 +387,39 @@ mod tests {
         assert_eq!(listener.local_uri, "sip:connect@127.0.0.1:5060");
         assert!(listener.sip_advertised_addr.is_none());
         assert!(listener.media_public_addr.is_none());
+    }
+    #[test]
+    fn session_interval_is_offered_by_default_and_can_be_turned_off() {
+        let mut stored = toml::Value::try_from(config()).unwrap();
+        stored
+            .as_table_mut()
+            .unwrap()
+            .remove("session_interval_seconds");
+        let mut config: CanonicalTelephoneConfig = stored.try_into().unwrap();
+        for (seconds, valid) in [
+            (1800, true),
+            (0, true),
+            (89, false),
+            (90, true),
+            (86_401, false),
+        ] {
+            if seconds != 1800 {
+                config.session_interval_seconds = seconds;
+            }
+            assert_eq!(
+                config.validate(NativeNetworkProfile::Local, 4).is_ok(),
+                valid,
+                "{seconds}"
+            );
+            if valid {
+                let listener = config.listener();
+                listener.validate().unwrap();
+                assert_eq!(
+                    listener.session_timer_secs,
+                    (seconds != 0).then_some(seconds)
+                );
+            }
+        }
     }
     #[test]
     fn media_range_requires_a_complete_adjacent_rtp_rtcp_pair() {

@@ -471,6 +471,328 @@ async fn phone_hangup_after_transfer_retires_the_phone_leg_and_shuts_down_cleanl
     host.finish().await;
 }
 
+/// A carrier refreshes a running call (RFC 4028) with an UPDATE or with an
+/// INVITE inside the call. The call must survive every form, also while the
+/// database is locked by someone else, and audio must keep flowing both ways.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carriers_refresh_never_ends_a_running_phone_call() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "refresh-transfer").await;
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    let lock = rusqlite::Connection::open(&host.config.database).unwrap();
+    let mut faults = Vec::new();
+    for held in [false, true] {
+        for kind in [
+            Refresh::Update,
+            Refresh::SameMedia,
+            Refresh::Offerless,
+            Refresh::MovedContact,
+        ] {
+            if held {
+                lock.busy_timeout(Duration::from_secs(5)).unwrap();
+                lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+            }
+            let status = route.phone.refresh(kind).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if held {
+                lock.execute_batch("ROLLBACK").unwrap();
+            }
+            let to_phone = phone_hears(&mut call.remote, &route.phone).await;
+            let from_phone = hears_phone(&route.phone, &mut call.remote).await;
+            let hung_up = route.phone.received(Method::Bye);
+            let state = connection_state(&transfer.reader, &call.cid, &phone)
+                .await
+                .map(|s| s.0);
+            observe(
+                "carrier-refresh",
+                format!("{kind:?} held={held} status={status:?} to_phone={to_phone} from_phone={from_phone} bye={hung_up} state={state:?}"),
+            );
+            if status != Some(200)
+                || to_phone <= 30
+                || from_phone <= 30
+                || hung_up
+                || state.as_deref() != Some("ready")
+            {
+                faults.push(format!("{kind:?} held={held}"));
+            }
+        }
+    }
+    observe(
+        "carrier-refresh-ports",
+        format!("{:?}", route.phone.refresh_ports.lock().unwrap()),
+    );
+    assert!(
+        faults.is_empty(),
+        "a refresh disturbed the call: {faults:?}"
+    );
+    assert_eq!(
+        route.phone.invites.lock().unwrap().len(),
+        1,
+        "one INVITE from us"
+    );
+    close(call).await;
+    host.finish().await;
+}
+
+/// The carrier answers with a session time and asks us to refresh, although we
+/// never offered session timers. Watches the call over one refresh.
+async fn carrier_wants_refreshes(carrier: Carrier, held: bool) {
+    const SESSION: u32 = 40;
+    let carrier = Carrier {
+        session_expires: Some(SESSION),
+        ..carrier
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "timer-transfer").await;
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(!route.phone.received(Method::Bye));
+    let lock = rusqlite::Connection::open(&host.config.database).unwrap();
+    // Longer than one session time: the call lives only by its refreshes.
+    let until = Instant::now() + Duration::from_secs(u64::from(SESSION) + 10);
+    if held {
+        // Give the call its last writes, then keep the lock over the refreshes.
+        lock.busy_timeout(Duration::from_secs(5)).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    }
+    while Instant::now() < until && !route.phone.received(Method::Bye) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if held {
+        lock.execute_batch("ROLLBACK").unwrap();
+    }
+    let hung_up = route.phone.received(Method::Bye);
+    let refreshed = route.phone.refreshed.lock().unwrap().clone();
+    let audio = phone_hears(&mut call.remote, &route.phone).await;
+    let state = connection_state(&transfer.reader, &call.cid, &phone)
+        .await
+        .map(|s| s.0);
+    observe(
+        "refresh-by-us",
+        format!("update={} reinvite={} moved={} held={held}: refreshed={refreshed:?} bye={hung_up} to_phone={audio} state={state:?}", carrier.update, carrier.reinvite, carrier.moved_contact),
+    );
+    assert!(
+        refreshed
+            .iter()
+            .any(|(method, _)| *method == Method::Update),
+        "the refresh was due"
+    );
+    assert!(!hung_up, "our side hung up a healthy call");
+    assert!(audio > 30, "the call is still heard");
+    assert_eq!(state.as_deref(), Some("ready"));
+    close(call).await;
+    host.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn our_refresh_by_update_keeps_the_call() {
+    carrier_wants_refreshes(Carrier::default(), false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn our_refresh_by_invite_keeps_the_call() {
+    carrier_wants_refreshes(
+        Carrier {
+            update: 405,
+            ..Carrier::default()
+        },
+        false,
+    )
+    .await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn our_refresh_survives_a_carrier_that_is_busy_for_a_moment() {
+    for reinvite in [491, 503] {
+        carrier_wants_refreshes(
+            Carrier {
+                update: 405,
+                reinvite,
+                refusals: 1,
+                ..Carrier::default()
+            },
+            false,
+        )
+        .await;
+    }
+}
+/// A phone on hold stays on hold when we refresh with an INVITE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn our_refresh_by_invite_keeps_a_held_phone_on_hold() {
+    let carrier = Carrier {
+        session_expires: Some(40),
+        update: 405,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "hold-transfer").await;
+    assert_eq!(route.phone.refresh(Refresh::Hold).await, Some(200));
+    let until = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < until && route.phone.offered.lock().unwrap().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let offered = route.phone.offered.lock().unwrap().clone();
+    observe("refresh-on-hold", format!("{offered:?}"));
+    assert_eq!(offered.len(), 2, "one dial and one refresh");
+    assert!(
+        matches!(offered[1].as_str(), "recvonly" | "inactive"),
+        "the refresh took the phone off hold: {offered:?}"
+    );
+    assert!(!route.phone.received(Method::Bye));
+    close(call).await;
+    host.finish().await;
+}
+/// Each dial offers a session time and asks to be the one who refreshes. The
+/// carrier here agrees to none, and the call goes on without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dial_offers_a_session_time() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "offer-transfer").await;
+    let timers = route.phone.timers.lock().unwrap().clone();
+    observe("offered-timers", format!("{timers:?}"));
+    let [[expires, minimum, supported]] = timers.as_slice() else {
+        panic!("one INVITE from us: {timers:?}");
+    };
+    assert_eq!(expires.as_deref(), Some("1800;refresher=uac"));
+    assert_eq!(minimum.as_deref(), Some("90"));
+    assert!(supported
+        .as_deref()
+        .is_some_and(|tags| tags.split(',').any(|tag| tag.trim() == "timer")));
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    close(call).await;
+    host.finish().await;
+}
+/// The phone's side vanished without a hang-up. The call ends once nobody
+/// answers our refreshes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_vanished_ends_after_unanswered_refreshes() {
+    let carrier = Carrier {
+        session_expires: Some(40),
+        update: 0,
+        reinvite: 0,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "vanished-transfer").await;
+    let started = Instant::now();
+    let after = wait_connection(
+        &transfer.reader,
+        &call.cid,
+        &phone,
+        "retired",
+        Duration::from_secs(100),
+    )
+    .await;
+    observe(
+        "vanished-phone",
+        format!(
+            "{:?} {after:?} after {:?}",
+            route.phone.refreshed.lock().unwrap(),
+            started.elapsed()
+        ),
+    );
+    assert_eq!(after.map(|s| s.0), Some("retired".into()));
+    assert!(!route.phone.refreshed.lock().unwrap().is_empty());
+    close(call).await;
+    host.finish().await;
+}
+/// The carrier no longer knows the call: that alone ends it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn our_refresh_ends_a_call_the_carrier_no_longer_knows() {
+    let carrier = Carrier {
+        session_expires: Some(40),
+        update: 481,
+        reinvite: 481,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "gone-transfer").await;
+    // Refresh after at most 20 s, well before the session time ends (26 s).
+    let after = wait_connection(
+        &transfer.reader,
+        &call.cid,
+        &phone,
+        "retired",
+        Duration::from_secs(22),
+    )
+    .await;
+    observe(
+        "refresh-gone",
+        format!("{:?} {after:?}", route.phone.refreshed.lock().unwrap()),
+    );
+    assert_eq!(after.map(|s| s.0), Some("retired".into()));
+    close(call).await;
+    host.finish().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn our_refresh_survives_a_locked_database() {
+    carrier_wants_refreshes(
+        Carrier {
+            update: 405,
+            ..Carrier::default()
+        },
+        true,
+    )
+    .await;
+}
+
+/// The carrier refreshes the call itself, in time, for longer than one session
+/// time. The call must stay.
+async fn carrier_refreshes_in_time(kind: Refresh) {
+    const SESSION: u32 = 30;
+    let carrier = Carrier {
+        session_expires: Some(SESSION),
+        refreshes_itself: true,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let (_transfer, _) = transfer_to_phone(&host, &call, &route, "timer-transfer").await;
+    let started = Instant::now();
+    let mut ended = None;
+    let mut statuses = Vec::new();
+    for _ in 0..5 {
+        statuses.push(route.phone.refresh(kind).await);
+        let next = Instant::now() + Duration::from_secs(u64::from(SESSION) / 3);
+        while Instant::now() < next && ended.is_none() {
+            if route.phone.received(Method::Bye) {
+                ended = Some(started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if ended.is_some() {
+            break;
+        }
+    }
+    let audio = phone_hears(&mut call.remote, &route.phone).await;
+    observe(
+        "carrier-refreshes-itself",
+        format!("{kind:?}: statuses={statuses:?} ended={ended:?} to_phone={audio}"),
+    );
+    assert!(ended.is_none(), "our side hung up a healthy call");
+    assert!(audio > 30, "the call is still heard");
+    close(call).await;
+    host.finish().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carriers_own_refresh_by_update_keeps_the_call() {
+    carrier_refreshes_in_time(Refresh::Update).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carriers_own_refresh_by_invite_keeps_the_call() {
+    carrier_refreshes_in_time(Refresh::SameMedia).await;
+}
+
 /// Our side tries to end the phone connection over HTTP and over a signed
 /// native client. Today there is no public command for it: HTTP
 /// `connection.end` answers 501 / unsupported-command and a native client may

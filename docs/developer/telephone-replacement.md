@@ -33,6 +33,13 @@ Start it with the usual `connect serve --config .local/signed/server.toml`.
 The server installs the SIP adapter on the same Core before either intake opens.
 There is no public configuration or arbitrary telephone destination command.
 
+`session_interval_seconds` is the SIP session interval (RFC 4028) that each dial
+offers, 1800 by default. A carrier that agrees is asked at half of it whether the
+call still exists, so a telephone that vanished without a hang-up ends its call. A
+carrier that agrees to none is not asked. `0` offers none; other values run from
+90 to 86400. The carrier answers for the call at its side: a mobile that lost its
+signal counts as present until the carrier itself notices.
+
 The [trusted provisioning interface](trusted-provisioning-sdk.md) must create and
 verify the telephone Endpoint and Device for the logical member. Its address is
 E.164, its capability includes audio, its route owner identifies the independent
