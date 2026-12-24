@@ -148,7 +148,7 @@ opens the file, or through test-only methods of the owner.
 | Test | Decision | Changed setup or expectation |
 | --- | --- | --- |
 | The five `private_consultation` tests | ported | Endpoint, device and credential change by command. The one registration is compared whole after each refusal. |
-| `assistant_provider_preserves_one_creation_original_selection_and_exact_ack` | ported, expectation changed | An end is settled once. The test used to report the end as unknown and then as confirmed; the second is now refused. Both orders are checked separately. |
+| `assistant_provider_preserves_one_creation_original_selection_and_exact_ack` | ported | The end is first reported as unknown and then confirmed, as in the old test. The Session path refused that confirmation; this branch repairs it. An end that is confirmed at once is checked as well. |
 | `assistant_provider_cannot_adopt_old_pair_memory_even_when_its_new_selection_is_public`, `context_delivery_begin_and_finish_drain_current_readers_without_provider_io` | ported | Read from the owner and through the public list. |
 | The three `phases` tests | ported | The clock reaches the committed deadline; the deadline is not edited. |
 

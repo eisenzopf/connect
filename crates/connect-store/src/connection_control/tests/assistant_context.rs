@@ -314,13 +314,13 @@ fn assistant_provider_binds_the_destination_readiness_and_rejects_a_later_retire
 
 #[test]
 fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() {
-    for confirmed in [true, false] {
-        one_creation_original_selection_and_exact_ack(confirmed);
+    for unknown_first in [true, false] {
+        one_creation_original_selection_and_exact_ack(unknown_first);
     }
 }
-/// One admitted end settles once: the provider confirmed it, or its result
-/// stays unknown. Neither answer may later replace the other.
-fn one_creation_original_selection_and_exact_ack(confirmed: bool) {
+/// One admitted end is confirmed at once, or first reported as unknown and
+/// confirmed later. A confirmed end never becomes unknown.
+fn one_creation_original_selection_and_exact_ack(unknown_first: bool) {
     let (f, target, endpoint, _) = setup(true);
     f.store
         .execute(
@@ -433,25 +433,22 @@ fn one_creation_original_selection_and_exact_ack(confirmed: bool) {
         .store
         .try_native_assistant_memory_read(&context, &applied)
         .is_err());
-    if confirmed {
-        let closed = end.closed();
-        f.store.record_native_assistant_closed(&closed).unwrap();
-        let before = Store::inspect_snapshot(f.store.path()).unwrap();
-        f.store.record_native_assistant_closed(&closed).unwrap();
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    } else {
+    if unknown_first {
         f.store.native_assistant_end_uncertain(&end).unwrap();
         let before = Store::inspect_snapshot(f.store.path()).unwrap();
         f.store.native_assistant_end_uncertain(&end).unwrap();
-        assert_eq!(
-            f.store
-                .record_native_assistant_closed(&end.closed())
-                .unwrap_err()
-                .code,
-            "forbidden"
-        );
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+        assert!(f.store.begin_native_assistant_end(&created).is_err());
     }
+    let closed = end.closed();
+    f.store.record_native_assistant_closed(&closed).unwrap();
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    f.store.record_native_assistant_closed(&closed).unwrap();
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert!(f
+        .store
+        .try_native_assistant_memory_read(&context, &applied)
+        .is_err());
     assert!(f.store.begin_native_assistant_end(&created).is_err());
     let original_generation = target.generation();
     f.retire_offer(&target);
@@ -482,10 +479,9 @@ fn one_creation_original_selection_and_exact_ack(confirmed: bool) {
         connect_protocol::ContextDeliveryPurpose::PublicSession
     );
     let lifecycle = receipt.lifecycle.as_ref().unwrap();
-    assert!(lifecycle.creation_confirmed && lifecycle.delivery_confirmed);
-    assert_eq!(lifecycle.closed, confirmed);
+    assert!(lifecycle.creation_confirmed && lifecycle.delivery_confirmed && lifecycle.closed);
     assert_eq!(lifecycle.cleanup_admitted, Some(true));
-    assert_eq!(lifecycle.cleanup_uncertain, Some(!confirmed));
+    assert_eq!(lifecycle.cleanup_uncertain, Some(false));
 }
 #[test]
 fn assistant_provider_captured_observation_survives_revocation_but_never_authorizes_more_io() {
