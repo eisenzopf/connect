@@ -3,9 +3,9 @@
 **Status: approved as text by both validators at `b92c22f2`, with the additions that are in
 this version. The change to the SIP library, the rule and its journal part are written and in
 review; [what differs from the approved text](#what-the-code-does-differently) is listed
-below. No dial records a ring limit yet and no trunk is switched on, so nothing is freed.
-The rule stays switched off until the check with a real trunk below.** Statements about the
-code before this work were read, not tested. It adds to
+below. Each dial now records its ring limit of 180 seconds, but no trunk is switched on, so
+nothing is freed. The rule stays off until the check with a real trunk below.** Statements
+about the code before this work were read, not tested. It adds to
 [Settling a call that a restart left unknown](telephone-unknown-settlement.md).
 
 Jonathan decided on 2026-12-23, on a card with the question "Let the server free space held
@@ -63,7 +63,7 @@ answer, but the server checks it and does not rely on that.
   ahead. A person can still release it, by the same time rule, or wait.
 
 A call without a recorded ring limit still needs a person. That is every call dialled
-before the ring limit arrives. A phone move needs one too for now: its journal records
+before dials recorded one. A phone move needs one too for now: its journal records
 neither a ring limit nor an answer. A person releases all of these by the existing rule.
 
 ## When it is checked
