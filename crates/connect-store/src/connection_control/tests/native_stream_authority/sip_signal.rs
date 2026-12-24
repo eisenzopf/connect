@@ -44,7 +44,7 @@ fn commanded() -> (
 
 /// The second person's telephone answers under the given Endpoint and route
 /// credentials.
-pub(super) fn answered(
+pub(in crate::connection_control::tests) fn answered(
     f: &Fixture,
     request: Request,
     endpoint: String,

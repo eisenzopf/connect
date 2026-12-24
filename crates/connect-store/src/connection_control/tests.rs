@@ -15,6 +15,7 @@ mod credential_refresh_writer;
 mod handoff_custody;
 mod handoff_lifetimes;
 mod handoff_order;
+mod handoff_phone;
 mod handoff_preparation;
 mod handoff_reads;
 mod handoff_roles;
@@ -385,6 +386,28 @@ impl Fixture {
         offer: serde_json::Value,
         accept: serde_json::Value,
     ) -> Self {
+        Self::provisioned_accepting(
+            (dir, store),
+            capabilities,
+            kinds,
+            signal_transport,
+            medium,
+            offer,
+            accept,
+            &[1, 2, 3],
+        )
+    }
+    /// The same, where only some of the invited people accept.
+    fn provisioned_accepting(
+        (dir, store): (tempfile::TempDir, Store),
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_transport: Option<EndpointTransport>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+        accepting: &[usize],
+    ) -> Self {
         let host = store.create_identity("host").unwrap().id;
         let admin = store
             .issue(&host, Scope::operator(), crate::now() + 3600)
@@ -538,7 +561,7 @@ impl Fixture {
                 },
             )
             .unwrap();
-        for index in 1..4 {
+        for (accepted, &index) in accepting.iter().enumerate() {
             f.store
                 .execute(
                     &f.keys[index],
@@ -548,7 +571,7 @@ impl Fixture {
                             conversation_id: f.cid.clone(),
                             session_id: "session".into(),
                             by_participant: None,
-                            expected_revision: Some(index as u64 - 1),
+                            expected_revision: Some(accepted as u64),
                             action: Action::Accept {
                                 capabilities: accept.clone(),
                             },
