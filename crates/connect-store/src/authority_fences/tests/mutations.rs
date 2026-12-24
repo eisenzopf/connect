@@ -652,19 +652,27 @@ fn session_commands_do_not_wait_for_delivery_and_need_a_current_issuer() {
         }
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
         drop(read);
-        // Withdrawing the issuer waits for the admission in use, and then
-        // nothing admits the command again.
+        assert!(admitted.current(), "{action}");
         let owner = f.store.revalidate(&f.admin).unwrap();
-        let credential = issuer.clone();
-        let store = f.store.clone();
-        let revoked = std::thread::spawn(move || store.revoke(&owner, &credential));
-        waiting(
-            &f.store,
-            &AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap(),
-        );
-        assert!(!revoked.is_finished(), "{action}");
-        drop(admitted);
-        revoked.join().unwrap().unwrap();
+        if action == "end" {
+            // Ending an accepted call keeps no lock on its issuer. The
+            // revocation goes through and ends the admission in use.
+            f.store.revoke(&owner, issuer).unwrap();
+            assert!(!admitted.current());
+        } else {
+            // Withdrawing the issuer waits for the admission in use, and
+            // then nothing admits the command again.
+            let credential = issuer.clone();
+            let store = f.store.clone();
+            let revoked = std::thread::spawn(move || store.revoke(&owner, &credential));
+            waiting(
+                &f.store,
+                &AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap(),
+            );
+            assert!(!revoked.is_finished(), "{action}");
+            drop(admitted);
+            revoked.join().unwrap().unwrap();
+        }
         assert!(peer.admit_runtime_session(issuer, &command, None).is_err());
     }
 }
