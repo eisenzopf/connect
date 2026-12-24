@@ -153,7 +153,10 @@ async fn accept(f: &Fixture, peer: &mut Peer, cid: &str) {
 
 /// Ask to hear the phone, and say whether that is allowed.
 async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str) -> bool {
-    let operation = format!("{}-asks-at-{}", peer.id, stream_revision(f, &peer.id));
+    let token = &peer.config.as_ref().unwrap().credential;
+    let revision =
+        crate::canonical_native_connections::identities::own_stream_revision(f, token, &peer.id);
+    let operation = format!("{}-asks-at-{revision}", peer.id);
     let response = peer
         .client
         .request_value(
@@ -164,7 +167,7 @@ async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str
                 conversation_id: Some(cid.into()),
                 session_id: Some("native-session".into()),
                 connection_id: Some(peer.id.clone()),
-                expected_revision: Some(stream_revision(f, &peer.id)),
+                expected_revision: Some(revision),
             },
         )
         .await
@@ -457,6 +460,24 @@ pub(super) async fn exercise(
     if stays {
         let heard = person_speaks(&peer, &mut peers, GIVES, &[], "former-agent").await;
         assert_eq!(heard, 0, "the phone still hears its former agent");
+    }
+    // The new agent's right comes with the handoff, so asking again keeps it,
+    // also for someone who came after the phone was called.
+    assert!(
+        asks_for_the_phone(&f, &mut peers[TAKES], cid, phone_participant).await,
+        "the new agent may not ask for the phone again"
+    );
+    let heard = phone_speaks(&peer, &mut peers).await;
+    assert!(
+        heard[TAKES] > 10,
+        "the new agent lost the phone by asking again: {heard:?}"
+    );
+    if way == Way::BesideOthers {
+        // Nothing but a new permission brings a former listener back.
+        let allowed = asks_for_the_phone(&f, &mut peers[2], cid, phone_participant).await;
+        let heard = phone_speaks(&peer, &mut peers).await;
+        assert_eq!(heard[2], 0, "a former listener is back, allowed: {allowed}");
+        assert!(!allowed, "a former listener was allowed back");
     }
     assert_eq!(peer.unique(), 1, "the phone was called again");
     assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));

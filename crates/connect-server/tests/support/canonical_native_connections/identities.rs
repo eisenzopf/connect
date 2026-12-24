@@ -215,9 +215,27 @@ pub(crate) async fn settled_stream_revision(f: &Fixture, id: &str) -> u64 {
 
 fn try_connection_stream_revision(f: &Fixture, id: &str) -> connect_protocol::Result<u64> {
     let (credential, room) = reader(f);
+    stream_revision_for(f, &credential, &room, id)
+}
+
+/// The same, as the person whose connection it is reads it.
+pub(crate) fn own_stream_revision(f: &Fixture, token: &str, id: &str) -> u64 {
+    let (_, room) = reader(f);
+    let credential = read(|| f.server.store.authenticate(token))
+        .unwrap()
+        .credential_id;
+    read(|| stream_revision_for(f, &credential, &room, id)).unwrap()
+}
+
+fn stream_revision_for(
+    f: &Fixture,
+    credential: &str,
+    room: &str,
+    id: &str,
+) -> connect_protocol::Result<u64> {
     let page = f.server.store.conversation_snapshot(
-        &credential,
-        &room,
+        credential,
+        room,
         serde_json::from_value(json!({})).unwrap(),
     )?;
     let revision = page
