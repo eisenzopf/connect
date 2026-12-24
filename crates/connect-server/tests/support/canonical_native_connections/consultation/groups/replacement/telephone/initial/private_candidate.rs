@@ -2,6 +2,8 @@
 //! Quarantine and full switch profiles keep their behavior assertions separate.
 use super::*;
 use rvoip_uctp::v2::payloads::OperationState;
+#[path = "private_candidate/record.rs"]
+mod record;
 #[path = "private_candidate/switched.rs"]
 mod switched;
 
@@ -96,12 +98,17 @@ async fn exercise(algorithm: &str, complete: bool) {
 }
 
 async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool) {
-    exercise_admission(algorithm, complete, pending_signal, false).await
+    exercise_admission(algorithm, complete, pending_signal, false, false).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_public_sip_original_refuses_receiver_added_after_the_invitation() {
-    exercise_admission("EdDSA", true, false, true).await;
+    exercise_admission("EdDSA", true, false, true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_is_named_in_the_finished_record() {
+    exercise_admission("EdDSA", true, false, false, true).await;
 }
 
 // Membership in the conversation is insufficient. The original SIP invitation
@@ -173,7 +180,13 @@ async fn original_receiver(
     }
 }
 
-async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: bool, late: bool) {
+async fn exercise_admission(
+    algorithm: &str,
+    complete: bool,
+    pending_signal: bool,
+    late: bool,
+    record_only: bool,
+) {
     let ConfiguredInitial { f, peer, .. } = if complete {
         configured_initial_human(algorithm).await
     } else {
@@ -496,6 +509,17 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
         .unwrap();
     assert_eq!(reserved, connection);
     assert_eq!(db.query_row("SELECT count(*) FROM current_native_admissions n JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE o.connection_id=?1",[&connection],|r|r.get::<_,u64>(0)).unwrap(),0,"SIP candidate borrowed a native signing/admission source");
+    if record_only {
+        // Applied is enough: from here the two may hear each other.
+        wait_state(&f, &key.id, &command.operation_id, false).await;
+        record::names_the_private_phone(&f, &mut clients, &room.id, &public.0, &connection).await;
+        drop(db);
+        for p in &mut clients {
+            p.client.close();
+        }
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     if complete {
         let observed = json!({"algorithm":algorithm,"conversation_id":room.id,"record":record,"child":child,"connection":connection,"core":core,"call":call,"public":public,"details":details,"baseline":baseline,"pre_allocation_public_backlog":baseline_backlog});
         switched::exercise(

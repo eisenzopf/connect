@@ -1104,11 +1104,16 @@ impl Policy {
             return;
         };
         for id in receivers {
-            let Ok(entry) = self.entry(&ConnectionId::from_string(id.clone())) else {
-                continue;
-            };
-            if entry.original_view.private_consultation.is_some() {
-                writer.delivery.consulted(&entry.origin);
+            let id = ConnectionId::from_string(id.clone());
+            if let Ok(entry) = self.entry(&id) {
+                if entry.original_view.private_consultation.is_some() {
+                    writer.delivery.consulted(&entry.origin);
+                }
+            } else if let Ok(Some(call)) = self.initial_target(&id) {
+                let origin = call.signal.origin();
+                if origin.source().is_private_candidate() {
+                    writer.delivery.consulted_phone(origin);
+                }
             }
         }
     }
