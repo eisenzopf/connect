@@ -79,19 +79,9 @@ impl NativeMediaOrigin {
         let active = self.session_active().ok_or_else(Error::forbidden)?;
         meta.actor.require("connection.offer")?;
         meta.actor.require(wire.command.required_scope())?;
-        // A browser keeps the extra proof that this exact physical peer is
-        // still the one the Session published. A connection that arrived by
-        // a device move must also still hold its committed successor lease.
-        let supported = match &active.view.endpoint_transport {
-            EndpointTransport::Webrtc => {
-                self.session_offer_live() == Some(true)
-                    && self.runtime_successor_current() != Some(false)
-            }
-            transport => session_owned(transport),
-        };
         if !active.current()
             || active.phase.load(Ordering::Acquire) != READY
-            || !supported
+            || !session_owned(&active.view.endpoint_transport)
             || !active.control_audience()?.matches_principal(meta)
             || !self.credential_matches()
             || self.rtp_credential_projection.is_some()
