@@ -456,3 +456,82 @@ async fn the_call_comes_back_only_after_the_private_loop_has_answered() {
 async fn the_session_ends_when_the_shut_off_is_never_confirmed() {
     the_call_waits_for_the_shut_off(None).await;
 }
+
+/// Another change to the caller's connection, such as a credential renewal, is
+/// under way when the call should come back. The server waits for that change
+/// and nothing else: the call is back as soon as it is done.
+#[cfg(feature = "test-support")]
+async fn the_call_waits_for_another_change(asked_for: bool) {
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let service = call.f.server.service.clone();
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let at_caller = listen(&call.retained);
+    let at_agent = listen(&call.old);
+    let at_consulted = listen(&candidate);
+    let caller = AtomicU8::new(CALLER);
+    let agent = AtomicU8::new(PUBLIC);
+    let consulted = AtomicU8::new(CONSULTED);
+    let story = async {
+        heard_at_least(&at_agent, CALLER, 25, SOON, "the caller before it").await;
+        let leg = desk
+            .consult(&call, &mut candidate, "consult", "consulted")
+            .await;
+        tokio::select! {
+            () = async {
+                desk.settled(&call, "consult").await;
+                agent.store(PRIVATE, Ordering::Release);
+                heard_at_least(&at_consulted, PRIVATE, 50, SOON, "the agent in private").await;
+            } => {}
+            () = speaker(&candidate, leg.handle, &consulted, epoch) => unreachable!(),
+        }
+        let renewal = service
+            .hold_media_transition_for_test(replace_support::SESSION, REMOTE)
+            .unwrap();
+        let releasing = async |silence: Duration| {
+            tokio::time::sleep(silence).await;
+            silent(&at_caller, &[PRIVATE], "the caller on hold");
+            agent.store(AGAIN, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            silent(&at_caller, &[AGAIN], "the other change was not waited for");
+            let released = Instant::now();
+            drop(renewal);
+            heard_at_least(&at_caller, AGAIN, 25, SOON, "the agent after it").await;
+            released
+        };
+        let released = if asked_for {
+            let (released, ()) = tokio::join!(
+                releasing(Duration::from_secs(2)),
+                desk.give_back(&call, &leg, "return")
+            );
+            released
+        } else {
+            leave(&call, &desk, &leg, &mut candidate, How::Revoked).await;
+            releasing(Duration::from_secs(4)).await
+        };
+        let waited = of(&at_caller, AGAIN)[0] - released;
+        eprintln!("asked for: {asked_for}: the call was back {waited:?} after the other change");
+        assert!(waited < Duration::from_millis(500), "{waited:?}");
+        silent(&at_caller, &[PRIVATE, CONSULTED], "private audio");
+        silent(&at_consulted, &[CALLER], "the consulted person");
+    };
+    tokio::select! {
+        () = story => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    }
+    let _ = candidate.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_return_waits_for_another_change_to_the_callers_connection() {
+    the_call_waits_for_another_change(true).await;
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_call_comes_back_by_itself_after_another_change_to_the_callers_connection() {
+    the_call_waits_for_another_change(false).await;
+}
