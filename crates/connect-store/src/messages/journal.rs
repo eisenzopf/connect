@@ -258,6 +258,14 @@ impl Change {
     fn id(&self) -> Result<&str> {
         self.operation.request_id().ok_or_else(Error::storage)
     }
+    /// The public journal category of a message fact.
+    fn event_kind(&self) -> &str {
+        match &self.operation {
+            _ if self.transcript.is_some() => "voice_transcript",
+            Operation::Send { message, .. } if self.observation.is_some() => &message.label,
+            _ => "message",
+        }
+    }
     fn kind(&self) -> i64 {
         if matches!(self.operation, Operation::Send { .. }) {
             SUBJECT_MESSAGE

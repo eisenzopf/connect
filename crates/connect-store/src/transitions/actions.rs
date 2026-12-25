@@ -668,6 +668,7 @@ impl Store {
                 let choice = native_control::cancel_outcome(
                     row.record.state,
                     possible,
+                    native_control::reporting(&tx, &row.record.record_id)?,
                     row.record.operation_id == target.as_str() && actor.identity_id == row.owner,
                 )?;
                 (choice.state, choice.disposition)
@@ -708,6 +709,7 @@ impl Store {
         // Existing decision replay and journal-owned decisions returned above.
         // A terminal historical target must not allocate a new SQL receipt either.
         workers::require_standalone_movement(&tx, &row.record.command_type)?;
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if row.record.state.terminal() && crate::operations::application::installed(&tx).is_some() {
             // The finished original belongs to its owner's journal. The answer
             // joins it there: SQL has neither its record nor its conversation.

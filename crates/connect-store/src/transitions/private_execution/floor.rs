@@ -27,10 +27,11 @@ impl State {
 }
 
 /// The decided end of a consultation whose private audience never took effect.
-/// An uncertain one that did start may still be private.
+/// An uncertain one that did start may still be private. The journal writes
+/// `preparing` only for an original that was cancelled or stopped.
 pub(super) fn over(state: OperationState, started: bool) -> bool {
     (state.terminal() && state != OperationState::Completed)
-        || (state == OperationState::Unknown && !started)
+        || (matches!(state, OperationState::Unknown | OperationState::Preparing) && !started)
 }
 
 /// The connection of the open private consultation that `candidate` was

@@ -483,17 +483,23 @@ fn current_admission(
             if source.as_ref().is_some_and(|pid| pid != source_participant) {
                 return Err(Error::forbidden());
             }
-            let present = crate::runtime_membership::adapters::roster(c, &r.session_id)?
-                .iter()
-                .any(|m| &m.participant == source_participant);
-            if !present {
-                return Err(Error::forbidden());
-            }
+            let role = crate::runtime_membership::adapters::roster(c, &r.session_id)?
+                .into_iter()
+                .find(|m| &m.participant == source_participant)
+                .ok_or_else(Error::forbidden)?
+                .role;
             if *role_scope == RoleScope::Conversation {
                 let revision = crate::membership::provisioned_revision(c, &r.conversation_id)?;
                 if Some(revision) != *expected_conversation_revision {
                     return Err(conflict());
                 }
+                crate::membership::require_handoff_roles(
+                    c,
+                    actor,
+                    &r.conversation_id,
+                    source_participant,
+                    (target_participant, &role),
+                )?;
             }
         }
         TransitionIntent::Replace { endpoint_id, .. } => {
@@ -658,7 +664,10 @@ pub(super) fn read_step(
         }
         return Ok(None);
     }
-    actor.require(&row.record.command_type)?;
+    actor.require(super::native_returns::scope(
+        &row.record.command_type,
+        &row.record.operation_id,
+    ))?;
     let cid = row
         .record
         .conversation_id
@@ -750,7 +759,10 @@ pub(super) fn execution_at_revision(
     if !row.ledger || row.tombstoned {
         return Err(Error::forbidden());
     }
-    if row.record.expires_at.is_none_or(|v| v <= crate::now()) || row.record.cancel_requested {
+    if row.record.expires_at.is_none_or(|v| v <= crate::now())
+        || row.record.cancel_requested
+        || native_control::ending(c, &row.record.record_id)?
+    {
         return Err(Error::forbidden());
     }
     if row.initial_telephone {

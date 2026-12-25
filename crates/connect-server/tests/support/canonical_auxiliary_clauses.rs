@@ -646,6 +646,10 @@ async fn production_auxiliary_session_identity_targets_keep_current_authority_an
         assert!(
             matches!(limited.session_command(make("aux-narrow-identity","aux-rejected-session",vec![f.peer.identity_id.clone()])).await,Err(ClientError::Application(ref e)) if e.code=="forbidden")
         );
+        // Naming the same person twice must tell this caller nothing more.
+        assert!(
+            matches!(limited.session_command(make("aux-narrow-duplicate","aux-rejected-session",vec![f.peer.identity_id.clone(),peer_id.clone()])).await,Err(ClientError::Application(ref e)) if e.code=="forbidden")
+        );
         let snapshot = writer
             .conversation_snapshot(&room.id, serde_json::from_value(json!({})).unwrap())
             .await

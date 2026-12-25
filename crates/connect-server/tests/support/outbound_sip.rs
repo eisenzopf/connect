@@ -24,11 +24,17 @@ pub(crate) struct OutboundHarness {
     pub(crate) conversation_id: String,
     pub(crate) session_id: String,
     pub(crate) owner_credential_id: String,
+    app_credential_id: String,
     pub(crate) participant_id: String,
 }
 
 impl OutboundHarness {
     pub(crate) async fn start() -> Self {
+        Self::with_trunk(None).await
+    }
+    pub(crate) async fn with_trunk(
+        outbound: Option<connect_server::config::SipOutboundConfig>,
+    ) -> Self {
         let fake = FakeVapi::start().await;
         let temporary = tempfile::tempdir().unwrap();
         let directory = temporary.path().join("state");
@@ -37,6 +43,7 @@ impl OutboundHarness {
         let mut app = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
         let agent = ClientConfig::load(&directory.join("agent.toml")).unwrap();
         let store = Store::open(&config.database, config.limits.clone()).unwrap();
+        connect_service::Service::mount_connector_store(&store).unwrap();
         let expiry = chrono::Utc::now().timestamp() + 3_600;
         let operator = store
             .issue(&app.identity_id, Scope::operator(), expiry)
@@ -82,31 +89,6 @@ impl OutboundHarness {
                 },
             )
             .unwrap();
-        let session = match store
-            .execute(
-                &app_key.id,
-                &Operation::SessionInvite {
-                    request_id: "outbound-sip-invite".into(),
-                    conversation_id: conversation.id.clone(),
-                    participant_id: agent.identity_id.clone(),
-                    media: vec!["audio".into()],
-                },
-            )
-            .unwrap()
-        {
-            Outcome::Session(value) => value,
-            other => panic!("expected session, got {other:?}"),
-        };
-        store
-            .execute(
-                &agent_key.id,
-                &Operation::SessionAccept {
-                    request_id: "outbound-sip-accept".into(),
-                    conversation_id: conversation.id.clone(),
-                    session_id: session.id.clone(),
-                },
-            )
-            .unwrap();
         store
             .configure_voice_route(
                 &operator.id,
@@ -126,7 +108,7 @@ impl OutboundHarness {
             media_bind_ip: None,
             advertised: None,
             media_public: None,
-            outbound: None,
+            outbound,
             route: InboundMediaRoute {
                 credential_id: app_key.id.clone(),
                 conversation_id: conversation.id.clone(),
@@ -139,8 +121,36 @@ impl OutboundHarness {
         let server = RunningServer::start_with_vapi_media(config, None, fake.adapter.clone())
             .await
             .unwrap();
+        // Only a running server can host a Session.
+        let session = match server
+            .store
+            .execute(
+                &app_key.id,
+                &Operation::SessionInvite {
+                    request_id: "outbound-sip-invite".into(),
+                    conversation_id: conversation.id.clone(),
+                    participant_id: agent.identity_id.clone(),
+                    media: vec!["audio".into()],
+                },
+            )
+            .unwrap()
+        {
+            Outcome::Session(value) => value,
+            other => panic!("expected session, got {other:?}"),
+        };
+        server
+            .store
+            .execute(
+                &agent_key.id,
+                &Operation::SessionAccept {
+                    request_id: "outbound-sip-accept".into(),
+                    conversation_id: conversation.id.clone(),
+                    session_id: session.id.clone(),
+                },
+            )
+            .unwrap();
         app.endpoint = server.address;
-        app.credential_id = app_key.id;
+        app.credential_id = app_key.id.clone();
         app.credential = app_key.token;
         let client = ConnectClient::open(app).await.unwrap();
         Self {
@@ -151,8 +161,18 @@ impl OutboundHarness {
             conversation_id: conversation.id,
             session_id: session.id,
             owner_credential_id: operator.id,
+            app_credential_id: app_key.id,
             participant_id: agent.identity_id,
         }
+    }
+
+    /// Act as the app. The wire no longer accepts these older commands; the
+    /// server itself still carries them out.
+    pub(crate) fn execute(&self, operation: Operation) -> Outcome {
+        self.server
+            .store
+            .execute(&self.app_credential_id, &operation)
+            .unwrap()
     }
 
     pub(crate) async fn shutdown(self) {

@@ -342,3 +342,23 @@ handoffs of one Session never share it, and a restart reads back the same value.
 The other lists in the movement and private consultation ledgers that are keyed
 by time and record ID only order pages, deadlines and recovery batches. None of
 them decides who hears whom.
+
+## Ninth part: listening needs the new device's own permission
+
+These replace the ten old tests about `stream.subscribe` on a moved call.
+
+| Test | What it shows |
+| --- | --- |
+| `a_new_device_that_loses_the_listen_permission_during_its_move_never_hears_the_call` | Taken away before the switch, the move cannot be confirmed and the new device hears nothing. Taken away after it, its audio stops. The old device keeps the call until the switch. |
+| `a_moved_consultation_is_heard_only_while_the_new_device_may_listen` | The private audio stops, and no public audio opens in its place. |
+| `a_phone_account_that_loses_the_listen_permission_loses_its_route` | The phone account's route ends. Losing only tones does not end it. |
+| Already present: `a_target_without_its_own_listen_permission_is_refused`, and the server tests for a device and a phone account that may not listen | The move is refused before anything is prepared. |
+
+A credential whose permissions change ends the moved connection as a whole. The
+new device therefore also stops being heard. The listen check at each packet
+grant sits behind that and is not reached by these tests.
+
+| Check switched off, in a scratch copy | Result |
+| --- | --- |
+| A changed credential no longer ends what it opened | All three new tests fail |
+| `stream.subscribe` is not required | Only the refusal test fails |

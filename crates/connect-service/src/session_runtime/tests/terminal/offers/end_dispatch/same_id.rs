@@ -1,7 +1,6 @@
-//! Stage the losing caller precisely between its first classification and
-//! its acquisition of live authority. The winner uses the HTTP dispatcher.
+//! A second caller of the same end arrives while the first one is still
+//! joining its physical release. Both use the HTTP dispatcher.
 use super::*;
-use crate::session_runtime::{ending, replace_submit::Caller};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_id_waiter_recovers_the_original_when_the_session_closes_during_admission() {
@@ -10,35 +9,35 @@ async fn same_id_waiter_recovers_the_original_when_the_session_closes_during_adm
     let (service, _, request) = setup(&world).await;
     let (_, issuer) = issue(&world, &world.owner, Scope::operator()).await;
     let cursor = world.cursor();
-    let runtime = service.canonical_runtime.get().unwrap().clone();
-    let waiter = runtime.clone();
-    let caller = Caller::of(issuer.credential_id(), &issuer);
-    let operation = caller.key("end").unwrap();
-    let command =
-        crate::canonical_sessions::command(&Envelope::from_value(request.clone()).unwrap())
-            .unwrap()
-            .unwrap();
-    let (arrived, waiting) = tokio::sync::oneshot::channel();
-    let (release, released) = tokio::sync::oneshot::channel();
-    let pending = tokio::task::spawn_blocking(move || {
-        ending::admit(&waiter, &operation, &command.session_id, || {
-            arrived.send(()).unwrap();
-            released.blocking_recv().unwrap();
-            waiter
-                .media
-                .store
-                .session_end_projection(&caller.credential, command.clone(), None)
-        })
+    let runtime = service.canonical_runtime.get().unwrap();
+    let mut core = runtime.core.subscribe_events();
+    let (_, held, pending) = queued::wait_for_fence(&service, &issuer, &request, 200).await;
+    let mut waiter = tokio::spawn({
+        let (service, issuer, request) = (service.clone(), issuer.clone(), request.clone());
+        async move { http(&service, &issuer, &request, 200).await }
     });
-    waiting.await.unwrap();
-    let answer = http(&service, &issuer, &request, 200).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), &mut waiter)
+            .await
+            .is_err(),
+        "the waiter resolved before the original end"
+    );
+    assert_issued(&end_facts(&service, "end").await);
+    held.committed();
+    let answer = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(answer["state"], "completed");
-    release.send(()).unwrap();
-    let ending::Input::Replay(saved) = pending.await.unwrap().unwrap() else {
-        panic!("a second dispatch was admitted");
-    };
-    assert_eq!(answer["record_id"], saved.scope.record);
+    let recovered = tokio::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered, answer);
     assert_eq!(http(&service, &issuer, &request, 200).await, answer);
-    assert_eq!(world.operation_events(&cursor).len(), 2);
+    // One admission, one dispatch and one result for all three calls.
+    assert_eq!(end_facts(&service, "end").await.len(), 3);
+    assert_eq!(ended_events(&world, &cursor), 1);
+    assert_eq!(core_ends(&mut core, "session"), 1);
     runtime.stop.cancel();
 }

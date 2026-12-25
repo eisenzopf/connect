@@ -20,6 +20,13 @@ adds the private candidate to the public ready-origin registry. Ordinary initial
 SIP media readers continue to reject private origins. Captured return application
 closes the packet context before the original physical call is cleaned up.
 
+Selected private audio does not take that read for each packet. After the
+private consultation starts, its seal reads the phone and native facts on one
+committed snapshot, before the Core cut. `stage_sip_private_audio` then installs
+the pair from those prepared facts without SQL. Installed packets check only
+their own epoch, so a held journal writer or database does not mute them, while a
+committed withdrawal still ends them.
+
 The Store tests cover these authority boundaries with controlled observations.
 They do not qualify actual RTP or enable runtime private SIP-candidate selection.
 Host lifetime handoff, private return control, actual media/INFO/RFC4733 and the

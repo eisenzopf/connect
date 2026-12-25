@@ -349,6 +349,9 @@ impl Store {
             State::Message(MessageState::Failed) => "failed",
             _ => "uncertain",
         };
+        if selected.is_none() {
+            crate::authority_facts::refuse_unowned_settlement(tx)?;
+        }
         if selected.is_none()
             && applied != Apply::Older
             && state == "completed"

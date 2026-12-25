@@ -4,7 +4,7 @@ use connect_protocol::{Limits, Operation, Outcome};
 use connect_store::{ProviderMessageEndpoint, Route, Scope, SmsObservation, Store};
 struct Fixture {
     _dir: tempfile::TempDir,
-    _writer: Option<std::sync::Arc<connect_durable::Durable>>,
+    _writer: std::sync::Arc<connect_durable::Durable>,
     store: Store,
     human: String,
     bot: String,
@@ -14,12 +14,21 @@ struct Fixture {
     conversation: String,
 }
 fn fixture() -> Fixture {
-    setup(false)
-}
-
-fn setup(mount: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let human = store.create_identity("human").unwrap().id;
+    let bot = store.create_identity("bot").unwrap().id;
+    let config = connect_durable::Config {
+        installation_id: [4; 16],
+        id_secret: [3; 32],
+        transition_journal: Some(connect_store::runtime_transition_journal()),
+        ..Default::default()
+    };
+    let writer = std::sync::Arc::new(connect_durable::Durable::open(store.path(), config).unwrap());
+    // Activation assigns the two pre-existing identities through signed
+    // facts. Do not preseed durable_tenants or durable_principals.
+    store.bind_session_writer(&writer).unwrap();
+    store.load_runtime_memberships().unwrap();
     for descriptor in [connect_connector_api::VAPI, connect_connector_api::TELNYX] {
         let mut declaration = connect_connector_api::manifest::Manifest::messaging(descriptor);
         declaration
@@ -38,23 +47,6 @@ fn setup(mount: bool) -> Fixture {
             .register_connector_manifest(descriptor, &declaration)
             .unwrap();
     }
-    let human = store.create_identity("human").unwrap().id;
-    let bot = store.create_identity("bot").unwrap().id;
-    let writer = mount.then(|| {
-        let config = connect_durable::Config {
-            installation_id: [4; 16],
-            id_secret: [3; 32],
-            transition_journal: Some(connect_store::runtime_transition_journal()),
-            ..Default::default()
-        };
-        let writer =
-            std::sync::Arc::new(connect_durable::Durable::open(store.path(), config).unwrap());
-        // Activation assigns the two pre-existing identities through signed
-        // facts. Do not preseed durable_tenants or durable_principals.
-        store.bind_session_writer(&writer).unwrap();
-        store.load_runtime_memberships().unwrap();
-        writer
-    });
     let expires = chrono::Utc::now().timestamp() + 600;
     let operator = store.issue(&human, Scope::operator(), expires).unwrap().id;
     let human_key = store
@@ -250,7 +242,7 @@ impl Fixture {
 
 #[test]
 fn routed_voice_rejects_messaging_only_delegate_before_session_creation() {
-    let f = setup(true);
+    let f = fixture();
     let caller = f
         .store
         .issue(
@@ -273,7 +265,7 @@ fn routed_voice_rejects_messaging_only_delegate_before_session_creation() {
 
 #[test]
 fn routed_voice_rejects_ambiguous_assistants_before_creating_a_session() {
-    let f = setup(true);
+    let f = fixture();
     let caller = f
         .store
         .issue(
@@ -338,11 +330,12 @@ fn replay_recovery_and_chat_context_do_not_duplicate_provider_work() {
     assert!(f.status().iter().any(|j| j.state == "uncertain"));
     f.send("three", "later");
     assert!(f.store.claim_provider_job().unwrap().is_none());
-    assert!(f.status().iter().any(|j| j.state == "blocked"));
+    // The owner keeps the later turn pending behind the uncertain one.
+    assert!(f.status().iter().any(|j| j.state == "pending"));
 }
 #[test]
 fn signed_event_admission_is_atomic_deduplicated_and_scoped() {
-    let f = setup(true);
+    let f = fixture();
     f.bind(false);
     f.bind(true);
     assert!(f
@@ -482,9 +475,10 @@ fn provider_state_is_included_in_current_backup() {
         .finish_provider_job(&job, "uncertain", None, None)
         .unwrap();
     assert_ne!(before, Store::inspect_snapshot(f.store.path()).unwrap());
-    let copy = Store::open(&backup, Limits::default()).unwrap();
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), before);
-    assert_eq!(copy.recover_provider_jobs().unwrap(), 1);
+    let copy = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
+    // Mounting the restored copy already settles the job it held.
+    assert_eq!(copy.recover_provider_jobs().unwrap(), 0);
     assert!(copy.claim_provider_job().unwrap().is_none());
     let Outcome::ProviderStatus { deliveries } = copy
         .execute(
@@ -622,20 +616,17 @@ fn sms_eligibility_stop_ordering_replay_restart_and_revocation() {
     f.enrollment(3, true);
     send("authority-offline");
     assert!(reopened.claim_provider_job().unwrap().is_none());
-    let db = rusqlite::Connection::open(f.store.path()).unwrap();
-    let decisions: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM provider_jobs WHERE sms_decision IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let decisions = f
+        .status()
+        .iter()
+        .filter(|j| j.sms_decision.is_some())
+        .count();
     assert!(decisions >= 7);
 }
 
 #[test]
 fn sms_start_without_form_and_cross_task_grants_do_not_authorize_delivery() {
-    let f = setup(true);
+    let f = fixture();
     f.bind(true);
     f.enrollment(2, false);
     let at = chrono::Utc::now().timestamp() - 1;

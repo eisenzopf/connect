@@ -25,10 +25,15 @@ pub(super) fn capture(lease: &NativeConsultationLease) -> NativeConsultationPrep
         hash: lease.hash.clone(),
     }
 }
+/// Why an original ended whose media preparation was stopped before its switch.
+pub(in crate::transitions) fn preflight_stopped() -> serde_json::Value {
+    serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"})
+}
 impl Store {
     /// Settle an exact no-IO preparation even after its execution grant expires
     /// or is revoked. The durable started bit always wins over this old receipt.
-    /// A provider that may still exist leaves the root unknown independently.
+    /// A provider that may still exist keeps the root open until its owner
+    /// reports whether it ended.
     pub fn settle_native_consultation_preparation(
         &self,
         proof: &NativeConsultationPreparation,
@@ -79,13 +84,12 @@ impl Store {
             return Ok(false);
         }
         if crate::transitions::native_control::admission(&tx, &proof.record)?.is_some() {
-            let problem = serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"});
             let spent = crate::transitions::private_execution::provider::spent(&tx, &proof.record)?;
             let pending = crate::transitions::native_control::settle(
                 self,
                 &tx,
                 &row,
-                (!spent).then_some(problem),
+                (!spent).then(preflight_stopped),
                 None,
             )?;
             pending.commit(self, tx, || Ok(()))?;

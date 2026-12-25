@@ -25,14 +25,13 @@ struct Current<'a> {
     bank: &'a FinalResourceBank,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
-    candidate_lifetime: Option<&'a crate::canonical_media::PhysicalRetirement>,
+    parties: &'a super::parties::Parties,
     private_exit: Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>,
     public_rtp: crate::canonical_media::NativeQuicCut,
 }
 impl Current<'_> {
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
-        self.candidate_lifetime
-            .is_none_or(|candidate| !candidate.peer_ended())
+        !self.parties.ended()
             && self.binding == (attempt.record, attempt.attempt_id, attempt.effect_id)
             && attempt.record == self.i.read.context().operation_record_id
             && self.i.read.current()
@@ -58,9 +57,7 @@ impl HandoffFinalCurrent for Current<'_> {
     ) -> rvoip_core::staged_streams::ControlResult<
         Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
     > {
-        if self
-            .candidate_lifetime
-            .is_none_or(|candidate| !candidate.peer_ended())
+        if !self.parties.ended()
             && self.public_rtp.is_current()
             && self.private_exit.as_ref().is_none_or(|exit| exit.current())
             && self.i.read.current()
@@ -238,13 +235,10 @@ impl Runtime {
         lease: Arc<connect_store::NativeHandoffLease>,
         until: tokio::time::Instant,
         worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
-        candidate_lifetime: Option<Arc<crate::canonical_media::PhysicalRetirement>>,
+        parties: Arc<super::parties::Parties>,
         owner_shadow: Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
     ) -> Result<Outcome> {
-        if candidate_lifetime
-            .as_ref()
-            .is_some_and(|candidate| candidate.peer_ended())
-        {
+        if parties.ended() {
             return Err(Error::forbidden());
         }
         let role_projection = self.role_scopes.session(sid.as_str())?;
@@ -482,15 +476,13 @@ impl Runtime {
                         }
                         let dispatch = post.begin_dispatch();
                         let begin_cancel = cancel.clone();
-                        let begin_candidate = candidate_lifetime.clone();
+                        let begin_parties = parties.clone();
                         let pin = worker_pin.clone();
                         let result = handoff_store_call("begin_and_seal", move || {
                             let _pin = pin;
                             let issue = || {
                                 if begin_cancel.is_cancelled()
-                                    || begin_candidate
-                                        .as_ref()
-                                        .is_some_and(|candidate| candidate.peer_ended())
+                                    || begin_parties.ended()
                                     || tokio::time::Instant::now() >= until
                                 {
                                     return Err(Error::forbidden());
@@ -593,7 +585,7 @@ impl Runtime {
                     phase = "stage-public-rtp";
                     let public_rtp = sealed.stage(entries, release)?;
                     let mut current = Current {
-                        candidate_lifetime: candidate_lifetime.as_deref(),
+                        parties: &parties,
                         i: &i,
                         binding,
                         bank,

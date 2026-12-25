@@ -156,12 +156,14 @@ impl Store {
             if old != *value {
                 return Err(Error::new("conflict", "Voice route bindings are immutable"));
             }
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "UPDATE voice_routes SET enabled=?2 WHERE id=?1",
                 params![value.id, value.enabled],
             )
             .map_err(|_| Error::storage())?;
         } else {
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "INSERT INTO voice_routes VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![
@@ -399,7 +401,9 @@ impl Store {
         ingress_authority(&tx, &actor, &r)?;
         self.telephone()?.configure(self, tx, &actor, &r, phone)
     }
+    /// The routes to search for incoming calls. A restored copy has none.
     pub fn voice_ingresses(&self) -> Result<Vec<VoiceIngress>> {
+        self.require_provider_account()?;
         let c = self.connection()?;
         let mut result = Vec::new();
         for entry in self.telephone()?.bindings()? {
@@ -417,7 +421,8 @@ impl Store {
                 phone_number_id: entry.phone,
                 since: entry.since,
                 scanned_until: entry.scanned,
-                scan_until: chrono::Utc::now().timestamp_millis() - 2000,
+                // The first search after a takeover starts at that moment.
+                scan_until: (chrono::Utc::now().timestamp_millis() - 2000).max(entry.scanned),
             });
         }
         Ok(result)

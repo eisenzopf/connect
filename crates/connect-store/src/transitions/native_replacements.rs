@@ -82,6 +82,7 @@ pub use public_video::{
 mod presence;
 pub(crate) use presence::{joined_presence_until, preserves_joined_presence};
 mod telephone;
+pub(crate) use telephone::{ProjectionPurpose, TelephoneRoute};
 pub use telephone::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,
     TelephoneMediaOrigin, TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,

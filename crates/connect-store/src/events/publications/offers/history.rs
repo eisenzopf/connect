@@ -13,7 +13,7 @@ pub(super) fn retired(
     bound: &crate::ephemeral_journal::SessionWriter,
     items: &[SnapshotItem],
     bytes: &mut usize,
-) -> Result<BTreeMap<String, SnapshotItem>> {
+) -> Result<BTreeMap<String, Publication>> {
     let sessions: HashSet<_> = items
         .iter()
         .filter_map(|item| match item {
@@ -41,7 +41,8 @@ pub(super) fn retired(
         let page = writer
             .retired_device_offers(&recipient, room, cid, bound.previous, through)
             .map_err(|_| Error::storage())?;
-        for offer in page.offers {
+        for mut offer in page.offers {
+            let ended = std::mem::take(&mut offer.streams);
             if !sessions.contains(offer.session.as_str()) || result.contains_key(&offer.connection)
             {
                 continue;
@@ -69,9 +70,21 @@ pub(super) fn retired(
                 continue;
             }
             let id = state.connection_id.clone();
-            let item = SnapshotItem::Connection(state);
-            snapshots::charge(bytes, &item)?;
-            result.insert(id, item);
+            // The release named each stream it ended. Without that record the
+            // streams stay unlisted, because nobody observed how they ended.
+            let streams = ended
+                .into_iter()
+                .map(|s| StreamState {
+                    stream_id: s.id,
+                    session_id: state.session_id.clone(),
+                    participant_id: state.participant_id.clone(),
+                    connection_id: Some(id.clone()),
+                    medium: s.medium,
+                    state: "ended".into(),
+                    revision: s.revision,
+                })
+                .collect();
+            result.insert(id, Publication::charged(state, streams, bytes)?);
         }
         let Some(earlier) = page.earlier else { break };
         through = earlier;

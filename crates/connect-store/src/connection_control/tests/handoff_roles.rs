@@ -32,6 +32,14 @@ fn change_scope(
     origin: &NativeHandoffOrigin,
     scope: RoleScope,
 ) -> NativeHandoffOrigin {
+    let c = scoped(f, origin, scope);
+    f.store
+        .admit_transition_command(&f.keys[0], c.clone())
+        .unwrap();
+    f.store.native_handoff_origin(&f.keys[0], c).unwrap()
+}
+/// Cancel the fixture's handoff and name the same one with another scope.
+fn scoped(f: &Fixture, origin: &NativeHandoffOrigin, scope: RoleScope) -> TransitionCommand {
     f.store
         .execute_operation_action(
             &f.admin,
@@ -58,7 +66,7 @@ fn change_scope(
         *role_scope = scope;
         *expected_conversation_revision = rev;
     }
-    let c = TransitionCommand {
+    TransitionCommand {
         operation_id: "conversation-default-handoff".into(),
         conversation_id: f.cid.clone(),
         session_id: "session".into(),
@@ -66,11 +74,7 @@ fn change_scope(
         expected_revision: f.runtime_session().session.topology_revision,
         intent,
         payload_extensions: origin.request().payload_extensions.clone(),
-    };
-    f.store
-        .admit_transition_command(&f.keys[0], c.clone())
-        .unwrap();
-    f.store.native_handoff_origin(&f.keys[0], c).unwrap()
+    }
 }
 /// The role of a present participant, or None once they have left.
 fn role(f: &Fixture, sid: &str, pid: &str) -> Option<String> {
@@ -104,6 +108,220 @@ fn swap_roles(f: &Fixture) {
             },
         );
         f.republish_session();
+        f.republish_session_named("other-session");
+    }
+}
+/// Member 0 hosts the call. Each case gives the outgoing member's conversation
+/// role and call role, then the incoming member's conversation role.
+#[test]
+fn a_conversation_handoff_that_changes_a_role_needs_someone_who_manages() {
+    let host_leaves = [0, 1, 2];
+    let host_takes_over = [1, 2, 0];
+    for (order, roles, changes) in [
+        // An ordinary transfer mutes the outgoing member in later calls.
+        (
+            host_leaves,
+            ["participant", "participant", "participant"],
+            true,
+        ),
+        (host_leaves, ["observer", "agent", "participant"], true),
+        (host_leaves, ["observer", "manager", "participant"], true),
+        (host_leaves, ["observer", "participant", "manager"], true),
+        (
+            host_takes_over,
+            ["manager", "participant", "participant"],
+            true,
+        ),
+        // Both already have the roles this handoff would give them.
+        (host_leaves, ["observer", "agent", "agent"], false),
+    ] {
+        let label = format!("{order:?} {roles:?}");
+        let (f, _sources, origin) =
+            handoff_reads::fixture(OutgoingDisposition::Observe, order, true);
+        let [from, _, to] = order;
+        for (member, role) in [(from, roles[0]), (to, roles[2])] {
+            if role != "participant" {
+                set_role(&f, &format!("default-{member}"), member, role);
+            }
+        }
+        if roles[1] != "participant" {
+            f.session_control(
+                0,
+                "call-role",
+                f.runtime_session().session.topology_revision,
+                Action::Role {
+                    participant_id: f.pids[from].clone(),
+                    role: roles[1].into(),
+                },
+            )
+            .unwrap();
+        }
+        let request = |id: &str, scope| {
+            let mut command = scoped(&f, &origin, scope);
+            command.operation_id = id.into();
+            command
+        };
+        let admit = |command| f.store.admit_transition_command(&f.keys[0], command);
+        let wide = request("whole-conversation", RoleScope::Conversation);
+        created_by(&f, 3);
+        if changes {
+            assert_eq!(
+                admit(wide.clone()).unwrap_err().code,
+                "forbidden",
+                "{label}"
+            );
+            // The creator manages.
+            created_by(&f, 0);
+        }
+        admit(wide).expect(&label);
+    }
+}
+/// The fixture's member `member`, by conversation role.
+fn set_role(f: &Fixture, id: &str, member: usize, role: &str) {
+    f.change_member(
+        &f.admin,
+        id.into(),
+        connect_protocol::membership::MembershipAction::UpdateRole {
+            participant_id: f.pids[member].clone(),
+            role: role.into(),
+        },
+    );
+    f.republish_session();
+}
+fn created_by(f: &Fixture, member: usize) {
+    let creator = f.store.revalidate(&f.keys[member]).unwrap().identity_id;
+    let c = f.store.connection().unwrap();
+    crate::membership::journal::index(&c)
+        .unwrap()
+        .set_creator_for_test(&f.cid, &creator);
+}
+#[test]
+fn an_ordinary_host_hands_over_the_call_and_a_manager_hands_over_the_conversation() {
+    let disposition = OutgoingDisposition::Observe;
+    // The host has no conversation role beyond membership.
+    let (f, sources, origin) = handoff_reads::fixture(disposition, [0, 1, 2], true);
+    created_by(&f, 3);
+    let call = change_scope(&f, &origin, RoleScope::Session);
+    let receipt = capture(&f, &sources, &call, disposition);
+    let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+    assert_eq!(record.state, OperationState::Completed);
+    assert_eq!(role(&f, "session", &f.pids[0]).as_deref(), Some("observer"));
+    let conversation_role = |f: &Fixture, member: usize| {
+        let c = f.store.connection().unwrap();
+        crate::membership::journal::participant(&c, &f.cid, &f.pids[member])
+            .unwrap()
+            .role
+    };
+    assert_eq!(conversation_role(&f, 0), "participant");
+    assert_eq!(conversation_role(&f, 2), "participant");
+
+    for demoted in [false, true] {
+        let (f, sources, origin) = handoff_reads::fixture(disposition, [0, 1, 2], true);
+        created_by(&f, 3);
+        set_role(&f, "promote", 0, "manager");
+        let origin = change_scope(&f, &origin, RoleScope::Conversation);
+        let receipt = capture(&f, &sources, &origin, disposition);
+        if demoted {
+            // Losing the role after admission leaves the roles unchanged.
+            set_role(&f, "demote", 0, "participant");
+            assert!(f.store.complete_native_handoff(&receipt).unwrap().is_none());
+            assert_eq!(conversation_role(&f, 0), "participant");
+        } else {
+            let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+            assert_eq!(record.state, OperationState::Completed);
+            assert_eq!(conversation_role(&f, 0), "observer");
+        }
+        assert_eq!(conversation_role(&f, 2), "participant");
+    }
+}
+/// Member 0 created the conversation, hosts the call and takes it over from a
+/// manager who has an invitation open.
+#[test]
+fn a_handoff_journal_opens_whether_or_not_it_names_the_invitations_it_cancelled() {
+    use connect_protocol::{membership::*, provisioning::IdentityKind};
+    for old in [false, true] {
+        let disposition = OutgoingDisposition::Observe;
+        let (f, sources, origin) = handoff_reads::fixture(disposition, [1, 2, 0], true);
+        let cid = f.cid.clone();
+        let run = |store: &Store, key: &str, id: &str, change| {
+            let expected_revision = {
+                let c = store.connection().unwrap();
+                crate::membership::provisioned_revision(&c, &cid).unwrap()
+            };
+            store.execute_membership(
+                key,
+                MembershipRequest {
+                    operation_id: id.into(),
+                    conversation_id: cid.clone(),
+                    expected_revision,
+                    change,
+                },
+            )
+        };
+        let state = |store: &Store, id: &str| {
+            let c = store.connection().unwrap();
+            crate::membership::journal::index(&c)
+                .unwrap()
+                .invitation_state_for_test(&cid, id)
+        };
+        let manager = MembershipAction::UpdateRole {
+            participant_id: f.pids[1].clone(),
+            role: "manager".into(),
+        };
+        run(&f.store, &f.admin, "manager", manager).unwrap();
+        let friend = f.store.create_identity("friend").unwrap().id;
+        let scope = Scope::collaboration(vec!["*".into()]);
+        let key = f
+            .store
+            .issue(&friend, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        let invite = MembershipAction::Invite {
+            identity_id: friend,
+            kind: IdentityKind::Human,
+            role: "manager".into(),
+            expires_at: crate::now() + 300,
+        };
+        let MembershipOutcome::Invitation { invitation, .. } =
+            run(&f.store, &f.keys[1], "invite", invite).unwrap()
+        else {
+            panic!("invitation")
+        };
+        let id = invitation.invitation_id;
+        f.republish_session();
+        if old {
+            let c = f.store.connection().unwrap();
+            crate::membership::journal::index(&c)
+                .unwrap()
+                .omit_cancellations_for_test();
+        }
+        let origin = change_scope(&f, &origin, RoleScope::Conversation);
+        let receipt = capture(&f, &sources, &origin, disposition);
+        let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+        assert_eq!(record.state, OperationState::Completed);
+        let expected = if old { "pending" } else { "cancelled" };
+        assert_eq!(state(&f.store, &id), expected);
+
+        // Open the same files as a restarted server would.
+        let copy = tempfile::tempdir().unwrap();
+        for file in std::fs::read_dir(f._dir.path()).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
+            }
+        }
+        let path = copy.path().join(f.store.path().file_name().unwrap());
+        let open = || Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let store = open();
+        assert_eq!(state(&store, &id), expected);
+        let join = MembershipAction::Join {
+            invitation_id: id.clone(),
+        };
+        assert_eq!(run(&store, &key, "join", join).is_ok(), old);
+        drop(store);
+        // The older build let the invited person join, and that still loads.
+        let expected = if old { "joined" } else { "cancelled" };
+        assert_eq!(state(&open(), &id), expected);
     }
 }
 #[test]
@@ -160,6 +378,7 @@ fn handoff_captured_projection_commits_scope_and_disposition_once_without_changi
             let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
             assert_eq!(record.state, OperationState::Completed);
             assert_eq!(record.effects[0].state, EffectState::Confirmed);
+            f.republish_session_named("other-session");
             assert_eq!(role(&f, "session", &f.pids[2]).as_deref(), Some("agent"));
             assert_eq!(
                 role(&f, "session", &f.pids[0]).as_deref(),
@@ -271,11 +490,10 @@ fn handoff_captured_projection_survives_late_cancel_and_caller_revocation_withou
             },
         )
         .unwrap();
-    assert!(cancel
-        .result
-        .unwrap()
-        .to_string()
-        .contains("reconciliation_required"));
+    // The switch already happened. The answer promises nothing about it.
+    let decision = cancel.result.unwrap();
+    assert_eq!(decision["disposition"], "cancel_requested");
+    assert_eq!(decision["state_at_decision"], "preparing");
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[0]).unwrap();
     let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
@@ -357,15 +575,41 @@ fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_m
                 )
                 .unwrap();
             }
-            "conversation" => f.change_member(
-                &f.admin,
-                "newer-default-role".into(),
-                connect_protocol::membership::MembershipAction::UpdateRole {
-                    participant_id: f.pids[1].clone(),
-                    role: "supervisor".into(),
-                },
-            ),
-            "member" => drop(f.remove_member(2)),
+            "conversation" => {
+                f.change_member(
+                    &f.admin,
+                    "newer-default-role".into(),
+                    connect_protocol::membership::MembershipAction::UpdateRole {
+                        participant_id: f.pids[1].clone(),
+                        role: "supervisor".into(),
+                    },
+                );
+                f.republish_session();
+            }
+            "member" => {
+                // The Session owner answers the removal with its next roster.
+                let mut roster = f
+                    ._session_host
+                    .as_ref()
+                    .unwrap()
+                    .roster_before_removal(&f.keys[0], &f.cid, "session");
+                f.remove_member(2);
+                roster.conversation_revision = f
+                    .store
+                    .membership_snapshot(&f.admin, &f.cid)
+                    .unwrap()
+                    .revision;
+                roster.session.revision += 1;
+                roster.session.topology_revision += 1;
+                let removed = roster
+                    .members
+                    .iter_mut()
+                    .find(|m| m.member.participant_id == f.pids[2])
+                    .unwrap();
+                removed.state = "removed".into();
+                removed.member.active = false;
+                f.store.publish_runtime_roster(roster).unwrap();
+            }
             "generation" => f.retire_offer(&sources[2]),
             _ => unreachable!(),
         }

@@ -74,16 +74,20 @@ impl Runtime {
         tx: tokio::sync::oneshot::Sender<Result<crate::canonical_native::Reply>>,
     ) {
         if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
+            let mut answer = end::Answer::new(tx);
             let outcome = match a.envelope().kind() {
                 "capability.advertise" => self.session_catalog(a, physical, &credential).await,
-                "connection.end" => self.session_end(a, physical, &credential).await,
+                "connection.end" => {
+                    self.session_end(a, physical, &credential, &mut answer)
+                        .await
+                }
                 "connection.update" => self.session_update(a, physical, &credential).await,
                 "stream.subscribe" | "stream.unsubscribe" => {
                     self.session_selection(a, physical, &credential).await
                 }
                 _ => Err(Error::forbidden()),
             };
-            let _ = tx.send(outcome);
+            answer.send(outcome);
             return;
         }
         if a.envelope().kind() == "capability.advertise" {

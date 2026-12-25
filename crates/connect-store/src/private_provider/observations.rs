@@ -185,17 +185,9 @@ impl Store {
         } else {
             facts.candidate.as_str()
         };
-        let (sender, pid, epoch): (String, String, u64) = tx
-            .query_row(
-                "SELECT identity_id,participant_id,membership_epoch FROM current_native_connections WHERE id=?1",
-                [sender_connection],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(|_| Error::storage())?;
-        if !facts
-            .audience
-            .contains(&(sender.clone(), pid.clone(), epoch))
-        {
+        let sender = private_member(&tx, context, &facts, sender_connection)?;
+        let sender = (sender.identity, sender.participant, sender.epoch);
+        if !facts.audience.contains(&sender) {
             return Err(Error::forbidden());
         }
         let digest = hex::encode(Sha256::digest(
@@ -233,7 +225,7 @@ impl Store {
                     &context.delivery,
                     &facts.conversation,
                     &facts.audience,
-                    &sender,
+                    &sender.0,
                     &id,
                     body,
                     facts.expires_at,
@@ -306,7 +298,10 @@ pub(crate) fn recovery_disposition(
     store: &Store,
 ) -> Result<Option<connect_protocol::transitions::OperationState>> {
     use connect_protocol::transitions::OperationState;
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::transitions::private_execution::provider_ending(c, store, &row.record.record_id)?
+    {
         return Ok(None);
     }
     let (started,runtime,credential):(bool,String,String)=c.query_row("SELECT p.started,p.runtime_epoch,l.credential_id FROM issued_private_provider_contexts p JOIN issued_native_consultation_legs l ON l.operation_record_id=p.operation_record_id WHERE p.operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;

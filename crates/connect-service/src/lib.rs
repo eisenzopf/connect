@@ -71,6 +71,7 @@ mod canonical_consultation_return;
 mod canonical_handoff;
 mod canonical_replacement;
 mod initial_telephone;
+pub mod invite_expiry;
 mod telephone_replacement;
 pub use initial_telephone::InitialTelephoneRoute;
 pub use telephone_replacement::TelephoneReplacementRoute;
@@ -1715,7 +1716,7 @@ mod tests {
         let response: Response = response.decode_payload().unwrap();
         assert_eq!(response.result.unwrap_err().code, "cancelled");
     }
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_between_catchup_and_wait_is_not_lost() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
@@ -1730,6 +1731,7 @@ mod tests {
         let agent_key = store
             .issue(&agent.id, Scope::messaging(vec![app.id]), expiry)
             .unwrap();
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let conversation = match store
             .execute(
                 &app_key.id,

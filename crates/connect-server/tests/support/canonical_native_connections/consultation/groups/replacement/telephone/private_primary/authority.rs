@@ -284,11 +284,15 @@ pub(in super::super) async fn exercise(
         operation_id: Some("private-phone-receive-denied".into()),
         ..Default::default()
     };
-    let phone_receive_denied = peers[1]
-        .client
-        .send_native_dtmf(receive_scope.clone(), "9", 100, "info")
-        .await
-        .unwrap();
+    let phone_receive_denied = super::super::tone(
+        &mut peers[1].client,
+        receive_scope.clone(),
+        "9",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         phone_receive_denied.state,
         rvoip_uctp::v2::payloads::OperationState::Failed
@@ -302,11 +306,10 @@ pub(in super::super) async fn exercise(
     assert_eq!(receive_denied_info, 0);
     assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_targets d JOIN signals o ON o.record_id=d.operation_record_id WHERE o.operation_id='private-phone-receive-denied'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
     set_credential_operations(f, &source_identity, source_key, source_operations).await;
-    let phone_receive_replay = peers[1]
-        .client
-        .send_native_dtmf(receive_scope, "9", 100, "info")
-        .await
-        .unwrap();
+    let phone_receive_replay =
+        super::super::tone(&mut peers[1].client, receive_scope, "9", 100, "info")
+            .await
+            .unwrap();
     assert_eq!(
         phone_receive_replay.state,
         rvoip_uctp::v2::payloads::OperationState::Failed
@@ -331,21 +334,20 @@ pub(in super::super) async fn exercise(
     )
     .await;
     let native_id = peers[1].id.clone();
-    let refused = peers[1]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(native_id),
-                operation_id: Some("private-consultant-send-denied".into()),
-                ..Default::default()
-            },
-            "9",
-            100,
-            "info",
-        )
-        .await;
+    let refused = super::super::tone(
+        &mut peers[1].client,
+        CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(native_id),
+            operation_id: Some("private-consultant-send-denied".into()),
+            ..Default::default()
+        },
+        "9",
+        100,
+        "info",
+    )
+    .await;
     assert!(
         matches!(refused,Err(connect_client::ClientError::Application(ref e)) if e.code=="forbidden"),
         "native private sender refusal was not typed forbidden: {refused:?}"

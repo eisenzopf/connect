@@ -11,13 +11,13 @@ pub enum TelephoneSignalDirection {
     ToTelephone,
 }
 impl TelephoneSignalDirection {
-    fn permission(self) -> &'static str {
+    pub(crate) fn permission(self) -> &'static str {
         match self {
             Self::FromTelephone => "dtmf.send",
             Self::ToTelephone => "dtmf.receive",
         }
     }
-    fn native_permission(self) -> &'static str {
+    pub(crate) fn native_permission(self) -> &'static str {
         match self {
             Self::FromTelephone => "dtmf.receive",
             Self::ToTelephone => "dtmf.send",

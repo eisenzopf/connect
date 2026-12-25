@@ -7,9 +7,11 @@ use connect_protocol::replacement_activation::{
 };
 
 mod controls;
+mod credential;
 mod data;
 mod fixture;
 mod handoff;
+mod listening;
 mod queued_sound;
 use fixture::Move;
 

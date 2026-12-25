@@ -620,7 +620,9 @@ def db_schema():
         triggers,generated = {},[]
         if crate=='store':
             final,append,prepare,install=participant_schema(store,binding,digest)
-            paths += [final,append]
+            # Later migrations run after the parent bindings and the append.
+            paths = ([p for p in paths if p < final] + [final,append]
+                     + [p for p in paths if p > final])
             prior=sqlite3.connect(':memory:')
             for name,arity in [('connect_session_source_v1',2),('connect_session_original_v1',5)]:
                 prior.create_function(name,arity,forbid)

@@ -549,7 +549,7 @@ async fn control_or_wake(
     }
 }
 
-fn mirrored_answer(callback: &Envelope, capabilities: &Value) -> Value {
+pub fn mirrored_answer(callback: &Envelope, capabilities: &Value) -> Value {
     let p = &callback.original()["payload"];
     let streams = p["substrate_setup"]["streams"]
         .as_array()
@@ -889,11 +889,20 @@ pub async fn negotiate_call(host: &Host) -> Call {
 /// The same call with `extras` (identity IDs) who also accepted the
 /// invitation. Their devices connect later, through [`join_audio`].
 pub async fn negotiate_call_with(host: &Host, extras: &[&str]) -> Call {
+    negotiate_call_for(host, extras, &[]).await
+}
+
+/// The same call; the remote party's device may also do `remote_may`.
+pub async fn negotiate_call_for(host: &Host, extras: &[&str], remote_may: &[&str]) -> Call {
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let (remote_config, _) = host.device(
         &host.peer.identity_id,
         "replace-remote",
-        &["stream.subscribe", "stream.unsubscribe", "connection.end"],
+        &[
+            &["stream.subscribe", "stream.unsubscribe", "connection.end"],
+            remote_may,
+        ]
+        .concat(),
     );
     let people = std::iter::once(host.peer.identity_id.clone())
         .chain(extras.iter().map(|id| (*id).to_owned()))

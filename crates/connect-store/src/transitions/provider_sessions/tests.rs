@@ -6,6 +6,7 @@ use connect_protocol::{Limits, Operation, Outcome};
 use serde_json::json;
 mod incoming_custody;
 mod incoming_resolution;
+mod restored_copy;
 struct Fixture {
     // The runtime test Session host of an outbound fixture.
     _session_host: Option<crate::connection_control::TaskSessionHost>,
@@ -2570,16 +2571,9 @@ fn fresh_provider_dispatch_caps_original_attempt_by_shortened_current_credential
     let original_until = dispatch.expires_at();
     dispatch.admission = DispatchAdmission::OriginalResource;
     let shorter = original_until - 1;
-    let identity = AuthorityScope::identity(&f._ids[0], crate::AuthorityMode::Write).unwrap();
-    let writer = f.store.try_acquire_authority(&[identity]).unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute(
-        "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-        params![f.keys[0], shorter],
-    )
-    .changed();
-    drop(c);
-    drop(writer);
+    f.store
+        .observe_credential_expiry_for_test(&f._ids[0], &f.keys[0], shorter, || ())
+        .unwrap();
     let dispatch = f.store.provider_start_dispatch_admission(
         dispatch,
         &AuthorityWait::new(std::time::Duration::from_secs(1)),

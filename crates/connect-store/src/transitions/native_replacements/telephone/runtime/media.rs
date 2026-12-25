@@ -10,6 +10,7 @@ pub use programme::{
     TelephoneProgrammePeer, TelephoneProgrammePreparation,
 };
 mod signal;
+pub(crate) use lifetime::{ProjectionPurpose, TelephoneRoute};
 pub use lifetime::{
     TelephoneConnectionRuntimeObservation, TelephoneMediaOrigin, TelephoneMediaRead,
 };

@@ -262,6 +262,16 @@ pub(crate) fn refuse_retired_write(connection: &Connection) -> Result<()> {
     Err(Error::storage())
 }
 
+/// Work that an earlier installation left in the old tables can still settle
+/// there while an owner is mounted. Without one, nothing may settle it.
+pub(crate) fn refuse_unowned_settlement(connection: &Connection) -> Result<()> {
+    #[cfg(test)]
+    if retired_history::importing() {
+        return Ok(());
+    }
+    require_session_writer(connection)
+}
+
 /// Tests stand in for an earlier installation that did write these tables.
 #[cfg(test)]
 pub(crate) mod retired_history {

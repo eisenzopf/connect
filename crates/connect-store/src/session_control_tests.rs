@@ -1238,6 +1238,51 @@ fn invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller() {
     }
 }
 
+/// Every target is authorized before a repeated name is looked at, so the
+/// answer never tells the issuer that only the repeat was wrong.
+#[test]
+fn a_repeated_invitee_beside_a_target_out_of_reach_is_forbidden() {
+    let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
+    // Names are checked in sorted order, identities before participants. The
+    // target out of reach has the later participant ID, so it is checked last.
+    let (near, far) = if f.pids[1] < f.pids[2] {
+        (1, 2)
+    } else {
+        (2, 1)
+    };
+    let limited = f
+        .store
+        .issue(
+            &f.ids[0],
+            Scope::collaboration(vec![f.ids[0].clone(), f.ids[near].clone()]),
+            crate::now() + 300,
+        )
+        .unwrap()
+        .id;
+    let (one, alias, out) = (&f.ids[near], &f.pids[near], &f.pids[far]);
+    for (targets, code) in [
+        (vec![one, alias], "invalid-request"),
+        (vec![one, alias, out], "forbidden"),
+        (vec![one, out, alias], "forbidden"),
+        (vec![out, one, alias], "forbidden"),
+    ] {
+        let mut request = f.invite();
+        if let Action::Invite { participants, .. } = &mut request.action {
+            *participants = targets.into_iter().cloned().collect();
+        }
+        let before = Store::inspect_snapshot(f.store.path()).unwrap();
+        assert_eq!(
+            f.store
+                .execute(&limited, &Operation::SessionControl { request })
+                .unwrap_err()
+                .code,
+            code
+        );
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    }
+}
+
 #[test]
 fn identity_invitation_uses_only_current_membership_epoch_after_readmission() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};

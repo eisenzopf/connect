@@ -125,6 +125,14 @@ fn initialization_outstanding(c: &Connection, record: &str, mounted: bool) -> Re
     rows::unsettled(c, record)
 }
 
+/// The media attempt decides this original. A preparation that was stopped
+/// before its switch leaves only the provider, whose owner then reports.
+fn media_attempted(c: &Connection, row: &rows::Saved) -> Result<bool> {
+    Ok((row.native_consultation || !row.record.effects.is_empty())
+        && !(super::native_control::ending(c, &row.record.record_id)?
+            && row.record.effects.iter().all(|effect| effect.attempt == 0)))
+}
+
 /// What the live Session owner holds under the linked private Connection.
 #[derive(Clone, Copy)]
 struct HeldLeg<'a> {
@@ -162,6 +170,23 @@ impl Store {
         origin: &NativeConsultationOrigin,
         code: &str,
     ) -> Result<bool> {
+        self.end_native_consultation_initialization(origin, code, false)
+    }
+    /// The provider's owner reached its cleanup limit without observing the
+    /// provider's end. The original finishes unknown; a later close cannot
+    /// change it. Returns false when nothing is left to settle.
+    pub fn abandon_native_consultation_initialization(
+        &self,
+        origin: &NativeConsultationOrigin,
+    ) -> Result<bool> {
+        self.end_native_consultation_initialization(origin, "provider-end-unconfirmed", true)
+    }
+    fn end_native_consultation_initialization(
+        &self,
+        origin: &NativeConsultationOrigin,
+        code: &str,
+        unconfirmed: bool,
+    ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         if !owner.current()
             || origin.runtime != self.runtime_epoch()
@@ -182,10 +207,7 @@ impl Store {
             let row = rows::by_record(&c, &origin.record)?;
             // These facts are monotonic; ordinary completed media must not
             // acquire a new Conversation writer merely to reject settlement.
-            if row.record.state.terminal()
-                || row.native_consultation
-                || !row.record.effects.is_empty()
-            {
+            if row.record.state.terminal() || media_attempted(&c, &row)? {
                 return Ok(false);
             }
         }
@@ -212,11 +234,18 @@ impl Store {
         }
         let mounted = super::native_control::admission(&tx, &origin.record)?.is_some();
         if row.record.state.terminal()
-            || row.native_consultation
-            || !row.record.effects.is_empty()
-            || initialization_outstanding(&tx, &origin.record, mounted)?
+            || media_attempted(&tx, &row)?
+            || initialization_outstanding(&tx, &origin.record, mounted)? != unconfirmed
         {
             return Ok(false);
+        }
+        if unconfirmed {
+            let recorded = super::native_control::state(&owner, &origin.record)?;
+            if !mounted || recorded == Some(OperationState::Unknown) {
+                return Ok(false);
+            }
+            super::native_control::abandon(self, &tx, &row)?.commit(self, tx, || Ok(()))?;
+            return Ok(true);
         }
         let (state, code) = if row.record.cancel_requested {
             (OperationState::Cancelled, "cancelled")
@@ -449,10 +478,11 @@ impl Store {
         )?
         .ok_or_else(Error::forbidden)?;
         let expiry = row.record.expires_at.ok_or_else(Error::forbidden)?;
-        if !(row.record.state == OperationState::Accepted
-            || (row.record.state == OperationState::Preparing
-                && row.native_provider
-                && !row.native_consultation))
+        if row.record.cancel_requested
+            || !(row.record.state == OperationState::Accepted
+                || (row.record.state == OperationState::Preparing
+                    && row.native_provider
+                    && !row.native_consultation))
             || rows::request(&row)? != command.with_expiry(expiry)
         {
             return Err(Error::forbidden());

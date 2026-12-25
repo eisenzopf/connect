@@ -777,6 +777,38 @@ async fn invalid_preflight_has_no_transport_effect_and_signing_expiry_closes_nat
     assert!(RunningCanonicalServer::start(f.config).await.is_err());
 }
 
+/// The public record of one caller's operation, whichever owner holds it.
+async fn original_operation(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+    operation_id: &str,
+) -> rvoip_uctp::v2::payloads::OperationUpdated {
+    let mut config = canonical_http_config(f);
+    config.credential = credential.into();
+    let scope = connect_client::canonical::CommandScope {
+        conversation_id: Some(cid.into()),
+        ..Default::default()
+    };
+    connect_client::canonical::CanonicalHttpClient::open(config)
+        .await
+        .unwrap()
+        .operation_get(operation_id, scope)
+        .await
+        .unwrap()
+}
+
+/// An invitation hint names its source by an opaque ID that only the
+/// inviter's committed operation record determines. The SDK reports a digest.
+async fn invitation_source_sha256(f: &Fixture, cid: &str, operation_id: &str) -> String {
+    use sha2::Digest;
+    let original = original_operation(f, &f.client.credential, cid, operation_id).await;
+    assert_eq!(original.command_type.as_deref(), Some("session.invite"));
+    let record = sha2::Sha256::digest(original.record_id.unwrap().as_str().as_bytes());
+    let source = format!("sinv_{}", hex::encode(&record[..16]));
+    hex::encode(sha2::Sha256::digest(source.as_bytes()))
+}
+
 /// Start the freshly built helper once, before any SDK clock runs. The first
 /// launch of a new binary can take several seconds on macOS, and an SDK counts
 /// it against the caller's own deadline.

@@ -84,19 +84,22 @@ impl SessionLifetime {
 impl NativeMediaOrigin {
     /// Read a published offer only inside its original delivery interval.
     /// This observation does not retain the lease or confer media authority.
+    /// `public` says that this person left their private consultation for the
+    /// Session, so its two members are no longer the only readers. Whoever
+    /// joined after the offer still does not see it, as for any other one.
     pub(crate) fn session_publication(
         &self,
         actor: &Actor,
         member: &connect_protocol::membership::MemberView,
+        public: bool,
     ) -> Result<Option<connect_protocol::events::ConnectionState>> {
         let active = self.session_active().ok_or_else(Error::forbidden)?;
         if actor.identity_id != member.identity_id
             || !actor.permits("session_get")
             || !actor.permits_recipient(&active.actor.identity_id)
-            || !active
-                .audience
-                .offer()
-                .is_some_and(|a| a.addressed_to(member))
+            || !active.audience.offer().is_some_and(|audience| {
+                audience.addressed_to(member) || (public && audience.addressed_once_public(member))
+            })
             || !active.presence.active()
             || !active.current()
             || active.phase.load(Ordering::Acquire) != READY
@@ -118,6 +121,48 @@ impl NativeMediaOrigin {
         }))
     }
 
+    /// Whether a confirmed handoff used up the consultation that this leg was
+    /// signed for. An ordinary leg never had such an audience.
+    pub(crate) fn left_private_consultation(&self, c: &rusqlite::Connection) -> Result<bool> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        match active.view.private_consultation.as_deref() {
+            Some(record) => crate::transitions::private_execution::links::media::consumed(
+                c,
+                self.session_id(),
+                self.owner
+                    .upgrade()
+                    .ok_or_else(Error::forbidden)?
+                    .runtime_epoch(),
+                record,
+            ),
+            None => Ok(false),
+        }
+    }
+
+    /// The current streams of a connection that the caller has already shown
+    /// to this reader, with the control revision that they describe. Nothing
+    /// is listed once the connection stopped or was replaced.
+    pub(crate) fn published_streams(
+        &self,
+        parent: &mut connect_protocol::events::ConnectionState,
+    ) -> Result<Vec<connect_protocol::events::StreamState>> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        if !active.data_ready()
+            || self.connection_id() != parent.connection_id
+            || self.session_id() != parent.session_id
+            || self.generation() != parent.generation
+            || self.participant_id() != parent.participant_id
+            || self.membership_epoch() != parent.membership_epoch
+        {
+            return Ok(Vec::new());
+        }
+        let _control = active.control.lock().map_err(|_| Error::storage())?;
+        let revision = active.revision()?;
+        let streams = active.streams()?.current(revision, parent);
+        parent.stream_revision = Some(revision);
+        Ok(streams)
+    }
+
     pub(in crate::peer_authority::connection_media) fn session_active(
         &self,
     ) -> Option<&Arc<Active>> {
@@ -130,6 +175,18 @@ impl NativeMediaOrigin {
 }
 
 impl Active {
+    /// Still negotiating, for a member who will see the connection.
+    pub(in crate::peer_authority::connection_media) fn unlisted(
+        &self,
+        member: &connect_protocol::membership::MemberView,
+    ) -> bool {
+        self.phase.load(Ordering::Acquire) == PENDING
+            && self
+                .audience
+                .offer()
+                .is_some_and(|audience| audience.addressed_to(member))
+    }
+
     pub(in crate::peer_authority::connection_media) fn require_peer(
         &self,
         store: &Store,
