@@ -247,7 +247,7 @@ impl Store {
         if !target.credential_matches() || target.rtp_credential_projection.is_some() {
             return Err(Error::forbidden());
         }
-        let (view, mut scopes, mut expires_at) = active.facts()?;
+        let (view, mut scopes, mut expires_at) = active.media_facts()?;
         let source_view = if let Some(source) = source {
             current_owner(self, source)?;
             if target.session_id() != source.session_id()
@@ -258,7 +258,7 @@ impl Store {
                 return Err(Error::forbidden());
             }
             let publishing = source.session_active().ok_or_else(Error::forbidden)?;
-            let (source_view, dependencies, until) = publishing.facts()?;
+            let (source_view, dependencies, until) = publishing.media_facts()?;
             require_pair_recipient_ceilings(&active.actor, &publishing.actor, &view, &source_view)?;
             scopes.extend(dependencies);
             expires_at = expires_at.min(until);

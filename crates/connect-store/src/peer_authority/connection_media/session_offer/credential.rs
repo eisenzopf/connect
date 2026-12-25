@@ -131,7 +131,14 @@ impl NativeMediaOrigin {
         let old = self.session_active().ok_or_else(Error::forbidden)?;
         let revision = old.refresh_revision()?;
         let audience = old.control_audience()?;
-        meta.actor.require("connection.offer")?;
+        // Consent may keep key presses only. Such a signer renews the
+        // connection, and `media_facts` then refuses all of its media.
+        if !["connection.offer", "dtmf.send", "dtmf.receive"]
+            .iter()
+            .any(|operation| meta.actor.permits(operation))
+        {
+            return Err(Error::forbidden());
+        }
         if !audience.matches_principal(meta)
             || old.credential_epoch + 1 != self.credential_epoch
             || old.endpoint.tenant != meta.tenant_id

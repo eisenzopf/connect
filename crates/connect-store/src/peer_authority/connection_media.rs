@@ -795,7 +795,10 @@ fn facts_for_without_connection_dependency_in(
         if let Some(own) = own_unpublished_handoff {
             handoff_lifetime::require_no_other(store, c, origin, own)?;
         }
-        return active.facts();
+        return match purpose {
+            ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia => active.media_facts(),
+            ReadPurpose::Signal | ReadPurpose::Presence => active.facts(),
+        };
     }
     if origin.rtp_credential_projection.is_some() {
         crate::authority_facts::used_process_state();

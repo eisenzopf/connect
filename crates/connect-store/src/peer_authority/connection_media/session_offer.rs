@@ -215,6 +215,15 @@ impl Active {
         };
         Ok((view, self.scopes.to_vec(), deadline))
     }
+
+    /// Facts for reading, sending or routing audio and video. A renewed
+    /// signer that holds key-press permission only owns none of them.
+    pub(super) fn media_facts(
+        self: &Arc<Self>,
+    ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        self.actor.require("connection.offer")?;
+        self.facts()
+    }
 }
 
 /// Physical custody. The operation's journal result remains available after

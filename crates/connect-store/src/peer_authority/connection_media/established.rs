@@ -287,7 +287,7 @@ fn attach_format_keys(
 fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) -> Result<()> {
     if let Some(active) = origin.session_active() {
         current_owner(store, origin)?;
-        let (view, _, _) = active.facts()?;
+        let (view, _, _) = active.media_facts()?;
         return Rights::capture(&view).map(|_| ());
     }
     if origin.attempt.current(c, store)?.is_some()

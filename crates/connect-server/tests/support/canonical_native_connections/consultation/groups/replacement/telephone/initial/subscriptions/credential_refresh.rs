@@ -124,14 +124,15 @@ pub(in super::super) async fn exercise(
         // original, even though the in-memory Begin no longer needs SQLite.
         let actor = store.authenticate(&f.client.credential).unwrap();
         let mut scope = actor.scope.clone();
-        scope.operations.retain(|op| op != "connection.offer");
+        // Key presses alone renew a connection, so the refused successor
+        // may neither offer nor send or receive them.
+        const NEEDED: [&str; 3] = ["connection.offer", "dtmf.send", "dtmf.receive"];
+        scope.operations.retain(|op| !NEEDED.contains(&op.as_str()));
         let denied = store
             .issue(&actor.identity_id, scope, actor.expires_at)
             .unwrap();
-        assert!(!store
-            .authenticate(&denied.token)
-            .unwrap()
-            .permits("connection.offer"));
+        let successor = store.authenticate(&denied.token).unwrap();
+        assert!(!NEEDED.iter().any(|op| successor.permits(op)));
         crate::canonical_native_connections::dtmf::bind_fixture_successor(
             f,
             &f.client,
@@ -141,7 +142,7 @@ pub(in super::super) async fn exercise(
         let refused = client.refresh_credential(denied.token).await;
         assert!(
             matches!(refused, Err(ClientError::Application(ref problem)) if problem.code == "forbidden"),
-            "a successor without connection.offer must fail before physical cut"
+            "a successor that may neither offer nor use key presses must fail before physical cut"
         );
         assert!(Arc::ptr_eq(&original, &live()));
         check_storage(&sql);

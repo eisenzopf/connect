@@ -84,7 +84,7 @@ impl Capture {
                 return Err(Error::forbidden());
             }
             let active = origin.session_active().ok_or_else(Error::forbidden)?;
-            let (view, scopes, expires) = active.facts()?;
+            let (view, scopes, expires) = active.media_facts()?;
             anchor_keys(origin, &view, &mut keys);
             keys.extend(active.keys().cloned());
             attach_recipient_key(origin, active.actor(), &mut keys);

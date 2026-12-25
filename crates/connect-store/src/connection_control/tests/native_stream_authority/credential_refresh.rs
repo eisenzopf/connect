@@ -162,6 +162,138 @@ fn session_refresh_stages_the_selected_pair_without_sql_or_early_public_access()
     assert!(!staged.packet_epoch().current());
 }
 
+/// A person may agree to key presses only. The connection takes that signer,
+/// and from then on neither carries nor receives audio, nor makes an offer.
+/// The first person hears the second; `actor` is the one who renews.
+fn key_press_only_renewal(actor: usize, kept: impl Fn(&str) -> bool) {
+    let (f, _, leases) = signal_fixture::native_pair();
+    let store = &f.store;
+    let _watcher = store.start_media_authorization_watcher().unwrap();
+    let (listener, speaker) = (leases[0].origin(), leases[1].origin());
+    let original = leases[actor].origin();
+    let format = crate::EstablishedRtpFormat::new("audio", "opus").unwrap();
+    let solo = crate::EstablishedRtpFootprint {
+        target: [format.clone()].into_iter().collect(),
+        source: None,
+    };
+    let pair = crate::EstablishedRtpFootprint {
+        source: Some([format].into_iter().collect()),
+        ..solo.clone()
+    };
+    let route = |to, from: Option<&_>, footprint| {
+        store.try_install_native_selected_rtp(to, from, footprint, |_| Ok(()))
+    };
+    let audio = route(listener, Some(speaker), &pair).unwrap();
+    let own = route(original, None, &solo).unwrap();
+    let unrelated = route(leases[1 - actor].origin(), None, &solo).unwrap();
+    let mut request = f.enrolled_request(actor, "another-call");
+    // The same new call is allowed until the consent takes effect.
+    drop(admit(&f, &request).unwrap());
+    let offer = request.clone();
+
+    let mut scope = store.revalidate(&f.keys[actor]).unwrap().scope;
+    scope.operations.retain(|operation| kept(operation));
+    scope.operations.push("dtmf.send".into());
+    let next = bind_scoped_successor(&f, &mut request, actor, scope);
+    let current = store.revalidate(&next).unwrap();
+    assert!(current.permits("dtmf.send") && !current.permits("connection.offer"));
+    let (proof, plan) = admission(&f, &request, original);
+    let renewed = plan.targets()[0].next().clone();
+    let (to, from) = if actor == 0 {
+        (&renewed, speaker)
+    } else {
+        (listener, &renewed)
+    };
+    let attempt = store
+        .prepare_native_credential_refresh(&plan, &proof, "key-press-only")
+        .unwrap();
+    for (to, from, footprint) in [(to, Some(from), &pair), (&renewed, None, &solo)] {
+        let staged = store
+            .stage_native_credential_selected_rtp(
+                &plan,
+                &attempt,
+                &proof,
+                to,
+                from,
+                footprint,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(staged.is_none(), "the renewal kept a media route");
+    }
+    store
+        .begin_native_credential_refresh(&attempt, &plan, &proof)
+        .unwrap();
+    let receipt = attempt
+        .applied(BTreeMap::from([(original.offer_record_id().into(), 2)]))
+        .unwrap();
+    store
+        .record_native_credential_refresh_applied(&receipt)
+        .unwrap();
+    drop(proof);
+
+    let (live, _) = store.session_roster(&f.cid, "session").unwrap();
+    assert!(
+        live.iter().any(|origin| Arc::ptr_eq(origin, &renewed)),
+        "the connection stays up under its new signer"
+    );
+    assert!(!audio.packet_epoch().current());
+    assert!(!own.packet_epoch().current());
+    assert!(unrelated.packet_epoch().current());
+    fn refused<T>(result: crate::Result<T>) {
+        assert_eq!(result.err().unwrap().code, "forbidden");
+    }
+    refused(store.try_native_media_read(&renewed, None));
+    refused(store.try_native_media_read(to, Some(from)));
+    // No later rebuild of the same routes may bring the audio back.
+    refused(route(to, Some(from), &pair));
+    refused(route(&renewed, None, &solo));
+    let mut offer = offer;
+    offer.credentials = vec![next];
+    refused(admit(&f, &offer));
+}
+
+#[test]
+fn a_listener_renewed_with_key_presses_only_hears_nothing_and_offers_nothing() {
+    key_press_only_renewal(0, |operation| operation == "connect:control");
+}
+
+#[test]
+fn a_speaker_renewed_with_key_presses_only_is_heard_by_nobody() {
+    key_press_only_renewal(1, |operation| operation == "connect:control");
+}
+
+/// The missing right to offer decides, whatever else the signer still holds.
+#[test]
+fn a_renewal_without_the_right_to_offer_cannot_reach_audio_through_other_rights() {
+    for actor in [0, 1] {
+        key_press_only_renewal(actor, |operation| operation != "connection.offer");
+    }
+}
+
+#[test]
+fn a_renewal_that_could_do_nothing_on_the_connection_is_refused() {
+    let (f, mut request, leases) = signal_fixture::native_pair();
+    let mut scope = f.store.revalidate(&f.keys[0]).unwrap().scope;
+    scope.operations.retain(|operation| {
+        !matches!(
+            operation.as_str(),
+            "connection.offer" | "dtmf.send" | "dtmf.receive"
+        )
+    });
+    bind_scoped_successor(&f, &mut request, 0, scope);
+    let error = f
+        .store
+        .admit_native_credential_refresh(
+            &request,
+            std::slice::from_ref(leases[0].origin()),
+            &AuthorityWait::new(Duration::from_secs(2)),
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "forbidden");
+}
+
 #[test]
 fn credential_admission_cancels_while_the_original_primary_sql_owner_is_held() {
     let (f, request, original, _) = setup();
