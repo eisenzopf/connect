@@ -401,6 +401,7 @@ async fn production_a_readmitted_guest_is_heard_only_after_a_new_choice() {
         .unwrap();
     let gone = peers.remove(GUEST);
     let removal = json!({"participant_id":gone.participant,"reason":"removed for now"});
+    let asked = tokio::time::Instant::now();
     peers[PA]
         .client
         .participant_change(
@@ -411,8 +412,16 @@ async fn production_a_readmitted_guest_is_heard_only_after_a_new_choice() {
         )
         .await
         .unwrap();
+    // The removal itself ends the removed person's connection. Nothing of the
+    // earlier membership is left to refuse the next one.
     wait_slots(&f, 2).await;
+    let gap = asked.elapsed();
+    eprintln!("removed connection ended {gap:?} after the removal was sent");
+    assert!(gap < Duration::from_secs(1), "{gap:?}");
     let _ = gone.client.shutdown().await;
+    // The two who stay keep their call.
+    probe(&mut peers, RA, &[PA], "others-after-the-removal").await;
+    probe(&mut peers, PA, &[RA], "others-answer-after-the-removal").await;
     let again = admit(
         &f,
         &mut peers[PA].client,
@@ -427,6 +436,8 @@ async fn production_a_readmitted_guest_is_heard_only_after_a_new_choice() {
     .await;
     peers.push(again);
     probe(&mut peers, GUEST, &[], "readmitted-guest-not-chosen").await;
+    probe(&mut peers, RA, &[PA], "others-after-the-readmission").await;
+    probe(&mut peers, PA, &[RA], "others-answer-after-the-readmission").await;
     for (receiver, name) in [(RA, "first-chooses-again"), (PA, "second-chooses-again")] {
         let other = RA + PA - receiver;
         let sources = [other, GUEST];
@@ -465,5 +476,82 @@ async fn production_a_later_guest_who_only_listens_cannot_be_chosen() {
     probe(&mut peers, RA, &[PA, GUEST], "listener-listens").await;
     refused(&f, &mut peers, &cid, RA, GUEST, "first-wants-the-listener").await;
     probe(&mut peers, PA, &[RA, GUEST], "call-goes-on").await;
+    end_disjoint_private_fixture(f, peers, cid).await;
+}
+
+/// Somebody consulted in private is removed from the conversation and added
+/// again. The removal ends the private talk; the person who comes back is in
+/// the public call like anybody who joins, and holds nothing of it.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_a_removed_consultant_comes_back_outside_the_consultation_they_left() {
+    const CONSULTED: usize = 2;
+    let (f, mut peers, cid) = public_call().await;
+    let consulted = enroll(&f, &mut peers[PA].client, &cid, "consulted", 238, false).await;
+    peers.push(consulted);
+    let group = begin(&f, &mut peers, &cid, "consult-removed", PA, RA, CONSULTED).await;
+    probe(&mut peers, PA, &[CONSULTED], "private-asks").await;
+    probe(&mut peers, CONSULTED, &[PA], "private-answers").await;
+    wait_state(&f, &group.key.id, &group.command.operation_id, true).await;
+    assert_eq!(installed_private_endpoints(&f), 2);
+    let connections = || {
+        let now = f.server.service.canonical_runtime_snapshot().unwrap();
+        now.connections
+    };
+    let before = connections();
+    let gone = peers.remove(CONSULTED);
+    let owner = f.server.store.authenticate(&f.client.credential).unwrap();
+    let admin = owner.credential_id;
+    let revision = f.server.store.membership_snapshot(&admin, &cid).unwrap();
+    let removal = connect_protocol::membership::MembershipRequest {
+        operation_id: "remove-consulted".into(),
+        conversation_id: cid.clone(),
+        expected_revision: revision.revision,
+        change: connect_protocol::membership::MembershipAction::Remove {
+            participant_id: gone.participant.clone(),
+            reason: Some("removed for now".into()),
+        },
+    };
+    let service = f.server.service.clone();
+    service.execute_membership(admin, removal).await.unwrap();
+    wait_slots(&f, before - 1).await;
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    while installed_private_endpoints(&f) != 0 {
+        assert!(
+            tokio::time::Instant::now() < end,
+            "the private talk outlives the removed consultant"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = gone.client.shutdown().await;
+    let record = status(&f, &group.key.id, &group.command.operation_id).await;
+    eprintln!("consultation after the removal: {:?}", record.state);
+    let again = admit(
+        &f,
+        &mut peers[PA].client,
+        &cid,
+        "consulted-again",
+        239,
+        true,
+        IdentityKind::Human,
+        gone.identity.clone(),
+        party_with_capabilities(&f, &gone.identity, 239, true, vec!["audio".into()]),
+    )
+    .await;
+    peers.push(again);
+    assert_eq!(installed_private_endpoints(&f), 0);
+    probe(&mut peers, CONSULTED, &[], "readmitted-not-chosen").await;
+    hear(
+        &f,
+        &mut peers,
+        &cid,
+        CONSULTED,
+        &[RA, PA],
+        "readmitted-hears",
+    )
+    .await;
+    probe(&mut peers, PA, &[RA, CONSULTED], "public-again").await;
+    probe(&mut peers, RA, &[PA, CONSULTED], "public-answer").await;
+    probe(&mut peers, CONSULTED, &[], "readmitted-still-not-chosen").await;
     end_disjoint_private_fixture(f, peers, cid).await;
 }

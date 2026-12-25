@@ -196,15 +196,25 @@ pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
             serde_json::from_value(json!({})).unwrap(),
         )
         .unwrap();
-    page.items
-        .into_iter()
-        .find_map(|item| match item {
-            connect_protocol::events::SnapshotItem::Connection(c) if c.connection_id == id => {
-                c.stream_revision
+    let listed: Vec<_> = page
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            connect_protocol::events::SnapshotItem::Connection(c) => {
+                Some((c.connection_id.clone(), c.state.clone(), c.stream_revision))
             }
             _ => None,
         })
-        .unwrap_or_else(|| panic!("no ready connection {id}"))
+        .collect();
+    listed
+        .iter()
+        .find_map(|(connection, _, revision)| (connection == id).then_some(*revision).flatten())
+        .unwrap_or_else(|| {
+            panic!(
+                "no ready connection {id}: {listed:?}, more pages: {}",
+                page.has_more
+            )
+        })
 }
 
 /// A participant's Session role as the Session's owner reports it now.
