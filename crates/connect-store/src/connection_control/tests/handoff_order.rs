@@ -12,6 +12,7 @@ use connect_protocol::transitions::{
 use std::{collections::BTreeSet, sync::Arc};
 
 mod prepared_agent;
+mod private_tones;
 
 fn get(store: &Store, key: &str, operation: &str) -> OperationRecord {
     let action = OperationAction::Get {
@@ -171,12 +172,19 @@ fn deciding(store: &Store, runtime: &str, person: &NativeMediaOrigin) -> String 
 
 /// Four people in one call, each on an ordinary signed connection.
 pub(super) async fn call() -> (Fixture, Vec<crate::SessionOfferLease>) {
-    let mut f = Fixture::new();
+    call_where_all_may(&[]).await
+}
+
+/// The same call, in which everybody has these permissions as well.
+async fn call_where_all_may(more: &[&str]) -> (Fixture, Vec<crate::SessionOfferLease>) {
+    let audio = vec!["audio".into(), "video".into()];
+    let mut f = Fixture::with_identity_kinds(audio, [(); 3].map(|()| IdentityKind::Human));
     for index in 0..4 {
         handoff_preparation::grant(&mut f, index);
         let key = &f.keys[index];
         let mut operations = f.store.revalidate(key).unwrap().scope.operations;
         operations.push("operation.cancel".into());
+        operations.extend(more.iter().map(|name| (*name).to_owned()));
         f.set_operations(key, &operations);
     }
     f.store.load_runtime_memberships().unwrap();
