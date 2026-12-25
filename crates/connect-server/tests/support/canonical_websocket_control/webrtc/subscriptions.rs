@@ -36,6 +36,27 @@ fn record(
 ) -> connect_protocol::transitions::OperationRecord {
     original_record(f, &c.credential, op)
 }
+/// A role change belongs to the running Session, which answers its issuer.
+/// The Store has no row for it. Returns the whole completed answer.
+async fn role_receipt(f: &Fixture, cid: &str, op: &str) -> String {
+    let mut http = connect_client::canonical::CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    session_start::settled(&mut http, cid, op).await;
+    let row = http
+        .operation_get(
+            op,
+            connect_client::canonical::CommandScope {
+                conversation_id: Some(cid.into()),
+                session_id: Some("http3-media-session".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.state, rvoip_uctp::v2::OperationState::Completed);
+    format!("{row:?}")
+}
 async fn completed(
     f: &Fixture,
     c: &CanonicalClientConfig,
@@ -670,7 +691,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         audible(&mut audio_b, 1).await;
         let observer = role_command(&cid, &recipient, "observer", "rtc-observe-b", topology);
         command(&mut first, observer.clone()).await;
-        let receipt = completed(&f, &f.client, "rtc-observe-b").await;
+        let receipt = role_receipt(&f, &cid, "rtc-observe-b").await;
         let (observer_topology, role) = session_role_snapshot(&mut first, &cid, &recipient).await;
         assert_eq!(role, "observer");
         assert_eq!(observer_topology, topology + 1);
@@ -691,7 +712,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         let mut replay = observer.clone();
         replay["id"] = json!(uuid::Uuid::new_v4().to_string());
         command(&mut first, replay).await;
-        assert_eq!(record(&f, &f.client, "rtc-observe-b"), receipt);
+        assert_eq!(role_receipt(&f, &cid, "rtc-observe-b").await, receipt);
         assert_eq!(
             session_role_snapshot(&mut first, &cid, &recipient).await,
             (observer_topology, "observer".into())
@@ -707,7 +728,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
             ),
         )
         .await;
-        completed(&f, &f.client, "rtc-restore-b").await;
+        role_receipt(&f, &cid, "rtc-restore-b").await;
         projected_role(&f, &recipient, &original_core_role).await;
         assert_eq!(
             session_role_snapshot(&mut first, &cid, &recipient).await,
@@ -726,7 +747,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         let mut replay = observer;
         replay["id"] = json!(uuid::Uuid::new_v4().to_string());
         command(&mut first, replay).await;
-        assert_eq!(record(&f, &f.client, "rtc-observe-b"), receipt);
+        assert_eq!(role_receipt(&f, &cid, "rtc-observe-b").await, receipt);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
             f.server

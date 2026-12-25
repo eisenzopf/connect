@@ -32,6 +32,9 @@ pub(crate) struct Host {
     ready: OnceCell<()>,
     #[cfg(test)]
     pub(super) silenced: std::sync::atomic::AtomicUsize,
+    /// A test holds back the renewal, so that only a request can publish.
+    #[cfg(test)]
+    renewal: tokio::sync::Mutex<()>,
 }
 
 /// The named fault point after an end's private attempt is committed.
@@ -910,10 +913,19 @@ impl Server {
     /// can retire the replacement before it is installed. That change has no
     /// owner of its own yet, so this one follows it. Each pass needs another
     /// commit. A slow or failed read is not an answer yet: the people in the
-    /// call wait for it, up to one limit for the whole renewal, instead of being
-    /// hung up. A request of theirs that reads the conversation meanwhile
-    /// publishes the next roster itself. Every other failure is final.
+    /// call wait for it instead of being hung up, up to one limit for all reads
+    /// of this renewal. Installing what was read is outside that limit, because
+    /// stopping halfway would leave some people withdrawn and nobody published.
+    /// Every other failure is final.
+    ///
+    /// Some requests publish the next roster themselves meanwhile: a command on
+    /// the call itself (invite, accept, leave, end, role), the status of one,
+    /// closing the conversation and starting a private consultation. Others
+    /// only wait for this renewal: mute, subscriptions, key presses, device
+    /// moves and handoffs.
     async fn renew_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<()> {
+        #[cfg(test)]
+        let _turn = self.membership_writer()?.host.renewal.lock().await;
         let until = tokio::time::Instant::now() + RENEWAL_LIMIT;
         loop {
             let provision = answered(&self.media.store, &self.stop, until, || {

@@ -2,6 +2,8 @@
 use super::*;
 mod commit;
 use crate::canonical_media::webrtc::RtcInvocation;
+#[cfg(feature = "test-support")]
+pub(crate) use commit::HeldStart;
 use connect_store::NativeReadyObservation;
 use rvoip_core::{
     ids::ParticipantId,

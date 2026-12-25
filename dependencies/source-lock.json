@@ -4292,6 +4292,18 @@
       "path": "patches/rvoip/connect-sip-operation-limit-after-standstill.patch",
       "sha256": "61db908d3a77b1a10dbd2fc521b4e18e733626768dae6bab07113415159703f9",
       "source": "Give a SIP operation its time once more when its limit woke at least half a second late, because the process stood still. The second limit is hard."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-binding-index-release.patch",
+      "sha256": "4a6e165425e6fa23ba5f436a06f56a880c2db182a24fba3e697db692e17255e0",
+      "source": "Record the release of the received-DTMF binding index and of the audio adoption slot. A final device or handoff cut that another holder refused waits for that release instead of ending; nothing is timed or retried blindly."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-simultaneous-admission.patch",
+      "sha256": "ebf87c9018d726c8c768a90156242e86a365e8164bfe227399bd730e84b27928",
+      "source": "Admit a person whose media is already prepared although somebody else joined, left or changed role meanwhile. Every check of the first preparation runs again at the current revision, and a change of the person's own place still refuses. Before, the refusal ended their connection."
     }
   ]
 }

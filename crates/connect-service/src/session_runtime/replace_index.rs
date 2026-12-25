@@ -136,6 +136,20 @@ impl Index {
             })
     }
 
+    /// The entry a status answer may describe. `target` ends as soon as the
+    /// result is being saved, because nothing may act on the move any more.
+    /// The answer still says "committing" then, so what it describes stays
+    /// readable until the finished record replaces it.
+    pub(super) fn reported(&self, record: &str) -> Option<&Live> {
+        let entry = self.originals.get(self.by_record.get(record)?)?;
+        (entry.accepted.as_ref()?.record_id == record
+            && entry.prepared
+            && entry.finished.is_none()
+            && entry.replayed.is_none()
+            && !entry.closed)
+            .then_some(entry)
+    }
+
     pub(super) fn remember(&mut self, original: &OriginalId, limit: usize) {
         let Some(entry) = self.originals.get(original) else {
             return;

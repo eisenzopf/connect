@@ -128,6 +128,8 @@ pub(crate) struct Runtime {
     pub(crate) tone_gate:
         std::sync::Mutex<Option<Arc<crate::canonical_native_dtmf::gate::ToneGate>>>,
     #[cfg(feature = "test-support")]
+    pub(crate) held_start: crate::canonical_webrtc::HeldStart,
+    #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
@@ -515,6 +517,8 @@ impl Runtime {
             busy_handoff_cuts: Default::default(),
             #[cfg(feature = "test-support")]
             tone_gate: Default::default(),
+            #[cfg(feature = "test-support")]
+            held_start: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]

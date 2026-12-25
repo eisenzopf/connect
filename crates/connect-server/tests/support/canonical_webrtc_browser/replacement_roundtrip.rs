@@ -232,7 +232,8 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
             assert_eq!(candidate.state,if phase==0 {"retired"}else{"ready"});
             assert_eq!(candidate.endpoint_id,if phase==0 {target_endpoint.as_str()}else{original_endpoint.as_str()});
             assert_eq!(candidate.device_id,if phase==0 {target.device_id.as_str()}else{f.client.device_id.as_str()});
-            assert_eq!(candidate.generation,phase as u64+2);
+            // Its retirement raises the generation once more (canonical-http.md).
+            assert_eq!(candidate.generation,phase as u64+2+u64::from(phase==0));
             assert_eq!((source.participant_id.as_str(),candidate.participant_id.as_str()),(mine.as_str(),mine.as_str()));
             assert_eq!(proof["generation"],phase as u64+2);assert_eq!(proof["readiness"]["video"]["decoder_startup"],"fresh-peer-first-decoded-frame");
             assert!(proof["readiness"]["audio"]["decoded_samples"].as_u64().unwrap()>=960);

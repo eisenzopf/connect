@@ -2,6 +2,7 @@
 //! On a cold read the finish owns a historical release, never a live
 //! allocation or an effect reconstructed from a client-provided marker.
 use super::*;
+use crate::canonical_media::owner_move::NativeMove;
 use crate::session_runtime::replace::observation::ReplacementObservation;
 use connect_protocol::{
     replacement_receiver_video_release::PresentationFloor, transitions::OperationState,
@@ -9,66 +10,54 @@ use connect_protocol::{
     webrtc_video_receive_reservation::Intent,
 };
 
-impl Service {
-    pub(super) fn replacement_observation(
-        &self,
-        record: OperationRecord,
-        original: &ReplacementObservation,
-        get: bool,
-    ) -> Result<OperationObservation> {
-        let mut response = OperationObservation {
-            record,
-            session_prepared: Some(false),
-            intent: None,
-            phase: None,
-            bridge: None,
-        };
-        if !get {
-            return Ok(response);
-        }
-        let record = &response.record;
-        if record.record_id != original.scope.record
-            || record.operation_id != original.scope.operation
-        {
+pub(super) fn observation(
+    record: OperationRecord,
+    plan: Option<std::sync::Arc<NativeMove>>,
+    original: &ReplacementObservation,
+) -> Result<OperationObservation> {
+    let mut response = OperationObservation {
+        record,
+        session_prepared: Some(false),
+        intent: None,
+        phase: None,
+        bridge: None,
+    };
+    let record = &response.record;
+    if record.record_id != original.scope.record || record.operation_id != original.scope.operation
+    {
+        return Err(Error::forbidden());
+    }
+    if record.state == OperationState::Accepted {
+        return Ok(response);
+    }
+    let prepared = record.state == OperationState::Preparing
+        && !record.cancel_requested
+        && plan.as_ref().is_some_and(|p| p.prepared_for(record));
+    response.session_prepared = Some(prepared);
+    let Some(saved) = original.video.as_deref() else {
+        return Ok(response);
+    };
+    let intent = crate::canonical_media::owner_video::wire(saved);
+    intent.validate()?;
+    if record.state == OperationState::Completed {
+        completed_video(&mut response, &intent, saved.precut_bridge)?;
+    } else if let Some(plan) = plan.filter(|_| {
+        prepared
+            || matches!(
+                record.state,
+                OperationState::Ready | OperationState::Committing
+            )
+    }) {
+        response.phase = plan.video_phase()?;
+        response.bridge = plan.bridge_snapshot();
+        if prepared && !plan.prepared_for(record) {
             return Err(Error::forbidden());
         }
-        if record.state == OperationState::Accepted {
-            return Ok(response);
-        }
-        let plan = self
-            .canonical_runtime
-            .get()
-            .and_then(|r| r.replacer.get())
-            .and_then(|r| r.native_plan(&record.record_id));
-        let prepared = record.state == OperationState::Preparing
-            && !record.cancel_requested
-            && plan.as_ref().is_some_and(|p| p.prepared_for(record));
-        response.session_prepared = Some(prepared);
-        let Some(saved) = original.video.as_deref() else {
-            return Ok(response);
-        };
-        let intent = crate::canonical_media::owner_video::wire(saved);
-        intent.validate()?;
-        if record.state == OperationState::Completed {
-            completed_video(&mut response, &intent, saved.precut_bridge)?;
-        } else if let Some(plan) = plan.filter(|_| {
-            prepared
-                || matches!(
-                    record.state,
-                    OperationState::Ready | OperationState::Committing
-                )
-        }) {
-            response.phase = plan.video_phase()?;
-            response.bridge = plan.bridge_snapshot();
-            if prepared && !plan.prepared_for(record) {
-                return Err(Error::forbidden());
-            }
-        } else {
-            return Ok(response);
-        }
-        response.intent = Some(intent);
-        Ok(response)
+    } else {
+        return Ok(response);
     }
+    response.intent = Some(intent);
+    Ok(response)
 }
 
 /// A completed reserved cut always has a sealed video observation, even

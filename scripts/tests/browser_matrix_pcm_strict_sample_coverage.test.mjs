@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pcmIdentity,strictPcmIdentity,PcmSampleLedger,pcmSampleCoverage} from '../lib/browser_matrix_pcm.mjs';
+import {pcmIdentity,strictPcmIdentity,toneBreak,PcmSampleLedger,pcmSampleCoverage} from '../lib/browser_matrix_pcm.mjs';
 import {transitionCoverage} from '../lib/media_transition_coverage.mjs';
 const tones=[440,660,880,1100];
 const tone=(hz,phase=0,start=832,end=960,amplitude=.15)=>Float32Array.from({length:960},(_,i)=>i>=start&&i<end?amplitude*Math.sin(2*Math.PI*hz*(i-start)/48000+phase):0);
@@ -187,4 +187,35 @@ test('leading1 crossing requires an actual original same-coordinate previous non
  const unknown=new PcmSampleLedger();assert.equal(push(unknown,b).available_samples,959,'No guessed previous sign');
  const ledger=new PcmSampleLedger();push(ledger,a);assert.equal(push(ledger,b,{timestamp:20000,at:20}).available_samples,960);
  const foreign=new PcmSampleLedger();push(foreign,a);assert.equal(push(foreign,b,{owner:'foreign',timestamp:20000,at:20}).available_samples,959);
+});
+// The same oscillator before and after a loss, with another phase and an exact
+// silence between, as a browser plays it.
+const broken=(hz,phase,at,gap,amplitude=.15)=>Float32Array.from({length:960},(_,i)=>i>=at&&i<at+gap?0:
+ amplitude*Math.sin(2*Math.PI*hz*i/48000+(i<at?0:phase)));
+const breaks=visit=>{
+ for(let expected=0;expected<4;expected++)for(let step=0;step<8;step++)for(const gap of [0,120,240,480])
+  for(const at of [100,200,320,480,700])if(at+gap<=960)visit(expected,step*Math.PI/4,at,gap);
+};
+test('a gap or a jump in the expected tone is lost audio of its own length',()=>{
+ let refused=0;
+ breaks((expected,phase,at,gap)=>{
+  const samples=broken(tones[expected],phase,at,gap);
+  if(strictPcmIdentity(samples,expected).identified)return;
+  refused++;const found=toneBreak(samples,expected);
+  assert.equal(found.only_expected_tone,true);
+  if(gap)assert.ok(found.lost_samples>=gap&&found.lost_samples<gap+96,`${found.lost_samples} for ${gap}`);
+  assert.ok(!tones.some((_,other)=>other!==expected&&strictPcmIdentity(samples,other).identified));
+ });
+ assert.ok(refused>20);
+});
+test('another person is never explained as a gap, alone or under the expected tone',()=>{
+ breaks((expected,phase,at,gap)=>{
+  const wrong=(expected+1)%4,alone=broken(tones[wrong],phase,at,gap),mine=broken(tones[expected],phase,at,gap);
+  assert.equal(toneBreak(alone,expected).only_expected_tone,false);
+  for(const level of [1,.5]){
+   const mixed=mine.map((value,i)=>value+level*broken(tones[wrong],0,at,gap)[i]);
+   assert.equal(strictPcmIdentity(mixed,expected).identified,false);
+   assert.equal(toneBreak(mixed,expected).only_expected_tone,false);
+  }
+ });
 });

@@ -64,6 +64,16 @@ fn reason(error: &ParticipantControlError) -> &'static str {
     }
 }
 
+/// A wait with nothing recorded ends the move, so name what was busy.
+fn waiting(stage: &'static str, busy: &StreamControlError, refused: &metadata_release::Refused) {
+    tracing::debug!(
+        stage,
+        reason = %busy,
+        recorded = refused.len(),
+        "Replacement cut waits for a busy resource"
+    );
+}
+
 fn resources(
     token: &PreparedManagedCut,
     held: &Invocation,
@@ -159,7 +169,10 @@ impl Prepared {
                 metadata_release::recording(|| resources(&token, &held, issued, successor));
             let (bank, pair) = match selected {
                 Ok(resources) => resources,
-                Err(StreamControlError::MetadataBusy | StreamControlError::Backpressure) => {
+                Err(
+                    error @ (StreamControlError::MetadataBusy | StreamControlError::Backpressure),
+                ) => {
+                    waiting("resources", &error, &refused);
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -202,6 +215,9 @@ impl Prepared {
             drop(bank);
             let (outcome, post) = match result {
                 Err(error) if metadata_contended(&error) => {
+                    if let ParticipantControlError::Media(busy) = &error {
+                        waiting("final-authority", busy, &refused);
+                    }
                     token = entering.take().ok_or_else(Error::forbidden)?;
                     drop(pair);
                     root.wait_release(&cancel, refused).await?;
@@ -216,6 +232,7 @@ impl Prepared {
                     return Err(Error::forbidden());
                 }
                 Ok(ManagedCutAttempt::StillUnpublished(same)) => {
+                    waiting("core", same.reason(), &refused);
                     token = same.into_prepared();
                     drop(pair);
                     root.wait_release(&cancel, refused).await?;
