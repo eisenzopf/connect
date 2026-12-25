@@ -53,13 +53,15 @@ impl Child {
 }
 
 impl Directory {
-    /// The next dials that one append may free. They share a tenant.
-    fn due_unanswered(
+    /// The next dials that one append may free. They share a tenant. `tried`
+    /// are those that an earlier append of this pass could not free.
+    pub(super) fn due_unanswered(
         &self,
         session: Option<&str>,
         copy: &str,
         runtime: &str,
         at: i64,
+        tried: &HashSet<String>,
     ) -> Vec<(String, String, Freed)> {
         let mut tenant = None;
         self.unsettled
@@ -67,7 +69,7 @@ impl Directory {
             .filter_map(|id| {
                 let child = self.children.get(id)?;
                 let mine = session.is_none_or(|s| child.start.source.session_id == s);
-                if !mine || tenant.is_some_and(|t| t != &child.tenant) {
+                if !mine || tried.contains(id) || tenant.is_some_and(|t| t != &child.tenant) {
                     return None;
                 }
                 let decided = child.unanswered(copy, runtime, at).ok()?;
@@ -104,7 +106,7 @@ impl Store {
     /// Free the dials that nobody answered, of one Session or all. A start
     /// calls this once after it settled what the earlier runtime left open.
     pub(crate) fn free_unanswered_calls(&self, session: Option<&str>) -> Result<usize> {
-        let mut freed = 0;
+        let (mut freed, mut tried) = (0, HashSet::new());
         loop {
             let batch = {
                 let owner = self.require_runtime_owner()?;
@@ -117,29 +119,37 @@ impl Store {
                     self.authority.state_identity(),
                     self.runtime_epoch(),
                     crate::now(),
+                    &tried,
                 )
             };
             if batch.is_empty() {
                 return Ok(freed);
             }
-            match self.free_batch(batch)? {
-                // Others settled them all in between. The next look decides.
-                0 => return Ok(freed),
-                more => freed += more,
-            }
+            // A dial that this append can't free is not offered again, so the
+            // pass ends, and it still reaches the dials of every other tenant.
+            tried.extend(batch.iter().map(|(id, ..)| id.clone()));
+            freed += self.free_batch(batch)?;
         }
     }
 
     /// One append for the whole batch, or nothing.
     fn free_batch(&self, batch: Vec<(String, String, Freed)>) -> Result<usize> {
         let mut scopes = Vec::new();
-        {
+        let batch = {
             let c = self.connection()?;
-            for (_, record, _) in &batch {
-                scopes.extend(crate::transitions::admission::mutation_row_scopes(
-                    &crate::transitions::rows::unlisted(&c, record)?,
-                )?);
-            }
+            // A dial whose record can't be read stays held. The others go on.
+            batch
+                .into_iter()
+                .filter(|(_, record, _)| {
+                    crate::transitions::rows::unlisted(&c, record)
+                        .and_then(|row| crate::transitions::admission::mutation_row_scopes(&row))
+                        .map(|found| scopes.extend(found))
+                        .is_ok()
+                })
+                .collect::<Vec<_>>()
+        };
+        if batch.is_empty() {
+            return Ok(0);
         }
         let guard = self.acquire_authority(
             &crate::AuthorityScope::merged(&scopes)?,
@@ -193,12 +203,21 @@ impl Store {
             state.sip.publish(env.sip, child, env.seal);
         }
         drop(state);
+        // The release is committed. A hold that can't be taken off here is
+        // taken off at the next start, and must not keep the others.
+        let mut kept = 0;
         for start in &ended {
             let (cid, sid) = (&start.source.conversation_id, &start.source.session_id);
-            self.retire_provider_release(cid, sid, format!("sip:{}", start.record))?;
+            if let Err(error) =
+                self.retire_provider_release(cid, sid, format!("sip:{}", start.record))
+            {
+                kept += 1;
+                tracing::warn!(code = %error.code, "A freed telephone call keeps its hold until the next start");
+            }
         }
         tracing::warn!(
             calls = ended.len(),
+            kept,
             "Freed the space of telephone calls that nobody answered before the server stopped"
         );
         Ok(ended.len())

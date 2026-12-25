@@ -386,3 +386,27 @@ fn a_recorded_answer_or_a_running_dial_is_never_released_by_the_server() {
     apply(&mut s, Action::Fence).unwrap();
     assert!(apply_at(&mut s, freed(|_| {}), i64::MAX).is_err());
 }
+
+#[test]
+fn a_dial_that_could_not_be_freed_does_not_hide_the_dials_of_other_tenants() {
+    const OVER: i64 = 10 + 60 + 32 + 32;
+    let mut s = unanswered_dial(Some(60));
+    apply(&mut s, Action::Fence).unwrap();
+    let mut other = (*s.sip.children["record"]).clone();
+    other.tenant = "other-tenant".into();
+    s.sip.children.insert("zz-other".into(), Arc::new(other));
+    s.sip.unsettled.insert("zz-other".into());
+    let due = |tried: &[&str]| {
+        let tried = tried.iter().map(|id| id.to_string()).collect();
+        s.sip
+            .due_unanswered(None, "this-copy", LATER, OVER, &tried)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect::<Vec<_>>()
+    };
+    // One append takes the dials of one tenant.
+    assert_eq!(due(&[]), ["record"]);
+    // Whatever became of those, the next look reaches the other tenant.
+    assert_eq!(due(&["record"]), ["zz-other"]);
+    assert!(due(&["record", "zz-other"]).is_empty());
+}
