@@ -193,6 +193,8 @@ impl NativeMove {
         let from = Attachment::new(from.as_str()).map_err(denied)?;
         let to = Attachment::new(to.as_str()).map_err(denied)?;
         let track = TrackId::new(kind(medium)).map_err(denied)?;
+        let old = Attachment::new(self.source.origin.runtime_connection_id()).map_err(denied)?;
+        let new = Attachment::new(self.candidate.as_str()).map_err(denied)?;
         let current = runtime
             .session_owner
             .get()
@@ -209,6 +211,17 @@ impl NativeMove {
                             "Private replacement direction refused");
                     }
                     selected && permitted
+                } else if from == new || to == new {
+                    // The new device takes over what the replaced one had with
+                    // this person. A choice without a stream admits nothing.
+                    if medium != Medium::Audio || !self.moves_others() {
+                        return false;
+                    }
+                    let others = self.edges.others();
+                    let was = |id: &Attachment| if id == &new { &old } else { id }.clone();
+                    others.chose(&from, &to)
+                        || (others.holds(s, &was(&from), &was(&to))
+                            && s.permits_replacement_receive(&self.original, &from, &to, &track))
                 } else {
                     s.directed_witness(&from, &to, &track)
                         .is_some_and(|edge| edge.current())

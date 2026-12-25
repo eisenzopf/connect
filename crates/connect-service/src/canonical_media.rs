@@ -48,6 +48,7 @@ mod owner_execution;
 mod owner_final_current;
 mod owner_members;
 mod owner_observation;
+mod owner_others;
 mod owner_packets;
 mod owner_program;
 mod owner_ready;
@@ -1491,6 +1492,22 @@ impl MediaPolicy for Policy {
                 })
             {
                 return Some(result);
+            }
+        }
+        if let (Transport::Quic | Transport::WebTransport, MediaPurpose::Receive { source }) =
+            (transport, &scope.purpose)
+        {
+            let carried = match self.staged_targets.active(&source.connection) {
+                Ok(Some(staged)) => staged
+                    .routes()
+                    .admit_other(scope, source, transport, binding),
+                Ok(None) => self.entry(&source.connection).ok().and_then(|entry| {
+                    entry.routes.admit_other(scope, source, transport, binding)
+                }),
+                Err(error) => return Some(Err(error)),
+            };
+            if carried.is_some() {
+                return carried;
             }
         }
         self.current_private_rtp_packet(scope, transport, binding)

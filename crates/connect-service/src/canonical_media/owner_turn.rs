@@ -130,6 +130,17 @@ fn resources(
         }
     }
     let start = &held.started()?.start;
+    // Core and the Session name the same people, or somebody changed since.
+    if held.root.moves_others() {
+        let (new, name) = (&held.root.candidate, |id: &connect_session_runtime::ConnectionId| {
+            ConnectionId::from_string(id.as_str())
+        });
+        let heard = issued.add_receivers.iter().map(|e| (new.clone(), name(&e.source)));
+        let hearing = issued.switch_sources.iter().map(|e| (name(&e.receiver), new.clone()));
+        if heard.chain(hearing).collect::<BTreeSet<_>>() != requirements.replacement_audio_edges {
+            return Err(StreamControlError::Authority);
+        }
+    }
     let pair = Pair::stage(
         held,
         &issued.attempt,
@@ -197,11 +208,15 @@ impl Prepared {
                 result = token.wait_for_current_warm_claim() => result.map_err(|_| Error::forbidden())?,
             }
             root.check_cut(issued)?;
+            // Held until this turn ends, so nobody can lose a right between
+            // the proof and the switch.
+            let proofs = root.prove_others(&runtime, successor, &cancel).await?;
             let (selected, refused) =
                 metadata_release::recording(|| resources(&token, &held, issued, successor));
             let (bank, pair) = match selected {
                 Ok(resources) => resources,
                 Err(StreamControlError::MetadataBusy | StreamControlError::Backpressure) => {
+                    drop(proofs);
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -226,7 +241,7 @@ impl Prepared {
                     phase: ReplacementPhase::Commit,
                     plan: Some(plan.media()),
                 };
-                let current = Current::capture(&held, binding, &bank, &pair)?;
+                let current = Current::capture(&held, binding, &bank, &pair, &proofs)?;
                 let authority = held.current(&scope)?;
                 started.lifecycle.begin_movement();
                 Ok::<_, ParticipantControlError>(runtime.core.try_commit_prepared_managed_cut(
@@ -242,6 +257,7 @@ impl Prepared {
                 ))
             });
             drop(bank);
+            drop(proofs);
             let (outcome, post) = match result {
                 Err(error) if metadata_contended(&error) => {
                     token = entering.take().ok_or_else(Error::forbidden)?;

@@ -236,13 +236,82 @@ impl Store {
         source: Option<&NativeMediaOrigin>,
         held: Option<&Arc<AuthorityGuardSet>>,
     ) -> Result<NativeMediaRead> {
-        let owner = current_owner(self, target)?;
         let active = target.session_active().ok_or_else(Error::forbidden)?;
+        let publishing = source
+            .map(|source| source.session_active().ok_or_else(Error::forbidden))
+            .transpose()?;
+        self.offered_media_read((target, active), source.zip(publishing), held, |owner| {
+            source.map_or(Ok(()), |source| require_private_scope(owner, target, source))
+        })
+    }
+
+    /// The right that a prepared device and one other person have to one
+    /// direction of audio, before the switch publishes that device. Exactly one
+    /// of `target` and `source` is the prepared device. It is read from the
+    /// device's own signed admission, never from `previous`, the device it
+    /// replaces. `previous` only says where a private talk would exclude the
+    /// two. This read is a proof for the switch and admits no packet.
+    pub fn try_prepared_successor_read(
+        &self,
+        previous: &NativeMediaOrigin,
+        target: &NativeMediaOrigin,
+        source: &NativeMediaOrigin,
+    ) -> Result<NativeMediaRead> {
+        let receiving = matches!(&target.attempt, NativeMediaAdmission::Runtime(runtime)
+            if runtime.activated.published().is_none());
+        let (prepared, other) = if receiving {
+            (target, source)
+        } else {
+            (source, target)
+        };
+        let NativeMediaAdmission::Runtime(runtime) = &prepared.attempt else {
+            return Err(Error::forbidden());
+        };
+        if runtime.private.is_some()
+            || runtime.activated.published().is_some()
+            || runtime.activated.predecessor() != previous.connection_id()
+            || prepared.runtime_successor_current() != Some(true)
+            || other.connection_id() == previous.connection_id()
+        {
+            return Err(Error::forbidden());
+        }
+        let staged = runtime.activated.active();
+        let current = other.session_active().ok_or_else(Error::forbidden)?;
+        let (to, from) = if receiving {
+            (staged, current)
+        } else {
+            (current, staged)
+        };
+        let read = self.offered_media_read((target, to), Some((source, from)), None, |owner| {
+            if receiving {
+                require_private_scope(owner, previous, source)
+            } else {
+                require_private_scope(owner, target, previous)
+            }
+        })?;
+        if !read.permits_subscriptions()
+            || !read.source().is_some_and(|view| {
+                connect_protocol::session_control::role_permits_rtp_source(&view.presence_role)
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(read)
+    }
+
+    fn offered_media_read(
+        &self,
+        (target, active): (&NativeMediaOrigin, &Arc<Active>),
+        source: Option<(&NativeMediaOrigin, &Arc<Active>)>,
+        held: Option<&Arc<AuthorityGuardSet>>,
+        private_scope: impl FnOnce(&InstallationOwnership) -> Result<()>,
+    ) -> Result<NativeMediaRead> {
+        let owner = current_owner(self, target)?;
         if !target.credential_matches() || target.rtp_credential_projection.is_some() {
             return Err(Error::forbidden());
         }
         let (view, mut scopes, mut expires_at) = active.facts()?;
-        let source_view = if let Some(source) = source {
+        let source_view = if let Some((source, publishing)) = source {
             current_owner(self, source)?;
             if target.session_id() != source.session_id()
                 || target.conversation_id() != source.conversation_id()
@@ -251,7 +320,6 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            let publishing = source.session_active().ok_or_else(Error::forbidden)?;
             let (source_view, dependencies, until) = publishing.facts()?;
             require_pair_recipient_ceilings(&active.actor, &publishing.actor, &view, &source_view)?;
             scopes.extend(dependencies);
@@ -268,9 +336,7 @@ impl Store {
         };
         // Consult and return may change the private pair while acquiring
         // the merged interval. Inspect it only with both scopes held.
-        if let Some(source) = source {
-            require_private_scope(&owner, target, source)?;
-        }
+        private_scope(&owner)?;
         let read = NativeMediaRead {
             _live: None,
             _source_live: None,

@@ -1,6 +1,11 @@
 //! One managed native cut. No owner, permission, or resource guards
 //! survive a cold wait. Only Core can return a reusable preparation.
-use super::{owner_continuation::Invocation, owner_move::NativeMove, *};
+use super::{
+    owner_continuation::Invocation,
+    owner_move::NativeMove,
+    owner_others::{is_audio, Stale},
+    *,
+};
 use crate::{
     canonical_runtime::Runtime, lock_release,
     session_runtime::replace_participant_control::HeldPhase,
@@ -22,6 +27,22 @@ pub(super) struct Prepared {
     pub(super) cancel: CancellationToken,
     pub(super) plan: ManagedAudioDeviceReplacementPlan,
     pub(super) token: PreparedManagedCut,
+    /// What the Session holds now. It can name fewer people than the plan that
+    /// was dispatched, under the same attempt.
+    pub(super) issued: CutPlan,
+}
+
+/// Why no cut was prepared.
+pub(super) enum Unprepared {
+    Refused,
+    /// Whose newest selection the Session needs before it plans again.
+    Behind(Arc<Connection>),
+}
+
+impl From<Error> for Unprepared {
+    fn from(_: Error) -> Self {
+        Self::Refused
+    }
 }
 
 impl NativeMove {
@@ -31,9 +52,18 @@ impl NativeMove {
         let old = self.source.origin.runtime_connection_id();
         let remote = self.retained.origin.runtime_connection_id();
         let new = self.candidate.as_str();
-        // The pair profile may not silently drop another receiver, track,
-        // private consultation, or an unrelated retiring attachment.
+        // A move may not silently drop another receiver, track, private
+        // consultation, or an unrelated retiring attachment. Anybody besides
+        // the retained person is matched with the captured set below.
+        let others = self.moves_others();
+        let further = |edge: &connect_session_runtime::Edge| {
+            others
+                && is_audio(edge)
+                && edge.source.as_str() != remote
+                && edge.receiver.as_str() != remote
+        };
         let exact = |edges: &[connect_session_runtime::Edge], from: &str, to: &str, video: bool| {
+            let edges: Vec<_> = edges.iter().filter(|edge| !further(edge)).collect();
             edges.len() == 1 + usize::from(video)
                 && edges
                     .iter()
@@ -48,7 +78,7 @@ impl NativeMove {
             .get()
             .is_some_and(|active| active.start.target.presence_role == "observer");
         let switches = if observer {
-            !self.publishes_video() && issued.switch_sources.is_empty()
+            !self.publishes_video() && issued.switch_sources.iter().all(further)
         } else {
             self.edges.local_current()
                 && exact(&issued.switch_sources, old, remote, self.publishes_video())
@@ -61,7 +91,27 @@ impl NativeMove {
         } else {
             exact(&issued.remove, remote, old, self.receives_video())
         };
+        let heard = issued.add_receivers.iter().map(|edge| {
+            let mut edge = edge.clone();
+            edge.receiver = self.edges.replaced().clone();
+            edge
+        });
+        let moved: Vec<_> = issued
+            .switch_sources
+            .iter()
+            .cloned()
+            .chain(heard)
+            .filter(further)
+            .collect();
+        let captured = self.edges.others();
         if issued.attempt.original != self.original
+            || !captured.match_plan(moved.iter())
+            || !captured.current()
+            || !issued
+                .remove
+                .iter()
+                .filter(|edge| further(edge))
+                .all(|edge| edge.source.as_str() == old || edge.receiver.as_str() == old)
             || !matches!(issued.fence_senders.as_slice(), [id] if id.as_str() == old)
             || !switches
             || !exact(&issued.add_receivers, remote, new, self.receives_video())
@@ -75,7 +125,12 @@ impl NativeMove {
         Ok(runtime)
     }
 
-    pub(super) async fn prepare_cut(self: &Arc<Self>, issued: &CutPlan) -> Result<Prepared> {
+    pub(super) async fn prepare_cut(
+        self: &Arc<Self>,
+        issued: &CutPlan,
+    ) -> std::result::Result<Prepared, Unprepared> {
+        let runtime = self.current()?;
+        self.recapture_others(&runtime)?;
         let runtime = self.check_cut(issued)?;
         let preparation = self.prepared.get().ok_or_else(Error::forbidden)?;
         let cancel = preparation.cancellation();
@@ -130,7 +185,13 @@ impl NativeMove {
                 plan.with_private_consultation(&pair.handle)
                     .map_err(|_| Error::forbidden())?
             }
-            _ => return Err(Error::forbidden()),
+            _ => return Err(Unprepared::Refused),
+        };
+        // Everybody else in the call goes along, or is left out because they
+        // lost their own part, in Core and in the Session alike.
+        let (plan, issued) = match self.settle_others(&runtime, plan, issued)? {
+            Ok(settled) => settled,
+            Err(Stale::Behind(person)) => return Err(Unprepared::Behind(person)),
         };
         let held = Invocation {
             root: self.clone(),
@@ -154,13 +215,13 @@ impl NativeMove {
             })
             .await?;
         let token = tokio::select! {
-            _ = self.cancel.cancelled() => return Err(Error::forbidden()),
-            _ = cancel.cancelled() => return Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(self.deadline) => return Err(Error::forbidden()),
+            _ = self.cancel.cancelled() => return Err(Unprepared::Refused),
+            _ = cancel.cancelled() => return Err(Unprepared::Refused),
+            _ = tokio::time::sleep_until(self.deadline) => return Err(Unprepared::Refused),
             result = runtime.core.prepare_staged_managed_cut(facts) =>
                 result.map_err(|_| Error::forbidden())?,
         };
-        self.check_cut(issued)?;
+        self.check_cut(&issued)?;
         Ok(Prepared {
             runtime,
             held,
@@ -168,6 +229,7 @@ impl NativeMove {
             cancel,
             plan,
             token,
+            issued,
         })
     }
 

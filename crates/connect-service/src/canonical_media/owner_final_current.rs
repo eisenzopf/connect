@@ -30,6 +30,8 @@ pub(super) struct Current<'a> {
     cancelled: CancellationToken,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
+    /// The rights of everybody else who is carried along, still held.
+    proofs: &'a [NativeMediaRead],
 }
 
 impl<'a> Current<'a> {
@@ -38,6 +40,7 @@ impl<'a> Current<'a> {
         attempt: ManagedAttemptBinding<'a>,
         resources: &'a FinalResourceBank,
         pair: &'a Pair,
+        proofs: &'a [NativeMediaRead],
     ) -> ControlResult<Self> {
         let start = &invocation.started()?.start;
         if attempt.record != start.record
@@ -73,6 +76,7 @@ impl<'a> Current<'a> {
             cancelled,
             owners,
             principals,
+            proofs,
         })
     }
 
@@ -111,6 +115,7 @@ impl<'a> Current<'a> {
                 .cancellation(),
             owners,
             principals,
+            proofs: &[],
         })
     }
     fn sip(&self) -> Option<&'a SipCurrentMediaRoute<'a>> {
@@ -158,6 +163,8 @@ impl<'a> Current<'a> {
             && root.membership.current()
             && !root.endpoint.withdrawn()
             && root.edges.remote_current()
+            && root.edges.others().current()
+            && self.proofs.iter().all(NativeMediaRead::current)
             && (if observer { !root.publishes_video() } else { root.edges.local_current() })
             && root.video_selected()
             && !root.source.physical_retirement.peer_ended()

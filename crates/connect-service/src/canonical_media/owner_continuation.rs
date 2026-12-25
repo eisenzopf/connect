@@ -27,6 +27,13 @@ impl HeldAuthority for Authority {
         let root = self.0.upgrade().ok_or(LiveRefusal::Stale)?;
         let i = Invocation { root, phase };
         i.started().map_err(|_| LiveRefusal::Forbidden)?;
+        // The preparation copies what the old device hears at this moment.
+        if matches!(i.phase, HeldPhase::AudioPreroll { .. }) {
+            let runtime = i.root.runtime.upgrade().ok_or(LiveRefusal::Stale)?;
+            i.root
+                .recapture_others(&runtime)
+                .map_err(|_| LiveRefusal::Forbidden)?;
+        }
         Ok(Box::new(i))
     }
 }
@@ -94,9 +101,13 @@ impl Invocation {
         if let Ok(incumbent) = self.root.incumbent(id) {
             return Ok(incumbent.clone());
         }
-        // Applying an audience checks everyone in the call. Only these two
-        // control phases may answer for somebody whose device is not moving.
-        if !matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_)) {
+        // Applying an audience checks everyone in the call, and the audio
+        // preparation everyone whom the old device hears. No other phase may
+        // answer for somebody whose device is not moving.
+        let preparing = matches!(self.phase, HeldPhase::AudioPreroll { .. });
+        if !matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_))
+            && !(preparing && self.root.moves_others())
+        {
             return Err(StreamControlError::Authority);
         }
         let runtime = self
