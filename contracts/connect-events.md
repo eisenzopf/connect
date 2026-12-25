@@ -161,3 +161,7 @@ the full set of accepted Participants for initial activation. After start,
 one such flow can resume the same engagement without another start.
 Private flow, stale generation and allocation without flow cannot resume it.
 Expiry still requires the absence of a permitted pending negotiation.
+An offer admitted before the deadline brings its own: its first verified flow
+resumes the call until that offer expires, also after a late answer. Without
+flow by then, or once its rights or its device are gone, the Session ends as
+`reconnect-grace-expired`. A device admitted after the deadline is refused.

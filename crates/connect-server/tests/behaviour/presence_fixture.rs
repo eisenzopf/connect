@@ -276,6 +276,18 @@ pub async fn offer_device(
     cid: &str,
     connection: &str,
 ) -> Result<(), String> {
+    let handle = silent_device(client, cid, connection).await?;
+    flow(client, handle).await;
+    Ok(())
+}
+
+/// A device that completes its offer and sends nothing yet. `Ok` has the
+/// stream for its audio.
+pub async fn silent_device(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+) -> Result<u16, String> {
     let capabilities = json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"});
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -342,9 +354,8 @@ pub async fn offer_device(
         .unwrap();
     let handle = answer.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
         .as_u64()
-        .unwrap() as u16;
-    flow(client, handle).await;
-    Ok(())
+        .unwrap();
+    Ok(handle as u16)
 }
 
 /// About 0.6 s of real PCMU datagrams on one stream.

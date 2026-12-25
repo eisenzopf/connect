@@ -8,6 +8,7 @@ mod interruption;
 mod invitations;
 mod replay;
 mod replies;
+mod returning;
 mod terminal_commit;
 use cancellation::cancel;
 

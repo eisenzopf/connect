@@ -351,3 +351,11 @@ The [previous release](v3-before-abort-applied.yaml) keeps its first 265
 transition rows intact. Original handoff records for its SHA-256
 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
 remain readable under the release catalog.
+
+## December 24 · The deadline of an offer made in time
+
+No row changes. `graceInTime` in `ORCH-END/resume-public-flow` and
+`ORCH-END/resume-negotiating` compares the real time with the deadline that
+applies to that device. This is the reconnect deadline, or the expiry of the
+device's own offer if that offer was admitted before the reconnect deadline.
+`ORCH-END/grace-expiry` waits for the same offer through `remainingSessionEmpty`.

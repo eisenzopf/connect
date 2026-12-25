@@ -176,8 +176,12 @@ async fn position(f: &Fixture, cid: &str) -> String {
 /// How a Session ends when nobody comes back in time.
 const NOBODY_CAME_BACK: (u64, &str) = (408, "reconnect-grace-expired");
 
-/// Every public end of this Session after `cursor`.
-async fn ends(f: &Fixture, cid: &str, mut cursor: String) -> Vec<(u64, String)> {
+/// The public events of this Conversation after `cursor`.
+async fn events(
+    f: &Fixture,
+    cid: &str,
+    mut cursor: String,
+) -> Vec<connect_protocol::events::JournalData> {
     let mut found = Vec::new();
     loop {
         let query = serde_json::from_value(json!({"after": cursor, "limit": 50})).unwrap();
@@ -191,16 +195,33 @@ async fn ends(f: &Fixture, cid: &str, mut cursor: String) -> Vec<(u64, String)> 
         .unwrap()
         .unwrap();
         assert!(!page.resync_required);
-        for event in page.events {
-            if let connect_protocol::events::JournalData::SessionEnded(end) = event.data {
-                found.push((end.reason_code, end.reason));
-            }
-        }
+        found.extend(page.events.into_iter().map(|event| event.data));
         if !page.has_more {
             return found;
         }
         cursor = page.cursor;
     }
+}
+
+/// Every public end of this Session after `cursor`.
+async fn ends(f: &Fixture, cid: &str, cursor: String) -> Vec<(u64, String)> {
+    let events = events(f, cid, cursor).await.into_iter();
+    events
+        .filter_map(|event| match event {
+            connect_protocol::events::JournalData::SessionEnded(end) => {
+                Some((end.reason_code, end.reason))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether this participant was announced as joined after `cursor`.
+async fn joined(f: &Fixture, cid: &str, cursor: String, who: &str) -> bool {
+    events(f, cid, cursor).await.iter().any(|event| {
+        matches!(event, connect_protocol::events::JournalData::SessionParticipantJoined(v)
+            if v.participant.participant_id == who)
+    })
 }
 
 /// Nobody comes back, and the Store refuses to save the end. The Session still
@@ -340,6 +361,62 @@ async fn an_explicit_end_during_grace_is_immediate() {
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "end must not wait for grace"
+    );
+    source.close();
+    peer.close();
+    f.server.shutdown().await.unwrap();
+}
+
+/// Somebody comes back in time, and their first audio arrives when the time
+/// is over. They are in the same call again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_audio_after_the_deadline_resumes_the_call_for_an_offer_made_in_time() {
+    let f = start(1).await;
+    let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
+    let before = position(&f, &call.cid).await;
+    everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
+    everyone_away(&f, &call).await;
+    let handle = silent_device(&mut source, &call.cid, "source-slow")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_ne!(session_view(&f, &call.cid).await.unwrap().state, "ended");
+    flow(&source, handle).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !joined(&f, &call.cid, before.clone(), &call.source_pid).await {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "nobody hears that they are back"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ends(&f, &call.cid, before).await.is_empty());
+    assert_eq!(session_view(&f, &call.cid).await.unwrap().state, "active");
+    source.close();
+    peer.close();
+    f.server.shutdown().await.unwrap();
+}
+
+/// The same without any audio. The call ends when that offer does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_offer_made_in_time_that_stays_silent_does_not_hold_the_call_for_ever() {
+    let f = start(1).await;
+    let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
+    let before = position(&f, &call.cid).await;
+    everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
+    everyone_away(&f, &call).await;
+    silent_device(&mut source, &call.cid, "source-silent")
+        .await
+        .unwrap();
+    let view = eventually(&f, &call.cid, Duration::from_secs(45), |v| {
+        v.as_ref().is_some_and(|v| v.state == "ended")
+    })
+    .await
+    .unwrap();
+    assert_eq!(view.state, "ended", "a silent device holds the call open");
+    assert_eq!(
+        ends(&f, &call.cid, before).await,
+        [(NOBODY_CAME_BACK.0, NOBODY_CAME_BACK.1.to_owned())]
     );
     source.close();
     peer.close();
