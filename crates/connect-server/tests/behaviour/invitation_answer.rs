@@ -100,3 +100,38 @@ async fn an_answer_over_http_reaches_the_app_that_invited() {
     other.close();
     f.server.shutdown().await.unwrap();
 }
+
+/// In a burst more answers can come than the queue to the callers holds. Each
+/// caller still hears each answer once, without asking again.
+#[tokio::test]
+async fn answers_that_did_not_fit_the_queue_still_reach_the_app_that_invited() {
+    let f = start(30).await;
+    let token = peer_token(&f);
+    let call = accepted_call(&f, &token).await;
+    let mut peer = CanonicalHttpClient::open(http_as(&f, &token))
+        .await
+        .unwrap();
+    let mut caller = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let capabilities = json!({"audio":["g.711-mu"]});
+    let payload = json!({"by":call.peer_pid,"capabilities_answer":capabilities});
+    for (sid, full) in [("burst-one", true), ("burst-two", true), ("quiet", false)] {
+        f.server.service.fill_decision_queue_for_test(full).unwrap();
+        let request = invite(&mut caller, &call, sid).await;
+        peer.session_command(Request {
+            operation_id: format!("{sid}-answer"),
+            conversation_id: call.cid.clone(),
+            session_id: sid.into(),
+            by_participant: None,
+            expected_revision: Some(0),
+            action: Action::Accept {
+                capabilities: capabilities.clone(),
+            },
+        })
+        .await
+        .unwrap();
+        hears(&mut caller, sid, &request, &payload).await;
+        silent(&mut caller).await;
+    }
+    caller.close();
+    f.server.shutdown().await.unwrap();
+}

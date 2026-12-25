@@ -97,12 +97,12 @@ impl Service {
         let Some(batch) = self.delivery_index()?.batch(&session_id, &record_id) else {
             return Ok(());
         };
-        if let (Some(caller), Some(source)) = (caller, batch.first()) {
+        if let Some(caller) = caller.filter(|_| !batch.is_empty()) {
             runtime
                 .invitation_callers
                 .lock()
                 .map_err(|_| Error::storage())?
-                .register(&registry, source, &caller, self.store.limits().connections)?;
+                .register(&registry, &batch, &caller, self.store.limits().connections)?;
         }
         let service = Arc::downgrade(self);
         let stop = runtime.stop.clone();

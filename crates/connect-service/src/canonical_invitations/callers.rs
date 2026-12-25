@@ -44,6 +44,8 @@ struct Registration {
     session: String,
     expires: tokio::time::Instant,
     attempted: BTreeSet<String>,
+    /// Everybody whom this request invited.
+    invited: Arc<[Source]>,
 }
 #[derive(Default)]
 pub(crate) struct Callers {
@@ -60,11 +62,12 @@ impl Callers {
     pub(crate) fn register(
         &mut self,
         registry: &ReachabilityRegistry,
-        source: &Source,
+        invited: &Arc<[Source]>,
         caller: &Caller,
         capacity: usize,
     ) -> Result<()> {
         self.prune();
+        let source = invited.first().ok_or_else(Error::forbidden)?;
         if caller.owner.subject != source.offer.issuer.identity
             || caller.operation != source.offer.operation
             || caller.conversation != source.offer.conversation_id
@@ -100,6 +103,7 @@ impl Callers {
                 session: caller.session.clone(),
                 expires: tokio::time::Instant::now() + Duration::from_secs(60),
                 attempted: Default::default(),
+                invited: invited.clone(),
             };
         } else {
             if count >= capacity.saturating_mul(16) || entries.len() >= 64 {
@@ -116,6 +120,7 @@ impl Callers {
                 session: caller.session.clone(),
                 expires: tokio::time::Instant::now() + Duration::from_secs(60),
                 attempted: Default::default(),
+                invited: invited.clone(),
             });
         }
         Ok(())
@@ -132,6 +137,23 @@ impl Callers {
                 && e.scope(Scope::Session) == Some(entry.session.as_str())
                 && entry.route.same_physical_admission(peer)
         })
+    }
+    /// Decisions that some waiting request has not heard of yet.
+    pub(crate) fn unheard(&mut self) -> Vec<Source> {
+        self.prune();
+        let mut found = BTreeMap::new();
+        for entry in self.sources.values().flatten() {
+            for source in entry.invited.iter() {
+                let target = source.target_participant_id();
+                if !entry.attempted.contains(target)
+                    && matches!(source.resolved().as_deref(), Some(Resolution::Decided(_)))
+                {
+                    let key = (source.invitation_id().to_owned(), target.to_owned());
+                    found.entry(key).or_insert_with(|| source.clone());
+                }
+            }
+        }
+        found.into_values().collect()
     }
     fn claim(&mut self, source: &Source) -> Vec<(RouteHandle, String, String)> {
         self.prune();
