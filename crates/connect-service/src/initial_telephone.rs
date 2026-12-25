@@ -700,7 +700,7 @@ impl Runner {
         // Another phone of this Session that answered at the same moment
         // finishes its admission first, or waits for this one. The revision is
         // read inside the turn, so that phone cannot make it stale.
-        let _turn = self
+        let turn = self
             .turns
             .take(sid.as_str(), [&runtime.stop, &cancel], deadline)
             .await
@@ -781,6 +781,8 @@ impl Runner {
             )
             .await
             .map_err(|error| { tracing::debug!(target:"connect_service::initial_telephone",?error,"Guarded initial admission refused"); Error::forbidden() })?;
+        // Admitted or refused: the next phone of this Session may go on.
+        drop(turn);
         leg.admitted.set(joined).map_err(|_| Error::forbidden())?;
         // Core admission is already observed. Retain this exact owned leg and
         // retry only its durable metadata, never originate/admit a second call.
