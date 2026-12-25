@@ -4,6 +4,7 @@ use super::*;
 use connect_durable as durable;
 use std::sync::Arc;
 
+mod browser;
 mod catalog;
 mod end;
 mod lifetime_wake;
@@ -55,6 +56,16 @@ pub(super) async fn try_issue(
     plan: &crate::PreparedOffer,
     changed: bool,
 ) -> durable::Result<durable::Done<(durable::Accepted, durable::EffectKey)>> {
+    issue_for(writer, owner, plan, changed, 30).await
+}
+
+async fn issue_for(
+    writer: &durable::Durable,
+    owner: durable::PrincipalKey,
+    plan: &crate::PreparedOffer,
+    changed: bool,
+    seconds: i64,
+) -> durable::Result<durable::Done<(durable::Accepted, durable::EffectKey)>> {
     let view = plan.view();
     let intent = plan.intent().clone();
     let member = &view.session.actor;
@@ -87,7 +98,7 @@ pub(super) async fn try_issue(
                 digest: &digest,
                 session: None,
                 terminal_reserve: Some(5),
-                expires_at: Some((crate::now() + 30) * 1000),
+                expires_at: Some((crate::now() + seconds) * 1000),
                 journal: Some(address),
             };
             let durable::Accept::New(handle) = tx.accept_with_source(request, Some(&source))?

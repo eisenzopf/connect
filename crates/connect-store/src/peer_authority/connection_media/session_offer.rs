@@ -31,6 +31,8 @@ pub(crate) use selection::appearance;
 mod selector;
 mod signed;
 mod streams;
+mod transport;
+pub(in crate::peer_authority) use transport::session_owned;
 mod wake;
 pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
@@ -284,10 +286,7 @@ impl SessionOfferLease {
     pub fn candidate(&self) -> Result<Arc<RuntimeCandidate>> {
         if !self.current()
             || self.active.phase.load(Ordering::Acquire) != PENDING
-            || !matches!(
-                self.active.endpoint.transport,
-                EndpointTransport::Quic | EndpointTransport::Webtransport
-            )
+            || !session_owned(&self.active.endpoint.transport)
         {
             return Err(Error::forbidden());
         }

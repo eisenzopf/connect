@@ -13,6 +13,14 @@ use connect_protocol::{
     },
 };
 
+#[path = "browser_commands.rs"]
+mod browser_commands;
+#[path = "browser_cost.rs"]
+mod browser_cost;
+#[path = "browser_custody.rs"]
+mod browser_custody;
+#[path = "membership_change.rs"]
+mod membership_change;
 #[path = "../../canonical_native_connections/identities.rs"]
 mod party;
 
@@ -530,9 +538,20 @@ fn request(cid: &str, operation: &str, revision: u64, action: Action) -> Request
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_private_audio() {
-    let mut call = browser_call().await;
+/// The browser agent's accepted request for a private talk with a consultant
+/// who has no media yet.
+struct Consultation {
+    agent: CanonicalClient,
+    consultant: CanonicalClient,
+    config: CanonicalClientConfig,
+    endpoint: String,
+    target: String,
+    controller: CanonicalHttpClient,
+    consult: TransitionCommand,
+    origin: connect_store::NativeConsultationOrigin,
+}
+
+async fn consultation(call: &mut Call) -> Consultation {
     let (f, cid) = (&call.f, call.cid.clone());
     let store = f.server.store.clone();
     let admin = store.authenticate(&f.admin).unwrap().credential_id;
@@ -640,6 +659,33 @@ async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_
     let origin = store
         .native_consultation_origin(&key.id, consult.clone())
         .unwrap();
+    Consultation {
+        agent,
+        consultant,
+        config,
+        endpoint,
+        target,
+        controller,
+        consult,
+        origin,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_private_audio() {
+    let mut call = browser_call().await;
+    let Consultation {
+        agent,
+        mut consultant,
+        config,
+        endpoint,
+        target,
+        mut controller,
+        consult,
+        origin,
+    } = consultation(&mut call).await;
+    let (f, cid) = (&call.f, call.cid.clone());
+    let store = f.server.store.clone();
     let offer = json!({"substrate":"quic",
         "capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
@@ -719,6 +765,52 @@ async fn a_browser_agent_consults_privately_and_hands_off_without_revealing_the_
         .contains("private-leg"));
     let (stored, _) = store.session_started_template(&cid, SESSION).unwrap();
     assert_eq!(stored, call.started);
+    agent.shutdown().await.unwrap();
+    consultant.shutdown().await.unwrap();
+    call.finish().await;
+}
+
+/// A browser asks for a private talk on its public connection. The private
+/// connection itself is refused before a peer, a name or a record exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_cannot_hold_the_private_connection_of_its_consultation() {
+    let mut call = browser_call().await;
+    let Consultation {
+        agent,
+        consultant,
+        origin,
+        ..
+    } = consultation(&mut call).await;
+    let cid = call.cid.clone();
+    let facts = |f: &Fixture| -> (i64, i64) {
+        rusqlite::Connection::open_with_flags(
+            &f.config.database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+        .query_row(
+            "SELECT count(*),count(*) FILTER (WHERE mutation_id='browser-private-offer')
+             FROM durable_journal_facts",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    let before = facts(&call.f);
+    let allocations = call._host.adapter().total_allocations();
+    let (browser, mut private) = proposal(&cid, 0, "sendrecv").await;
+    private["connid"] = json!("browser-private-leg");
+    private["operation_id"] = json!("browser-private-offer");
+    private["payload"]["private_consultation"] =
+        json!({"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()});
+    refused(&mut call.sockets[0], private, "forbidden", 403).await;
+    assert_eq!(facts(&call.f), before);
+    assert_eq!(call._host.adapter().total_allocations(), allocations);
+    assert_eq!(call._host.adapter().route_count(), 2);
+    let both = BROWSER.map(|id| (id, "websocket+webrtc"));
+    let seen = observed(&call.f, &cid, &both, "active").await.unwrap();
+    assert_eq!(seen, call.started);
+    browser.close().await.unwrap();
     agent.shutdown().await.unwrap();
     consultant.shutdown().await.unwrap();
     call.finish().await;

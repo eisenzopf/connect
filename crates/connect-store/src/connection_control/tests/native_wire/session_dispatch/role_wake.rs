@@ -75,7 +75,7 @@ impl Fixture {
     }
 }
 
-async fn activate_request(
+pub(super) async fn activate_request(
     f: &Fixture,
     writer: &durable::Durable,
     principal: durable::PrincipalKey,

@@ -190,6 +190,8 @@ pub(crate) struct Ticket {
     refresh: Refresh,
     /// A provisioning key changed, so the conversation owner publishes next.
     awaits_owner: bool,
+    /// The commit may add or retire a connection on the older path.
+    enrolls: bool,
     movement: OnceLock<Box<writer::CommittedRoles>>,
     settled: OnceLock<Generation>,
 }

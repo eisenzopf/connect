@@ -8,7 +8,8 @@ use crate::{
 use connect_protocol::{native_gates::GateObservation, native_streams::CodecObservation};
 use connect_session_runtime::connection::OfferOutcome;
 use control::{Armed, Start};
-use rvoip_uctp::v2::{native::CanonicalNativeAdapter, native_negotiation::NativeOfferError};
+use engine::Engine;
+use rvoip_uctp::v2::native_negotiation::NativeOfferError;
 
 enum Update {
     Quality(Invocation),
@@ -18,7 +19,7 @@ enum Update {
 
 struct Target<'a> {
     host: &'a Arc<Runtime>,
-    native: Arc<CanonicalNativeAdapter>,
+    engine: Engine,
     physical: Arc<Physical>,
     id: ConnectionId,
     signed: Arc<AuthorizedEnvelope>,
@@ -32,6 +33,7 @@ impl Target<'_> {
         armed.check(self.host, a, &self.physical)?;
         let wire = control.intent();
         let update = if wire.quality_interval_ms().is_some() {
+            self.engine.native()?;
             Update::Quality(Invocation::prepare(
                 self.host,
                 a.clone(),
@@ -41,7 +43,8 @@ impl Target<'_> {
             )?)
         } else if wire.codec_update() {
             let plan = self
-                .native
+                .engine
+                .native()?
                 .plan_native_codec_update(&self.id, a)
                 .map_err(|_| Error::forbidden())?;
             let invocation = self.host.media.codec_invocation(
@@ -63,10 +66,18 @@ impl Target<'_> {
                 .bind_codec_selection(&wire.operation_id, CodecSelection::capture(selected)?)?;
             Update::Codecs(invocation)
         } else if connect_protocol::native_gates::is_gate(&wire.payload) {
-            let plan = self
-                .native
-                .plan_native_control(&self.id, a)
-                .map_err(|_| Error::forbidden())?;
+            let plan = match &self.engine {
+                Engine::Native(native) => Plan::Gates(
+                    native
+                        .plan_native_control(&self.id, a)
+                        .map_err(|_| Error::forbidden())?,
+                ),
+                Engine::Rtc(_) => Plan::RtcGates(self.host.rtc_gate_plan(
+                    a,
+                    &self.id,
+                    control.stream_revision(),
+                )?),
+            };
             Update::Gates(self.host.media.gate_invocation(
                 a.clone(),
                 plan,
@@ -88,6 +99,38 @@ impl Target<'_> {
     }
 }
 
+/// Exactly one gate change on the engine that owns the ports.
+async fn change_gates(
+    engine: &Engine,
+    id: &ConnectionId,
+    signed: Arc<AuthorizedEnvelope>,
+    invocation: Arc<StreamInvocation>,
+    deadline: Instant,
+) -> Option<(u64, Vec<rvoip_core::stream_lifecycle::LogicalStream>)> {
+    match engine {
+        Engine::Native(native) => native
+            .control_native_media(id, signed, invocation, deadline)
+            .await
+            .ok()
+            .map(|outcome| (outcome.revision, outcome.streams)),
+        Engine::Rtc(_) => {
+            let plan = invocation.rtc_gates()?.clone();
+            engine
+                .controller(id)
+                .ok()?
+                .set_media_gate_with_held(
+                    plan.expected,
+                    &plan.streams,
+                    plan.action,
+                    deadline,
+                    invocation,
+                )
+                .await
+                .ok()
+        }
+    }
+}
+
 impl Runtime {
     pub(super) async fn session_update(
         self: &Arc<Self>,
@@ -95,7 +138,7 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: &str,
     ) -> Result<Reply> {
-        let native = self.native_adapter(physical.binding.transport())?;
+        let engine = Engine::of(self, &physical)?;
         let mut armed = match self.start_control(&a, &physical, credential).await? {
             Start::Reply(reply) => return Ok(reply),
             Start::Dispatch(armed) => armed,
@@ -104,7 +147,7 @@ impl Runtime {
         let deadline = armed.deadline();
         let target = Target {
             host: self,
-            native,
+            engine,
             physical,
             id,
             signed: a,
@@ -115,7 +158,7 @@ impl Runtime {
             return armed.fail(self, refusal).await;
         };
         let Target {
-            native, id, signed, ..
+            engine, id, signed, ..
         } = target;
         let store = self.media.store.clone();
         let plan = &armed.prepared;
@@ -124,7 +167,9 @@ impl Runtime {
         let mut confirmed = None;
         let pending = match update {
             // All returned errors precede this synchronous setter's mutation.
-            Update::Quality(policy) => match native.configure_native_quality(&id, &signed, &policy)
+            Update::Quality(policy) => match engine
+                .native()?
+                .configure_native_quality(&id, &signed, &policy)
             {
                 Ok(interval) => armed.open.quality(store, plan, interval),
                 Err(NativeOfferError::Conflict) => armed.open.quality_conflict(store),
@@ -132,25 +177,28 @@ impl Runtime {
             },
             Update::Gates(invocation) => {
                 let result = tokio::select! {
-                    result = native.control_native_media(&id, signed, invocation, deadline) => result.ok(),
+                    result = change_gates(&engine, &id, signed, invocation, deadline) => result,
                     _ = self.stop.cancelled() => None,
                 };
-                result.ok_or_else(Error::storage).and_then(|outcome| {
-                    let observed = GateObservation {
-                        connection_id: origin.connection_id().into(),
-                        connection_generation: origin.generation(),
-                        action: plan.intent().payload["action"]
-                            .as_str()
-                            .ok_or_else(Error::storage)?
-                            .into(),
-                        stream_revision: outcome.revision,
-                        resources_changed: false,
-                        gate_streams: gate_streams(&outcome.streams, origin.generation())?,
-                    };
-                    armed.open.gates(store, plan, &observed)
-                })
+                result
+                    .ok_or_else(Error::storage)
+                    .and_then(|(revision, streams)| {
+                        let observed = GateObservation {
+                            connection_id: origin.connection_id().into(),
+                            connection_generation: origin.generation(),
+                            action: plan.intent().payload["action"]
+                                .as_str()
+                                .ok_or_else(Error::storage)?
+                                .into(),
+                            stream_revision: revision,
+                            resources_changed: false,
+                            gate_streams: gate_streams(&streams, origin.generation())?,
+                        };
+                        armed.open.gates(store, plan, &observed)
+                    })
             }
             Update::Codecs(invocation) => {
+                let native = engine.native()?;
                 let result = tokio::select! {
                     result = native.renegotiate_native_codecs(&id, signed, invocation.clone(), deadline) => result.ok(),
                     _ = self.stop.cancelled() => None,

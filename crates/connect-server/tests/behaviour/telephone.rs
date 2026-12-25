@@ -21,6 +21,8 @@ mod invite_peer;
 mod replace_harness;
 #[path = "sip_harness.rs"]
 mod sip_harness;
+#[path = "telephone_membership.rs"]
+mod telephone_membership;
 #[path = "telephone_after_move.rs"]
 mod telephone_after_move;
 #[path = "telephone_membership.rs"]

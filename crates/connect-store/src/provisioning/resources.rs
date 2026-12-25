@@ -471,6 +471,8 @@ impl Directory {
                             e.transport.as_str(),
                             endpoint_id,
                             &e.device.spec.id,
+                            &e.device.tenant,
+                            &e.device.identity,
                         )?;
                     }
                     e.evidence = Some(evidence_ref.clone())

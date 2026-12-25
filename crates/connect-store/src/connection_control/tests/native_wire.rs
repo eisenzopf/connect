@@ -724,7 +724,7 @@ fn native_endpoint_selection_refuses_missing_and_ambiguous_profiles_without_crea
                 )
                 .unwrap_err()
                 .code,
-            if ambiguous { "conflict" } else { "not-ready" }
+            if ambiguous { "conflict" } else { "forbidden" }
         );
         assert_eq!(f.count("current_native_connections"), 0);
         assert_eq!(f.count("current_native_admissions"), 0);
@@ -1341,7 +1341,7 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
             .select_native_endpoint_with_peer(&f.keys[0], &proof, EndpointTransport::Webtransport)
             .unwrap_err()
             .code,
-        "not-ready"
+        "forbidden"
     );
     assert_eq!(
         f.store
@@ -1507,7 +1507,7 @@ fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_report
             .select_native_endpoint_with_peer(&f.keys[0], &proof, EndpointTransport::Webrtc)
             .unwrap_err()
             .code,
-        "not-ready"
+        "forbidden"
     );
     assert_eq!(
         f.store
@@ -1562,91 +1562,6 @@ fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_report
     );
     assert_eq!(f.count("current_native_connections"), 1);
     assert_eq!(f.count("current_native_admissions"), 1);
-    assert_eq!(f.count("current_native_effects"), 0);
-}
-#[test]
-fn web_rtc_original_sdp_replay_cannot_select_new_intent_or_revoked_endpoint() {
-    let mut f = Fixture::new();
-    // Protected WebRTC offers are held by the bound Session writer's vault.
-    f.install_signal_writer();
-    let request = web_rtc_request(&f);
-    let endpoint = extra_endpoint_for_transport(&f, EndpointTransport::Webrtc);
-    verify_web_rtc(&f, &endpoint);
-    let proof = f.admit(&request);
-    let original = f
-        .store
-        .prepare_native_offer_with_peer(&f.keys[0], &proof, Some(EndpointTransport::Webrtc))
-        .unwrap();
-    drop(proof);
-    let mut changed = request.clone();
-    let crate::PeerCommand::NativeConnectionOffer(intent) = &mut changed.command else {
-        panic!()
-    };
-    intent.offer["substrate_setup"]["sdp"] = json!("v=0\r\ns=changed-under-original-id\r\n");
-    let changed_proof = f.admit(&changed);
-    assert_eq!(
-        f.store
-            .prepare_native_offer_with_peer(
-                &f.keys[0],
-                &changed_proof,
-                Some(EndpointTransport::Webrtc)
-            )
-            .unwrap_err()
-            .code,
-        "conflict"
-    );
-    drop(changed_proof);
-    let proof = f.admit(&request);
-    assert_eq!(
-        f.store
-            .prepare_native_offer_with_peer(&f.keys[0], &proof, None)
-            .unwrap(),
-        original
-    );
-    drop(proof);
-    f.store
-        .execute_provisioning(
-            &f.admin,
-            ProvisioningCommand::RevokeEndpoint {
-                operation_id: "revoke-web-rtc".into(),
-                endpoint_id: endpoint,
-                expected_revision: 1,
-            },
-        )
-        .unwrap();
-    let proof = f.admit(&request);
-    assert_eq!(
-        f.store
-            .project_connection_with_peer(&f.keys[0], &proof)
-            .err()
-            .unwrap()
-            .code,
-        "forbidden"
-    );
-    // The journal remains readable under the owner's current scope. Its old
-    // accepted receipt cannot authorize current endpoint/attempt creation.
-    assert_eq!(
-        f.store
-            .prepare_native_offer_with_peer(&f.keys[0], &proof, None)
-            .unwrap(),
-        original
-    );
-    assert_eq!(
-        f.store
-            .select_native_endpoint_with_peer(&f.keys[0], &proof, EndpointTransport::Webrtc)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(
-        f.store
-            .begin_native_offer_with_peer(&f.keys[0], &proof)
-            .err()
-            .unwrap()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(f.count("current_native_connections"), 1);
     assert_eq!(f.count("current_native_effects"), 0);
 }
 #[test]

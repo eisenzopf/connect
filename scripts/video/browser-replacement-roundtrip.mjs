@@ -286,12 +286,21 @@ try{
     pollRetainedAudio();
     timers.push(setInterval(pollRetainedAudio,100));
    }
+   // A snapshot read that meets the other call's switch is refused with 503.
+   // Repeating a read is the caller's choice (docs/developer/rust-sdk.md).
+   const settled=async(read,options=opts)=>{
+    const until=performance.now()+8000;
+    for(;;)try{return await read(options());}catch(error){
+     if(error.problem?.code!==503||error.certainty!=='read-only'||performance.now()>=until)throw error;
+     await new Promise(resolve=>setTimeout(resolve,20));
+    }
+   };
    const epochs=clients.map(client=>client.transport.physicalEpoch);check(epochs.every(value=>Number.isSafeInteger(value)&&value>0),'actual original control epochs');
    // Only a call that really flows both ways is active, and only an active
    // call may move to another Device.
    for(const id of spec.sessions){
     const call=clients[0].conversations.byId(spec.conversationId).sessions.byId(id);
-    while((await call.refresh(opts())).state!=='active'){
+    while((await settled(limit=>call.refresh(limit))).state!=='active'){
      check(performance.now()<startup,'both Sessions become active once real media flows');
      await new Promise(resolve=>setTimeout(resolve,50));
     }
@@ -305,7 +314,7 @@ try{
      const options=()=>{const timeoutMs=Math.floor(cutoff-performance.now());check(timeoutMs>0,'original8s movement deadline');return {timeoutMs};};
      const sourceSession=clients[before.actor].conversations.byId(spec.conversationId).sessions.byId(spec.sessions[sid]);
      const targetSession=clients[targetActor].conversations.byId(spec.conversationId).sessions.byId(spec.sessions[sid]);
-     const view=await sourceSession.refresh(options()),source=await before.connection.refresh(options());
+     const view=await settled(limit=>sourceSession.refresh(limit),options),source=await settled(limit=>before.connection.refresh(limit),options);
      check(source.generation===phase+1,'exact original source generation');
      const streams={audio:`browser-wire-${phase}-${sid}-audio`,send:`browser-wire-${phase}-${sid}-video`,receive:`browser-wire-${phase}-${sid}-incoming`};
      const operation=await before.connection.replaceDevice({retain:retain.connection.id,target:{endpoint:targetEndpoint},expectedTopologyRevision:view.topologyRevision,
@@ -339,8 +348,8 @@ try{
      const next={connection:prepared.connection,actor:targetActor,audio:streams.audio,send:streams.send,receive:streams.receive};
      await startRender(i,next,options());
      await wait(()=>fresh(next.connection.id,started),cutoff,'actual ready target renders fresh changing audio/video within original move budget');
-     const retired=await before.connection.refresh(options());check(retired.state==='retired','original source retired in normal SDK snapshot');
-     const retained=await retain.connection.refresh(options());check(retained.state==='ready'&&retained.generation===1,'original retained peer stays generation1');
+     const retired=await settled(limit=>before.connection.refresh(limit),options);check(retired.state==='retired','original source retired in normal SDK snapshot');
+     const retained=await settled(limit=>retain.connection.refresh(limit),options);check(retained.state==='ready'&&retained.generation===1,'original retained peer stays generation1');
      const status=await operation.status(options());check(status.state==='completed'&&status.recordId,'same original durable root completed');
      if(publicMarker)check(publicMarker.operation_record_id===status.recordId,'public decoder names the same original durable root');
      current[i]=next;
@@ -355,7 +364,7 @@ try{
     const after=performance.now();await wait(()=>current.every(value=>fresh(value.connection.id,after)),after+2000,'all four current receivers fresh after phase');
     for(let actor=0;actor<3;actor++){
      check(clients[actor].transport.physicalEpoch===epochs[actor],'same original shared WSS client throughout');
-     const room=await clients[actor].conversations.byId(spec.conversationId).refresh(opts());check(room.id===spec.conversationId,'actual unchanged control remains usable');
+     const room=await settled(limit=>clients[actor].conversations.byId(spec.conversationId).refresh(limit));check(room.id===spec.conversationId,'actual unchanged control remains usable');
     }
    }
    check(moves.length===4&&moves.filter(value=>value.generation===3).length===2,'two genuine original-Device returns');

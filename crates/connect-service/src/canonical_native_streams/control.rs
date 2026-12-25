@@ -100,10 +100,9 @@ fn physical_owner(
     let transport = physical.binding.transport();
     let owns = if transport == rvoip_core::Transport::WebSocket {
         let peer = a.peer_admission().ok_or_else(Error::forbidden)?;
-        prepared.intent().command == Command::End
-            && entry.original_view.endpoint_transport
-                == connect_protocol::provisioning::EndpointTransport::Webrtc
-            && entry.origin.runtime_successor_current() == Some(true)
+        entry.original_view.endpoint_transport
+            == connect_protocol::provisioning::EndpointTransport::Webrtc
+            && entry.origin.runtime_successor_current() != Some(false)
             && entry.origin.session_offer_live() == Some(true)
             && runtime
                 .webrtc
@@ -320,6 +319,9 @@ impl Runtime {
         let store = &self.media.store;
         let prepared = store.prepare_session_control(proof)?;
         physical_owner(self, a, physical, &prepared)?;
+        if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+            self.rtc_command_negotiated(a, &prepared)?;
+        }
         let slot = prepared.reserve(store, proof)?;
         self.start_prepared(
             prepared,

@@ -489,6 +489,17 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         Ok(runtime.media.switch_faults.clone())
     }
+    /// How many further Connections meet a busy route map at their first
+    /// registration. Zero after a run proves that each one was refused.
+    #[cfg(feature = "test-support")]
+    pub fn busy_first_media_routes_for_test(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+        Ok(self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .busy_first_routes_for_test())
+    }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
     pub fn canonical_session_metadata_for_test(

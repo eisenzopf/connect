@@ -26,18 +26,25 @@ impl Key {
         (self.relation == "session-observation").then_some(&self.id)
     }
     pub(crate) fn enrollment_session(&self) -> Option<&str> {
-        (self.relation == "owner-session").then_some(&self.id)
+        matches!(
+            self.relation.as_str(),
+            "owner-session" | "native-enrollment"
+        )
+        .then_some(&self.id)
     }
     pub(crate) fn endpoint_id(&self) -> Option<&str> {
         (self.relation == "endpoint").then_some(&self.id)
     }
 
-    pub(crate) fn native_endpoint(&self) -> Option<(&str, &str, &str)> {
-        Some((
-            &self.id,
-            self.subject.as_deref()?,
-            self.relation.strip_prefix("native-endpoint:")?,
-        ))
+    /// Endpoint, transport, device and the device's tenant and identity.
+    pub(crate) fn native_endpoint(&self) -> Result<Option<(&str, &str, String, (String, String))>> {
+        let Some(transport) = self.relation.strip_prefix("native-endpoint:") else {
+            return Ok(None);
+        };
+        let (device, tenant, identity) =
+            serde_json::from_str(self.subject.as_deref().unwrap_or_default())
+                .map_err(|_| Error::storage())?;
+        Ok(Some((&self.id, transport, device, (tenant, identity))))
     }
 
     pub(crate) fn telephone_credential(id: &str) -> Self {

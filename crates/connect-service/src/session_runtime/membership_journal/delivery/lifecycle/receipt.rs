@@ -367,6 +367,11 @@ impl Writer {
             .any(|e| e.lineage.iter().any(|row| row.state == "ready"))
             .then(|| PendingLineage::register(state, &sid))
             .transpose()?;
+        // Sampled before the attempt, so a commit racing its refusal counts.
+        let before = state
+            .writes
+            .get_or_init(|| self.journal.write_progress())
+            .generation();
         let outcome = self
             .journal
             .write(move |tx| {
@@ -407,7 +412,7 @@ impl Writer {
                     Refusal::Unavailable
                 });
             }
-            Err(Storage::Storage | Storage::Closed | Storage::Conflict(_)) => {
+            Err(error @ (Storage::Storage | Storage::Closed | Storage::Conflict(_))) => {
                 // Resolve the uncertain original. Never mint another identity
                 // while the original might have committed.
                 let observed = self
@@ -432,7 +437,16 @@ impl Writer {
                     })
                     .await;
                 match observed {
-                    Ok(done) => done.value,
+                    Ok(done) => {
+                        // Proven absent. Nothing was announced, and the flow
+                        // may never send another first packet: observe it
+                        // again once the writer can commit.
+                        if done.value.is_empty() && !terminal && matches!(error, Storage::Storage) {
+                            state.lock().refuse(&sid, before);
+                            state.wake.notify_one();
+                        }
+                        done.value
+                    }
                     Err(_) => {
                         directory
                             .propagation_failed
@@ -500,7 +514,7 @@ impl Writer {
                     .sessions
                     .get_mut(&sid)
                     .ok_or(Refusal::Unavailable)?
-                    .published_through = seq;
+                    .kept(seq);
                 if !event.members.is_empty() {
                     state.announce(event);
                 }

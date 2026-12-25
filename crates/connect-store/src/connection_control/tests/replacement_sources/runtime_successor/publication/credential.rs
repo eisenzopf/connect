@@ -153,3 +153,52 @@ async fn a_moved_device_cannot_change_to_a_credential_that_is_not_its_own() {
     origin.retire_runtime_successor();
     assert!(refresh(&mut scene, &origin, &next, "ended").is_err());
 }
+
+/// A restart of the network path and a change of credential use one slot, so
+/// whichever comes second waits. An uncertain restart keeps the slot too.
+#[tokio::test]
+async fn a_change_of_credential_is_busy_while_a_network_restart_holds_the_connection() {
+    let (mut scene, origin) = moved().await;
+    let lifetime = scene
+        .f
+        .store
+        .try_native_media_read(&origin, None)
+        .unwrap()
+        .target()
+        .session_lifetime
+        .clone();
+    let next = renew(&scene, 0);
+    lifetime.reserve_ice("restart", 5).unwrap();
+    let refused = refresh(&mut scene, &origin, &next, "during").unwrap_err();
+    assert_eq!(refused.code, "authority-busy");
+
+    // The restart settles, then another one starts under a prepared change.
+    lifetime.release_ice("restart");
+    let mut request = scene.request.clone();
+    request.command = PeerCommand::Binding;
+    request.credentials = vec![scene.request.credentials[0].clone(), next.clone()];
+    let wait = AuthorityWait::new(Duration::from_secs(2));
+    let (proof, plan) = scene
+        .f
+        .store
+        .admit_native_credential_refresh(&request, std::slice::from_ref(&origin), &wait)
+        .unwrap();
+    let attempt = scene
+        .f
+        .store
+        .prepare_native_credential_refresh(&plan, &proof, "before")
+        .unwrap();
+    lifetime.reserve_ice("second", 5).unwrap();
+    let refused = scene
+        .f
+        .store
+        .begin_native_credential_refresh(&attempt, &plan, &proof)
+        .unwrap_err();
+    assert_eq!(refused.code, "authority-busy");
+    drop((attempt, plan, proof));
+    assert_eq!(origin.runtime_successor_current(), Some(true));
+    lifetime.release_ice("second");
+
+    let renewed = refresh(&mut scene, &origin, &next, "after").unwrap();
+    assert_eq!(renewed.runtime_successor_current(), Some(true));
+}

@@ -8,6 +8,7 @@ use connect_protocol::{transitions::OperationAction, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 mod connection_media;
+pub(crate) use connection_media::legacy_connection_counts;
 pub(crate) use connection_media::register_assistant_ready;
 pub(crate) use connection_media::SessionOffers;
 pub(crate) use connection_media::{

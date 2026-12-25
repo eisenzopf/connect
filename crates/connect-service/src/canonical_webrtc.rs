@@ -35,6 +35,7 @@ mod retirement;
 mod streams;
 mod witness;
 pub use reserved_replacement::ReservedReplacementVideo;
+pub(crate) use streams::engine_error as rtc_engine_error;
 pub use witness::OfferWitness;
 
 /// One original reservation. The host takes physical custody synchronously.
@@ -267,6 +268,15 @@ impl Runtime {
             Box::pin(self.webrtc_start(a, &physical, &credential, &mut owned, &operation_stop));
         let outcome = start.await;
         let succeeded = outcome.is_ok();
+        // A signed end is handed to this owner, as on every other transport.
+        // Closing the inbox answers a command that arrives too late.
+        let ends = match (&owned.lease, &owned.entry) {
+            (Some(OfferAttempt::Session(_)), Some(entry)) => Some(
+                crate::canonical_native_streams::end::Custody(entry.physical_retirement.clone()),
+            ),
+            _ => None,
+        };
+        let mut explicit_end = None;
         let _ = tx.send(outcome);
         if let Some(attempt) = &owned.attempt {
             attempt.release_invocation();
@@ -283,7 +293,7 @@ impl Runtime {
                 let finished = tokio::select! { biased;
                     _=self.stop.cancelled()=>false,
                     _=operation_stop.cancelled()=>false,
-                    _=pending::revoked(&self.media, &entry)=>false,
+                    _=pending::withdrawn(&entry.origin)=>false,
                     _=physical.lifetime.cancelled()=>false,
                     _=tokio::time::sleep_until(deadline)=>false,
                     _=handler_finished.cancelled()=>true,
@@ -309,10 +319,10 @@ impl Runtime {
                                     }
                                 };
                                 tokio::select! { biased;
-                                    _=attempt.closed()=>{},
-                                    _=self.follow_live_offer(
-                                        id, &physical, Some(&operation_stop), &entry.physical_retirement, None, &observe
-                                    )=>{},
+                                    claim=self.await_browser_end(
+                                        id, &physical, &operation_stop, entry, attempt.as_ref(),
+                                        ends.as_ref(), &observe,
+                                    )=>explicit_end=claim,
                                     never=self.follow_rtc_flow(
                                         id, &entry.physical_retirement, &physical.lifetime
                                     )=>match never {},
@@ -326,7 +336,50 @@ impl Runtime {
                 }
             }
         }
-        self.retire_webrtc(owned).await
+        drop(ends);
+        self.retire_webrtc(owned, explicit_end).await
+    }
+
+    /// Follow one admitted browser until its media ends. A signed end issues
+    /// exactly one Core call and keeps its claim for the release receipt.
+    async fn await_browser_end(
+        &self,
+        id: &ConnectionId,
+        physical: &Physical,
+        stop: &CancellationToken,
+        entry: &crate::canonical_media::Connection,
+        attempt: &dyn Attempt,
+        ends: Option<&crate::canonical_native_streams::end::Custody>,
+        live: &(dyn Fn() -> Result<bool> + Sync),
+    ) -> Option<Box<dyn crate::canonical_native_streams::end::Claim>> {
+        loop {
+            // Only the idle wait can lose to the driver closing by itself.
+            // Our own end also closes the driver, before Core has answered.
+            tokio::select! { biased;
+                _ = attempt.closed() => return None,
+                _ = self.follow_live_offer(
+                    id, physical, Some(stop), &entry.physical_retirement, None, live
+                ) => {},
+            }
+            let mut claim = ends?.0.end.take()?;
+            let adapter = self.webrtc.get()?.adapter();
+            if !adapter.is_connection_live(id)
+                || stop.is_cancelled()
+                || claim.begin(self, physical).is_err()
+            {
+                continue;
+            }
+            if self
+                .core
+                .end_connection(id.clone(), EndReason::Normal)
+                .await
+                .is_ok()
+            {
+                return Some(claim);
+            }
+            // The claim drops as uncertain. A browser that is still live
+            // keeps this owner until something else ends it.
+        }
     }
     async fn webrtc_start(
         self: &Arc<Self>,
@@ -523,18 +576,19 @@ impl Runtime {
             .collect();
         let original = Arc::try_unwrap(a)
             .map_err(|_| Error::new("conflict", "Original RTC invocation still retained"))?;
-        let preparation = match owned.lease()? {
-            OfferAttempt::Session(operation) => original.into_pending_offer_preparation(
-                participant.clone(),
-                streams,
-                deadline,
-                operation.clone(),
-            ),
-            OfferAttempt::Private(_) => {
-                original.into_resource_preparation(participant.clone(), streams, deadline)
-            }
+        let OfferAttempt::Session(operation) = owned.lease()? else {
+            return Err(Error::forbidden());
         };
-        let a = Arc::new(preparation.map_err(|_| Error::forbidden())?);
+        let a = Arc::new(
+            original
+                .into_pending_offer_preparation(
+                    participant.clone(),
+                    streams,
+                    deadline,
+                    operation.clone(),
+                )
+                .map_err(|_| Error::forbidden())?,
+        );
         owned.resource_source = Some(source.clone());
         let witness = OfferWitness::issue(&origin, &binding, owned.lease()?)?;
         let attempt = host.start(Preparation {
@@ -554,7 +608,7 @@ impl Runtime {
             biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
             _=operation_stop.cancelled()=>return Err(Error::forbidden()),
-            _=pending::revoked(&self.media, &entry)=>return Err(Error::forbidden()),
+            _=pending::withdrawn(&entry.origin)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","WebRTC answer deadline")),
             answer=attempt.answer(deadline)=>answer?,
