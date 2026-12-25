@@ -808,6 +808,25 @@ async fn a_carrier_that_refuses_every_session_time_fails_the_transfer() {
     close(call).await;
     host.finish().await;
 }
+/// A busy phone and a phone that declines say so. Nothing stays uncertain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_declines_fails_the_transfer() {
+    for status in [486, 603] {
+        let carrier = Carrier {
+            declines: Some(status),
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+        let mut call = establish_call(&host).await;
+        let mut transfer = start_transfer(&host, &call, &route, "declined").await;
+        let done = settle(&mut transfer.controller, &transfer.command).await;
+        assert_eq!(state_of(&done), "failed", "{status}");
+        natives_still_talk(&mut call, "after the declined dial").await;
+        close(call).await;
+        host.finish().await;
+    }
+}
 /// The phone's side vanished without a hang-up. The call ends once nobody
 /// answers our refreshes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

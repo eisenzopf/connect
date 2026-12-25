@@ -62,6 +62,8 @@ pub struct Carrier {
     /// How many dials it refuses with 422, because it wants a session time of
     /// at least [`CARRIER_MINIMUM`].
     pub too_small: usize,
+    /// It answers every dial with this status, when set.
+    pub declines: Option<u16>,
     /// How often we ask it about a call without a session time, in seconds.
     pub asked_every: u32,
 }
@@ -75,6 +77,7 @@ impl Default for Carrier {
             refusals: usize::MAX,
             moved_contact: false,
             too_small: 0,
+            declines: None,
             asked_every: 900,
         }
     }
@@ -249,6 +252,18 @@ impl Phone {
                         response.headers.push(rvoip_sip_core::TypedHeader::MinSE(
                             rvoip_sip_core::types::min_se::MinSE::new(CARRIER_MINIMUM),
                         ));
+                        let _ = wire
+                            .send_to(&Message::Response(response).to_bytes(), from)
+                            .await;
+                        continue;
+                    }
+                    if let (Method::Invite, false, Some(status)) =
+                        (request.method(), running, carrier.declines)
+                    {
+                        let response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
+                            &request,
+                            StatusCode::from_u16(status).unwrap(),
+                        );
                         let _ = wire
                             .send_to(&Message::Response(response).to_bytes(), from)
                             .await;

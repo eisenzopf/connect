@@ -4292,6 +4292,12 @@
       "path": "patches/rvoip/connect-sip-session-check-without-timer.patch",
       "sha256": "ae56daae636b0d3d52026ee2fdf5b4104dbd2fce5f17886228b57b542f0c7f94",
       "source": "Ask a peer that agreed to no session interval now and then whether it still has the call (Config::session_check_without_timer_secs, off by default)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-refused-dial-absence.patch",
+      "sha256": "0704ab4b8ba3365c5e3c204e6a0027fe737d61985d64438d7a99b32f652fc484",
+      "source": "Tell the owner of a phone move whether the dial that the carrier refused is completely gone, although the adapter has forgotten it."
     }
   ]
 }
