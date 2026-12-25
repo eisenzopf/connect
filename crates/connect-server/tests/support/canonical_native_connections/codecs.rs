@@ -1,6 +1,6 @@
 //! Actual signed native codec changes, decoded media and original operation custody.
 use super::*;
-fn capabilities() -> Value {
+pub(super) fn capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}},{"name":"pcma","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
 }
 pub(super) struct Running {

@@ -96,6 +96,7 @@ impl SignedRole {
             view.connection.connection_id.clone(),
             self.original.old.clone(),
         ];
+        let mut joined = None;
         if let Some(previous) = owner
             .session_offers
             .lookup(&intent.session_id, &self.original.old)?
@@ -103,6 +104,14 @@ impl SignedRole {
             .and_then(|origin| origin.session_active())
         {
             slot.extend(previous.slot.iter().skip(1).cloned());
+            // A private leg was never offered to the others of the call.
+            let of = &previous.view.connection;
+            if previous.view.private_consultation.is_none()
+                && of.participant_id == view.connection.participant_id
+                && of.membership_epoch == view.connection.membership_epoch
+            {
+                joined = previous.joined;
+            }
         }
         let active = Arc::new(Active {
             record: record.into(),
@@ -135,6 +144,7 @@ impl SignedRole {
                 subjects: member.subjects.into(),
                 epochs: member.memberships,
             },
+            joined,
             topology_floor: Default::default(),
             first_flow: Default::default(),
         });

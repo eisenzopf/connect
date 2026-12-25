@@ -135,8 +135,7 @@ impl control::PreparedControl {
             return Err(Error::forbidden());
         }
         let target = store.seal_session_selection(receiver, None, target)?;
-        let sources = store
-            .selected_session_sources(receiver, self.intent().command == Command::Subscribe)?;
+        let sources = store.selected_session_sources(receiver)?;
         check()?;
         if !target.current() {
             return Err(changed());
@@ -173,9 +172,10 @@ impl crate::NativeSessionCodecRead {
         {
             return Err(Error::forbidden());
         }
-        // Policy changes use only existing mutually addressed sources.
-        // They cannot add the exception for somebody who joined later.
-        let sources = store.selected_session_sources(receiver, false)?;
+        // These are the candidates for the selector this connection already
+        // has, which a codec change keeps as it is. Somebody who joined later
+        // and was chosen must stay among them, or the change can't settle.
+        let sources = store.selected_session_sources(receiver)?;
         self.require(store)?;
         Ok(sources)
     }
@@ -202,27 +202,29 @@ impl NativeReconciliationRead {
                 return Err(Error::forbidden());
             }
         }
-        let sources = store.selected_session_sources(receiver, true)?;
+        let sources = store.selected_session_sources(receiver)?;
         self.require(store)?;
         Ok(sources)
     }
 }
 
 impl Active {
-    // Whether this offer is from somebody who joined after `earlier` was
-    // offered. The two may select each other's public media when the later
-    // offer addresses the earlier member. This is current media only: the
+    // Whether this is somebody who joined after `earlier` took its audience.
+    // The two may select each other's public media when the newcomer's own
+    // audience has the earlier member. Joining counts from the newcomer's
+    // first device, the audience from the earlier member's present one, so a
+    // move neither ends this nor makes it. This is current media only: the
     // later appearance never inherits the earlier member's past offer,
     // catalog, control, or journal. A re-admission is not a new participant.
     fn joined_after(&self, earlier: &Active) -> bool {
         let later = &self.view.session;
         let prior = &earlier.view.session;
-        if self.audience.offer().is_none()
-            || earlier.audience.offer().is_none()
+        if self
+            .joined
+            .is_none_or(|joined| joined <= prior.session.topology_revision)
             || later.session.id != prior.session.id
             || later.conversation_k != prior.conversation_k
             || later.session.conversation_id != prior.session.conversation_id
-            || later.session.topology_revision <= prior.session.topology_revision
             || !self.audience.addressed_to(&later.actor)
             || !earlier.audience.addressed_to(&prior.actor)
         {
@@ -242,11 +244,7 @@ impl Active {
 }
 
 impl Store {
-    fn selected_session_sources(
-        &self,
-        receiver: &Arc<NativeMediaOrigin>,
-        subscription: bool,
-    ) -> Result<Sources> {
+    fn selected_session_sources(&self, receiver: &Arc<NativeMediaOrigin>) -> Result<Sources> {
         let active = receiver.session_active().ok_or_else(Error::forbidden)?;
         // An old device can retain its lease during teardown after a leave.
         // Only a permanently withdrawn physical presence can be skipped here.
@@ -268,16 +266,19 @@ impl Store {
                 continue;
             }
             let peer = origin.session_active().ok_or_else(Error::forbidden)?;
-            // Reconciliation has already proved an exact, current committed
-            // selector. A codec change alone cannot authorize a new source.
-            // session_media_read and the seal below require both current
-            // physical roles and both independent credential ceilings.
+            // These are candidates only. The selector that picks among them
+            // was checked when it was subscribed, and an unsubscription, a
+            // codec change or a reconciliation keeps or narrows it, so none
+            // of them can add a source. session_media_read and the seal below
+            // require both current physical roles and both independent
+            // credential ceilings.
             // Of two offers, only the later one can address somebody the other
-            // doesn't know yet. That is enough for an explicit subscription.
-            let selects = active.audience.addressed_to(&peer.view.session.actor)
-                || (subscription && peer.joined_after(active));
-            let addressed = peer.audience.addressed_to(&active.view.session.actor)
-                || (subscription && active.joined_after(peer));
+            // doesn't know yet. Each kind of command needs the same answer, or
+            // a codec change would drop a chosen guest and could not settle.
+            let selects =
+                active.audience.addressed_to(&peer.view.session.actor) || peer.joined_after(active);
+            let addressed =
+                peer.audience.addressed_to(&active.view.session.actor) || active.joined_after(peer);
             if !selects || !addressed {
                 continue;
             }

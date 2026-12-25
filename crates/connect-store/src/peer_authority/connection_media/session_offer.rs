@@ -69,6 +69,9 @@ pub(super) struct Active {
     // while `control` is held, together with the stream revision.
     streams: Arc<std::sync::Mutex<streams::Ledger>>,
     audience: Audience,
+    // The topology in which this member first offered publicly. Every later
+    // device keeps it, because a move doesn't make anybody a newcomer.
+    joined: Option<u64>,
     topology_floor: std::sync::OnceLock<u64>,
     first_flow: std::sync::OnceLock<Box<NativeConnectionFlowFact>>,
 }
@@ -471,6 +474,7 @@ impl Store {
             control: Default::default(),
             streams: Default::default(),
             audience: Audience::Offer(prepared.audience()?),
+            joined: Some(view.session.session.topology_revision),
             topology_floor: Default::default(),
             first_flow: Default::default(),
         });
