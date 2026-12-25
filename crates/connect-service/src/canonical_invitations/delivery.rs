@@ -132,10 +132,9 @@ impl Service {
                     if stop.is_cancelled() {
                         return;
                     }
-                    if let Some(value) = source.resolved() {
-                        if let Resolution::Decided(outcome) = value.as_ref() {
-                            let _ = service.relay_session_decision(&source, outcome).await;
-                        }
+                    if source.resolved().is_some() {
+                        // Decided before this request was registered.
+                        let _ = runtime.relay_session_decision(&source).await;
                         return;
                     }
                     let id = format!(
@@ -204,31 +203,30 @@ impl Service {
         while let Some(result) = tokio::select! {biased;_=stop.cancelled()=>return Err(Error::forbidden()), result=pending.join_next()=>result}
         {
             if let Ok((route, Ok(reply))) = result {
-                let outcome = match reply {
-                    Reply::Saved(saved) => saved,
-                    Reply::Physical((observed, pending)) => {
-                        let request_id = observed.request_id().as_str().to_owned();
-                        match self
-                            .commit_session_invitation(source.clone(), observed, pending)
+                // The committed decision reaches the caller from the Session
+                // owner, whichever route or surface it came from.
+                let Reply::Physical((observed, pending)) = reply else {
+                    return Ok(());
+                };
+                let request_id = observed.request_id().as_str().to_owned();
+                match self
+                    .commit_session_invitation(source.clone(), observed, pending)
+                    .await
+                {
+                    Ok(_) => self.notify_changed(),
+                    // A cancellation or another decision can win after
+                    // response verification but before this commit.
+                    Err(_) => {
+                        if self
+                            .resolved_invitation(&source, Some((&route, &request_id)))
                             .await
+                            .is_err()
                         {
-                            Ok(committed) => {
-                                self.notify_changed();
-                                committed
-                            }
-                            // A cancellation or another decision can win after
-                            // response verification but before this commit.
-                            Err(_) => match self
-                                .resolved_invitation(&source, Some((&route, &request_id)))
-                                .await
-                            {
-                                Ok(saved) => saved,
-                                Err(_) => continue,
-                            },
+                            continue;
                         }
                     }
-                };
-                return self.relay_session_decision(&source, &outcome).await;
+                }
+                return Ok(());
             }
         }
         Err(Error::new(

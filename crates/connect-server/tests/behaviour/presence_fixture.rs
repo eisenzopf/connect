@@ -31,6 +31,8 @@ use std::{path::Path, time::Duration};
 mod listener;
 use listener::*;
 
+#[path = "invitation_answer.rs"]
+mod invitation_answer;
 #[path = "session_grace.rs"]
 mod session_grace;
 #[path = "session_presence.rs"]

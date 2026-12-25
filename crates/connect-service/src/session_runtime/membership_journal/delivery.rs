@@ -180,15 +180,16 @@ impl Session {
         epoch: u64,
         issuer: &InvitationSource,
         value: Resolution,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Source, Refusal> {
         let source = self
             .pending
             .get(participant.as_str())
             .filter(|v| v.matches(issuer, epoch))
+            .cloned()
             .ok_or(Refusal::Conflict)?;
         source.settle(value);
         self.pending.remove(participant.as_str());
-        Ok(())
+        Ok(source)
     }
 
     fn close(&mut self) {
@@ -229,6 +230,7 @@ pub(crate) struct DeliveryIndex {
     index: Mutex<Index>,
     frames: Mutex<HashMap<String, Weak<frames::Expected>>>,
     events: OnceLock<Events>,
+    decided: OnceLock<mpsc::Sender<Source>>,
     /// A test holds this to commit a change between an event and its hints.
     #[cfg(feature = "test-support")]
     pub(crate) hints: Arc<tokio::sync::Mutex<()>>,
@@ -251,6 +253,7 @@ impl DeliveryIndex {
             session.directory = Some(directory.clone());
         }
         let mut additions = None;
+        let mut decided = None;
         let mut end = None;
         match &intent.fact {
             Change::SessionOpened { invited, .. } | Change::ParticipantsInvited { invited } => {
@@ -274,12 +277,12 @@ impl DeliveryIndex {
                 epoch,
                 ..
             } => {
-                session.settle(
+                decided = Some(session.settle(
                     participant,
                     *epoch,
                     source,
                     Resolution::Decided(request.action.clone()),
-                )?;
+                )?);
                 if matches!(
                     intent.fact,
                     Change::InvitationRejected {
@@ -356,6 +359,12 @@ impl DeliveryIndex {
         if let Some(events) = self.events.get() {
             events.committed(body, end);
         }
+        if let (Some(source), Some(relay)) = (decided, self.decided.get()) {
+            // A hint, never a wait. A repeated invitation asks again.
+            if relay.try_send(source).is_err() {
+                tracing::debug!(target: "connect_service::invitation", "Decision relay at capacity");
+            }
+        }
         Ok(())
     }
 
@@ -378,6 +387,11 @@ impl DeliveryIndex {
             }
         }
         Ok(())
+    }
+
+    /// Every invitation decided from now on goes to this reader, once.
+    pub(crate) fn relay_decisions(&self, reader: mpsc::Sender<Source>) -> Result<(), Refusal> {
+        self.decided.set(reader).map_err(|_| Refusal::Conflict)
     }
 
     pub(super) fn withdraw(&self, directory: &Arc<Directory>, identity: &IdentityId) {

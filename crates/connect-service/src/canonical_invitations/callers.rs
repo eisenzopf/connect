@@ -156,20 +156,23 @@ impl Callers {
             .collect()
     }
 }
-impl Service {
-    pub(super) async fn relay_session_decision(
-        &self,
-        source: &Source,
-        outcome: &Action,
-    ) -> Result<()> {
-        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        let attempts = runtime
+impl crate::canonical_runtime::Runtime {
+    /// Tell everyone who made this invitation how it was decided, wherever
+    /// that happened: in an app, over HTTP or on a phone. Each request hears
+    /// of each invited person once.
+    pub(crate) async fn relay_session_decision(&self, source: &Source) -> Result<()> {
+        let decided = source.resolved();
+        let Some(Resolution::Decided(outcome)) = decided.as_deref() else {
+            return Err(Error::forbidden());
+        };
+        let delivery = &self.membership_writer()?.delivery;
+        let attempts = self
             .invitation_callers
             .lock()
             .map_err(|_| Error::storage())?
             .claim(source);
         for (route, reply_to, operation) in attempts {
-            if runtime.stop.is_cancelled() {
+            if self.stop.is_cancelled() {
                 return Err(Error::forbidden());
             }
             let (kind, payload) = match outcome {
@@ -190,7 +193,7 @@ impl Service {
             let envelope=Envelope::from_value(json!({"v":2,"type":kind,"id":format!("env_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"cid":source.offer.conversation_id,"sid":source.offer.session_id,"operation_id":operation,"in_reply_to":reply_to,"payload":payload})).map_err(|_|Error::storage())?;
             // One attempt per caller request/target. Uncertain notification IO
             // never retries a mutation; logical replay gets a new correlation.
-            let _flight = self.delivery_index()?.flight(
+            let _flight = delivery.flight(
                 &source.offer.issuer.identity,
                 &envelope,
                 Visibility::Relay(source.clone()),

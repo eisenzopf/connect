@@ -244,6 +244,11 @@ impl Runtime {
         let delivery = self.membership_writer()?.delivery.clone();
         let (announce, mut sessions) = tokio::sync::mpsc::channel(256);
         delivery.listen(announce).map_err(|_| Error::storage())?;
+        let (decided, mut decisions) = tokio::sync::mpsc::channel(256);
+        delivery
+            .relay_decisions(decided)
+            .map_err(|_| Error::storage())?;
+        let callers = Arc::downgrade(self);
         let mut cursor = store.record_ready_watermark()?;
         let installation = store.installation_id()?;
         let stop = self.stop.clone();
@@ -302,6 +307,23 @@ impl Runtime {
                             )
                             .await;
                         });
+                    }
+                }
+            });
+            pushes.spawn(async move {
+                // A slow caller delays neither the others nor the hints.
+                let mut active = tokio::task::JoinSet::new();
+                loop {
+                    let space = active.len() < 16;
+                    tokio::select! {
+                        _ = active.join_next(), if !active.is_empty() => {}
+                        next = decisions.recv(), if space => {
+                            let Some(source) = next else { break };
+                            let Some(runtime) = callers.upgrade() else { break };
+                            active.spawn(async move {
+                                let _ = runtime.relay_session_decision(&source).await;
+                            });
+                        }
                     }
                 }
             });
