@@ -264,3 +264,91 @@ async fn a_colleague_whose_device_still_waits_stays_isolated_when_another_agent_
     assert!(!isolated(store, agent) && hears(store, agent, caller));
     waits("the other agent got the call");
 }
+
+/// The request of a new device that wants to go on with this person's call.
+fn place_on_a_new_device(
+    f: &Fixture,
+    request: &PeerAuthorityRequest,
+    device: &NativeMediaOrigin,
+    other: &NativeMediaOrigin,
+) -> (PeerAuthorityRequest, crate::RuntimeReplacement) {
+    let store = &f.store;
+    let actor = store.revalidate(&request.credentials[0]).unwrap();
+    let metadata = store.credential_metadata(&f.keys[2]).unwrap();
+    let endpoint = store
+        .endpoint_directory()
+        .unwrap()
+        .verified(&f.endpoints[2])
+        .unwrap();
+    let mut may_move = actor.scope.clone();
+    may_move.operations.push("connection.replace".into());
+    let controller = store
+        .issue(&actor.identity_id, may_move, crate::now() + 300)
+        .unwrap()
+        .id;
+    let target = crate::RuntimeTarget {
+        runtime_connection_id: "another-device".into(),
+        endpoint: f.endpoints[2].clone(),
+        endpoint_revision: endpoint.revision,
+        device: endpoint.device.clone(),
+        route_owner: endpoint.route_owner.clone(),
+        transport: endpoint.transport.clone(),
+        generation: Some(endpoint),
+        controller,
+        controller_witness: None,
+        expires_at: crate::now() + 40,
+    };
+    let people = |id: &str| store.revalidate(id).unwrap().identity_id;
+    let original = crate::RuntimeReplacement {
+        tenant: metadata.tenant_id,
+        owner: actor.identity_id.clone(),
+        durable_keys: metadata.durable_keys.unwrap(),
+        operation: "move".into(),
+        record: "original".into(),
+        conversation: device.conversation_id().into(),
+        session: device.session_id().into(),
+        source: device.connection_id().into(),
+        retained: other.connection_id().into(),
+        candidate: None,
+        participant: device.participant_id().into(),
+        epoch: device.membership_epoch(),
+        initiator: people(&f.keys[0]),
+        retained_owner: people(&f.keys[1]),
+        target: Some(target),
+    };
+    let mut asks = request.clone();
+    asks.command =
+        PeerCommand::NativeConnectionOffer(connect_protocol::connection_control::OfferIntent {
+            operation_id: "move".into(),
+            conversation_id: original.conversation.clone(),
+            session_id: original.session.clone(),
+            connection_id: "replacement_original".into(),
+            by_participant: Some(original.participant.clone()),
+            expected_revision: Some(0),
+            offer: json!({"substrate":"quic","replacement_preparation":{
+            "profile":"connect-replacement-preparation-v1","operation_record_id":"original"}}),
+        });
+    (asks, original)
+}
+
+#[tokio::test]
+async fn a_waiting_device_gets_no_place_on_another_device_until_it_has_the_call() {
+    let (f, offers, request) = call_with_a_prepared_agent().await;
+    let store = &f.store;
+    let _watch = store.start_media_authorization_watcher().unwrap();
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let [first, caller, agent, bystander] = &people[..] else {
+        unreachable!()
+    };
+    let (asks, original) = place_on_a_new_device(&f, &request, agent, caller);
+    let wait = AuthorityWait::new(Duration::from_secs(2));
+    let refused = store.admit_runtime_peer(&asks, &wait, &original);
+    assert_eq!(refused.err().unwrap().code, "forbidden", "it still waits");
+
+    let sources = [first, caller, agent, bystander].map(Arc::clone);
+    let handoff = admit(&f, &sources, 0, "direct", |_| true);
+    complete(&f, &sources, &handoff, None, 1);
+    let (asks, original) = place_on_a_new_device(&f, &request, agent, caller);
+    let placed = store.admit_runtime_peer(&asks, &wait, &original).unwrap();
+    assert!(placed.current());
+}

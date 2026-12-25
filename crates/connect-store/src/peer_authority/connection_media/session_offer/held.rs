@@ -499,7 +499,7 @@ impl NativeMediaOrigin {
     /// Whether this device was offered to wait for a handoff and no confirmed
     /// handoff has given it the call. Such a device is isolated. Only a
     /// Session offer can be given a call that way.
-    pub(in crate::peer_authority::connection_media) fn waits_for_handoff(&self) -> Result<bool> {
+    pub(in crate::peer_authority) fn waits_for_handoff(&self) -> Result<bool> {
         if self.intent.offer.get("handoff_preparation").is_none() {
             return Ok(false);
         }

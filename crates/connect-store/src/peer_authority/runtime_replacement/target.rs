@@ -44,6 +44,21 @@ impl Store {
     }
 }
 
+impl Store {
+    /// A device that still waits for a handoff is isolated. Its person takes
+    /// no place on another device through it, whoever else would allow that.
+    fn source_waits_for_handoff(&self, original: &RuntimeReplacement) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        match owner
+            .session_offers
+            .lookup(&original.session, &original.source)?
+        {
+            Some(origin) => origin.waits_for_handoff(),
+            None => Ok(false),
+        }
+    }
+}
+
 impl RuntimeTarget {
     pub(super) fn scopes(&self, original: &RuntimeReplacement) -> Result<Vec<AuthorityScope>> {
         let mut scopes = original.scopes(false)?;
@@ -110,6 +125,9 @@ impl RuntimeTarget {
         // observer for any other reason needs nothing more to listen.
         if store.observes_after_handoff(original)? {
             meta.actor.require("session.observation")?;
+        }
+        if store.source_waits_for_handoff(original)? {
+            return Err(Error::forbidden());
         }
         let controller = match standalone {
             Some(c) => crate::peer_credentials::credential_metadata(c, &self.controller)?,
