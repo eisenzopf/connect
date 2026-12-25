@@ -59,6 +59,20 @@ pub(in super::super) fn submitting(db: &Connection, call: &str) -> bool {
         && rows.iter().rev().find(|row| &row["origin"] == origin) == Some(attempt)
 }
 
+/// The installation allocated and signalled this one call, once.
+pub(super) fn submitted_once(db: &Connection, call: &str) -> bool {
+    let rows = evidence(db);
+    let allocated = rows
+        .iter()
+        .filter(|row| row["action"]["allocated"].is_array())
+        .collect::<Vec<_>>();
+    let signals = rows
+        .iter()
+        .filter(|row| row["action"]["signal"].is_string())
+        .count();
+    allocated.len() == 1 && allocated[0]["action"]["allocated"][1] == call && signals == 1
+}
+
 pub(super) struct Admission {
     room: String,
     session: String,
@@ -176,6 +190,23 @@ impl Admission {
             }
         }
         ready
+    }
+
+    /// Wait until the answer is accepted, whether or not the ready
+    /// observation can be recorded yet.
+    pub(super) async fn answered(&self, db: &Connection) {
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while !evidence(db).iter().any(|row| {
+                row["progress"]["session"] == self.session
+                    && row["progress"]["conversation"] == self.room
+                    && row["progress"]["issuer"] == self.owner
+                    && row["action"]["accept"].is_string()
+            }) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("missing accepted SIP answer");
     }
 
     pub(super) async fn wait(&self, db: &Connection, retired: bool) -> Connected {

@@ -823,9 +823,9 @@ async fn replacement_with_av_transfer_body(
             .participant_id
             .clone();
         let mut target_scope = Scope::collaboration(vec!["*".into()]);
-        if movement {
-            target_scope.operations.push("stream.subscribe".into());
-        }
+        // The new device takes over what the old one hears, so it needs the
+        // permission to select those streams before it may be prepared.
+        target_scope.operations.push("stream.subscribe".into());
         #[cfg(feature = "test-support")]
         let target_expiry = if matches!(
             activation_audit,
