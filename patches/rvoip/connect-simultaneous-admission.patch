@@ -1,0 +1,321 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+index 5146323..1450461 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -2129,6 +2129,19 @@ impl Orchestrator {
+                     .ticket
+                     .take()
+                     .ok_or(ParticipantTransitionError::NotReady)?;
++                // Somebody else joined, left or changed role meanwhile. Refusing
++                // would end this person's prepared connection for that.
++                if state.controller.revision() != mutation.expected_revision {
++                    let ParticipantChange::Admit { role_override, .. } = &mutation.change else {
++                        return Err(ParticipantTransitionError::Conflict.into());
++                    };
++                    state.controller.carry_admission(
++                        &mut ticket,
++                        &authority.target,
++                        endpoint,
++                        role_override.clone(),
++                    )?;
++                }
+                 if let Some(member) = &ready.staged_member {
+                     ticket.adopt_confirmed_binding(
+                         &authority.target,
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions.rs b/crates/foundation/rvoip-core/src/participant_transitions.rs
+index 61a6faa..c4e730e 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions.rs
+@@ -125,6 +125,7 @@ struct Receipt {
+ /// retires an already admitted connection.
+ pub struct PreparedParticipantAdmission {
+     confirmed_media: bool,
++    carried: bool,
+     revision: u64,
+     membership_revision: u64,
+     appearance: SessionAppearance,
+@@ -349,6 +350,7 @@ impl ParticipantSession {
+         let binding = ConnectionBinding::prepare(member, &appearance, endpoint, connection)?;
+         Ok(PreparedParticipantAdmission {
+             confirmed_media: false,
++            carried: false,
+             revision: self.revision,
+             membership_revision: member.revision(),
+             appearance,
+@@ -356,6 +358,29 @@ impl ParticipantSession {
+         })
+     }
+ 
++    /// Carry an admission over changes that other people committed while its
++    /// media was prepared. Its physical media is prepared only once, so it
++    /// cannot be prepared again at the newer revision. Everything the first
++    /// preparation checked is checked again now, and the target's own
++    /// membership may not have changed. The connection binding stays the same.
++    pub(crate) fn carry_admission(
++        &self,
++        admission: &mut PreparedParticipantAdmission,
++        member: &Membership,
++        endpoint: &EndpointBinding,
++        role_override: Option<ParticipantRole>,
++    ) -> Result<()> {
++        if admission.membership_revision != member.revision() {
++            return Err(ParticipantTransitionError::Conflict);
++        }
++        let connection = admission.connection.connection().clone();
++        let current = self.prepare_admission(member, endpoint, connection, role_override)?;
++        admission.appearance = current.appearance;
++        admission.revision = current.revision;
++        admission.carried = true;
++        Ok(())
++    }
++
+     fn check_admission_capacity(
+         &self,
+         participant: &ParticipantId,
+@@ -459,7 +484,14 @@ impl ParticipantSession {
+         if self.ended {
+             return Err(ParticipantTransitionError::Ended);
+         }
+-        if self.revision != mutation.expected_revision || self.revision >= MAX_REVISION {
++        // Only a carried admission may commit after its expected revision.
++        let expected = match (&mutation.change, &admission) {
++            (ParticipantChange::Admit { .. }, Some(admission)) if admission.carried => {
++                admission.revision
++            }
++            _ => mutation.expected_revision,
++        };
++        if self.revision != expected || self.revision >= MAX_REVISION {
+             return Err(ParticipantTransitionError::Conflict);
+         }
+         if self.receipts.len() + self.handoffs.len() + self.replacements.len()
+diff --git a/crates/foundation/rvoip-core/src/participant_transitions/tests.rs b/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
+index 1b9de54..be5a21b 100644
+--- a/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
+@@ -480,6 +480,84 @@ fn competing_admission_or_membership_role_change_invalidates_pending_ticket() {
+     assert_eq!(s.connection_count(), 1);
+ }
+ 
++#[test]
++fn carried_admission_passes_changes_of_others_but_not_its_own() {
++    let mut s = session("sess_test");
++    let (mut alice, a) = member("tenant_test", "alice");
++    let (bob, b) = member("tenant_test", "bob");
++    let (alice_ep, bob_ep) = (endpoint(&a, "alice"), endpoint(&b, "bob"));
++    let agent = Some(ParticipantRole::Agent);
++    let admit = |s: &ParticipantSession, m: &Membership, conn: &str| {
++        mutation(
++            s,
++            m,
++            &format!("carry_{conn}"),
++            ParticipantChange::Admit {
++                connection: ConnectionId::from_string(conn),
++                role_override: Some(ParticipantRole::Agent),
++            },
++        )
++    };
++    // Somebody else joined while alice's media was prepared.
++    let mut ticket = prepare(&s, &alice, &alice_ep, "conn_alice");
++    let intent = admit(&s, &alice, "conn_alice");
++    let binding = ticket.binding().clone();
++    join(&mut s, &bob, &bob_ep, "conn_bob");
++    s.carry_admission(&mut ticket, &alice, &alice_ep, agent.clone())
++        .unwrap();
++    assert!(ticket.binding().same_incarnation(&binding));
++    let joined = s
++        .apply(&alice, &alice, intent.clone(), Some(ticket), Some(&alice_ep))
++        .unwrap();
++    assert_eq!((joined.revision, s.connection_count()), (3, 2));
++    // The original intent is what a repeated request is compared with.
++    assert_eq!(s.replay(&alice, &alice, &intent).unwrap(), Some(joined));
++
++    // One change after the ticket was carried refuses it again.
++    let mut ticket = prepare(&s, &alice, &alice_ep, "conn_late");
++    let intent = admit(&s, &alice, "conn_late");
++    join(&mut s, &bob, &bob_ep, "conn_bob_two");
++    s.carry_admission(&mut ticket, &alice, &alice_ep, agent.clone())
++        .unwrap();
++    join(&mut s, &bob, &bob_ep, "conn_bob_three");
++    assert_eq!(
++        s.apply(&alice, &alice, intent, Some(ticket), Some(&alice_ep)),
++        Err(ParticipantTransitionError::Conflict)
++    );
++
++    // Alice's own role in this Session changed.
++    let mut ticket = prepare(&s, &alice, &alice_ep, "conn_role");
++    let observer = mutation(
++        &s,
++        &alice,
++        "observer",
++        ParticipantChange::SetSessionRole {
++            role: ParticipantRole::Observer,
++        },
++    );
++    s.apply(&bob, &alice, observer, None, None).unwrap();
++    assert_eq!(
++        s.carry_admission(&mut ticket, &alice, &alice_ep, agent.clone()),
++        Err(ParticipantTransitionError::Conflict)
++    );
++    // Alice's membership changed, whatever her Session role is.
++    let mut ticket = prepare(&s, &alice, &alice_ep, "conn_member");
++    alice
++        .change_role(alice.revision(), ParticipantRole::Supervisor)
++        .unwrap();
++    assert_eq!(
++        s.carry_admission(&mut ticket, &alice, &alice_ep, None),
++        Err(ParticipantTransitionError::Conflict)
++    );
++    // An ended Session admits nobody.
++    let mut ticket = prepare(&s, &bob, &bob_ep, "conn_ended");
++    s.end(s.revision()).unwrap();
++    assert_eq!(
++        s.carry_admission(&mut ticket, &bob, &bob_ep, agent),
++        Err(ParticipantTransitionError::Ended)
++    );
++}
++
+ #[test]
+ fn exhausted_capacity_keeps_receipts_and_retired_connection_tombstones() {
+     let (m, b) = member("tenant_test", "alice");
+diff --git a/crates/foundation/rvoip-core/tests/participant_control.rs b/crates/foundation/rvoip-core/tests/participant_control.rs
+index 34a9074..95a7374 100644
+--- a/crates/foundation/rvoip-core/tests/participant_control.rs
++++ b/crates/foundation/rvoip-core/tests/participant_control.rs
+@@ -224,6 +224,137 @@ async fn pending_admission_reserves_sixth_slot_before_physical_accept() {
+     assert_eq!(f.orch.participant_capacity(&f.session).unwrap(), (5, 0));
+ }
+ 
++type Admission = tokio::task::JoinHandle<ControlResult<ParticipantObservation>>;
++
++/// Start an admission and leave it where its media is not ready yet.
++async fn held_admission(
++    f: &Fixture,
++    name: &str,
++    role: Option<ParticipantRole>,
++) -> (
++    rvoip_core::ids::ConnectionId,
++    std::sync::Arc<TestStream>,
++    Admission,
++) {
++    let (id, stream) = f.connection(name, false).await;
++    let pending = f.orch.participant_capacity(&f.session).unwrap().1;
++    let intent = f.intent(
++        &f.session,
++        name,
++        &format!("held_{}", id.as_str()),
++        ParticipantChange::Admit {
++            connection: id.clone(),
++            role_override: role,
++        },
++    );
++    let (orch, sid) = (f.orch.clone(), f.session.clone());
++    let task = tokio::spawn(async move {
++        orch.change_session_participant(
++            &sid,
++            principal("owner"),
++            intent,
++            tokio::time::Instant::now() + Duration::from_secs(2),
++            CancellationToken::new(),
++        )
++        .await
++    });
++    until(|| f.orch.participant_capacity(&f.session).unwrap().1 == pending + 1).await;
++    (id, stream, task)
++}
++
++#[tokio::test]
++async fn people_who_join_at_the_same_moment_all_keep_their_connection() {
++    let f = Fixture::new().await;
++    let mut joining = vec![];
++    for name in ["alice", "bob", "carol"] {
++        joining.push(held_admission(&f, name, None).await);
++    }
++    let (dave, dave_audio) = f.connection("dave", true).await;
++    f.join(&f.session, "dave", &dave).await;
++    // A role change of somebody else moves the revision as well.
++    let role = f.intent(
++        &f.session,
++        "dave",
++        "dave_supervisor",
++        ParticipantChange::SetSessionRole {
++            role: ParticipantRole::Supervisor,
++        },
++    );
++    f.apply(&f.session, role).await.unwrap();
++    for (_, stream, _) in &joining {
++        stream.ready.store(true, Ordering::Release);
++    }
++    let mut legs = vec![];
++    let mut revisions = vec![];
++    for (id, stream, task) in joining {
++        let joined = task.await.unwrap().unwrap();
++        assert_eq!(joined.admitted, vec![id.clone()]);
++        revisions.push(joined.revision);
++        legs.push((id, stream));
++    }
++    revisions.sort_unstable();
++    assert_eq!(revisions, vec![4, 5, 6]);
++    assert_eq!(f.orch.participant_capacity(&f.session).unwrap(), (4, 0));
++    assert_eq!(f.adapter.ended.load(Ordering::SeqCst), 0);
++    for (id, stream) in &legs {
++        assert!(f.orch.connection_transport(id).is_ok());
++        dave_audio.assert_audible_from(stream).await;
++    }
++}
++
++#[tokio::test]
++async fn joining_person_whose_own_place_changed_is_refused_and_leaves_nothing_behind() {
++    let f = Fixture::new().await;
++    let (bob, _) = f.connection("bob", true).await;
++    f.join(&f.session, "bob", &bob).await;
++    for change in [
++        ParticipantChange::SetSessionRole {
++            role: ParticipantRole::Observer,
++        },
++        ParticipantChange::Depart {
++            cause: DepartureCause::Left,
++        },
++    ] {
++        let departs = matches!(change, ParticipantChange::Depart { .. });
++        let (first, _) = f.connection("alice", true).await;
++        f.join(&f.session, "alice", &first).await;
++        let ended = f.adapter.ended.load(Ordering::SeqCst);
++        let (second, stream, task) =
++            held_admission(&f, "alice", Some(ParticipantRole::Agent)).await;
++        let own = f.intent(
++            &f.session,
++            "alice",
++            &format!("own_{departs}"),
++            change.clone(),
++        );
++        f.apply(&f.session, own).await.unwrap();
++        stream.ready.store(true, Ordering::Release);
++        assert!(task.await.unwrap().is_err());
++        let left = if departs { 1 } else { 2 };
++        until(|| f.orch.participant_capacity(&f.session).unwrap() == (left, 0)).await;
++        until(|| f.adapter.ended.load(Ordering::SeqCst) == ended + if departs { 2 } else { 1 })
++            .await;
++        assert!(f.orch.connection_transport(&second).is_err());
++        let session = f.orch.session(&f.session).unwrap();
++        assert!(!session.read().unwrap().connections.contains_key(&second));
++        assert_eq!(f.orch.connection_transport(&first).is_err(), departs);
++        // Its media was never added to the mix, so nobody can hear it.
++        assert!(!session.read().unwrap().participants.is_empty());
++        if !departs {
++            let back = f.intent(
++                &f.session,
++                "alice",
++                "leave_between",
++                ParticipantChange::Depart {
++                    cause: DepartureCause::Left,
++                },
++            );
++            f.apply(&f.session, back).await.unwrap();
++        }
++    }
++    assert!(f.orch.connection_transport(&bob).is_ok());
++}
++
+ #[tokio::test]
+ async fn dropping_negotiation_releases_pending_slot_and_retires_only_candidate() {
+     let f = Fixture::new().await;
