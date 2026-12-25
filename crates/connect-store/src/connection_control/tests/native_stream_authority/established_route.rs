@@ -567,15 +567,17 @@ fn another_persons_device_move_wakes_a_waiting_first_audio() {
     let waiting = || Box::pin(origin.flow_recording_changes().unwrap());
 
     let mut unchanged = waiting();
-    origin.observe_replacement_receiver(before, before).unwrap();
+    origin
+        .observe_replacement_receiver(before, before, &[])
+        .unwrap();
     assert!(origin
-        .observe_replacement_receiver(before + 1, before + 2)
+        .observe_replacement_receiver(before + 1, before + 2, &[])
         .is_err());
     assert!(!woken(unchanged.as_mut()));
 
     let mut moved = waiting();
     origin
-        .observe_replacement_receiver(before, before + 1)
+        .observe_replacement_receiver(before, before + 1, &[])
         .unwrap();
     assert_eq!(
         origin.retained_stream_revision_for_test().unwrap(),
