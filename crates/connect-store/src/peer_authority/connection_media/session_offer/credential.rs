@@ -184,6 +184,7 @@ impl NativeMediaOrigin {
             return Err(Error::forbidden());
         }
         let next = Arc::new(Active {
+            installation: old.installation.clone(),
             record: old.record.clone(),
             slot: old.slot.clone(),
             ready_sequence: old.ready_sequence.clone(),
