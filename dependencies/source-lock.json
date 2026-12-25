@@ -4310,6 +4310,12 @@
       "path": "patches/rvoip/connect-sip-session-refresh-dialog-gone.patch",
       "sha256": "4efa24a70663550cf71d2fb81336205fd8f3ecc20749fbb0c74098da33b15ff9",
       "source": "End a refreshed call after the answers that destroy its dialog as well (RFC 5057 section 5.1): 404, 410, 416, 482 to 485, 502 and 604."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-not-sent.patch",
+      "sha256": "ff401fbee48f883ad29e94bf0bb330c5fc24a98537f04a12d7767e681f819536",
+      "source": "A refresh that could not be sent is no sign of life: it leaves the end of the call in place, or counts like a silence. A call that is over is reported as ended although its BYE can't be sent."
     }
   ]
 }
