@@ -4298,6 +4298,12 @@
       "path": "patches/rvoip/connect-sip-refused-dial-absence.patch",
       "sha256": "0704ab4b8ba3365c5e3c204e6a0027fe737d61985d64438d7a99b32f652fc484",
       "source": "Tell the owner of a phone move whether the dial that the carrier refused is completely gone, although the adapter has forgotten it."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-late-answer-after-cancel.patch",
+      "sha256": "c585fa7cd9a80451bdbc0d86fc91af49d365a6af41e8a9cc2709e45db67761c5",
+      "source": "Acknowledge and hang up a phone that answers after its cancelled dial was given up locally (RFC 3261 sections 9.1 and 13.2.2.4)."
     }
   ]
 }
