@@ -695,7 +695,7 @@ impl Runner {
         }
             .map_err(|error| { tracing::debug!(target:"connect_service::initial_telephone",?error,"Owned initial activation refused"); Error::forbidden() })?;
         let answer::Stored {
-            accepted,
+            accepted: recorded,
             codec: planned,
         } = recorder.stored(deadline, &cancel).await?;
         // The ACK was allowed after that write. Only then does the library
@@ -715,21 +715,6 @@ impl Runner {
         if !codec.name.eq_ignore_ascii_case(&planned) {
             return Err(Error::forbidden());
         }
-        let recorded = match accepted {
-            Some(recorded) => recorded,
-            None => {
-                let capture = leg
-                    .signal
-                    .capture_answer(leg.signal.sip_call_id(), &planned)?;
-                until_stored(
-                    &runtime.media.store,
-                    [&runtime.stop, &cancel],
-                    deadline,
-                    move |store| store.record_initial_telephone_answer(&capture),
-                )
-                .await?
-            }
-        };
         let origin = recorded.media.ok_or_else(|| {
             Error::new(
                 &recorded

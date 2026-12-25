@@ -1579,11 +1579,10 @@ fn public_answer_cannot_use_private_connection_acceptance() {
             .unwrap(),
         0
     );
-    // The answer alone comes first, any number of times. It accepts nothing.
-    for _ in 1..=2 {
-        f.store.observe_initial_telephone_answer(&capture).unwrap();
-        let accepted: Vec<bool> = f
-            .store
+    // The caller hears of the stored answer before the Session accepts it.
+    let (store, heard) = (&f.store, std::cell::Cell::new(0));
+    let accepted_then = || -> Vec<bool> {
+        store
             .connection()
             .unwrap()
             .prepare("SELECT accepted FROM issued_initial_telephone_answers")
@@ -1591,9 +1590,18 @@ fn public_answer_cannot_use_private_connection_acceptance() {
             .query_map([], |r| r.get(0))
             .unwrap()
             .collect::<std::result::Result<_, _>>()
-            .unwrap();
-        assert_eq!(accepted, [false]);
-    }
+            .unwrap()
+    };
+    let recorded = f
+        .store
+        .record_initial_telephone_answer_then(&capture, &|| {
+            assert_eq!(accepted_then(), [false]);
+            heard.set(heard.get() + 1);
+        })
+        .unwrap();
+    assert!(recorded.media.is_some());
+    assert_eq!(heard.get(), 1);
+    assert_eq!(accepted_then(), [true]);
     assert!(f
         .store
         .record_initial_telephone_answer(&capture)

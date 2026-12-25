@@ -319,17 +319,19 @@ impl Store {
         &self,
         capture: &InitialTelephoneAnswerCapture,
     ) -> Result<InitialTelephoneAnswerRecorded> {
-        self.record_initial_telephone_answer_with_mode(capture, false, true)
+        self.record_initial_telephone_answer_with_mode(capture, false, &|| {})
     }
-    /// Record that the phone of a public call answered, and nothing more. This
-    /// waits for no Session command, so it also works while the Session ends.
-    /// [`Self::record_initial_telephone_answer`] accepts the call afterwards.
-    pub fn observe_initial_telephone_answer(
+    /// The same single pass, for the caller that holds back the ACK. It calls
+    /// `stored` as soon as the journal has the answer of a public call, before
+    /// the Session is asked to accept it. An ending Session lets that command
+    /// wait for the end of the call, and the call needs its ACK to end.
+    /// `stored` can run more than once, and not at all for a private call.
+    pub fn record_initial_telephone_answer_then(
         &self,
         capture: &InitialTelephoneAnswerCapture,
-    ) -> Result<()> {
-        self.record_initial_telephone_answer_with_mode(capture, false, false)
-            .map(|_| ())
+        stored: &dyn Fn(),
+    ) -> Result<InitialTelephoneAnswerRecorded> {
+        self.record_initial_telephone_answer_with_mode(capture, false, stored)
     }
     /// Persist an actual answer and its own current consent for the original
     /// private SIP reservation. This does not accept public Session presence,
@@ -341,13 +343,13 @@ impl Store {
         if !capture.signal.origin().source.is_private_candidate() {
             return Err(Error::forbidden());
         }
-        self.record_initial_telephone_answer_with_mode(capture, true, true)
+        self.record_initial_telephone_answer_with_mode(capture, true, &|| {})
     }
     fn record_initial_telephone_answer_with_mode(
         &self,
         capture: &InitialTelephoneAnswerCapture,
         private: bool,
-        accept: bool,
+        stored: &dyn Fn(),
     ) -> Result<InitialTelephoneAnswerRecorded> {
         let signal = &capture.signal;
         let origin = signal.origin();
@@ -387,7 +389,6 @@ impl Store {
                 private_answer::require(self, &tx, capture, &held)?;
             }
             if !private
-                && accept
                 && !accepted
                 && !row.record.state.terminal()
                 && row.record.state != OperationState::Unknown
@@ -396,6 +397,7 @@ impl Store {
                     tx.commit().map_err(|_| Error::storage())?;
                     drop(c);
                     drop(held);
+                    stored();
                     return self.public_answer(capture, media, revision);
                 }
             }
@@ -457,8 +459,11 @@ impl Store {
             )?;
             drop(c);
             drop(held);
-            return match topology.filter(|_| accept) {
-                Some(revision) => self.public_answer(capture, media, revision),
+            return match topology {
+                Some(revision) => {
+                    stored();
+                    self.public_answer(capture, media, revision)
+                }
                 None => Ok(InitialTelephoneAnswerRecorded {
                     media: None,
                     problem: Some("authority-unavailable".into()),
@@ -502,12 +507,7 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             drop(c);
             drop(held);
-            if !accept {
-                return Ok(InitialTelephoneAnswerRecorded {
-                    media: None,
-                    problem: None,
-                });
-            }
+            stored();
             return self.public_answer(capture, media, revision);
         }
         let notices = self.authority_writer_boundary.operation_mark()?;

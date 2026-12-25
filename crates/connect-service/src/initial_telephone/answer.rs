@@ -20,9 +20,9 @@ const NO_CODEC: &str = "none";
 
 #[derive(Clone)]
 pub(super) struct Stored {
-    /// A private call is accepted in the same write. A public one still needs
-    /// a Session command, which may have to wait for others.
-    pub(super) accepted: Option<InitialTelephoneAnswerRecorded>,
+    /// Whether the call was accepted as well. A public call needs a Session
+    /// command for that, which runs after the ACK was allowed.
+    pub(super) accepted: InitialTelephoneAnswerRecorded,
     /// The codec of the recorded answer, as the route will name it.
     pub(super) codec: String,
 }
@@ -32,7 +32,25 @@ pub(super) struct Stored {
 pub(super) struct Recorder {
     task: tokio::task::JoinHandle<()>,
     outcome: watch::Receiver<Option<Result<Stored>>>,
+    /// Set once the hold was told that the journal has the answer.
+    allowed: watch::Receiver<bool>,
     over: CancellationToken,
+}
+
+/// The first release decides. The store can report the answer more than once.
+struct Ack {
+    hold: SipInitialAnswerHold,
+    sent: std::sync::OnceLock<bool>,
+    allowed: watch::Sender<bool>,
+}
+
+impl Ack {
+    /// False when the record came too late: the call then gets no ACK.
+    fn allow(&self) -> bool {
+        let sent = *self.sent.get_or_init(|| self.hold.release());
+        self.allowed.send_replace(true);
+        sent
+    }
 }
 
 impl Recorder {
@@ -44,11 +62,17 @@ impl Recorder {
         withhold: bool,
     ) -> Self {
         let (sender, outcome) = watch::channel(None);
+        let (allowed, was_allowed) = watch::channel(false);
         let over = CancellationToken::new();
         let (store, ended) = (store.clone(), over.clone());
         let task = tokio::spawn(async move {
+            let ack = Arc::new(Ack {
+                hold,
+                sent: Default::default(),
+                allowed,
+            });
             let codec = tokio::select! { biased;
-                codec = hold.answered() => codec,
+                codec = ack.hold.answered() => codec,
                 _ = ended.cancelled() => return,
             };
             let stored = if withhold {
@@ -57,12 +81,10 @@ impl Recorder {
                     "The telephone check withholds every ACK",
                 ))
             } else {
-                record(&store, signal, codec).await.and_then(|stored| {
+                record(&store, signal, codec, ack.clone())
+                    .await
                     // Too late: the call counts as answered and gets no ACK.
-                    hold.release()
-                        .then_some(stored)
-                        .ok_or_else(Error::forbidden)
-                })
+                    .and_then(|stored| ack.allow().then_some(stored).ok_or_else(Error::forbidden))
             };
             if let Err(error) = &stored {
                 tracing::warn!(code=%error.code, "An answered telephone call was not acknowledged");
@@ -72,6 +94,7 @@ impl Recorder {
         Self {
             task,
             outcome,
+            allowed: was_allowed,
             over,
         }
     }
@@ -93,10 +116,15 @@ impl Recorder {
         }
     }
 
-    /// The call is over. An answer that is being recorded is still recorded.
-    pub(super) async fn finish(self) {
+    /// The call is over. An answer that is being recorded is still recorded,
+    /// and this waits for that. It does not wait for the Session to accept the
+    /// call: an ending Session answers only after the call is over.
+    pub(super) async fn finish(mut self) {
         self.over.cancel();
-        let _ = self.task.await;
+        tokio::select! { biased;
+            _ = &mut self.task => {}
+            _ = self.allowed.wait_for(|allowed| *allowed) => {}
+        }
     }
 }
 
@@ -104,6 +132,7 @@ async fn record(
     store: &Arc<Store>,
     signal: Arc<InitialTelephoneSignaling>,
     codec: Option<String>,
+    ack: Arc<Ack>,
 ) -> Result<Stored> {
     let codec = codec.unwrap_or_else(|| NO_CODEC.to_owned());
     let private = signal.origin().source().is_private_candidate();
@@ -115,13 +144,13 @@ async fn record(
         Instant::now() + ANSWER_LIFETIME,
         move |store| {
             if private {
-                store
-                    .record_private_initial_telephone_answer(&capture)
-                    .map(Some)
+                store.record_private_initial_telephone_answer(&capture)
             } else {
-                store
-                    .observe_initial_telephone_answer(&capture)
-                    .map(|()| None)
+                // One pass, as before the ACK was held back. The ACK goes out
+                // when the answer is stored and does not wait for the Session.
+                store.record_initial_telephone_answer_then(&capture, &|| {
+                    ack.allow();
+                })
             }
         },
     )
