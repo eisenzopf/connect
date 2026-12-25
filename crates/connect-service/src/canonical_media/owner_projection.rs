@@ -41,13 +41,14 @@ impl NativeMove {
 }
 
 impl Connection {
+    /// For a move to a phone. A device that ever waited for a handoff stays
+    /// refused here, also once it has the call: that move has no test yet.
     pub(crate) fn project_for_replacement(
         &self,
-        store: &connect_store::Store,
         expected: &OwnerConnection,
         deadline: i64,
     ) -> Result<NativeMedia, Refusal> {
-        self.project_replacement_leg(expected, deadline, None, false, self.seated(store)?)
+        self.project_replacement_leg(expected, deadline, None, false, false)
     }
 
     /// The view kept from the day a device connected still says that it

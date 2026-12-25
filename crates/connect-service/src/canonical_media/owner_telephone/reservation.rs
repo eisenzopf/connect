@@ -22,11 +22,9 @@ use std::sync::Arc;
 impl TelephoneMove {
     fn preparation(&self, context: &ReplaceContext) -> Result<Arc<Preparation>> {
         let until = self.route.expires_at.min(self.pair.controller.deadline());
-        let live = self.pair.runtime.upgrade().ok_or_else(Error::forbidden)?;
         let from = |entry: &Connection, public: &str, runtime: &str, generation: u64| {
             entry
                 .project_for_replacement(
-                    &live.media.store,
                     &OwnerConnection {
                         connection_id: public.into(),
                         runtime_connection_id: runtime.into(),

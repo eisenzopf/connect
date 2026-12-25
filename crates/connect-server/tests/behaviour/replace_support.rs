@@ -951,40 +951,7 @@ pub(crate) async fn prepare_for(
     device: CanonicalClientConfig,
     command: &TransitionCommand,
 ) -> (rvoip_uctp::v2::payloads::OperationUpdated, Prepared) {
-    let mut prepared = Wake::arm(f, owner, &command.operation_id, true);
-    let root = controller.transition(command.clone()).await.unwrap();
-    let mut device = CanonicalClient::open(device).await.unwrap();
-    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":"replacement-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    // Arm before submission. Require the exact public preparation marker
-    // before the single target allocation, even after a lost notification.
-    let until = Instant::now() + Duration::from_secs(10);
-    if let Some(id) = prepared.before(until).await {
-        assert_eq!(root.record_id.as_ref().unwrap().as_str(), id);
-    }
-    let observation = controller
-        .request_value(
-            "operation.get",
-            json!({"operation_id":command.operation_id}),
-            scope(
-                &command.conversation_id,
-                command.connection_id.as_deref(),
-                None,
-            ),
-        )
-        .await
-        .unwrap();
-    observation.ack().unwrap();
-    assert_eq!(observation.frames.len(), 2);
-    let update = &observation.frames[0];
-    assert_eq!(update.kind(), "operation.updated");
-    let value = &update.original()["payload"];
-    assert_eq!(value["operation_id"], command.operation_id);
-    assert_eq!(
-        value["record_id"],
-        root.record_id.as_ref().unwrap().as_str()
-    );
-    assert_eq!(value["state"], "preparing");
-    assert_eq!(value["native_replacement_prepared"], true);
+    let (root, mut device, offer) = submitted_for(f, owner, controller, device, command).await;
     device
         .allocate_native_replacement_target(
             command,
@@ -1032,6 +999,73 @@ pub(crate) async fn prepare_for(
             decoder,
         },
     )
+}
+
+/// Ask for the move and let the new device ask for its place. Returns the
+/// refusal that the device gets.
+pub(crate) async fn allocation_refused(
+    f: &Fixture,
+    owner: &str,
+    controller: &mut CanonicalHttpClient,
+    device: CanonicalClientConfig,
+    command: &TransitionCommand,
+) -> ClientError {
+    let (root, mut device, offer) = submitted_for(f, owner, controller, device, command).await;
+    let refused = device
+        .allocate_native_replacement_target(command, &root, serde_json::from_value(offer).unwrap())
+        .await
+        .expect_err("the new device got a place");
+    let _ = device.shutdown().await;
+    refused
+}
+
+/// Submit the move and wait until the server says that it is being prepared.
+async fn submitted_for(
+    f: &Fixture,
+    owner: &str,
+    controller: &mut CanonicalHttpClient,
+    device: CanonicalClientConfig,
+    command: &TransitionCommand,
+) -> (
+    rvoip_uctp::v2::payloads::OperationUpdated,
+    CanonicalClient,
+    Value,
+) {
+    let mut prepared = Wake::arm(f, owner, &command.operation_id, true);
+    let root = controller.transition(command.clone()).await.unwrap();
+    let mut device = CanonicalClient::open(device).await.unwrap();
+    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":"replacement-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    // Arm before submission. Require the exact public preparation marker
+    // before the single target allocation, even after a lost notification.
+    let until = Instant::now() + Duration::from_secs(10);
+    if let Some(id) = prepared.before(until).await {
+        assert_eq!(root.record_id.as_ref().unwrap().as_str(), id);
+    }
+    let observation = controller
+        .request_value(
+            "operation.get",
+            json!({"operation_id":command.operation_id}),
+            scope(
+                &command.conversation_id,
+                command.connection_id.as_deref(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    observation.ack().unwrap();
+    assert_eq!(observation.frames.len(), 2);
+    let update = &observation.frames[0];
+    assert_eq!(update.kind(), "operation.updated");
+    let value = &update.original()["payload"];
+    assert_eq!(value["operation_id"], command.operation_id);
+    assert_eq!(
+        value["record_id"],
+        root.record_id.as_ref().unwrap().as_str()
+    );
+    assert_eq!(value["state"], "preparing");
+    assert_eq!(value["native_replacement_prepared"], true);
+    (root, device, offer)
 }
 
 /// Decode the isolated PCMU probe and return its largest outer sequence

@@ -530,3 +530,54 @@ async fn after_a_direct_handoff_the_agent_changes_their_device() {
     let _ = call.retained.shutdown().await;
     call.f.server.shutdown().await.unwrap();
 }
+
+/// A device that still waits for a handoff is isolated. Asking to go on with
+/// the call on another device must not be a way out of that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_still_waits_for_a_handoff_cannot_be_moved() {
+    let mut call = replace_support::call().await;
+    let floor = Floor::new(&mut call).await;
+    let mut second = floor.agent(&mut call, "second", 221).await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let caller = AtomicU8::new(BEFORE);
+    let agent = AtomicU8::new(AGENTS[1]);
+    let first = AtomicU8::new(AGENTS[0]);
+    let handle = tokio::select! {
+        handle = second.prepare(&call, "prepared-second") => handle,
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &first, epoch) => unreachable!(),
+    };
+    let at_first = listen(&call.old);
+    let at_caller = listen(&call.retained);
+    let at_second = listen(&second.client);
+    let leg = second.leg();
+    let pair = [leg.side.connection.as_str(), REMOTE];
+    let story = async {
+        let ended = device_change_refused(&call, &leg.side.identity, 231, pair, "moves").await;
+        assert_eq!(ended, "forbidden");
+        // The call goes on, and the waiting device is as isolated as before.
+        caller.store(BETWEEN, Ordering::Release);
+        heard_at_least(&at_first, BETWEEN, 50, SOON, "the first agent").await;
+        heard_at_least(&at_caller, AGENTS[0], 50, SOON, "the caller").await;
+        ended
+    };
+    tokio::select! {
+        _ = story => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &first, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent, epoch) => unreachable!(),
+    };
+    for mark in [BEFORE, BETWEEN, AGENTS[0]] {
+        assert_eq!(of(&at_second, mark).len(), 0, "the waiting device heard");
+    }
+    assert_eq!(of(&at_caller, AGENTS[1]).len(), 0, "the caller heard it");
+    assert_eq!(
+        of(&at_first, AGENTS[1]).len(),
+        0,
+        "the first agent heard it"
+    );
+    let _ = second.client.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}

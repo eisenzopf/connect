@@ -20,7 +20,7 @@ pub(super) fn authority(
         || plan["expected_preparation"]["membership_epoch"].as_u64()
             != Some(origin.membership_epoch())
         || origin.intent.offer.get("private_consultation").is_some()
-        || origin.waits_for_handoff()?
+        || origin.intent.offer.get("handoff_preparation").is_some()
         || crate::connection_control::private_consultation::replacement_lineage::floor(
             c,
             origin.connection_id(),

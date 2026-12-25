@@ -466,36 +466,8 @@ pub(crate) async fn change_device(
     [own, other]: [&str; 2],
     operation: &str,
 ) -> replace_support::Prepared {
-    let until = chrono::Utc::now().timestamp() + 600;
-    let mut listens = Scope::collaboration(vec!["*".into()]);
-    listens.operations.push("stream.subscribe".into());
-    let (device, endpoint) = super::canonical_native_connections::provision_native_party(
-        &call.f,
-        identity,
-        index,
-        vec!["audio".into()],
-        listens,
-        until,
-    );
-    let mut moves = Scope::collaboration(vec!["*".into()]);
-    let may = ["operation.cancel", "connection.replace"];
-    moves.operations.extend(may.map(str::to_owned));
-    let key = call.f.server.store.issue(identity, moves, until).unwrap();
-    let mut controller = http_as(&call.f, &key.token).await;
-    let command = TransitionCommand {
-        operation_id: operation.into(),
-        conversation_id: call.cid.clone(),
-        session_id: SESSION.into(),
-        connection_id: Some(own.into()),
-        expected_revision: replace_support::topology_revision(call).await,
-        intent: TransitionIntent::Replace {
-            endpoint_id: Some(endpoint),
-            candidate_connid: None,
-            retained_connid: other.into(),
-            video: None,
-        },
-        payload_extensions: Default::default(),
-    };
+    let (device, mut controller, command) =
+        device_change(call, identity, index, [own, other], operation).await;
     let (_, mut prepared) =
         replace_support::prepare_for(&call.f, identity, &mut controller, device, &command).await;
     replace_support::confirm(&mut prepared, call.audio_epoch).await;
@@ -514,4 +486,69 @@ pub(crate) async fn change_device(
     let done = done.await;
     assert_eq!(done["state"], "completed", "{done}");
     prepared
+}
+
+/// The same request for a device that may not move. Returns the refusal
+/// that its new device gets when it asks for its place.
+pub(crate) async fn device_change_refused(
+    call: &Call,
+    identity: &str,
+    index: usize,
+    pair: [&str; 2],
+    operation: &str,
+) -> String {
+    let (device, mut controller, command) =
+        device_change(call, identity, index, pair, operation).await;
+    let refused =
+        replace_support::allocation_refused(&call.f, identity, &mut controller, device, &command);
+    match refused.await {
+        connect_client::ClientError::Application(problem) => problem.code,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A second device of this person, somebody who may move their call to it,
+/// and the request to do so.
+async fn device_change(
+    call: &Call,
+    identity: &str,
+    index: usize,
+    [own, other]: [&str; 2],
+    operation: &str,
+) -> (
+    CanonicalClientConfig,
+    CanonicalHttpClient,
+    TransitionCommand,
+) {
+    let until = chrono::Utc::now().timestamp() + 600;
+    let mut listens = Scope::collaboration(vec!["*".into()]);
+    listens.operations.push("stream.subscribe".into());
+    let (device, endpoint) = super::canonical_native_connections::provision_native_party(
+        &call.f,
+        identity,
+        index,
+        vec!["audio".into()],
+        listens,
+        until,
+    );
+    let mut moves = Scope::collaboration(vec!["*".into()]);
+    let may = ["operation.cancel", "connection.replace"];
+    moves.operations.extend(may.map(str::to_owned));
+    let key = call.f.server.store.issue(identity, moves, until).unwrap();
+    let controller = http_as(&call.f, &key.token).await;
+    let command = TransitionCommand {
+        operation_id: operation.into(),
+        conversation_id: call.cid.clone(),
+        session_id: SESSION.into(),
+        connection_id: Some(own.into()),
+        expected_revision: replace_support::topology_revision(call).await,
+        intent: TransitionIntent::Replace {
+            endpoint_id: Some(endpoint),
+            candidate_connid: None,
+            retained_connid: other.into(),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    (device, controller, command)
 }
