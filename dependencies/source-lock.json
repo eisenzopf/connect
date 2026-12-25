@@ -4310,6 +4310,12 @@
       "path": "patches/rvoip/connect-sip-dialog-own-addresses.patch",
       "sha256": "6c3866710df1b136896153d40413b4937559bc11f7b8a8af36c22963e80861ba",
       "source": "Find the addresses of this machine by its routes instead of binding a socket: on a host that may bind any address (net.ipv4.ip_nonlocal_bind) every address looked like our own. Judge NAT64, 6to4, IPv4-compatible and site-local IPv6 addresses as internal when they lead to an internal machine."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-interval-limit.patch",
+      "sha256": "67fd2e96aab427e36febe758357dd6ac18c1acce682b57d1981d5fddeeb991d5",
+      "source": "Follow a 422 to a session refresh only up to an interval of one day. A larger demand is treated like any lasting refusal, so a peer can't push the next proof of the call out of sight."
     }
   ]
 }
