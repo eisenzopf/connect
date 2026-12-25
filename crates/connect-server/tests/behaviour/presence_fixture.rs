@@ -468,10 +468,19 @@ pub async fn connections(f: &Fixture, cid: &str) -> Vec<(String, String)> {
 
 async fn items(f: &Fixture, cid: &str) -> Vec<SnapshotItem> {
     let mut http = http_source(f).await;
-    http.conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
-        .await
-        .unwrap()
-        .items
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    let page = loop {
+        let query = serde_json::from_value(json!({})).unwrap();
+        match http.conversation_snapshot(cid, query).await {
+            Ok(page) => break page,
+            // The answer to a reader who meets a writer: ask again.
+            Err(e) if code(&e) == "authority-busy" && tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    };
+    page.items
         .into_iter()
         .filter_map(|item| serde_json::from_value(item).ok())
         .collect()
