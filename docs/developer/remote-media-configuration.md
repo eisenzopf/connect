@@ -74,6 +74,8 @@ list. So a phone system next to Connect keeps working. A carrier behind a home
 router that names its private address for audio needs that network in the list.
 A dial answered with a refused audio address ends. A later offer with one gets
 `488`, and the call keeps its old audio.
+A description of the audio that can't be read is refused in the same way, because
+nobody could tell which address it names.
 
 The same list decides who may speak in a running call. A request from any other
 address gets `403` and changes nothing.

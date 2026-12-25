@@ -4292,6 +4292,12 @@
       "path": "patches/rvoip/connect-sip-hold-without-address.patch",
       "sha256": "8b6cc288bcf93b4e6117fc1f7b4636bf529ef6ae5c23acf6875cf5d0e628f190",
       "source": "Accept a hold with the address 0.0.0.0 (RFC 3264 section 8.4). It got no answer, because an RTCP address was derived from it. Now the known peer stays and nothing is sent."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-media-text.patch",
+      "sha256": "b70b616bec4a021e0508c73c7bebf0fbb77200b99a4dc14d92952c55f9b30d70",
+      "source": "Judge the SDP of a peer as the text that is handed on, with wrong bytes replaced, and refuse a body that can't be read as an SDP. A wrong byte hid the media addresses from the check while the media negotiation still read them. Lines with an address that stand out of place count too."
     }
   ]
 }
