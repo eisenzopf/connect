@@ -60,7 +60,7 @@ CITED_AS = {
     'contracts/connect-uctp.md:224': 210,
     'contracts/connect-uctp.md:229': 215,
     'contracts/connect-uctp.md:437': 423,
-    'contracts/connect-control-v1.md:212': 204,
+    'contracts/connect-control-v1.md:219': 204,
 }
 
 
