@@ -453,9 +453,13 @@ impl Store {
         // then doesn't retain them. If one of the pair is gone, the server gives
         // the call back, which is recorded on its own.
         use crate::connection_control::private_consultation::active;
+        // Only `forbidden` says that somebody is gone. Any other refusal, such
+        // as a phone roster that is just changing, says nothing about them, and
+        // the completion is asked again.
         let current = |checked: Result<active::Established>| match checked {
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => Err(e),
-            checked => Ok(checked.is_ok()),
+            Ok(_) => Ok(true),
+            Err(e) if e.code == "forbidden" => Ok(false),
+            Err(e) => Err(e),
         };
         let record = &receipt.record;
         let departed = !current(active::validate(self, &tx, record, selection, audience))?
