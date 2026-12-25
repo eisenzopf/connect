@@ -769,7 +769,11 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
         // Nobody is invited any more, so nobody has the right to offer.
         assert_eq!(failure.original()["payload"]["code"], 403);
         assert_eq!(failure.original()["payload"]["category"], "auth");
-        let (store, key) = (f.server.store.clone(), f.client.credential.clone());
+        let store = f.server.store.clone();
+        let key = store
+            .authenticate(&f.client.credential)
+            .unwrap()
+            .credential_id;
         let recorded = tokio::task::spawn_blocking(move || {
             store.execute_operation_action(
                 &key,
@@ -780,7 +784,21 @@ async fn production_default_thirty_second_loss_grace_ends_once_and_requires_new_
         })
         .await
         .unwrap();
-        assert_eq!(recorded.unwrap_err().code, "not-found");
+        assert_eq!(recorded.unwrap_err().code, "forbidden");
+        // "forbidden" also hides operations of others, so read the journal.
+        // It names this conversation, and nowhere the refused offer.
+        let db = rusqlite::Connection::open(&f.config.database).unwrap();
+        let named = |text: &str| -> i64 {
+            db.query_row(
+                "SELECT count(*) FROM durable_journal_facts
+                 WHERE instr(CAST(body AS TEXT), ?1) > 0",
+                [text],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(named(&cid) > 0);
+        assert_eq!(named("late-after-grace"), 0);
         assert!(
             !source
                 .conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())

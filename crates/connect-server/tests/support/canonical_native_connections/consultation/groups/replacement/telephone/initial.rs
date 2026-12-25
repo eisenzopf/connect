@@ -521,15 +521,18 @@ async fn initial_selected_signal_case(
     assert_eq!(appearance.identity_id, f.peer.identity_id);
     assert_eq!(connected.participant, appearance.participant_id);
     assert_eq!(connected.epoch, appearance.membership_epoch);
+    // The phone answered, and the app that invited hears it unasked. Whoever
+    // asks again hears the recorded answer.
+    let accepted = json!({"audio":["g.711-mu"]});
+    acceptance_relay(&mut client, &request, &target, &accepted, caller_requests).await;
     let replay = signed_invite(&mut client, &request).await;
     assert_eq!(replay.receipt, receipt);
-    caller_requests.push(replay.request);
     acceptance_relay(
         &mut client,
         &request,
         &target,
-        &json!({"audio":["g.711-mu"]}),
-        caller_requests,
+        &accepted,
+        vec![replay.request],
     )
     .await;
     assert_eq!(peer.unique(), 1);
@@ -736,6 +739,7 @@ async fn initial_selected_signal_case(
         release.send(()).unwrap();
         holder.await.unwrap();
         subscriptions::assert_receive_projection_settled(
+            &f,
             &db,
             &request.operation_id,
             &native[0].participant,
@@ -973,17 +977,10 @@ async fn refusal_case(mode: Refusal) {
         // ordinary queued notification execute before closing its intake.
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert_eq!(peer.unique(), 0);
-        assert_eq!(
-            db.query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
+        assert_eq!(journal::attempt(&db), None);
         client.session_command(request).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(journal::attempt(&db), None);
         client.close();
         f.server
             .shutdown()
@@ -993,13 +990,9 @@ async fn refusal_case(mode: Refusal) {
         return;
     }
     until(|| peer.unique() == 1).await;
-    let binding: (String, String) = db
-        .query_row(
-            "SELECT runtime_connection_id,sip_call_id FROM initial_telephone_operations",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    // The attempt is recorded before the wire carries it.
+    let ringing = journal::attempt(&db).unwrap();
+    assert!(journal::submitted_once(&db, &ringing.allocated.1));
     if mode == Refusal::RingingEnd {
         let actor = f.server.store.authenticate(&f.client.credential).unwrap();
         let view = f
@@ -1024,62 +1017,34 @@ async fn refusal_case(mode: Refusal) {
     } else if mode == Refusal::RingingRevoke {
         f.server.store.revoke(&admin, &phone_credential).unwrap();
     }
-    until(||db.query_row("SELECT count(*) FROM connections c JOIN operations o ON o.connection_id=c.id JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id WHERE c.state='retired'",[],|r|r.get::<_,u64>(0)).unwrap()==1).await;
-    assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=1 OR connected_at IS NOT NULL",[],|r|r.get::<_,u64>(0)).unwrap(),0);
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM journal WHERE kind='connection_ready'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
+    until(|| journal::attempt(&db).unwrap().retired.is_some()).await;
+    let settled = journal::attempt(&db).unwrap();
+    assert_eq!(settled.allocated, ringing.allocated);
+    assert_eq!(settled.signals, 1);
+    // Its cleanup is confirmed: this exact call is gone from the server.
+    let proof = settled.retired.as_ref().unwrap();
+    assert_eq!(proof["kind"], "owned-runtime-absent");
+    assert_eq!(proof["runtime_connection_id"], ringing.allocated.0);
+    assert_eq!(proof["call_id"], ringing.allocated.1);
+    assert!(!settled.accepted && !settled.ready, "{settled:?}");
+    // connect-operations.md: the server's own release of an unanswered dial
+    // settles it. Nobody has this call, and nothing about it is uncertain.
+    assert_eq!(settled.state, "failed", "{settled:?}");
     if mode == Refusal::Codec {
-        assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=0 AND retired_at IS NOT NULL AND codec='g.711-a'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM external_operation_effects WHERE compensates_effect_id IS NULL",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "confirmed"
-        );
+        // The phone answered, with a format that nobody had offered.
+        assert_eq!(settled.codec.as_deref(), Some("g.711-a"));
+        assert!(settled.rejected);
         assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
     } else {
-        assert_eq!(
-            db.query_row("SELECT count(*) FROM initial_telephone_answers", [], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM external_operation_effects WHERE compensates_effect_id IS NULL",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "unknown"
-        );
+        assert_eq!(settled.codec, None);
         assert!(peer.methods.lock().unwrap().contains(&Method::Cancel));
         assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
     }
-    assert_eq!(db.query_row("SELECT count(*) FROM external_operation_effects WHERE compensates_effect_id IS NOT NULL AND state='confirmed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     // Replay the original public invitation. Ended Sessions may refuse current
     // access; either response must retain the original once-only attempt.
     let _ = client.session_command(request).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let after: (String, String) = db
-        .query_row(
-            "SELECT runtime_connection_id,sip_call_id FROM initial_telephone_operations",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(binding, after);
+    assert_eq!(journal::attempt(&db), Some(settled));
     assert_eq!(peer.unique(), 1);
     client.close();
     f.server

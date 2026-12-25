@@ -73,6 +73,114 @@ pub(super) fn submitted_once(db: &Connection, call: &str) -> bool {
     allocated.len() == 1 && allocated[0]["action"]["allocated"][1] == call && signals == 1
 }
 
+/// Everything that was recorded about the only phone call of this installation.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Attempt {
+    pub(super) operation: String,
+    pub(super) record: String,
+    /// The public name of the phone's connection.
+    pub(super) connection: String,
+    /// The request that dialled, with its resolved destination.
+    pub(super) source: Value,
+    /// The runtime connection and the SIP call, allocated once.
+    pub(super) allocated: (String, String),
+    /// How many attempts were made to signal it.
+    pub(super) signals: usize,
+    /// The codec of an answer, once there is one.
+    pub(super) codec: Option<String>,
+    pub(super) accepted: bool,
+    pub(super) rejected: bool,
+    pub(super) ready: bool,
+    /// The proof that the call is gone from this server.
+    pub(super) retired: Option<Value>,
+    /// The last recorded state.
+    pub(super) state: String,
+}
+
+/// `None` while nothing was recorded, so also when nothing was dialled.
+pub(super) fn attempt(db: &Connection) -> Option<Attempt> {
+    let rows = evidence(db);
+    let origin = rows.first()?["origin"].clone();
+    let mut found = Attempt::default();
+    for row in rows {
+        assert_eq!(row["origin"], origin, "a second call was recorded");
+        let action = &row["action"];
+        if action["prepare"].is_object() {
+            assert!(found.source.is_null(), "prepared twice");
+            let start = &action["prepare"];
+            found.source = start["source"].clone();
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            found.operation = text(&start["operation"]);
+            found.record = text(&start["record"]);
+            found.connection = text(&start["public"]["connection"]);
+        }
+        if let Some(ids) = action["allocated"].as_array() {
+            assert!(found.allocated.0.is_empty(), "allocated twice");
+            let id = |i: usize| ids[i].as_str().unwrap().to_owned();
+            found.allocated = (id(0), id(1));
+        }
+        found.signals += usize::from(action["signal"].is_string());
+        if let Some(codec) = action["observe"]["codec"].as_str() {
+            assert!(
+                found.codec.replace(codec.into()).is_none(),
+                "answered twice"
+            );
+        }
+        found.accepted |= action["accept"].is_string();
+        found.rejected |= action == "reject";
+        found.ready |= action["ready"].is_string();
+        if let Some(proof) = action["retire"].as_str() {
+            let proof = serde_json::from_str(proof).unwrap();
+            assert!(found.retired.replace(proof).is_none(), "retired twice");
+        }
+        if let Some(state) = row["progress"]["state"].as_str() {
+            found.state = state.into();
+        }
+    }
+    Some(found)
+}
+
+/// How many phone calls are connected now, and how many answered ones are over.
+pub(super) fn settled(db: &Connection) -> (usize, usize) {
+    let mut calls = std::collections::BTreeMap::<String, (bool, bool, bool)>::new();
+    for row in evidence(db) {
+        let call = calls.entry(row["origin"].to_string()).or_default();
+        let action = &row["action"];
+        call.0 |= action["observe"].is_object() || action["answer"].is_object();
+        call.1 |= action["ready"].is_string();
+        call.2 |= action["retire"].is_string();
+    }
+    let count = |wanted: fn(&(bool, bool, bool)) -> bool| {
+        calls.values().filter(|call| wanted(call)).count()
+    };
+    (
+        count(|(_, ready, over)| *ready && !*over),
+        count(|(answered, _, over)| *answered && *over),
+    )
+}
+
+/// The recorded proof that this person now hears the phone, once there is one.
+pub(super) fn receive(db: &Connection, participant: &str) -> Option<Value> {
+    let mut found = evidence(db).into_iter().filter_map(|row| {
+        let details: Value = serde_json::from_str(row["action"]["receive"].as_str()?).unwrap();
+        (details["participant_id"] == participant).then_some(details)
+    });
+    let first = found.next();
+    assert!(found.next().is_none(), "recorded twice for one person");
+    first
+}
+
+/// How many recorded invitations named a gateway address.
+pub(super) fn gateway_invitations(db: &Connection) -> u64 {
+    db.query_row(
+        r#"SELECT count(*) FROM durable_journal_facts
+         WHERE CAST(body AS TEXT) LIKE '%"gateway_digest":"%'"#,
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
 pub(super) struct Admission {
     room: String,
     session: String,

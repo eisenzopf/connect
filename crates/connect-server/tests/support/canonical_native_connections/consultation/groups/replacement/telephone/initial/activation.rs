@@ -196,7 +196,7 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
 fn phase(f: &Fixture) -> String {
     session_now(f).state
 }
-fn starts(
+pub(super) fn starts(
     db: &rusqlite::Connection,
     conversation: &str,
 ) -> Vec<connect_protocol::events::SessionStarted> {
