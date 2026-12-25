@@ -122,9 +122,9 @@ impl Index {
                 if let Some(id) = key.endpoint_id() {
                     affected.insert(id.to_owned());
                 }
-                if let Some((id, device, transport)) = key.native_endpoint() {
+                if let Some((id, transport, device, owner)) = key.native_endpoint()? {
                     affected.insert(id.to_owned());
-                    entering.push((id, device, transport));
+                    entering.push((id, transport, device, owner));
                 }
                 if let Some(ids) = entries.dependents.get(key) {
                     affected.extend(ids.iter().cloned());
@@ -142,8 +142,8 @@ impl Index {
                 entries.suspended.insert(id.clone(), ticket.clone());
                 pending.insert(id, ticket);
             }
-            for (id, device, transport) in entering {
-                entries.native.suspend(id, device, transport);
+            for (id, transport, device, owner) in entering {
+                entries.native.suspend(id, &device, transport, owner);
             }
         }
         Ok(())

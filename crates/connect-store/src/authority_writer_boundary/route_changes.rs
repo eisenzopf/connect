@@ -19,17 +19,20 @@ pub(crate) fn install_endpoint_triggers(connection: &Connection) -> Result<()> {
     credential::install_signed_metadata(connection)?;
     let verified =
         "NEW.verification_state='verified' AND NEW.transport IN ('quic','webtransport','webrtc')";
-    let stage =
-        format!("SELECT {CHANGE}('native-endpoint:' || NEW.transport, NEW.id, NEW.device_id);");
+    let stage = format!(
+        "SELECT {CHANGE}('native-endpoint:' || NEW.transport, NEW.id,
+                json_array(NEW.device_id,NEW.tenant_id,NEW.identity_id));"
+    );
     connection
         .execute_batch(&format!(
             "CREATE TEMP TRIGGER IF NOT EXISTS connect_native_endpoint_insert
          AFTER INSERT ON main.endpoints WHEN {verified}
          BEGIN {stage} END;
          CREATE TEMP TRIGGER IF NOT EXISTS connect_native_endpoint_verify
-         AFTER UPDATE OF verification_state,device_id,transport,id ON main.endpoints
+         AFTER UPDATE OF verification_state,device_id,tenant_id,identity_id,transport,id ON main.endpoints
          WHEN {verified} AND (OLD.verification_state!='verified' OR OLD.id IS NOT NEW.id
-         OR OLD.device_id IS NOT NEW.device_id OR OLD.transport IS NOT NEW.transport)
+         OR OLD.device_id IS NOT NEW.device_id OR OLD.tenant_id IS NOT NEW.tenant_id
+         OR OLD.identity_id IS NOT NEW.identity_id OR OLD.transport IS NOT NEW.transport)
          BEGIN {stage} END;"
         ))
         .map_err(|_| Error::storage())
@@ -200,12 +203,16 @@ impl State {
         profile: &str,
         endpoint: &str,
         device: &str,
+        tenant: &str,
+        identity: &str,
     ) -> Result<()> {
         if matches!(profile, "quic" | "webtransport" | "webrtc") {
+            // The same shape as the row trigger's json_array.
+            let subject = serde_json::json!([device, tenant, identity]).to_string();
             self.stage_journal_change(established::Key::new(
                 &format!("native-endpoint:{profile}"),
                 endpoint,
-                Some(device),
+                Some(&subject),
             ))?;
         }
         Ok(())

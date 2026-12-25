@@ -172,8 +172,8 @@ impl<'a> Unsettled<'a> {
 }
 
 fn entering(id: &str, owner: &VerifiedEndpoint, transport: &str) -> Key {
-    let relation = format!("native-endpoint:{transport}");
-    Key::new(&relation, id, Some(&owner.device))
+    let subject = json!([owner.device, owner.tenant, owner.identity]).to_string();
+    Key::new(&format!("native-endpoint:{transport}"), id, Some(&subject))
 }
 
 #[test]
@@ -215,6 +215,30 @@ fn a_change_of_the_selected_endpoint_that_may_still_fail_answers_not_ready() {
     let restored = select(&directory, &own).unwrap();
     assert_eq!(restored.id, own.id);
     assert!(!restored.withdrawn() && !Arc::ptr_eq(&restored, &own));
+}
+
+#[test]
+fn a_running_verification_is_visible_only_to_the_devices_own_person() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let own = directory.verified(&f.endpoints[0]).unwrap();
+    let stranger = directory.verified(&f.endpoints[1]).unwrap();
+    let id = extra_endpoint_for_transport(&f, Webtransport);
+    let lookup = |tenant: &str, identity: &str| {
+        refusal(directory.native(tenant, identity, &own.device, &Webtransport))
+    };
+    let window = Unsettled::after(&f, [entering(&id, &own, "webtransport")]);
+    assert_eq!(lookup(&own.tenant, &own.identity), "authority-busy");
+    assert_eq!(lookup("other", &own.identity), "forbidden");
+    assert_eq!(lookup(&own.tenant, &stranger.identity), "forbidden");
+    window.settle();
+    // A verified endpoint with a second one pending tells a stranger no more.
+    verify(&f, &id);
+    let second = Unsettled::after(&f, [entering("another", &own, "webtransport")]);
+    assert_eq!(lookup(&own.tenant, &own.identity), "authority-busy");
+    assert_eq!(lookup("other", &own.identity), "forbidden");
+    assert_eq!(lookup(&own.tenant, &stranger.identity), "forbidden");
+    second.settle();
 }
 
 thread_local! {
