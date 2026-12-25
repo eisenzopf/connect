@@ -1,0 +1,102 @@
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index fcc40c2..49e5aeb 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -2001,9 +2001,10 @@ pub struct Config {
+ 
+     /// Seconds between questions to a peer that agreed to no RFC 4028 session
+     /// interval, whether it still has the call. Each question is a session
+-    /// refresh, which section 7.2 allows the caller to send alone. A 408, a 481
+-    /// or a second silence in a row ends the call. Every other answer leaves
+-    /// it running until the next question. `None` (the default) never asks.
++    /// refresh, which section 7.2 allows the caller to send alone. A 408, a
++    /// 481, any answer that destroys the dialog (RFC 5057 section 5.1) or a
++    /// second silence in a row ends the call. Every other answer leaves it
++    /// running until the next question. `None` (the default) never asks.
+     pub session_check_without_timer_secs: Option<u32>,
+ 
+     /// Default Digest credentials for UAC 401/407 retry.
+diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+index 60f9ff0..69a9a08 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -610,7 +610,7 @@ pub(crate) enum SessionRefreshStateInput {
+         stalled: bool,
+     },
+     ReinviteSucceeded,
+-    /// 408, 481, or the second refresh without an answer: the peer is gone.
++    /// An answer that the call is gone, or the second refresh without one.
+     ReinviteFailed,
+     ReinviteUnanswered {
+         timer_generation: Option<u64>,
+@@ -651,6 +651,8 @@ impl SessionRefreshStateInput {
+     pub(crate) fn reinvite_answer(status: u16) -> Self {
+         match status {
+             408 | 481 => Self::ReinviteFailed,
++            // RFC 5057 section 5.1: these answers destroy the whole dialog.
++            404 | 410 | 416 | 482..=485 | 502 | 604 => Self::ReinviteFailed,
+             // Busy signalling passes; every other refusal is meant to last.
+             491 => Self::ReinviteRefused(Refusal::Glare),
+             500..=599 => Self::ReinviteRefused(Refusal::Passing),
+@@ -4331,6 +4333,13 @@ mod tests {
+         ] {
+             assert_eq!(SessionRefreshStateInput::reinvite_answer(status), input);
+         }
++        for status in [404, 408, 410, 416, 481, 482, 483, 484, 485, 502, 604] {
++            assert_eq!(
++                SessionRefreshStateInput::reinvite_answer(status),
++                SessionRefreshStateInput::ReinviteFailed,
++                "{status} says that the call is gone"
++            );
++        }
+ 
+         // A lasting refusal is repeated once, late in the interval, and then
+         // like any later refresh. A passing one comes back within seconds, but
+diff --git a/crates/sip/rvoip-sip/tests/session_check_without_timer.rs b/crates/sip/rvoip-sip/tests/session_check_without_timer.rs
+index 1ff8b05..bc77ba8 100644
+--- a/crates/sip/rvoip-sip/tests/session_check_without_timer.rs
++++ b/crates/sip/rvoip-sip/tests/session_check_without_timer.rs
+@@ -1,5 +1,6 @@
+ //! A peer that agreed to no session interval is asked now and then whether it
+-//! still has the call. Only 408, 481 or a second silence in a row ends it.
++//! still has the call. Only an answer that the call is gone, or a second silence in a
++//! row, ends it.
+ 
+ #[path = "support/session_timer_peer.rs"]
+ mod session_timer_peer;
+@@ -67,17 +68,26 @@ async fn a_peer_that_answers_or_refuses_keeps_its_call_and_is_asked_again() {
+ 
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_peer_that_no_longer_knows_the_call_ends_it() {
+-    let (peer, _caller) = call(35_483, Some(EVERY.as_secs() as u32)).await;
+-    loop {
+-        let (request, from) = peer.next(EVERY * 2).await.expect("a question or the end");
+-        match method(&request) {
+-            "UPDATE" | "INVITE" => {
+-                let gone = Answer::Refuse("481 Call/Transaction Does Not Exist");
+-                peer.answer(&request, from, gone).await;
++    // The second one destroys the dialog as well (RFC 5057 section 5.1).
++    for (port, gone) in [
++        (35_483, "481 Call/Transaction Does Not Exist"),
++        (35_489, "404 Not Found"),
++    ] {
++        let (peer, _caller) = call(port, Some(EVERY.as_secs() as u32)).await;
++        let mut questions = 0;
++        loop {
++            let (request, from) = peer.next(EVERY * 2).await.expect("a question or the end");
++            match method(&request) {
++                "UPDATE" => peer.answer(&request, from, Answer::Refuse(gone)).await,
++                "INVITE" => {
++                    questions += 1;
++                    peer.answer(&request, from, Answer::Refuse(gone)).await;
++                }
++                "BYE" => break,
++                _ => {}
+             }
+-            "BYE" => break,
+-            _ => {}
+         }
++        assert!(questions <= 1, "{gone} was asked again");
+     }
+ }
+ 

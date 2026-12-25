@@ -4304,6 +4304,12 @@
       "path": "patches/rvoip/connect-sip-late-answer-after-cancel.patch",
       "sha256": "c585fa7cd9a80451bdbc0d86fc91af49d365a6af41e8a9cc2709e45db67761c5",
       "source": "Acknowledge and hang up a phone that answers after its cancelled dial was given up locally (RFC 3261 sections 9.1 and 13.2.2.4)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-dialog-gone.patch",
+      "sha256": "4efa24a70663550cf71d2fb81336205fd8f3ecc20749fbb0c74098da33b15ff9",
+      "source": "End a refreshed call after the answers that destroy its dialog as well (RFC 5057 section 5.1): 404, 410, 416, 482 to 485, 502 and 604."
     }
   ]
 }

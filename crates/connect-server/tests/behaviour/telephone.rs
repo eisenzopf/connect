@@ -664,31 +664,33 @@ async fn a_carrier_without_session_times_is_asked_and_keeps_the_call() {
 /// The same question finds a call that the carrier no longer has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carrier_without_session_times_that_lost_the_call_ends_it() {
-    let carrier = Carrier {
-        asked_every: 45,
-        update: 481,
-        reinvite: 481,
-        ..Carrier::default()
-    };
-    let mut host = Host::start("EdDSA").await;
-    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
-    let call = establish_call(&host).await;
-    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "lost-transfer").await;
-    let after = wait_connection(
-        &transfer.reader,
-        &call.cid,
-        &phone,
-        "retired",
-        Duration::from_secs(55),
-    )
-    .await;
-    observe(
-        "asked-and-gone",
-        format!("{:?} {after:?}", route.phone.refreshed.lock().unwrap()),
-    );
-    assert_eq!(after.map(|s| s.0), Some("retired".into()));
-    close(call).await;
-    host.finish().await;
+    for gone in [481, 404] {
+        let carrier = Carrier {
+            asked_every: 45,
+            update: gone,
+            reinvite: gone,
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+        let call = establish_call(&host).await;
+        let (transfer, phone) = transfer_to_phone(&host, &call, &route, "lost-transfer").await;
+        let after = wait_connection(
+            &transfer.reader,
+            &call.cid,
+            &phone,
+            "retired",
+            Duration::from_secs(55),
+        )
+        .await;
+        observe(
+            "asked-and-gone",
+            format!("{:?} {after:?}", route.phone.refreshed.lock().unwrap()),
+        );
+        assert_eq!(after.map(|s| s.0), Some("retired".into()));
+        close(call).await;
+        host.finish().await;
+    }
 }
 /// A phone on hold stays on hold when we refresh with an INVITE.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
