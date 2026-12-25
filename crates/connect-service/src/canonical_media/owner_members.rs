@@ -159,6 +159,16 @@ impl NativeMove {
         Ok(entry)
     }
 
+    /// The Session's own word that this person may listen and not speak. The
+    /// caller has already matched `source` to a current member.
+    pub(super) fn listens_only(&self, source: &MediaParticipantSource) -> Option<u64> {
+        let runtime = self.runtime.upgrade()?;
+        runtime
+            .session_owner
+            .get()?
+            .listens_only_at(self.slot, source)
+    }
+
     /// The member `to` hears `from` at this moment. An edge of the moved
     /// device must be the one that the original move selected.
     pub(super) fn hears(

@@ -280,6 +280,9 @@ pub struct Session {
     /// Participants the membership owner currently permits. `attach`,
     /// `subscribe` and `set_programme` refuse or clip anything outside it.
     permits: HashMap<ParticipantId, Permit>,
+    /// How often each participant's role changed between speaking and
+    /// listening, or was granted again under another epoch.
+    role_generations: HashMap<ParticipantId, u64>,
     /// Directions a policy owner withdrew through [`Session::withdraw`]
     /// (send, receive). They stay withdrawn, whatever the permit says, until
     /// the membership owner publishes a permit under a new epoch.
@@ -341,6 +344,7 @@ impl Session {
             pending_detach: BTreeSet::new(),
             view: crate::RouteView::for_session().into(),
             permits: HashMap::new(),
+            role_generations: HashMap::new(),
             withdrawn: HashMap::new(),
             floors: HashMap::new(),
             published: HashSet::new(),
@@ -554,6 +558,13 @@ impl Session {
             self.forget_appearance(participant);
             send_reopens = self.withdrawn.remove(participant).is_some_and(|w| w.0);
         }
+        let role = |p: Permit| (p.epoch, p.may_send, p.may_receive);
+        if permit.map(role) != before.map(role) {
+            *self
+                .role_generations
+                .entry(participant.clone())
+                .or_default() += 1;
+        }
         match permit {
             Some(p) => self.permits.insert(participant.clone(), p),
             None => self.permits.remove(participant),
@@ -641,6 +652,36 @@ impl Session {
         permit: Option<Permit>,
     ) -> Vec<Effect> {
         self.permit(participant, permit)
+    }
+
+    /// The person behind `connection` has a role that listens and may not
+    /// speak. The number changes with every change of that role.
+    ///
+    /// This states the role alone. A person whose membership, credential or
+    /// permission ended, or who never had a published role, gives `None`, as
+    /// does a speaker, muted or not.
+    pub fn listens_only(
+        &self,
+        connection: &ConnectionId,
+        participant: &ParticipantId,
+        epoch: u64,
+    ) -> Option<u64> {
+        let attached = self.attachments.get(connection)?;
+        let permit = self.permits.get(participant)?;
+        (&attached.participant == participant
+            && attached.membership_epoch == epoch
+            && matches!(
+                attached.state,
+                AttachmentState::Active | AttachmentState::Candidate(_)
+            )
+            && self.published.contains(participant)
+            && !self.withdrawn.contains_key(participant)
+            && self.connection_authorized(connection)
+            && permit.epoch == epoch
+            && permit.may_receive
+            && !permit.may_send)
+            .then(|| self.role_generations.get(participant).copied())
+            .flatten()
     }
 
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {

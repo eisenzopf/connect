@@ -330,3 +330,66 @@ fn a_withdrawn_plan_cannot_retrieve_a_retry_table() {
     assert!(!view.cut_pending(&first));
     assert!(view.cut_pending(&second));
 }
+
+/// "This role may not speak" is a fact about a role, with its generation.
+/// Nobody who is refused for any other reason is described by it.
+#[test]
+fn only_a_listening_role_is_reported_as_one() {
+    let (runtime, slot, _) = session();
+    let permit = |may_send, may_receive| {
+        Some(Permit {
+            epoch: 1,
+            may_send,
+            may_receive,
+        })
+    };
+    let turn = |f: &mut dyn FnMut(&mut Session)| runtime.turn(slot, 0, |s| f(s)).unwrap();
+    let listens = |s: &Session| s.listens_only(&c("laptop"), &p("alice"), 1);
+    turn(&mut |s| {
+        assert_eq!(listens(s), None, "a speaker");
+        s.permit_for_test(&p("alice"), permit(false, true));
+        let first = listens(s).expect("a listener");
+        // Their other device has the same role. Other people and other
+        // memberships do not.
+        assert_eq!(s.listens_only(&c("phone"), &p("alice"), 1), Some(first));
+        assert_eq!(s.listens_only(&c("laptop"), &p("alice"), 2), None);
+        assert_eq!(s.listens_only(&c("laptop"), &p("bob"), 1), None);
+        assert_eq!(s.listens_only(&c("bob"), &p("bob"), 1), None);
+        assert_eq!(s.listens_only(&c("nobody"), &p("alice"), 1), None);
+        // The same role again is the same generation.
+        s.permit_for_test(&p("alice"), permit(false, true));
+        assert_eq!(listens(s), Some(first));
+        // A role that changed and came back is another one.
+        s.permit_for_test(&p("alice"), permit(true, true));
+        assert_eq!(listens(s), None, "speaks again");
+        s.permit_for_test(&p("alice"), permit(false, true));
+        assert!(listens(s).unwrap() > first);
+        s.permit_for_test(&p("alice"), permit(false, false));
+        assert_eq!(listens(s), None, "may not hear either");
+        s.permit_for_test(&p("alice"), None);
+        assert_eq!(listens(s), None, "removed");
+    });
+    for withdrawal in [Withdrawal::Send, Withdrawal::Receive, Withdrawal::All] {
+        let (runtime, slot, _) = session();
+        runtime
+            .turn(slot, 0, |s| {
+                s.withdraw(&p("alice"), withdrawal, 2);
+                assert_eq!(listens(s), None, "a speaker whose right ended");
+                s.permit_for_test(&p("alice"), permit(false, true));
+                assert_eq!(listens(s), None, "a listener whose right ended");
+            })
+            .unwrap();
+    }
+    // One device's credential ended; the other device's did not.
+    let (runtime, slot, _) = session();
+    runtime
+        .turn(slot, 0, |s| {
+            s.permit_for_test(&p("alice"), permit(false, true));
+            s.fence_connection(&c("laptop"));
+            assert_eq!(listens(s), None, "a revoked credential");
+            assert!(s.listens_only(&c("phone"), &p("alice"), 1).is_some());
+            s.lease(&c("phone"), 0);
+            assert_eq!(s.listens_only(&c("phone"), &p("alice"), 1), None, "expired");
+        })
+        .unwrap();
+}

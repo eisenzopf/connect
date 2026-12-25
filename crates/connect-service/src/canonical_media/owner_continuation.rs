@@ -388,10 +388,42 @@ impl MediaAuthorityLease for Held {
         Ok(result)
     }
 
+    fn control_listens_only(&self, source: &MediaParticipantSource) -> ControlResult<Option<u64>> {
+        let root = &self.invocation.root;
+        // Anyone who does not match goes on to the ordinary grant.
+        if !root.hearing_member(&source.connection)
+            || !root.hearing_member(&self.target)
+            || (self.participant(source).is_err() && self.prepared_for(source).is_err())
+        {
+            return Ok(None);
+        }
+        Ok(root.listens_only(source))
+    }
+
     fn control_participant_receive(
         &self,
         source: &MediaParticipantSource,
     ) -> ControlResult<Box<MediaOwner>> {
+        self.participant(source)?;
+        self.receive(&source.connection, source.medium)
+    }
+}
+
+impl Held {
+    /// Somebody else in the call whom the old device had chosen, asked about
+    /// while the new device's audio is prepared. This names them and grants
+    /// nothing: that phase answers for no third person otherwise.
+    fn prepared_for(&self, source: &MediaParticipantSource) -> ControlResult<()> {
+        let root = &self.invocation.root;
+        if !matches!(self.invocation.phase, HeldPhase::AudioPreroll { .. }) {
+            return Err(StreamControlError::Authority);
+        }
+        let runtime = root.current().map_err(denied)?;
+        let entry = root.member(&runtime, &source.connection)?;
+        owner_members::require_participant(source, &owner_members::active(&entry)?)
+    }
+
+    fn participant(&self, source: &MediaParticipantSource) -> ControlResult<()> {
         let origin = self.invocation.owner(&source.connection)?;
         if let Some(sip) = self.invocation.root.phone(&source.connection) {
             // SIP signs for this installed call on behalf of its exact party.
@@ -408,6 +440,6 @@ impl MediaAuthorityLease for Held {
         } else {
             owner_members::require_participant(source, &origin)?;
         }
-        self.receive(&source.connection, source.medium)
+        Ok(())
     }
 }
