@@ -534,6 +534,19 @@ pub async fn subscribe(
     revision: u64,
     stream: &str,
 ) {
+    let chosen = json!([{"strm_id":stream}]);
+    choose(client, cid, connection, operation, revision, chosen).await;
+}
+
+/// [`subscribe`] for any choice of sources.
+pub async fn choose(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: u64,
+    chosen: Value,
+) {
     let until = Instant::now() + Duration::from_secs(8);
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -548,7 +561,7 @@ pub async fn subscribe(
             client
                 .send_value(
                     "stream.subscribe",
-                    json!({"subscriptions":[{"strm_id":stream}]}),
+                    json!({"subscriptions":chosen}),
                     scope.clone(),
                 )
                 .await

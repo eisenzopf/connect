@@ -13,6 +13,8 @@
 
 #[path = "replace_harness.rs"]
 mod replace_harness;
+#[path = "replace_later_guest.rs"]
+mod replace_later_guest;
 #[path = "replacement_allocation.rs"]
 mod replacement_allocation;
 use replace_harness::*;
