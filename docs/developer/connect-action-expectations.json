@@ -182,8 +182,8 @@
     },
     "Session.start": {
       "contract": [
-        "contracts/connect-events.md:51",
-        "contracts/connect-events.md:62",
+        "contracts/connect-events.md:55",
+        "contracts/connect-events.md:66",
         "contracts/openapi-canonical-http.json:604",
         "contracts/openapi-canonical-http.json:638",
         "contracts/connect-uctp.md:95"
@@ -291,7 +291,7 @@
       "contract": [
         "contracts/connect-audiences.md:8",
         "contracts/connect-uctp.md:219",
-        "contracts/connect-events.md:126",
+        "contracts/connect-events.md:130",
         "contracts/openapi-canonical-http.json:645"
       ],
       "rules": [
@@ -326,7 +326,7 @@
       "contract": [
         "contracts/connect-audiences.md:9",
         "contracts/connect-uctp.md:229",
-        "contracts/connect-events.md:131",
+        "contracts/connect-events.md:135",
         "contracts/connect-transitions.md:341"
       ],
       "rules": [
@@ -525,7 +525,7 @@
       "contract": [
         "contracts/uctp-gate-6-requirements.json:6027",
         "contracts/uctp-gate-6-requirements.json:5691",
-        "contracts/connect-events.md:126",
+        "contracts/connect-events.md:130",
         "contracts/connect-transitions.md:133"
       ],
       "rules": [
@@ -873,7 +873,7 @@
     "contracts/atomic-media-subscriptions.md": "853291c3381463c883125d1074ceee1975bfd512b6a8b4590ae0902542c27ea2",
     "contracts/connect-audiences.md": "85e2a3997f560e09dac99278339eb70623e368902aabc4a7d9d94342f498ff87",
     "contracts/connect-control-v1.md": "58ed3f3552f84c4f5a8d0212a52137883797637fb05a5a6107f63132618ba0e9",
-    "contracts/connect-events.md": "db915fb84d2334aa648b1897848d80ba8857307093cd28e7530cf982d9909d1c",
+    "contracts/connect-events.md": "df2ea2d392ed3cb63a64e2c3e7758bbde9437631d2f38cd9b329aa30386ea6d7",
     "contracts/connect-media-v2.md": "79d582e875d1c13b58903bc0c38d081c145b4b0d777656e2a1acc80302619de1",
     "contracts/connect-media-vp8-v1.md": "1a7665a3fb49447eb755b160b872af6c0f8b9a341e51d573778167fbd866aff3",
     "contracts/connect-operations.md": "6d2622012a617c159bb79b02271ca121640765e0f6e401d0000708684e1d1c73",
@@ -992,13 +992,13 @@
     "contracts/native-media-profile.md": "d3812b50bafe714f3f48753149c1419a767460364d07c52085169afd17f6aa17",
     "contracts/native-requests-profile.md": "0367f12278b498f2b056d73e5a1f56a83cc25dc201a8870567948f0e0c37586f",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
-    "contracts/openapi-application-http.json": "65f0051c03ea71f5a07a5d4dc5d03e0efb5fee14e09c4e4c5befd34d5eedabf2",
+    "contracts/openapi-application-http.json": "400cd726b03e00591c75bba6e36a04733bb7fdce70ec68782f27fd7f182ffdbf",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
     "contracts/openapi-canonical-http.json": "4b305f218e7cdfda07394a56d0d563db97daae8f6c0543e9e65d8efba30582a0",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
     "contracts/openapi-conversations.json": "0a4aa641eafa68aa6496b4cae057930ad9b5b216df75eb90395f19a156e5b66e",
     "contracts/openapi-enrollment.json": "ad188b86f94575a6f3d9d5b087e645abe7332717604d63c25ac120d35609b268",
-    "contracts/openapi-events.json": "898cd58ece02ef6f8e941190c652d1bb5a5fce3724f8f77799ed0cf4ee9a035a",
+    "contracts/openapi-events.json": "9bc161c9ac819d2ad859068d4f2817d21d00d637bbdebc847169396505cacc6e",
     "contracts/openapi-incoming-contacts.json": "a741e7059fca8a00803a10e8f3b09a77d4361dff7a9ee56c840a4fcde773eb64",
     "contracts/openapi-membership.json": "e1666be68b0043bd57b83dda1d7034f2c96d9e78e5eee36f060cf0f54c5d38e8",
     "contracts/openapi-messages.json": "4225442b07fe26eec866cb21381cc3d9bd181c29527e06e4c193108e3c91f5f9",
@@ -1040,7 +1040,7 @@
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
   "batch_checks_sha256": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
-  "journal_sha256": "0d272167efd0e41c9a182b84b07d56f942b0e28fa129911b24a5f51336a1b31a",
+  "journal_sha256": "3e6c853a659cd52c4699fe5875cf2483f381deae7de44f34306df52e0f594107",
   "transactions_sha256": "ba73175d7ba4980a5781a79a4a776b46bcfdca1b7e1977ff80988f18de8a1dc9",
   "related_rule_flows": {
     "Participant.join": [

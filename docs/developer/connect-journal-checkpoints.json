@@ -67,8 +67,8 @@
         "offer"
       ],
       "refs": [
-        "contracts/connect-events.md:51",
-        "contracts/connect-events.md:62",
+        "contracts/connect-events.md:55",
+        "contracts/connect-events.md:66",
         "orchestration/connect.yaml:8758"
       ],
       "variants": [
@@ -999,7 +999,7 @@
       ],
       "refs": [
         "contracts/connect-audiences.md:9",
-        "contracts/connect-events.md:126",
+        "contracts/connect-events.md:130",
         "orchestration/connect.yaml:3352",
         "orchestration/connect.yaml:8810"
       ],
@@ -1320,7 +1320,7 @@
       "refs": [
         "contracts/connect-events.md:7",
         "contracts/connect-events.md:23",
-        "contracts/connect-events.md:94"
+        "contracts/connect-events.md:98"
       ],
       "variants": [
         {

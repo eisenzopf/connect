@@ -10640,7 +10640,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/telephone.rs": {
-  "sha256": "7e14c594a84834d50a47eec621b4c6be5bd149f2623b5b010411fc2e39b4e0ed",
+  "sha256": "edf6379ca307c1f6b6a1ce2a194a7371050715dd81d23a2462fcbe540c5c40b3",
   "sites": {
    "30": [
     [
@@ -17524,7 +17524,7 @@
   }
  },
  "crates/connect-store/src/runtime_membership/snapshots.rs": {
-  "sha256": "c83f44d8735d75ed650fb2f5caf7505dbcd144200443a4e543ed4dbdce63e7ca",
+  "sha256": "cf59ae6b823af8f57414a46b2db55a744607b37c2cd0d4df5e82581dd59cc898",
   "sites": {
    "48": [
     [
