@@ -66,6 +66,8 @@ its networks": that line has the address.
   private addresses inside it.
 - A range wider than `/8` (IPv6: `/16`) is refused when the server starts.
 - Multicast addresses and Connect's own SIP port are always refused.
+- An IPv6 address that only wraps an IPv4 one (NAT64 `64:ff9b::/96`, 6to4
+  `2002::/16`) is judged by the IPv4 address inside it.
 
 Audio follows a looser rule, because carriers often use other machines for it:
 any public address is fine without listing. A private, loopback or link-local
