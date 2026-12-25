@@ -210,39 +210,6 @@ impl Runtime {
         })))
     }
 
-    /// A return that comes between the recorded switch and the recorded
-    /// completion waits for the completion. Its admission decides afterwards,
-    /// and says `not-ready` if the completion is still not there.
-    pub(crate) async fn await_recorded_consultation(
-        &self,
-        command: &TransitionCommand,
-        deadline: tokio::time::Instant,
-    ) {
-        let TransitionIntent::ConsultReturn {
-            consultation_record_id: record,
-            ..
-        } = &command.intent
-        else {
-            return;
-        };
-        let mut changes = super::MovementWait::new(&self.media.store);
-        while changes.arm().is_ok() {
-            let store = self.media.store.clone();
-            let named = record.clone();
-            let asked = super::store_call(move || store.private_consultation_completing(&named));
-            let busy = match changes.turn(asked).await {
-                Ok(true) => false,
-                Err(error) if error.code == "authority-busy" => true,
-                _ => return,
-            };
-            tokio::select! { biased;
-                _ = self.stop.cancelled() => return,
-                _ = tokio::time::sleep_until(deadline) => return,
-                _ = changes.changed(busy) => {}
-            }
-        }
-    }
-
     pub(crate) async fn await_native_session_enrollment(
         &self,
         signer: &AuthenticatedPrincipal,

@@ -177,9 +177,17 @@ lost confirmation don't change that: the consultation is then completed from the
 recorded switch. If the talk ends or loses its audio, that and its reason are
 recorded separately. The consultation ends `unknown` only when the switch may have
 happened and no record says so. A return sent before the completion is recorded
-waits up to two seconds for it. After that it is refused with `not-ready`, and
-nothing is kept under its operation ID, so the client can send the same request
-again.
+is refused with `not-ready`. Nothing is kept under its operation ID. The
+completion moves the Session to its next revision, so the client sends the same
+operation ID again with the current revision. A return isn't held back to wait
+for the completion, because the revision it carries would be stale afterwards.
+The SDKs pass this refusal up to the application unchanged. They don't yet
+read the consultation again and repeat the return on its operation notice.
+
+The live Session decides a return. If the record says that the talk is private and
+the Session never learned that the switch happened, a return is refused with
+`forbidden` for the rest of the call. The private talk goes on, nothing gives the
+caller back by mistake, and the call can still be ended.
 Current configured provider initialization and authorized
 restoration are installed and qualified in the G6-039 completion audit. See
 [native consultation](../docs/developer/native-consultation.md).

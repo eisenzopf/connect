@@ -528,12 +528,6 @@ impl Store {
         pending.commit(self, tx, || Ok(()))?;
         Ok(row.record)
     }
-    /// A hint for a return that comes between the recorded switch and the
-    /// recorded completion. Its admission decides again.
-    pub fn private_consultation_completing(&self, record: &str) -> Result<bool> {
-        let c = self.try_connection()?;
-        super::native_control::completing(&c, record)
-    }
     /// The talk ended, or lost its audio, after its recorded switch. That and
     /// its reason are recorded beside the consultation, which stays completed.
     pub fn record_native_consultation_interrupted(

@@ -399,10 +399,10 @@ async fn a_return_waits_while_the_session_is_ahead_of_the_record() {
     scene.close(call).await;
 }
 
-/// The switch is recorded and its completion is not. A return waits for it, is
-/// told `not-ready` if it takes too long, and works under the same name later.
+/// The switch is recorded and its completion is not. A return is told
+/// `not-ready` and works under the same name once the completion is recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_return_waits_for_the_completion_of_a_recorded_switch() {
+async fn a_return_before_the_completion_of_a_recorded_switch_is_asked_again() {
     let (call, mut scene) = Scene::new().await;
     let voices = scene.voices();
     on_air(&call, voices, async {
@@ -412,12 +412,18 @@ async fn a_return_waits_for_the_completion_of_a_recorded_switch() {
         let leg = s.ask(&call, "consult").await;
         s.private(&leg, PRIVATE, "after the first save").await;
         assert_eq!(s.state(&call, "consult").await, "preparing");
+        let early = replace_support::topology_revision(&call).await;
+        let asked = Instant::now();
         let refused = s.desk.try_back(&call, &leg, "return").await;
         let refused = refused.expect_err("a return before the completion");
         assert!(refused.contains("not-ready"), "{refused}");
+        // It is told at once. Waiting could not help the revision it carries.
+        assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
 
         s.faults.hold_outcomes(false);
         s.desk.settled(&call, "consult").await;
+        assert_ne!(replace_support::topology_revision(&call).await, early);
+        // The same operation, with the revision of now.
         s.desk.give_back(&call, &leg, "return").await;
         s.public(RETURNING, "after the return").await;
     })

@@ -243,7 +243,7 @@ fn native_return_changed_primary_context_revision_and_original_epoch_refuse_befo
 /// The completion of the switch moves the Session on. A return that was let in
 /// before it could never be completed itself.
 #[test]
-fn a_return_waits_for_the_completion_of_the_recorded_switch() {
+fn a_return_before_the_completion_of_the_recorded_switch_is_asked_again() {
     let ((f, mut command, key, parent, _), receipt) =
         returning_beside(consultation_audiences::established_fixture(), 3);
     let refused = f.store.admit_transition_command(&key, command.clone());
