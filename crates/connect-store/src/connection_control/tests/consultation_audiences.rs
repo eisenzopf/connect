@@ -54,19 +54,26 @@ pub(super) fn candidate_request(
         command: crate::PeerCommand::NativeConnectionOffer(request.intent),
     }
 }
-pub(super) fn prepare(
-    f: &Fixture,
+fn audience_plan(
     sources: &[Arc<NativeMediaOrigin>],
-    candidate: &Arc<NativeMediaOrigin>,
+    candidate: &NativeMediaOrigin,
     origin: &crate::NativeConsultationOrigin,
-) -> crate::NativeConsultationLease {
+) -> Value {
     let (p, r, c, outside) = (
         sources[0].runtime_connection_id(),
         sources[1].runtime_connection_id(),
         candidate.runtime_connection_id(),
         sources[2].runtime_connection_id(),
     );
-    let plan = json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}});
+    json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[p,c],"receivers":{p:[c],c:[p],r:[]},"activate_muted":c,"expected_receiver_revisions":{p:1,r:1,c:2,outside:1}})
+}
+pub(super) fn prepare(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &crate::NativeConsultationOrigin,
+) -> crate::NativeConsultationLease {
+    let plan = audience_plan(sources, candidate, origin);
     let read = f
         .store
         .try_native_consultation_scene_read(

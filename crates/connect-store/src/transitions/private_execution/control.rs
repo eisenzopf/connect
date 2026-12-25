@@ -667,20 +667,12 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
             grant.event_definitely_not_applied =
                 previous.is_some_and(|a| a.submitted() && a.applied.is_none());
             // The Store discards the consultant's leg when this original ends.
-            let (state, event, effect) = if e.origin.restore {
-                (
-                    Floor::Restoring,
-                    Event::ReturnRefusedPartiesPresent,
-                    "journal.settleOriginal",
-                )
+            let (event, effect) = if e.origin.restore {
+                (Event::ReturnRefusedPartiesPresent, "journal.settleOriginal")
             } else {
-                (
-                    Floor::Publishing,
-                    Event::ConsultRefused,
-                    "adapter.discardCandidate",
-                )
+                (Event::ConsultRefused, "adapter.discardCandidate")
             };
-            select(state, event, grant, &[effect])?;
+            select(from, event, grant, &[effect])?;
         }
         Change::Applied(v) => {
             grant.event_applied_witness = previous

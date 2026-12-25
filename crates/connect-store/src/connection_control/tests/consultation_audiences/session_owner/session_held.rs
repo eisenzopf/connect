@@ -364,12 +364,16 @@ async fn the_server_does_not_end_a_consultation_because_its_caller_is_revoked() 
     let scene = Private::new().await;
     scene.revoke(&scene.f.keys[1]);
     scene.caller.retire();
-    let caller = scene.caller.origin();
-    assert!(caller.session_offer_fenced());
-    let refused =
-        scene
-            .f
-            .store
-            .admit_consultation_fenced_return(&scene.controller, &scene.record, caller);
-    assert!(matches!(refused, Err(e) if e.code == "forbidden"));
+    assert!(scene.caller.origin().session_offer_fenced());
+    let refused = lift(&scene, &[&scene.agent, &scene.consultant]);
+    assert_eq!(refused.unwrap_err().code, "conflict");
+    let store = &scene.f.store;
+    for (target, source) in [
+        (&scene.agent, &scene.consultant),
+        (&scene.consultant, &scene.agent),
+    ] {
+        store
+            .try_native_media_read(target.origin(), Some(source.origin()))
+            .unwrap();
+    }
 }
