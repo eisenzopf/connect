@@ -191,7 +191,7 @@ impl Active {
         Ok(view)
     }
 
-    fn seated(&self) -> Result<bool> {
+    pub(super) fn seated(&self) -> Result<bool> {
         if !self.view.handoff_preparation {
             return Ok(false);
         }

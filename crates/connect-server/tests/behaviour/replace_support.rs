@@ -940,7 +940,18 @@ pub(crate) async fn prepare(
     device: CanonicalClientConfig,
     command: &TransitionCommand,
 ) -> (rvoip_uctp::v2::payloads::OperationUpdated, Prepared) {
-    let mut prepared = Wake::arm(f, &f.client.identity_id, &command.operation_id, true);
+    prepare_for(f, &f.client.identity_id, controller, device, command).await
+}
+
+/// The same for the device of any person in the call.
+pub(crate) async fn prepare_for(
+    f: &Fixture,
+    owner: &str,
+    controller: &mut CanonicalHttpClient,
+    device: CanonicalClientConfig,
+    command: &TransitionCommand,
+) -> (rvoip_uctp::v2::payloads::OperationUpdated, Prepared) {
+    let mut prepared = Wake::arm(f, owner, &command.operation_id, true);
     let root = controller.transition(command.clone()).await.unwrap();
     let mut device = CanonicalClient::open(device).await.unwrap();
     let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":"replacement-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});

@@ -19,11 +19,23 @@ impl NativeMove {
         let promoted = consultation.is_none()
             && PrivateMove::public_pair(&runtime, &self.source, &self.retained, true)
                 .map_err(|_| Refusal::forbidden())?;
+        let store = &runtime.media.store;
+        let legs = [self.source.seated(store)?, self.retained.seated(store)?];
         Ok((
-            self.source
-                .project_replacement_leg(source, deadline, consultation, promoted)?,
-            self.retained
-                .project_replacement_leg(retained, deadline, consultation, promoted)?,
+            self.source.project_replacement_leg(
+                source,
+                deadline,
+                consultation,
+                promoted,
+                legs[0],
+            )?,
+            self.retained.project_replacement_leg(
+                retained,
+                deadline,
+                consultation,
+                promoted,
+                legs[1],
+            )?,
         ))
     }
 }
@@ -31,10 +43,24 @@ impl NativeMove {
 impl Connection {
     pub(crate) fn project_for_replacement(
         &self,
+        store: &connect_store::Store,
         expected: &OwnerConnection,
         deadline: i64,
     ) -> Result<NativeMedia, Refusal> {
-        self.project_replacement_leg(expected, deadline, None, false)
+        self.project_replacement_leg(expected, deadline, None, false, self.seated(store)?)
+    }
+
+    /// The view kept from the day a device connected still says that it
+    /// waits for a handoff. Whether it has the call by now is the Store's to
+    /// say, and a device that still waits moves nowhere.
+    fn seated(&self, store: &connect_store::Store) -> Result<bool, Refusal> {
+        if !self.original_view.handoff_preparation {
+            return Ok(false);
+        }
+        match store.native_connection_waits_for_handoff(&self.origin) {
+            Ok(false) => Ok(true),
+            _ => Err(Refusal::forbidden()),
+        }
     }
 
     fn project_replacement_leg(
@@ -43,6 +69,7 @@ impl Connection {
         deadline: i64,
         consultation: Option<&str>,
         promoted: bool,
+        seated: bool,
     ) -> Result<NativeMedia, Refusal> {
         let actual = &self.original_view;
         let session = &actual.session;
@@ -57,7 +84,7 @@ impl Connection {
             || actual.connection.membership_epoch != session.actor.membership_epoch
             || actual.connection.participant_id != session.actor.participant_id
             || private_consultation.is_some_and(|original| Some(original) != consultation)
-            || actual.handoff_preparation
+            || (actual.handoff_preparation && !seated)
             || actual.publication_suspended
         {
             return Err(Refusal::forbidden());
@@ -85,7 +112,7 @@ impl Connection {
                 presence_role: actual.presence_role.clone(),
                 offer: actual.offer.clone(),
                 private_consultation: private_consultation.map(str::to_owned),
-                handoff_preparation: actual.handoff_preparation,
+                handoff_preparation: actual.handoff_preparation && !seated,
                 publication_suspended: actual.publication_suspended,
             },
             source: None,

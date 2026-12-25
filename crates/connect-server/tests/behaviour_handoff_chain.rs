@@ -480,3 +480,53 @@ async fn an_agent_who_took_over_directly_renews_their_login_and_keeps_the_call()
     let _ = call.retained.shutdown().await;
     call.f.server.shutdown().await.unwrap();
 }
+
+/// Once the handoff is through, the agent's device is an ordinary one. The
+/// agent can go on with the call on another device of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_direct_handoff_the_agent_changes_their_device() {
+    const ANEW: u8 = 0x33;
+    let mut call = replace_support::call().await;
+    let floor = Floor::new(&mut call).await;
+    let mut second = floor.agent(&mut call, "second", 221).await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let caller = AtomicU8::new(BEFORE);
+    let agent = AtomicU8::new(AGENTS[1]);
+    let first = AtomicU8::new(AGENTS[0]);
+    let handle = tokio::select! {
+        handle = second.prepare(&call, "prepared-second") => handle,
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &first, epoch) => unreachable!(),
+    };
+    let leg = second.leg();
+    tokio::select! {
+        _ = floor.hand_off(&call, FIRST, &leg, OutgoingDisposition::Leave, "handoff") => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &first, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent, epoch) => unreachable!(),
+    }
+    let pair = [leg.side.connection.as_str(), REMOTE];
+    let who = leg.side.identity.clone();
+    let moved = tokio::select! {
+        moved = change_device(&call, &who, 231, pair, "moves") => moved,
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent, epoch) => unreachable!(),
+    };
+    let at_new = listen(&moved.device);
+    let at_caller = listen(&call.retained);
+    caller.store(AFTER, Ordering::Release);
+    agent.store(ANEW, Ordering::Release);
+    tokio::select! {
+        () = async {
+            heard_at_least(&at_new, AFTER, 50, SOON, "the agent on the new device").await;
+            heard_at_least(&at_caller, ANEW, 50, SOON, "the caller from the new device").await;
+        } => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&moved.device, moved.handle, &agent, epoch) => unreachable!(),
+    }
+    let _ = moved.device.shutdown().await;
+    let _ = second.client.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}

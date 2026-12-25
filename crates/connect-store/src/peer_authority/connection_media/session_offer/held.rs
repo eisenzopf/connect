@@ -494,3 +494,27 @@ impl SessionOffers {
         }
     }
 }
+
+impl NativeMediaOrigin {
+    /// Whether this device was offered to wait for a handoff and no confirmed
+    /// handoff has given it the call. Such a device is isolated. Only a
+    /// Session offer can be given a call that way.
+    pub(in crate::peer_authority::connection_media) fn waits_for_handoff(&self) -> Result<bool> {
+        if self.intent.offer.get("handoff_preparation").is_none() {
+            return Ok(false);
+        }
+        match self.session_active() {
+            Some(active) => Ok(!active.seated()?),
+            None => Ok(true),
+        }
+    }
+}
+
+impl Store {
+    /// The same question for the service, which keeps the view it was given
+    /// when the device connected. It grants nothing.
+    pub fn native_connection_waits_for_handoff(&self, origin: &NativeMediaOrigin) -> Result<bool> {
+        current_owner(self, origin)?;
+        origin.waits_for_handoff()
+    }
+}
