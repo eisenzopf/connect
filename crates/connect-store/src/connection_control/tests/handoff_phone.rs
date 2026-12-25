@@ -679,6 +679,16 @@ fn a_later_handoff_ends_the_phone_route_of_the_listener_it_leaves_out() {
         .unwrap()
         .into_binding(());
     let packet = listens.packet_epoch();
+    assert!(
+        call.stage(&attempt.admission(), &read, GIVES, true)
+            .is_err(),
+        "the caller hears an agent who only listens"
+    );
+    let speaks = call
+        .stage(&attempt.admission(), &read, TAKES, true)
+        .unwrap()
+        .into_binding(());
+    let spoken = speaks.packet_epoch();
     drop(read);
     let receipt = call.switched(&origin, attempt, disposition);
     let store = &call.f.store;
@@ -687,6 +697,10 @@ fn a_later_handoff_ends_the_phone_route_of_the_listener_it_leaves_out() {
         listens.admit().is_ok() && packet.current(),
         "the former agent stays to listen"
     );
+    assert!(
+        speaks.admit().is_ok() && spoken.current(),
+        "the caller hears the new agent"
+    );
     // The new agent passes the call on to a colleague.
     call.former.push(call.gives.clone());
     call.gives = std::mem::replace(&mut call.takes, call.beside.take().unwrap());
@@ -694,4 +708,8 @@ fn a_later_handoff_ends_the_phone_route_of_the_listener_it_leaves_out() {
     call.hand_on();
     assert!(!packet.current(), "a packet still reached the first agent");
     assert!(listens.admit().is_err(), "the old route was admitted again");
+    assert!(
+        !spoken.current() && speaks.admit().is_err(),
+        "the caller still heard the agent who passed the call on"
+    );
 }
