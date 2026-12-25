@@ -58,6 +58,7 @@
    "| sessions.invite/accept/reject/cancel/end | session.invite/accept/reject/cancel/end | accepted operation, started/ended facts |": 1
   },
   "contracts/connection-handoff.md": {
+   "## A switch nobody can account for": 1,
    "An incoming Connection is already admitted in a closed private audience with the": 1,
    "The participant model commits both role/departure changes in one revision with": 1,
    "The retained remote and incoming Connection become the speaking pair. The": 2
@@ -123,7 +124,7 @@
   "contracts/connect-events.md": {
    "Initial activation requires a current ready public Connection for every accepted": 2,
    "Persist the last processed cursor. Reauthenticate on reconnect and deduplicate": 2,
-   "sequence orders all subjects. Commit related facts and exact recipients in one": 1
+   "sequence orders all subjects. The source of a Conversation fact is correlated to": 1
   },
   "contracts/connect-operations.md": {
    "## External effects": 1,
@@ -135,7 +136,7 @@
    "Authorized `operation.get` status and durable transition admission replies include": 1,
    "Operation receipts and digest tombstones remain at least as long as any referenced": 1,
    "`cancelled`.": 1,
-   "`failed` requires known failure. A possibly submitted effect without a definitive": 1,
+   "`failed` requires known failure. A cancellation or deadline after a possible submission leaves the": 1,
    "disconnect the affected waiter. Bound the wait by actual leases, authorization": 1,
    "invalid. The server computes the authoritative digest. After authorization,": 1,
    "query, replay, cancel and reconcile under current grants before disclosing": 1
@@ -995,7 +996,7 @@
   },
   "crates/connect-service/src/session_runtime/offer_journal/delivery.rs": {
    "pub(crate) fn registered(&self, lease: &connect_store::SessionOfferLease) -> Result<()> {": 2,
-   "pub(crate) fn retire(": 2
+   "pub(crate) fn retire_with(": 2
   },
   "crates/connect-service/src/session_runtime/offer_journal/finish.rs": {
    "journal.append_in(tx, &entries)?;": 1,
@@ -1083,9 +1084,9 @@
   },
   "crates/connect-service/src/session_runtime/replace_wiring.rs": {
    "/// inside tokio.": 1,
+   "consultations,\n});\nlet owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop, end_holds);": 1,
    "pub(crate) fn recover(": 1,
-   "rehold: RecoveredCapacity,": 1,
-   "shadow: Arc::new(ShadowCarriers::default()),\n});\nlet owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop, end_holds);": 1
+   "rehold: RecoveredCapacity,": 1
   },
   "crates/connect-service/src/session_update_pilot.rs": {
    "pub async fn wait_for_writes(&self, recipients: usize) -> BTreeMap<String, u64> {": 1,
@@ -2088,7 +2089,7 @@
    "Record each effect's provider correlation key, submission attempt, known state,": 2,
    "The initial signed native control `operation.updated` also includes the original": 1,
    "The native server may also generate a stable operation ID for materializing an": 1,
-   "`failed` requires known failure. A possibly submitted effect without a definitive": 2
+   "`failed` requires known failure. A cancellation or deadline after a possible submission leaves the": 2
   },
   "contracts/connect-records.md": {
    "Apply installation limits and named policy independently to metadata, transcript,": 2,
@@ -2400,7 +2401,7 @@
   "contracts/connect-events.md": {
    "Initial activation requires a current ready public Connection for every accepted": 2,
    "Persist the last processed cursor. Reauthenticate on reconnect and deduplicate": 2,
-   "sequence orders all subjects. Commit related facts and exact recipients in one": 1
+   "sequence orders all subjects. The source of a Conversation fact is correlated to": 1
   },
   "contracts/connect-operations.md": {
    "## External effects": 1,
@@ -2412,7 +2413,7 @@
    "Authorized `operation.get` status and durable transition admission replies include": 1,
    "Operation receipts and digest tombstones remain at least as long as any referenced": 2,
    "`cancelled`.": 2,
-   "`failed` requires known failure. A possibly submitted effect without a definitive": 1,
+   "`failed` requires known failure. A cancellation or deadline after a possible submission leaves the": 1,
    "disconnect the affected waiter. Bound the wait by actual leases, authorization": 1
   },
   "contracts/connect-records.md": {
@@ -2882,6 +2883,9 @@
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
    "async fn settle_consultation_return(": 1
+  },
+  "crates/connect-service/src/canonical_handoff.rs": {
+   "async fn apply_handoff(": 1
   },
   "crates/connect-service/src/canonical_handoff/managed_final.rs": {
    "let mut publication = publication::Publication::prepare(&lease, &plan, until)?;": 1
@@ -3391,7 +3395,7 @@
   },
   "crates/connect-service/src/session_runtime/offer_journal/delivery.rs": {
    "pub(crate) fn registered(&self, lease: &connect_store::SessionOfferLease) -> Result<()> {": 10,
-   "pub(crate) fn retire(": 10
+   "pub(crate) fn retire_with(": 10
   },
   "crates/connect-service/src/session_runtime/offer_journal/finish.rs": {
    "journal.append_in(tx, &entries)?;": 2,
@@ -3534,9 +3538,6 @@
    "pub fn finish_membership(": 2,
    "pub fn read_membership_with_session<T>(": 3,
    "pub fn reserve_membership_commit(": 1
-  },
-  "crates/connect-session-runtime/src/handoff/transfer.rs": {
-   "pub fn handoff(": 1
   },
   "crates/connect-session-runtime/src/idle.rs": {
    "pub fn activity(&mut self, id: &str, now: i64) {": 1,
@@ -4318,7 +4319,7 @@
   },
   "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs": {
    "\"INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state)": 1,
-   "\"UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,": 1,
+   "crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Accepted), \"UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,": 1,
    "let basis = native_control::admission(&tx, &origin.record)?;": 1,
    "let installed = attempts::installed(&tx);": 1,
    "p.commit(store, tx, || owner.reserve(origin, &hash, expiry))?": 1,
@@ -4364,8 +4365,8 @@
    "w.append_application(&tx, &pending.fact).map_err(err)?;": 1
   },
   "crates/connect-store/src/transitions/private_execution/control.rs": {
-   "Event::ConsultApplied,": 1,
-   "Event::ReturnApplied,": 1,
+   "Event::ConsultAppliedPartiesPresent,": 1,
+   "Event::ReturnAppliedWithAgent,": 1,
    "fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {": 1,
    "pub(crate) fn issued_return(c: &Connection, id: &str) -> Result<Option<IssuedReturn>> {": 1
   },
@@ -4914,7 +4915,7 @@
    "pub(crate) fn queue_consultation(": 1
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
-   ".change_staged_audio_audience_with_held(": 1,
+   ".turn(self.core.change_staged_audio_audience_with_held(": 1,
    "async fn apply_consultation_return(": 1,
    "async fn begin_original_return(": 1,
    "async fn settle_consultation_return(": 1,
@@ -5611,7 +5612,7 @@
    "Record each effect's provider correlation key, submission attempt, known state,": 2,
    "The local revision/lease and current policy fence commits. Provider calls and": 1,
    "The server may send the operation's owner an `operation.updated` frame that": 1,
-   "`failed` requires known failure. A possibly submitted effect without a definitive": 2,
+   "`failed` requires known failure. A cancellation or deadline after a possible submission leaves the": 2,
    "invalid. The server computes the authoritative digest. After authorization,": 2
   },
   "contracts/connect-records.md": {
@@ -5953,8 +5954,8 @@
    "pub(crate) fn queue_consultation(": 1
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
-   ".change_staged_audio_audience_with_held(": 1,
    ".get(origin.consultation_record_id())": 1,
+   ".turn(self.core.change_staged_audio_audience_with_held(": 1,
    "// One original metadata-admission window. Never renew it on a fresh": 1,
    "async fn settle_consultation_return(": 1,
    "let saved = self": 1,
@@ -6298,7 +6299,7 @@
    "pub(in crate::session_runtime::offer_journal) fn select_answer(": 1
   },
   "crates/connect-service/src/session_runtime/offer_journal/finish.rs": {
-   "Err(error @ (durable::Error::Storage | durable::Error::Conflict(_))) => {": 5,
+   ") => self.confirm(writer, &answer, error).await?,": 5,
    "Self::Unknown => {": 5,
    "if !self.owns(&row)": 5,
    "if let Some(effect) = effect {": 8,
@@ -7562,6 +7563,8 @@
    "\"id\": \"ORCH-HANDOFF/begin-ephemeral\",": 1,
    "\"id\": \"ORCH-HANDOFF/begin-linked\",": 1,
    "\"id\": \"ORCH-HANDOFF/begin-linked-ephemeral\",": 1,
+   "\"id\": \"ORCH-HANDOFF/begin-linked-ephemeral-heard\",": 1,
+   "\"id\": \"ORCH-HANDOFF/begin-linked-heard\",": 1,
    "\"id\": \"ORCH-INVITE-DECISION/accept\",": 1,
    "\"id\": \"ORCH-INVITE-DECISION/cancel\",": 1,
    "\"id\": \"ORCH-INVITE-DECISION/reject\",": 1,
@@ -7963,8 +7966,32 @@
   }
  },
  "scripts/check-top-down-validation.py": {
+  "contracts/connect-audiences.md": {
+   "History sharing is an explicit permitted action recording source, audience and": 1,
+   "Session presence, stream publication, subscription and media audience are distinct.": 1,
+   "`to` is a nonempty set of Participant IDs or the explicit value `all`. Resolve": 1,
+   "| History/snapshot/search | Select only currently visible items; no leaked private totals |": 1
+  },
   "contracts/connect-control-v1.md": {
    "A conversation is the durable context boundary. A session is a bounded live leg": 1
+  },
+  "contracts/connect-events.md": {
+   "Accepted Session membership and verified public presence are separate.": 1,
+   "Commit the last required readiness observation, Active phase, observed start": 1,
+   "Initial activation requires a current ready public Connection for every accepted": 1,
+   "Persist the last processed cursor. Reauthenticate on reconnect and deduplicate": 1,
+   "[atomic append](connect-operations.md#runtime-ownership-and-journal-checkpoints).": 1,
+   "`conversation.get` returns an authorized snapshot at a committed high watermark.": 1,
+   "immutable departure when the appearance ends. Re-entry creates a distinct join": 1
+  },
+  "contracts/connect-operations.md": {
+   "Ordinary control receipts are immutable journal facts with typed origin,": 1
+  },
+  "contracts/connect-transitions.md": {
+   "## Session membership during negotiation": 1,
+   "| Device replace | Conversation, main Session, Participant, remote Connection | Participant endpoint Connection and its physical streams |": 1,
+   "| Media reconnect in grace | Conversation, Session, Participant | Lost Connection and physical stream bindings |": 1,
+   "| Session end | Conversation and authorized history | Live resources terminate; outcome record emitted |": 1
   },
   "contracts/connect-uctp.md": {
    "The installed canonical Connect handler ends each successful command reply batch": 1,
@@ -7979,7 +8006,7 @@
  "scripts/runtime-edit-plan-template.html": {
   "contracts/connect-operations.md": {
    "A dropped or coalesced hint must leave a detectable wake, force resync or": 1,
-   "unresolved until attributed reconciliation. Do not release reservations": 1
+   "can add evidence; a finished `unknown` keeps its state. Do not repeat the effect.": 1
   },
   "crates/connect-durable/src/session_journal.rs": {
    "names: &mut crate::originals::Originals,\nretained: &mut Retention,\nmut fold: impl FnMut(&Entry, &mut crate::originals::Originals, &mut Retention) -> Result<()>,": 1,

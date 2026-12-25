@@ -1,1 +1,155 @@
-{"rows": {}}
+{
+  "description": "Rules of a private consultation that a test on a running server applied, read from the server's own log line \"The Session decided\". Run on a cloud x86 server on December 25, 2026 at the commit that added this list, so a signal and not the Mac qualification. A rule that is not listed is shown as not proven on a server.",
+  "rows": {
+    "ORCH-CONSULT/anyone-gone-preparing": [
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_owns_fresh_muted_call_and_original_cleanup_eddsa"
+    ],
+    "ORCH-CONSULT/applied-parties-present": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_closes_their_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consulted_person_moves_to_no_other_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_return_waits_for_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_by_itself_after_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_only_after_the_private_loop_has_answered",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_device_closes",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_ends_their_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_session_ends_when_the_shut_off_is_never_confirmed",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_hanging_up_gives_the_call_back",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back"
+    ],
+    "ORCH-CONSULT/candidate-isolated": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_closes_their_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consulted_person_moves_to_no_other_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_by_itself_after_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_only_after_the_private_loop_has_answered",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_device_closes",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_ends_their_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_is_revoked",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_hanging_up_gives_the_call_back",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back"
+    ],
+    "ORCH-CONSULT/consult.prepared": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_closes_their_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consulted_person_moves_to_no_other_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_return_waits_for_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_by_itself_after_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_only_after_the_private_loop_has_answered",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_device_closes",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_ends_their_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_session_ends_when_the_shut_off_is_never_confirmed",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_hanging_up_gives_the_call_back",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back"
+    ],
+    "ORCH-CONSULT/consult.reserved": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_closes_their_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consulted_person_moves_to_no_other_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_return_waits_for_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_by_itself_after_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_only_after_the_private_loop_has_answered",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_device_closes",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_ends_their_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_session_ends_when_the_shut_off_is_never_confirmed",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_hanging_up_gives_the_call_back",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_owns_fresh_muted_call_and_original_cleanup_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back"
+    ],
+    "ORCH-CONSULT/hold-ended": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consulted_person_moves_to_no_other_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_by_itself_after_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_only_after_the_private_loop_has_answered",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_device_closes",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_ends_their_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_is_revoked",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_hanging_up_gives_the_call_back",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back"
+    ],
+    "ORCH-CONSULT/hold-ended-remote-alone": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_closes_their_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_is_revoked"
+    ],
+    "ORCH-CONSULT/isolation-failed": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_session_ends_when_the_shut_off_is_never_confirmed"
+    ],
+    "ORCH-CONSULT/party-gone": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_closes_their_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consulted_person_moves_to_no_other_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_by_itself_after_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_only_after_the_private_loop_has_answered",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_device_closes",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_ends_their_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_session_ends_when_the_shut_off_is_never_confirmed",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_hanging_up_gives_the_call_back",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back"
+    ],
+    "ORCH-CONSULT/remote-fenced": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one"
+    ],
+    "ORCH-CONSULT/remote-fenced-closing": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back"
+    ],
+    "ORCH-CONSULT/session.consult-durable": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_closes_their_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_keeps_the_session_when_the_agent_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consulted_person_moves_to_no_other_device",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_return_waits_for_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#an_agent_left_alone_keeps_the_session_and_hears_no_one",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_by_itself_after_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_comes_back_only_after_the_private_loop_has_answered",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_device_closes",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_ends_their_connection",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_call_resumes_when_the_consulted_person_is_revoked",
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_session_ends_when_the_shut_off_is_never_confirmed",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_hanging_up_gives_the_call_back",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_owns_fresh_muted_call_and_original_cleanup_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back"
+    ],
+    "ORCH-RETURN/begin": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_return_waits_for_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa"
+    ],
+    "ORCH-RETURN/restored-with-agent": [
+      "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_return_waits_for_another_change_to_the_callers_connection",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa"
+    ]
+  }
+}
