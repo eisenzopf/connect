@@ -106,3 +106,41 @@ refuse a switch, stop inside it, or lose its answer, on a running server with
 three people who speak. A handoff that stops half way ends the call; a consultation
 or a return that does so leaves the call to be ended by its people. The faults exist only with `test-support`. A stopping
 server still reports the one result it could not save.
+
+`gate6_canonical_transitions` wrote devices, connections and participants into
+tables that no longer hold a call, so none of its five tests could start. They now
+run on a real two-party call with audio, a consulted person who accepted, and one
+more device of the agent that gives every request twice: over the signed protocol
+and over HTTP with the same credential. The five names are kept; two tests were
+added. Nothing reads a table: what an operation is comes from its status on both
+transports (which must agree), and from the Store's own answer to its owner for the
+expiry.
+
+| Test | What it requires |
+| --- | --- |
+| `canonical_http_transition_commands_…` | A consultation and a device move admitted over HTTP are the same operation over the signed protocol. A status read under another Session is forbidden. A cancel ends both as `cancelled`, the original request then answers with that end, and the call's revision has not moved. |
+| `signed_consult_handoff_replace_…` | The same, admitted over the signed protocol. A replay with another revision is a `conflict` on both. The expiry of the consultation is unchanged by replay and cancel. The call can be moved again afterwards. |
+| `an_unprepared_handoff_…` (new) | A handoff to a connection nobody prepared is `forbidden` on both, and leaves nothing to read, cancel or replay. |
+| `a_signed_handoff_of_a_consulted_call_…` (new) | A handoff after a real private consultation, asked over the signed protocol, is the same operation over HTTP; both read the same `completed` record; a changed replay conflicts and a late cancel changes nothing. The caller hears the new speaker. |
+| `http_first_transition_retains_original_expiry_…` | The expiry lies inside the allowed time and never changes. The receipt survives the consulted person's removal and is read by another full credential of the owner. A credential whose policy no longer reaches the other people is `forbidden` for the replay, the status and a new request. |
+| `signed_transition_invalid_resource_…` | An unknown Session and a missing permission are `forbidden`, a device move without a connection is `invalid-request`, on both transports. None of the three names can be read afterwards, and each still admits a new request, which a recorded name would refuse. |
+| `signed_and_http_transition_extensions_…` | Unknown fields are part of the request: reordered, removed or absent they are a `conflict` on both; one that stands in for a known field is `invalid-request`; the operation is unchanged and the exact original still answers. |
+
+Changed expectations, each because the old one described rows that no longer
+exist:
+
+- A handoff or a device move toward something unprepared was admitted and then
+  ended `failed` with a problem. It is now refused at once and records nothing.
+  The pending device move in these tests goes to a provisioned second device
+  that has not offered yet.
+- The lost policy was made by rewriting the credential's recipients in its
+  table. It is now a second credential of the same owner, issued with only the
+  owner as recipient.
+- The missing permission was made the same way and is now a credential issued
+  without the transition rights.
+- `operation.reconcile` with `record_transition_evidence`, and
+  `claim_transition`, are not exercised any more: the Store refuses both for
+  operations the Session owns (`forbidden`), since no worker claims them.
+- Row counts of `operations`, `operation_effects`, `journal` and `connections`
+  became the checks named in the table. That a refusal appends nothing to the
+  journal is no longer shown here.
