@@ -207,13 +207,19 @@ lost calls as today. The guide says this, and names the reason: after a crash no
 the carrier ends such a call.
 
 The setting is `release_unanswered = true` in the trunk's entry of `telephone.initial`. The
-check mode of step 1 is `telephone.unanswered_check = true`. It counts for every outgoing
-call of that server, so it is not for a server that people use. Remove it afterwards.
+check mode of step 1 is `telephone.unanswered_check = ["<route_reference>"]`, a list of
+trunks. No call that the server dials on a listed trunk can be answered, and the other
+trunks work as usual. While the list isn't empty, the server's status shows the component
+`telephone-trunk-check` with the reason `check-on-dialled-calls-unanswerable`. The server
+stays ready, because its other trunks work. A listed trunk can't have `release_unanswered`
+at the same time. Remove the entry afterwards.
 
 ## What the code does differently
 
 - **One append holds at most 256 calls of one tenant**, the limit that the durable writer
-  has for every group. The approved text promised one append for all.
+  has for every group. The approved text promised one append for all. A call that an append
+  could not free stays held and is not tried again in the same pass, so the pass still
+  reaches the calls of every other tenant.
 - **The release is its own transaction, just before the one of the request.** A write
   transaction may hold only one movement, and the request brings its own. If the server
   dies or the request is refused in between, the calls are released and the request is not
@@ -221,10 +227,12 @@ call of that server, so it is not for a server that people use. Remove it afterw
 - **The room is made a moment earlier than "about to be refused".** The look happens before
   the request takes its locks. It releases only what would refuse the request: all lost
   calls when the connections are full, else those of its Session.
-- **The answer and its acceptance are two writes for a public call.** The first records only
-  that the phone answered, and the ACK waits for that one. Accepting the call for the
-  Session comes after it. It is a Session command, and an ending Session would let it wait
-  until the call is over, while the end waits for the call. A private call still needs one.
+- **The ACK of a public call goes out between its two steps.** Such a call was always
+  recorded in two steps: the answer, then a Session command that accepts the call. That is
+  unchanged, and costs no write more than before. The ACK is allowed as soon as the first
+  step is stored. It can't wait for the second: an ending Session lets that command wait
+  until the call is over, and the call needs its ACK to end. A private call still needs one
+  step.
 - **An answer more than two seconds after our CANCEL gets no reply.** By then the SIP
   library has dropped the dial, as it did before this work: no ACK and no BYE. The journal
   shows no answer and the phone gives up by itself, so the rule holds.
