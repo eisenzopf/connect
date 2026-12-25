@@ -40,6 +40,9 @@ somebody the reader may see joins.
 - It is counted over the Participants whose items this reader gets. Somebody the
   reader may not see changes nothing, so the field can't tell that they are
   connected. Such a reader can see one Participant as alone while others are there.
+  A reader who sees only the caller sees the caller as alone while an agent it may
+  not see is serving them. An application that requeues or ends calls when somebody
+  is alone must read with a credential that may see everyone in the call.
 - It counts public connections and nothing else. A private consultation changes
   nothing: a customer on hold is not alone, and an agent whose customer has hung up is
   shown as alone while they still talk to a consultant. The field can't tell anybody

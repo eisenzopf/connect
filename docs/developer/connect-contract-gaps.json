@@ -877,7 +877,7 @@
       "orchestration/connect.yaml:8731",
       "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:44",
       "contracts/connect-uctp.md:11",
-      "contracts/connect-events.md:55",
+      "contracts/connect-events.md:58",
       "crates/connect-service/src/canonical_sessions.rs:873",
       "orchestration/connect.yaml:9571",
       "crates/connect-session-runtime/src/membership/lifecycle/tests/invitations.rs:161"
@@ -1421,7 +1421,7 @@
     "observation": "Added installed decision and cold replay cases. Task replies use the Session decision and retain their original across replay. Coordinate race barriers on both public routes.",
     "review": "Race accept and cancel, then restart before delivery. Check one winning decision and current-authorized replay. Two ready devices for one Participant must not start a Session with another Participant missing.",
     "refs": [
-      "contracts/connect-events.md:55",
+      "contracts/connect-events.md:58",
       "contracts/connect-uctp.md:19",
       "crates/connect-service/src/canonical_sessions.rs:884",
       "crates/connect-session-runtime/src/membership/lifecycle/replies.rs:157",

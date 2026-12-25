@@ -646,7 +646,7 @@
       "verify": "Exercise an empty invitation and a multi-target reinvitation on each allowed transport. Trace the selected rows. Replay the prior invitation after a new grant and verify no extra append.",
       "refs": [
         "contracts/connect-uctp.md:11",
-        "contracts/connect-events.md:55",
+        "contracts/connect-events.md:58",
         "crates/connect-service/src/canonical_sessions.rs:873",
         "crates/connect-store/src/session_admission/access.rs:278",
         "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs:34",
@@ -700,7 +700,7 @@
       "finding": "The library uses typed proposal and commit decisions. Declining the last added guest preserves an already accepted solo Session. Verify the public last-ready rule, both orders of the accept and cancel race, and the same outcome after restart.",
       "verify": "Race accept and cancel, then restart before delivery. Check one winning decision and current-authorized replay. Two ready devices for one Participant must not start a Session with another Participant missing.",
       "refs": [
-        "contracts/connect-events.md:55",
+        "contracts/connect-events.md:58",
         "contracts/connect-uctp.md:19",
         "crates/connect-service/src/canonical_sessions.rs:884",
         "crates/connect-session-runtime/src/membership/lifecycle/replies.rs:157",
