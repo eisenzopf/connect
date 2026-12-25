@@ -1,4 +1,14 @@
 //! People in a call choose to hear a guest who joined after their own offers.
+//!
+//! Not covered by a call yet, and why. Two checks of the rule matter only for
+//! a member who was removed from the conversation and added again: an earlier
+//! offer that names their old membership must stay closed to them, and each
+//! offer must still address its own member. Such a member can't connect to the
+//! running call at all today (the readmission test below fails for that), so
+//! no call can show either check failing when a fault is planted. The call is
+//! owed together with that repair. The third check, which first offer is the
+//! later one, only differs for a private leg, which a second check refuses
+//! too; it has a unit test in connect-store (`joined_later`).
 use super::*;
 
 const GUEST: usize = 2;
