@@ -299,11 +299,12 @@ pub(super) fn cancel(
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::cancelled(row.record.cancel_requested),
         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
         [&row.record.record_id],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     if started {
         c.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
         if row.record.state == OperationState::Unknown {

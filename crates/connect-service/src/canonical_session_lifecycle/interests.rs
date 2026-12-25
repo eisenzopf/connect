@@ -10,15 +10,27 @@ use rvoip_uctp::v2::reachability::RouteHandle;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 const SHARDS: usize = 128;
 const MAX_PENDING: usize = 1024;
+/// Notices one connection may have in its route's queue at once. The rest wait
+/// here, so a busy connection cannot fill that queue and be taken for a lost one.
+const MAX_QUEUED: usize = 8;
 
-#[derive(Default)]
 pub(crate) struct Readers {
     active: Mutex<HashMap<String, Registration>>,
+    queued: Arc<Semaphore>,
+}
+
+impl Default for Readers {
+    fn default() -> Self {
+        Self {
+            active: Mutex::default(),
+            queued: Arc::new(Semaphore::new(MAX_QUEUED)),
+        }
+    }
 }
 
 struct Registration {
@@ -35,6 +47,16 @@ struct Interest {
     lifetime: CancellationToken,
     missed: ArcSwapOption<OperationStateChange>,
     visibility: Watch,
+    unsent: Mutex<Unsent>,
+    queued: Arc<Semaphore>,
+}
+
+/// A connection owes each operation it reads at most one notice, the newest,
+/// and one task sends it, however long the connection stays busy.
+#[derive(Default)]
+struct Unsent {
+    latest: Option<Arc<OperationStateChange>>,
+    sending: bool,
 }
 
 pub(crate) struct Interests {
@@ -59,7 +81,11 @@ pub(super) struct Targets(Vec<Weak<Interest>>);
 pub(super) struct Target(Weak<Interest>);
 
 impl Targets {
-    pub(super) fn select(self, handles: &[RouteHandle]) -> Vec<(RouteHandle, Target, Listener)> {
+    pub(super) fn select(
+        self,
+        handles: &[RouteHandle],
+        change: &Arc<OperationStateChange>,
+    ) -> Vec<(RouteHandle, Target)> {
         let mut selected = Vec::new();
         for pending in self.0 {
             let Some(entry) = pending.upgrade() else {
@@ -69,11 +95,9 @@ impl Targets {
                 continue;
             };
             if let Some(handle) = handles.iter().find(|route| peer.owns_route(route)) {
-                selected.push((
-                    handle.clone(),
-                    Target(pending),
-                    entry.visibility.subscribe(),
-                ));
+                if entry.offer(change) {
+                    selected.push((handle.clone(), Target(pending)));
+                }
             } else {
                 entry.lifetime.cancel();
             }
@@ -83,6 +107,18 @@ impl Targets {
 }
 
 impl Target {
+    /// The newest unsent change, once the connection has room for it. `None`
+    /// ends this task; a later change then starts another.
+    pub(super) async fn next(
+        &self,
+    ) -> Option<(OwnedSemaphorePermit, Arc<OperationStateChange>, Listener)> {
+        let queued = self.0.upgrade()?.queued.clone();
+        let room = queued.acquire_owned().await.ok()?;
+        let entry = self.0.upgrade()?;
+        let change = entry.unsent()?;
+        Some((room, change, entry.visibility.subscribe()))
+    }
+
     pub(super) fn lost(&self) {
         if let Some(entry) = self.0.upgrade() {
             entry.lifetime.cancel();
@@ -134,6 +170,25 @@ fn prefer(
 /// available. This slot holds at most one change and grants no access.
 pub(crate) struct Admission(Arc<Interest>);
 impl Interest {
+    /// Whether the caller must start the task that sends this change.
+    fn offer(&self, change: &Arc<OperationStateChange>) -> bool {
+        let mut unsent = self.unsent.lock().unwrap_or_else(|p| p.into_inner());
+        unsent.latest = Some(
+            unsent
+                .latest
+                .as_ref()
+                .map_or_else(|| change.clone(), |old| prefer(old, change)),
+        );
+        !std::mem::replace(&mut unsent.sending, true)
+    }
+
+    fn unsent(&self) -> Option<Arc<OperationStateChange>> {
+        let mut unsent = self.unsent.lock().unwrap_or_else(|p| p.into_inner());
+        let latest = unsent.latest.take();
+        unsent.sending = latest.is_some();
+        latest
+    }
+
     fn keep(&self, change: &Arc<OperationStateChange>) {
         self.missed.rcu(|old| {
             Some(
@@ -182,6 +237,9 @@ impl Interests {
             lifetime: CancellationToken::new(),
             missed: ArcSwapOption::empty(),
             visibility: Watch::default(),
+            unsent: Mutex::default(),
+            // An admission is not a connection and never sends.
+            queued: Arc::new(Semaphore::new(0)),
         });
         self.register(&entry);
         Admission(entry)
@@ -318,6 +376,8 @@ impl Interests {
             lifetime: lifetime.clone(),
             missed: ArcSwapOption::empty(),
             visibility: Watch::default(),
+            unsent: Mutex::default(),
+            queued: readers.queued.clone(),
         });
         self.register(&entry);
         active.insert(
@@ -460,6 +520,53 @@ mod tests {
         pending.observed(false);
         drop(pending);
         assert_eq!(registry.take().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_busy_connection_owes_one_newest_notice_for_each_operation() {
+        let registry = Interests::default();
+        let readers = Readers::default();
+        let peer = CancellationToken::new();
+        let arm = |operation: &str| {
+            let mut read = registry
+                .arm_reader(&readers, "one", operation, Weak::new().into(), &peer)
+                .unwrap();
+            read.observed(false);
+            read
+        };
+        let read = arm("op");
+        let target = Target(Arc::downgrade(&read.entry));
+        let change = |state: &str| Arc::new(notice("one", "op", state));
+        assert!(read.entry.offer(&change("preparing")));
+        let (room, first, _) = target.next().await.unwrap();
+        assert_eq!(first.state, "preparing");
+        // While that one waits for the connection, later changes start no
+        // second task and only the newest of them is kept.
+        for state in ["ready", "completed", "ready"] {
+            assert!(!read.entry.offer(&change(state)));
+        }
+        // Other operations fill the rest of the connection's share.
+        let names: Vec<_> = (0..MAX_QUEUED).map(|n| n.to_string()).collect();
+        let others: Vec<_> = names.iter().map(|name| arm(name)).collect();
+        let mut rooms = Vec::new();
+        for other in &others[1..] {
+            assert!(other.entry.offer(&change("completed")));
+            let target = Target(Arc::downgrade(&other.entry));
+            rooms.push(target.next().await.unwrap());
+        }
+        assert!(others[0].entry.offer(&change("completed")));
+        let last = Target(Arc::downgrade(&others[0].entry));
+        let mut waiting = Box::pin(last.next());
+        let short = std::time::Duration::from_millis(20);
+        assert!(tokio::time::timeout(short, &mut waiting).await.is_err());
+        drop(room);
+        assert!(waiting.await.is_some());
+        rooms.clear();
+        assert_eq!(target.next().await.unwrap().1.state, "completed");
+        assert!(target.next().await.is_none());
+        // Nothing is owed any more, so the next change starts a new task.
+        assert!(read.entry.offer(&change("completed")));
+        assert!(!peer.is_cancelled());
     }
 
     #[tokio::test]

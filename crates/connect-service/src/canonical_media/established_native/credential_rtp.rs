@@ -141,7 +141,24 @@ impl Policy {
             routes: Vec::new(),
             sip: Vec::new(),
         };
+        let mut phones = BTreeMap::new();
+        for (id, owner) in owners {
+            if let Some(phone) = owner.retained_telephone()? {
+                phones.insert(phone, id);
+            }
+        }
         for (session, target, source) in selected {
+            // The call of a moved phone is staged once, as a whole pair, by
+            // the Session owner that holds it. No other peer may borrow this.
+            let paired = |phone: &ConnectionId, native: &ConnectionId| {
+                phones.get(phone).is_some_and(|owner| *owner == native)
+            };
+            if match &source {
+                Some(source) => paired(&target, source) || paired(source, &target),
+                None => phones.contains_key(&target) && !owners.contains_key(&target),
+            } {
+                continue;
+            }
             // Core also reports the remote publisher by itself when the
             // rotating native peer receives its audio. The SIP publisher
             // keeps its own signer. Its mixed edge is checked separately.

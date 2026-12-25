@@ -237,11 +237,6 @@ impl Directory {
         }
     }
 
-    fn audience(&self, connection: &str) -> Option<&str> {
-        self.issued_candidate(connection)
-            .map(|(_, candidate)| candidate.audience.as_str())
-    }
-
     fn verify(&self, parent: &Parent, s: &Step) -> Result<()> {
         let p = &parent.progress;
         let a = &parent.admission;
@@ -384,19 +379,55 @@ pub(crate) fn binding(c: &Connection, record: &str, runtime: &str) -> Result<(St
     Ok((origin.session.clone(), candidate.clone()))
 }
 
+/// The two members of a private leg. A later handoff can make the leg public,
+/// but never what happened on it before.
 pub(crate) fn audience(c: &Connection, connection: &str) -> Result<Option<String>> {
+    let Some(index) = directory(c)? else {
+        return Ok(None);
+    };
+    let state = index.0.read().map_err(err)?;
+    let candidate = state.links.issued_candidate(connection);
+    Ok(candidate.map(|(_, leg)| leg.audience.clone()))
+}
+
+/// Whether a confirmed handoff used up the consultation of this leg, so that
+/// its person is public now. An open, returned, failed or unknown one leaves
+/// the leg private.
+pub(crate) fn handed_over(c: &Connection, connection: &str) -> Result<bool> {
+    let Some(index) = directory(c)? else {
+        return Ok(false);
+    };
+    let (record, session, runtime) = {
+        let state = index.0.read().map_err(err)?;
+        let Some((origin, _)) = state.links.issued_candidate(connection) else {
+            return Ok(false);
+        };
+        // A leg that is still being registered cannot have been handed over.
+        let Some((_, runtime, _)) = state.links.binding(&origin.id) else {
+            return Ok(false);
+        };
+        (
+            origin.id.clone(),
+            origin.session.clone(),
+            runtime.to_owned(),
+        )
+    };
+    // Never read the handoff directory under the private one.
+    media::consumed(c, &session, &runtime, &record)
+}
+
+fn directory(c: &Connection) -> Result<Option<Arc<Index>>> {
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(None);
     };
-    let Some(index) = owner.private_executions.get() else {
+    let Some(index) = owner.private_executions.get().cloned() else {
         return Ok(None);
     };
     if !owner.current() {
         return Err(Error::forbidden());
     }
     crate::authority_facts::used_process_state();
-    let state = index.0.read().map_err(err)?;
-    Ok(state.links.audience(connection).map(str::to_owned))
+    Ok(Some(index))
 }
 
 pub(crate) struct Lifetime {
@@ -446,7 +477,7 @@ pub(crate) fn applied_lifetime(
         || origin.restore
         || *origin != attempt.origin
         || runtime != attempt.runtime
-        || !attempt.started
+        || !attempt.submitted()
         || attempt.applied.is_none()
         || confirmed && (!attempt.decoded || attempt.failure.is_some())
     {
@@ -490,6 +521,7 @@ pub(crate) fn listeners(c: &Connection, cid: &str, record: &str) -> Result<Strin
     if let Some(decision) = &settled {
         decision.apply(&mut root.record, &root.owner, &root.digest)?;
     }
+    let ending = settled.is_none() && native_control::ending(c, record)?;
     let state = writer.private_executions.0.read().map_err(err)?;
     let (origin, runtime, candidate) = state.links.binding(record).ok_or_else(Error::forbidden)?;
     let attempt = state.records.get(record);
@@ -506,6 +538,8 @@ pub(crate) fn listeners(c: &Connection, cid: &str, record: &str) -> Result<Strin
         || candidate.offer.is_none()
         || candidate.sip_policy.is_some()
         || attempt.is_some_and(|a| a.origin != *origin || a.runtime != runtime)
+        || root.record.cancel_requested
+        || ending
         || !allows_context(root.record.state, settled.is_some(), restored)
     {
         return Err(Error::forbidden());

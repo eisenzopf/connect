@@ -97,6 +97,7 @@ impl crate::Store {
         {
             return Err(Error::forbidden());
         }
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if !crate::conversations::capacity(&tx, members.len() as u64, 0, self)? {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -120,6 +121,12 @@ impl crate::Store {
     }
 }
 
+/// The selection a provider receives, and the last message position it covers.
+pub(crate) struct Exported {
+    pub(crate) json: String,
+    pub(crate) watermark: u64,
+}
+
 pub(crate) fn begin(
     connection: &Connection,
     credential_id: &str,
@@ -127,7 +134,7 @@ pub(crate) fn begin(
     job_id: &str,
     conversational: bool,
     store: &crate::Store,
-) -> Result<(Option<String>, bool)> {
+) -> Result<(Option<Exported>, bool)> {
     if !conversational {
         return Ok((None, false));
     }
@@ -176,7 +183,13 @@ pub(crate) fn begin(
         }
     };
     if crate::messages::journal::providers::job(connection, job_id)?.is_some() {
-        return Ok((Some(serialized), task_origin));
+        return Ok((
+            Some(Exported {
+                json: serialized,
+                watermark,
+            }),
+            task_origin,
+        ));
     }
     // A claim selected before mount cannot create an ordinary delivery
     // after the journal owner has adopted the insertion boundary.
@@ -190,7 +203,13 @@ pub(crate) fn begin(
          VALUES(?1,?2,NULL,?6,?3,?4,'pending',?5,?5,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),(SELECT identity_id FROM credentials WHERE id=?7))",
         params![id,route.conversation_id,watermark,serialized,timestamp,route.connector,credential_id],
     ).map_err(|_|Error::storage())?;
-    Ok((Some(serialized), task_origin))
+    Ok((
+        Some(Exported {
+            json: serialized,
+            watermark,
+        }),
+        task_origin,
+    ))
 }
 
 pub(crate) fn finish(

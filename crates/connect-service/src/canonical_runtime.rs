@@ -24,7 +24,7 @@ mod listeners;
 mod packet_observers;
 pub(crate) mod role_scopes;
 use crate::StoreInvocationAuthority;
-pub(crate) use audience_metadata::capture_audience_metadata;
+pub(crate) use audience_metadata::{capture_audience_metadata, changed_gates};
 use connect_protocol::{Error, Result};
 use connect_store::PeerSessionProjection;
 use rvoip_core::peer_admission::PeerAdmission;
@@ -113,6 +113,9 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) busy_handoff_cuts: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(feature = "test-support")]
+    pub(crate) tone_gate:
+        std::sync::Mutex<Option<Arc<crate::canonical_native_dtmf::gate::ToneGate>>>,
+    #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
@@ -182,6 +185,7 @@ pub(crate) struct Runtime {
     pub(crate) media: Arc<crate::canonical_media::Policy>,
     pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,
+    pub(crate) recordings: crate::canonical_recording::Recordings,
     pub(crate) consultation_returns: Mutex<
         std::collections::BTreeMap<String, crate::canonical_consultation_return::AppliedReturn>,
     >,
@@ -498,6 +502,8 @@ impl Runtime {
             #[cfg(feature = "test-support")]
             busy_handoff_cuts: Default::default(),
             #[cfg(feature = "test-support")]
+            tone_gate: Default::default(),
+            #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]
             publisher_probe: Default::default(),
@@ -539,6 +545,7 @@ impl Runtime {
             capacity: limits.connections,
             role_scopes: role_scopes::RoleScopes::new(limits.connections),
             role_projections: std::sync::atomic::AtomicUsize::new(0),
+            recordings: Default::default(),
             consultation_returns: Mutex::new(Default::default()),
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),

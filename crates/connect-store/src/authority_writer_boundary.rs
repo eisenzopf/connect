@@ -628,6 +628,13 @@ impl Unit {
     pub(crate) fn finish(&self, store: &Store, connection: &Connection) {
         let clean = connection.is_autocommit()
             || (connection.execute_batch("ROLLBACK").is_ok() && connection.is_autocommit());
+        #[cfg(test)]
+        if clean {
+            let owner = self.state.slot.lock().ok().and_then(|s| s.owner.clone());
+            if let Some(owner) = owner {
+                owner.facts().session_budget().audit(connection);
+            }
+        }
         if !clean {
             if let Some(registry) = self.state.registry.upgrade() {
                 registry.invalidate_all();

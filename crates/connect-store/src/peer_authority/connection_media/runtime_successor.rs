@@ -129,6 +129,23 @@ pub(super) struct ActiveSuccessor {
     endpoint: Arc<crate::VerifiedEndpoint>,
 }
 
+impl ActiveSuccessor {
+    pub(super) fn renewed(
+        &self,
+        active: Arc<session_offer::Active>,
+        credentials: RuntimeCredentialWitness,
+    ) -> Self {
+        Self {
+            private: self.private.clone(),
+            record: self.record.clone(),
+            claimed_candidate: self.claimed_candidate,
+            activated: self.activated.renewed(active),
+            credentials,
+            endpoint: self.endpoint.clone(),
+        }
+    }
+}
+
 impl NativeMediaOrigin {
     /// Match the public observation to the immutable signed endpoint.
     /// This does not confer a routing or publication grant.
@@ -149,6 +166,7 @@ impl NativeMediaOrigin {
             crate::now() < self.expires_at
                 && self.owner.upgrade().is_some_and(|owner| owner.current())
                 && !active.endpoint.withdrawn()
+                && self.credential_matches()
                 && active.activated.current()
                 && active.credentials.current(),
         )

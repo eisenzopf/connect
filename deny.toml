@@ -20,11 +20,13 @@ deny = [
     # crates/connect-layering/allowed-dependencies.toml:
     #   connect-server, connect-installation-conformance: dev-only, tests that
     #     read the SQLite file (deleted with the table-reading tests, D6);
+    #   connect-service: dev-only, tests that damage or inspect a journal file;
     #   connect-review-loop: an example with its own local database.
     { crate = "rusqlite", wrappers = [
         "connect-durable",
         "connect-store",
         "connect-server",
+        "connect-service",
         "connect-installation-conformance",
         "connect-review-loop",
     ], reason = "SQLite access is confined to connect-durable (and connect-store until retired)" },

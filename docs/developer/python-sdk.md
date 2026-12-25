@@ -143,7 +143,10 @@ fences the original owner rather than silently rebinding it.
 
 `Session.handoff(HandoffInput(...), options)` preserves the original retained
 Connection, optional exact candidate, leave/observe disposition and Session or
-Conversation role scope. An optional consultation uses the original SDK-created
+Conversation role scope. A Conversation role change also lasts beyond this call. The host refuses it as
+`forbidden` unless the caller is the Conversation's creator, a member with the
+`manager` role or an administrator. Anyone else uses Session scope.
+An optional consultation uses the original SDK-created
 reference. `Connection.replace_device(MoveInput(...), options)` accepts exactly
 one `EndpointTarget` or `CandidateTarget`. Typed results preserve disjoint
 retained/admitted/retired topology, revision families and captured role/binding

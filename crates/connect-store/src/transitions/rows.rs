@@ -110,7 +110,7 @@ pub(super) fn find_for_authority(
         .map(|r| for_authority(c, &r))
         .transpose()
 }
-pub(super) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
+pub(crate) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
     load(c, id, true)
 }
 /// Without the events that mention it, so never to be shown as a record: for a
@@ -671,11 +671,12 @@ fn change_with_reason(
     } else {
         "UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1"
     };
-    c.execute_cached(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(row.record.state),
         sql,
         params![row.record.record_id, next.as_str(), result, crate::now()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     event_linked(
         c,
         &row.record.record_id,

@@ -307,36 +307,74 @@ fn native_consultation_origin_cannot_cross_kernels_or_cancelled_roots() {
         .is_err());
 }
 
+/// Whatever stopped the worker, an original that reached no engine ends with
+/// that reason. The issuer's credential may be gone by then.
+#[test]
+fn an_unstarted_consultation_ends_with_its_reason_after_its_credential_is_gone() {
+    let (f, _, command, origin) = fixture();
+    let record = origin.record_id();
+    let state = || {
+        let c = f.store.connection().unwrap();
+        crate::runtime_membership::topology::attempts::control::parent(&c, record)
+            .unwrap()
+            .unwrap()
+            .progress
+            .state
+    };
+    let fail = |record: &str, command: &TransitionCommand, code: &str| {
+        f.store
+            .fail_native_consultation_preflight(record, command, code)
+            .map_err(|error| error.code)
+    };
+    let mut other = command.clone();
+    other.operation_id = "another".into();
+    assert_eq!(fail(record, &other, "conflict"), Err("forbidden".into()));
+    assert_eq!(fail(record, &command, "Free text"), Err("forbidden".into()));
+    assert_eq!(state(), OperationState::Accepted);
+    f.revoke_key(&origin.credential);
+    // The issuer may list the same people in any order.
+    let mut command = command;
+    let TransitionIntent::Consult {
+        private_participants,
+        ..
+    } = &mut command.intent
+    else {
+        unreachable!()
+    };
+    private_participants.sort();
+    private_participants.reverse();
+    assert_eq!(fail(record, &command, "preflight-timeout"), Ok(true));
+    assert_eq!(state(), OperationState::Failed);
+    assert_eq!(fail(record, &command, "conflict"), Ok(false), "once only");
+}
+
 #[test]
 fn native_consultation_origin_and_native_metadata_do_not_keep_a_predecessor_runtime_alive() {
     let (f, sources, command, origin) = fixture();
-    let path = f.store.path().to_path_buf();
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
-    assert!(successor
+    // The origin and the media metadata outlive the installation they name.
+    // They neither keep it open nor work in the next one.
+    let epoch = f.store.runtime_epoch().to_owned();
+    let successor = f.restart();
+    let store = &successor.store;
+    assert_ne!(store.runtime_epoch(), epoch);
+    assert!(store
         .try_native_consultation_read(
             &origin,
             &sources[1],
             &[sources[0].clone(), sources[2].clone()]
         )
         .is_err());
-    assert!(successor
+    let get = connect_protocol::transitions::OperationAction::Get {
+        operation_id: command.operation_id.clone(),
+    };
+    assert!(store
         .native_consultation_origin(&origin.credential, command)
         .is_err());
-    let c = successor.connection().unwrap();
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-            [origin.record_id()],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    drop(c);
-    drop(successor);
-    drop(_dir);
+    let original = store
+        .execute_operation_action(&origin.credential, get)
+        .unwrap();
+    assert_eq!(original.record_id, origin.record_id());
+    assert!(original.effects.is_empty());
 }
 
 #[test]
@@ -361,4 +399,110 @@ fn native_consultation_planning_clips_a_separate_controller_credential_expiry() 
         .unwrap();
     assert!(read.current());
     assert!(read.expires_at() <= expiry);
+}
+
+/// A cursor's position counts the whole installation. A member who is not
+/// consulted must not be able to read from it that others consult privately.
+#[test]
+fn a_member_cursor_does_not_show_that_others_consult_privately() {
+    let mut f = Fixture::new();
+    grant_consultation_scopes(&mut f, false);
+    let sources = (0..3).map(|i| ready(&f, i)).collect::<Vec<_>>();
+    let outsider = f.keys[3].clone();
+    let send = |id: &str| {
+        f.store
+            .execute(
+                &f.keys[1],
+                &Operation::Send {
+                    request_id: id.into(),
+                    conversation_id: f.cid.clone(),
+                    message: connect_protocol::messages::MessageDraft::text_all(id),
+                },
+            )
+            .unwrap();
+    };
+    let inbox = |key: &str, mut cursor: Option<String>| loop {
+        let Outcome::Inbox {
+            events,
+            cursor: next,
+        } = f
+            .store
+            .execute(
+                key,
+                &Operation::Inbox {
+                    cursor: cursor.clone(),
+                    limit: 100,
+                    wait_ms: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        if events.is_empty() {
+            return cursor;
+        }
+        cursor = next;
+    };
+    let actor = f.store.revalidate(&outsider).unwrap();
+    let other = f.store.revalidate(&f.keys[1]).unwrap();
+    let position =
+        |cursor: &Option<String>| position_of(&f.store.connection().unwrap(), &actor, cursor);
+    send("first");
+    let start = inbox(&outsider, None);
+    send("second");
+    let quiet = inbox(&outsider, start.clone());
+    admit_consultation(&f, &sources, None);
+    send("third");
+    let after = inbox(&outsider, quiet.clone());
+    // The position itself does move past the private work.
+    assert!(position(&after) - position(&quiet) > position(&quiet) - position(&start));
+
+    // Nothing in the token shows that.
+    let tokens = [&start, &quiet, &after].map(|v| v.clone().unwrap());
+    for token in &tokens {
+        let raw = token.split('.').next().unwrap();
+        assert!(hex::decode(raw).is_err(), "a readable cursor");
+        assert!(token.starts_with("ev1_"));
+        assert_eq!(token.len(), 212);
+    }
+    // A repeated read gets the same token. Another reader's differs.
+    let c = f.store.connection().unwrap();
+    let again = |resource: &str| {
+        crate::cursor::encode(
+            &c,
+            &actor.identity_id,
+            resource,
+            position_of(&c, &actor, &after),
+        )
+        .unwrap()
+    };
+    assert_eq!(Some(again("inbox")), after);
+    let theirs = position_of(&c, &actor, &after);
+    assert_ne!(
+        crate::cursor::encode(&c, &other.identity_id, "inbox", theirs).ok(),
+        after
+    );
+    // It belongs to this list and this reader only.
+    for (identity, resource) in [
+        (&actor.identity_id, format!("history:{}", f.cid)),
+        (&other.identity_id, "inbox".to_owned()),
+    ] {
+        assert_eq!(
+            crate::cursor::decode(&c, identity, &resource, after.as_deref())
+                .unwrap_err()
+                .code,
+            "invalid-request"
+        );
+    }
+    let history = again(&format!("history:{}", f.cid));
+    assert_eq!(
+        crate::cursor::decode(&c, &actor.identity_id, "history:another", Some(&history))
+            .unwrap_err()
+            .code,
+        "invalid-request"
+    );
+}
+fn position_of(c: &rusqlite::Connection, actor: &crate::Actor, cursor: &Option<String>) -> i64 {
+    crate::cursor::decode(c, &actor.identity_id, "inbox", cursor.as_deref()).unwrap()
 }

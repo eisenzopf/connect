@@ -64,7 +64,7 @@ pub(super) fn plan(
 }
 /// The same plan for ports whose receiver revisions the caller already knows,
 /// such as Session-held ports, which have no Store connection row.
-fn plan_with(
+pub(super) fn plan_with(
     f: &Fixture,
     sources: &[Arc<NativeMediaOrigin>],
     origin: &NativeHandoffOrigin,
@@ -371,18 +371,16 @@ fn handoff_custody_captures_an_attributed_outcome_after_cancel_or_revocation_wit
         cancel(&f, &origin);
         let admin = f.store.revalidate(&f.admin).unwrap();
         f.store.revoke(&admin, &f.keys[0]).unwrap();
+        let before = status(&f, &origin).causal_event_ids.len();
         let record = f.store.record_native_handoff_applied(&receipt).unwrap();
-        assert_eq!(record.state, OperationState::Unknown);
+        assert_eq!(record.state, OperationState::Preparing);
+        assert!(record.cancel_requested);
+        assert_eq!(record.causal_event_ids.len(), before + 1);
         assert_eq!(record.effects[0].state, EffectState::Confirmed);
         assert!(record.result.is_none());
-        let (observation_id,data):(String,String)=f.store.connection().unwrap().query_row("SELECT id,data_json FROM operation_observations WHERE operation_record_id=?1 AND source='native-handoff'",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert!(record.causal_event_ids.contains(&observation_id));
-        let data: serde_json::Value = serde_json::from_str(&data).unwrap();
-        assert_eq!(data["native_handoff_applied"], true);
-        assert!(data["receiver_revisions"].is_null());
-        let journal = f.count("journal");
+        let written = f.count("durable_journal_facts");
         f.store.record_native_handoff_applied(&receipt).unwrap();
-        assert_eq!(f.count("journal"), journal);
+        assert_eq!(f.count("durable_journal_facts"), written);
         let role = role(&f.store.connection().unwrap(), &f.pids[0]);
         assert_eq!(role, "participant");
         let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();

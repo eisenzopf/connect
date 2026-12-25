@@ -52,12 +52,14 @@ assistant lookup can precede the one chat creation under the same permit.
 Recovery drains deterministic prefixes of at most 1,000 jobs and 64 Conversation
 write scopes. It rederives after waiting and checks the exact original eligible IDs
 inside the transaction before changes. Same-file unadmitted claims are cancelled;
-admitted attempts are uncertain. Restored pending snapshots are also uncertain:
-the original may have submitted after the backup. They are never requeued for a
-new effect. A copy made without these commands (`cp`, a disk image) keeps the
-`copy_id`. It is recognized only while its file differs: written over the original,
-or given its reused file number, it cannot be told apart and may send again. Such
-copies are unsupported. A 1,030-Conversation restore fixture verifies bounded draining and
+admitted attempts are uncertain. A pending job in a restored copy is never sent
+again: the original may have submitted it after the backup. It still reads
+`pending` until the copy's worker next reaches it, then becomes `uncertain`
+without a send. Until then a status check of it is refused. A copy made without
+these commands (`cp`, a disk image) keeps the `copy_id`. It is recognized only
+while its file differs: written over the original, or given its reused file
+number, it cannot be told apart and may send again. Such copies are unsupported.
+A 1,030-Conversation restore fixture verifies bounded draining and
 held-reader refusal without partial writes.
 
 The actual loopback worker test holds a provider response after receiving the

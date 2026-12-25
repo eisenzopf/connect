@@ -45,6 +45,8 @@ mod canonical_native;
 mod canonical_native_capabilities;
 mod canonical_native_data;
 mod canonical_native_dtmf;
+#[cfg(feature = "test-support")]
+pub use canonical_native_dtmf::gate::{ToneGate, ToneStop};
 mod canonical_native_lifecycle;
 mod canonical_native_quality;
 mod canonical_native_streams;
@@ -55,6 +57,7 @@ mod canonical_receipts;
 mod canonical_received_dtmf;
 mod canonical_receiver_video_release;
 mod canonical_reconciliation_delivery;
+mod canonical_recording;
 mod canonical_records;
 mod canonical_runtime;
 mod canonical_session_codecs;
@@ -71,6 +74,7 @@ mod canonical_consultation_return;
 mod canonical_handoff;
 mod canonical_replacement;
 mod initial_telephone;
+pub mod invite_expiry;
 mod telephone_replacement;
 pub use initial_telephone::InitialTelephoneRoute;
 pub use telephone_replacement::TelephoneReplacementRoute;
@@ -84,6 +88,8 @@ pub(crate) mod orchestration_owner;
 mod session_runtime;
 #[cfg(feature = "test-support")]
 pub use canonical_media::registry_probe::RegistryProbe;
+#[cfg(feature = "test-support")]
+pub use canonical_media::switch_faults::{SwitchFault, SwitchFaults};
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
@@ -453,6 +459,20 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .busy_handoff_cuts
             .clone())
+    }
+    /// Stop every following tone here until the gate is released.
+    #[cfg(feature = "test-support")]
+    pub fn stop_tones_for_test(&self, stop: ToneStop) -> Result<Arc<ToneGate>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let gate = ToneGate::new(stop);
+        *runtime.tone_gate.lock().unwrap() = Some(gate.clone());
+        Ok(gate)
+    }
+    /// Faults inside the next consultation, return or handoff switch.
+    #[cfg(feature = "test-support")]
+    pub fn switch_faults_for_test(&self) -> Result<Arc<SwitchFaults>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.media.switch_faults.clone())
     }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
@@ -1716,7 +1736,7 @@ mod tests {
         let response: Response = response.decode_payload().unwrap();
         assert_eq!(response.result.unwrap_err().code, "cancelled");
     }
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_between_catchup_and_wait_is_not_lost() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
@@ -1731,6 +1751,7 @@ mod tests {
         let agent_key = store
             .issue(&agent.id, Scope::messaging(vec![app.id]), expiry)
             .unwrap();
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let conversation = match store
             .execute(
                 &app_key.id,

@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 pub(super) struct Invite {
     permit: Weak<Permit>,
+    ringing: crate::invite_expiry::Ringing,
     destination: Uri,
     recorded: OnceLock<String>,
     from: OnceLock<String>,
@@ -26,6 +27,7 @@ impl Invite {
     pub(super) fn new(permit: &Arc<Permit>, destination: &str) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             permit: Arc::downgrade(permit),
+            ringing: crate::invite_expiry::Ringing::new(permit.leg.pair.deadline),
             destination: destination.parse::<Uri>().map_err(|_| denied())?,
             recorded: OnceLock::new(),
             from: OnceLock::new(),
@@ -172,6 +174,9 @@ impl ClientRequestWriteAuthority for Invite {
             }) => result,
         }
     }
+    fn initial_invite_expires(&self) -> Option<u32> {
+        Some(self.ringing.stated())
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +203,7 @@ mod tests {
     fn only_the_original_established_dialog_can_update_its_contact() {
         let writer = Invite {
             permit: Weak::new(),
+            ringing: crate::invite_expiry::Ringing::stating(1, tokio::time::Instant::now()),
             destination: "sip:101@example.invalid".parse().unwrap(),
             recorded: OnceLock::new(),
             from: OnceLock::new(),
@@ -241,6 +247,7 @@ mod tests {
     fn first_dial_and_retransmissions_keep_the_same_recorded_call_and_initial_tag() {
         let writer = Invite {
             permit: Weak::new(),
+            ringing: crate::invite_expiry::Ringing::stating(1, tokio::time::Instant::now()),
             destination: "sip:101@example.invalid".parse().unwrap(),
             recorded: OnceLock::new(),
             from: OnceLock::new(),

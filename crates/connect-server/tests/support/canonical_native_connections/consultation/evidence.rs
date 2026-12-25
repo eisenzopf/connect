@@ -1,6 +1,7 @@
 //! Observe installed operations with the original actor. Independent checks
 //! of durable evidence read the journal by issued mutation and record IDs.
 use super::*;
+use std::collections::BTreeSet;
 
 fn journal(f: &Fixture) -> rusqlite::Connection {
     rusqlite::Connection::open_with_flags(
@@ -84,6 +85,81 @@ pub(super) fn attempt(f: &Fixture, record: &str, expected: Observation) {
             }
         }
     }
+}
+
+/// A Session's connection offer lists no effects in its status. The journal
+/// holds the same proof: one accepted offer, issued to the device exactly
+/// once, and one outcome, which succeeded.
+pub(super) fn offered_once(f: &Fixture, operation: &str) {
+    let db = journal(f);
+    let mut statement = db
+        .prepare(
+            "SELECT f.body FROM durable_journal_facts f
+             JOIN durable_journal_facts o ON o.seq=f.original_seq
+             WHERE f.subject_kind=13 AND o.mutation_id=?1 ORDER BY f.seq",
+        )
+        .unwrap();
+    let changes: Vec<Value> = statement
+        .query_map([operation], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|body| serde_json::from_slice::<Value>(&body.unwrap()).unwrap()["change"].take())
+        .collect();
+    let count = |path: &str| changes.iter().filter(|c| c.pointer(path).is_some()).count();
+    assert_eq!(count("/Device/Accept/seed/connection"), 1);
+    assert_eq!(count("/Issue/effect"), 1, "{operation} was attempted again");
+    let outcomes: Vec<&Value> = changes
+        .iter()
+        .filter_map(|change| change.pointer("/Device/Result/state"))
+        .collect();
+    assert_eq!(outcomes, ["Succeeded"]);
+}
+
+/// No handoff of any name was ever recorded, in the journal or before it.
+pub(super) fn no_handoff(f: &Fixture) {
+    let recorded: i64 = journal(f)
+        .query_row(
+            "SELECT (SELECT count(*) FROM native_handoffs)
+              + (SELECT count(*) FROM durable_journal_facts WHERE subject_kind=17
+                 AND json_extract(CAST(body AS TEXT),'$.command')='session.handoff')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded, 0);
+}
+
+/// Everyone to whom the journal addressed an event about this connection.
+pub(super) fn connection_recipients(f: &Fixture, connection: &str) -> BTreeSet<String> {
+    let db = journal(f);
+    let mut statement = db
+        .prepare(
+            "SELECT f.body FROM durable_journal_facts f
+             JOIN durable_journal_facts o ON o.seq=f.original_seq
+             WHERE f.subject_kind=13 AND
+               json_extract(CAST(o.body AS TEXT),'$.change.Device.Accept.seed.connection')=?1",
+        )
+        .unwrap();
+    let bodies = statement
+        .query_map([connection], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap();
+    let mut recipients = BTreeSet::new();
+    for body in bodies {
+        let fact: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        let mut pending = vec![&fact];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Object(fields) => {
+                    if fields.contains_key("event_id") {
+                        recipients.insert(fields["recipient"].as_str().unwrap().to_owned());
+                    }
+                    pending.extend(fields.values());
+                }
+                Value::Array(values) => pending.extend(values),
+                _ => {}
+            }
+        }
+    }
+    recipients
 }
 
 // SUBJECT_TOPOLOGY_PROGRESS records the original issuer's cancellation

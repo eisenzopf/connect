@@ -668,6 +668,7 @@ impl Store {
                 let choice = native_control::cancel_outcome(
                     row.record.state,
                     possible,
+                    native_control::reporting(&tx, &row.record.record_id)?,
                     row.record.operation_id == target.as_str() && actor.identity_id == row.owner,
                 )?;
                 (choice.state, choice.disposition)
@@ -708,6 +709,7 @@ impl Store {
         // Existing decision replay and journal-owned decisions returned above.
         // A terminal historical target must not allocate a new SQL receipt either.
         workers::require_standalone_movement(&tx, &row.record.command_type)?;
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if row.record.state.terminal() && crate::operations::application::installed(&tx).is_some() {
             // The finished original belongs to its owner's journal. The answer
             // joins it there: SQL has neither its record nor its conversation.
@@ -757,11 +759,12 @@ impl Store {
                                 &row.record.record_id,
                             )?;
                         }
-                        tx.execute(
+                        crate::operations::update_operation(
+                            &tx,
+                            crate::operations::Prior::cancelled(row.record.cancel_requested),
                             "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                             [&row.record.record_id],
-                        )
-                        .map_err(|_| Error::storage())?;
+                        )?;
                         let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM issued_native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
                         // ORCH-OPERATION/cancel-uncertain requires evidence. Absence of
                         // an effect row cannot prove an unknown attempt was never sent.

@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
+Model SHA-256 `d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -269,3 +269,4 @@ Model SHA-256 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
 | ORCH-OPERATION/contact-verify | contact.present.match | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4} | pairingPeer, pairingLive, pairingMatch | Contact.pairing = verifiedNative | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
 | ORCH-OPERATION/contact-expire | contact.present.expired | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4} | pairingPeer, pairingExpired | Contact.pairing = expired | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
 | ORCH-OPERATION/contact-revoke | contact.revoke | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4, verifiedNative, attemptsExceeded, expired, revoked} | pairingOwner | Contact.pairing = revoked | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/abort-applied | effect-completion:applied | Operation.effect ∈ {cancelling, expiring} | correlated, appliedWitness | Operation.effect = applied | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |

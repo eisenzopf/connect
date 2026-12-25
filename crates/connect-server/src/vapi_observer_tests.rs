@@ -7,7 +7,9 @@ use rvoip_vapi::VapiEvent;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-fn fixture() -> (tempfile::TempDir, Arc<Store>, String, String, String) {
+type Host = (tempfile::TempDir, Arc<connect_service::Service>);
+
+async fn fixture() -> (Host, Arc<Store>, String, String, String) {
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
         Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap(),
@@ -25,6 +27,10 @@ fn fixture() -> (tempfile::TempDir, Arc<Store>, String, String, String) {
     let agent_key = store
         .issue(&agent.id, Scope::communications(vec![human.id]), expiry)
         .unwrap();
+    // The observer reports on a Session that the serving runtime owns.
+    let service = connect_service::Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
     let Outcome::Conversation(conversation) = store
         .execute(
             &key.id,
@@ -63,7 +69,13 @@ fn fixture() -> (tempfile::TempDir, Arc<Store>, String, String, String) {
             },
         )
         .unwrap();
-    (directory, store, key.id, conversation.id, session.id)
+    (
+        (directory, service),
+        store,
+        key.id,
+        conversation.id,
+        session.id,
+    )
 }
 
 fn context(store: &Store, key: &str, conversation: &str) -> connect_protocol::ContextView {
@@ -90,9 +102,9 @@ fn transcript() -> VapiEvent {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn teardown_drains_queued_transcripts_and_records_missing_report() {
-    let (_directory, store, key, conversation, session) = fixture();
+    let (_host, store, key, conversation, session) = fixture().await;
     let (sender, receiver) = broadcast::channel(8);
     let observer = Observer::start(store.clone(), session, "provider-one".into(), receiver);
     sender.send(transcript()).unwrap();
@@ -114,9 +126,9 @@ async fn teardown_drains_queued_transcripts_and_records_missing_report() {
     assert!(!view.items.iter().any(|item| item.kind == "voice_outcome"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_provider_report_is_not_replaced_by_missing_status() {
-    let (_directory, store, key, conversation, session) = fixture();
+    let (_host, store, key, conversation, session) = fixture().await;
     let (sender, receiver) = broadcast::channel(8);
     let observer = Observer::start(store.clone(), session, "provider-two".into(), receiver);
     sender
@@ -136,9 +148,9 @@ async fn queued_provider_report_is_not_replaced_by_missing_status() {
         .any(|item| item.kind == "voice_context_status"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_observer_drain_does_not_detach_the_receiver() {
-    let (_directory, store, _key, _conversation, session) = fixture();
+    let (_host, store, _key, _conversation, session) = fixture().await;
     let (sender, receiver) = broadcast::channel(8);
     let observer = Observer::start(store, session, "provider-three".into(), receiver);
     let drain = tokio::spawn(observer.finish());

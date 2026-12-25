@@ -13,6 +13,14 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+/// The whole runtime that a server installs before it accepts a peer.
+async fn serving(path: &std::path::Path) -> (Arc<Store>, Arc<Service>) {
+    let store = Arc::new(Store::initialize(path, Limits::default()).unwrap());
+    let service = Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    (store, service)
+}
 struct Peer {
     dispatch: AuthenticatedDispatch,
     signer: Sig9421Signer,
@@ -124,11 +132,10 @@ async fn credential(store: &Arc<Store>, token: &str) -> rvoip_auth_core::bearer:
         .await
         .unwrap()
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn canonical_signed_send_shares_receipt_with_control_and_history_is_ordered_and_scoped() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let (store, service) = serving(&dir.path().join("state.sqlite3")).await;
     let mut ids = vec![];
     let mut keys = vec![];
     for alias in ["alice", "bob", "carol"] {
@@ -144,7 +151,6 @@ async fn canonical_signed_send_shares_receipt_with_control_and_history_is_ordere
         );
         ids.push(id);
     }
-    let service = Service::new(store.clone());
     let handler = CanonicalHandler::new(service.clone());
     let Outcome::Conversation(c) = service
         .execute(
@@ -391,8 +397,10 @@ async fn canonical_operation_recovery_and_decisions_share_store_receipts_without
 {
     use connect_protocol::{membership::*, transitions::*};
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let identity = store.create_identity("owner").unwrap().id;
     let key = store
         .issue(
@@ -539,11 +547,10 @@ async fn canonical_operation_recovery_and_decisions_share_store_receipts_without
     assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), before);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn canonical_conversation_family_preserves_policy_roles_pagination_and_close_recovery() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let (store, service) = serving(&dir.path().join("state.sqlite3")).await;
     let owner = store.create_identity("owner").unwrap().id;
     let other = store.create_identity("other").unwrap().id;
     let token = store
@@ -555,7 +562,7 @@ async fn canonical_conversation_family_preserves_policy_roles_pagination_and_clo
         .unwrap();
     let peer = Peer::new(&store, credential(&store, &token.token).await).await;
     let token = token.id;
-    let handler = CanonicalHandler::new(Service::new(store.clone()));
+    let handler = CanonicalHandler::new(service);
     let mut create = request(
         "conversation.create",
         "unused",
@@ -638,8 +645,10 @@ async fn canonical_membership_add_update_remove_share_receipts_and_preserve_reas
         membership::*, provisioning::IdentityKind, transitions::OperationAction,
     };
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let owner = store.create_identity("owner").unwrap().id;
     let target = store.create_identity("target").unwrap().id;
     let key = store

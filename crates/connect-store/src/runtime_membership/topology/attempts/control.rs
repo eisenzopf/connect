@@ -47,7 +47,12 @@ pub(crate) struct Decision {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Change {
     Admit(Admission),
-    Settle { problem: Option<serde_json::Value> },
+    Settle {
+        problem: Option<serde_json::Value>,
+        /// The media engine proved that the submitted switch changed nothing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_applied: bool,
+    },
     Decision(Decision),
     Evidence(evidence::Observation),
 }
@@ -254,6 +259,36 @@ pub(crate) fn session_parent(owner: &InstallationOwnership, id: &str) -> Result<
 pub(crate) fn state(owner: &InstallationOwnership, id: &str) -> Result<Option<OperationState>> {
     let state = ledger(owner)?.controls.read().map_err(err)?;
     Ok(state.state(id))
+}
+
+/// The outcome of a submitted effect is still to be reported. Only journal
+/// facts decide this, so replay selects the same state.
+pub(crate) fn reporting(c: &Connection, id: &str) -> Result<bool> {
+    Ok(get(c, id)?.is_some_and(|a| a.started)
+        || private::physical(c, id)?.is_some_and(|a| a.reporting))
+}
+
+/// This original was cancelled or stopped, and what it started has yet to
+/// report its end. It may not be used for anything new.
+pub(crate) fn ending(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| s.state(id))? == Some(OperationState::Preparing))
+}
+
+/// `unknown` is this original's final result, not only what can be read now.
+pub(crate) fn finished_unknown(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| s.state(id))? == Some(OperationState::Unknown))
+}
+
+/// A cancelled original without a final result.
+pub(crate) fn cancelling(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| {
+        s.originals.get(id).map(|o| {
+            o.cancelled
+                && !o.progress.state.terminal()
+                && o.progress.state != OperationState::Unknown
+        })
+    })?
+    .unwrap_or(false))
 }
 
 impl Original {
@@ -502,7 +537,19 @@ impl State {
                             released: false,
                         });
                     }
-                    Change::Settle { problem } => {
+                    Change::Settle {
+                        problem,
+                        not_applied,
+                    } => {
+                        // Only a submitted switch without a result can have
+                        // been proved to change nothing.
+                        if *not_applied
+                            && (private.is_some()
+                                || !attempt.is_some_and(|a| a.started && a.observed.is_none()))
+                        {
+                            return Err(Error::storage());
+                        }
+                        let started = started && !not_applied;
                         if base.progress.state.terminal()
                             || base.progress.state == OperationState::Unknown
                             || (started && problem.is_some())
@@ -510,8 +557,18 @@ impl State {
                             return Err(Error::storage());
                         }
                         result.problem = problem.clone();
-                        if started {
+                        if p.state == OperationState::Preparing
+                            && base.progress.state == OperationState::Accepted
+                            && attempt.is_none()
+                            && private.is_some_and(|v| v.provider_only)
+                        {
+                            // It stopped before its media switch. Its provider
+                            // still has to report its own end.
+                            OperationState::Preparing
+                        } else if started {
                             OperationState::Unknown
+                        } else if base.cancelled {
+                            OperationState::Cancelled
                         } else {
                             OperationState::Failed
                         }
@@ -581,6 +638,8 @@ impl State {
                         } = cancel_outcome(
                             base.progress.state,
                             started,
+                            attempt.is_some_and(|a| a.started)
+                                || private.is_some_and(|v| v.reporting),
                             d.result["target_operation_id"] == p.operation,
                         )?;
                         let state = chosen.as_str();
@@ -589,7 +648,8 @@ impl State {
                         {
                             return Err(Error::storage());
                         }
-                        abort_original = abort;
+                        // One request holds the only abort privilege.
+                        abort_original = abort && !base.cancelled;
                         result.cancelled = true;
                         chosen
                     }
@@ -899,25 +959,53 @@ pub(crate) fn decision(c: &Connection, id: &str) -> Result<Option<(String, Strin
         })
     })
 }
+/// The movement that holds one resource, and the generation it was given.
+pub(crate) struct Claim {
+    pub(crate) record: String,
+    pub(crate) generation: u64,
+    pub(crate) state: OperationState,
+    /// The operation stays `unknown`, but this claim is used up.
+    pub(crate) released: bool,
+}
 pub(crate) fn reservation(
     c: &Connection,
     tenant: &str,
     kind: &str,
     key: &str,
-) -> Result<Option<(String, u64, String)>> {
-    let Some((id, generation, state)) = read(c, |s| {
+) -> Result<Option<Claim>> {
+    let Some((record, generation, state)) = read(c, |s| {
         let (id, generation) = s.resources.get(&(tenant.into(), kind.into(), key.into()))?;
         Some((id.clone(), *generation, s.originals.get(id)?.progress.state))
     })?
     else {
         return Ok(None);
     };
-    let state = if super::super::settled(c, &id)?.is_some() {
+    let state = if super::super::settled(c, &record)?.is_some() {
         OperationState::Completed
     } else {
         state
     };
-    Ok(Some((id, generation, state.as_str().into())))
+    let released = claim_released(c, &record, state)?;
+    Ok(Some(Claim {
+        record,
+        generation,
+        state,
+        released,
+    }))
+}
+/// The one rule that gives back a claim whose operation finished `unknown`.
+/// It is asked for the exact record that holds the resource now, so evidence
+/// about an older movement cannot reach the claim of a newer one.
+///
+/// Its media switch was never submitted, so the topology is the one before
+/// it. What it left behind was the consultant's own provider or telephone
+/// leg, and the journal holds the end of that exact original. A switch that
+/// was submitted keeps its claim: the end of a leg does not show who controls
+/// the call.
+/// A handoff has no such leg of its own, so nothing here gives it back.
+fn claim_released(c: &Connection, record: &str, state: OperationState) -> Result<bool> {
+    Ok(state == OperationState::Unknown
+        && private::physical(c, record)?.is_some_and(|physical| !physical.spent))
 }
 pub(crate) fn completed(owner: &InstallationOwnership, id: &str) {
     if let Some(index) = owner.memberships.2 .2 .0.get() {
@@ -935,9 +1023,12 @@ pub(crate) fn open(c: &Connection) -> Result<Vec<String>> {
             s.open
                 .iter()
                 .filter(|id| {
-                    s.originals
-                        .get(*id)
-                        .is_some_and(|o| o.progress.state == OperationState::Accepted)
+                    s.originals.get(*id).is_some_and(|o| {
+                        matches!(
+                            o.progress.state,
+                            OperationState::Accepted | OperationState::Preparing
+                        )
+                    })
                 })
                 .cloned()
                 .collect(),
@@ -1059,9 +1150,13 @@ pub(crate) struct Cancellation {
 
 /// Evaluate both the request and the strongest proof available to the
 /// installed custodian. A local fence cannot certify remote non-application.
+/// `reporting` says that the owner of the submitted effect has not reported its
+/// outcome yet: a media switch it started, or a captured provider that is the
+/// only effect left. The original then stays open for that report.
 pub(crate) fn cancel_outcome(
     original: OperationState,
     submitted: bool,
+    reporting: bool,
     correlated: bool,
 ) -> Result<Cancellation> {
     use connect_orchestration::{
@@ -1099,6 +1194,13 @@ pub(crate) fn cancel_outcome(
         if pending.operation_effect != Phase::Cancelling {
             return Err(Error::storage());
         }
+        if reporting && submitted && request.effects == [Effect::AdapterAbortOriginal] {
+            return Ok(Cancellation {
+                state: OperationState::Preparing,
+                disposition: "cancel_requested",
+                abort: true,
+            });
+        }
         let (answer, abort) = match request.effects {
             [] if !submitted => (Event::EffectCompletionNotApplied, false),
             [Effect::AdapterAbortOriginal] if submitted => (Event::EffectCompletionUnknown, true),
@@ -1127,18 +1229,21 @@ pub(crate) fn cancel_outcome(
 #[test]
 fn cancellation_needs_the_original_and_never_certifies_an_uncertain_effect() {
     use OperationState::*;
-    for (prior, submitted, expected, abort) in [
-        (Accepted, false, Cancelled, false),
-        (Preparing, true, Unknown, true),
-        (Unknown, true, Unknown, false),
-        (Unknown, false, Unknown, false),
+    for (prior, submitted, reporting, expected, abort) in [
+        (Accepted, false, false, Cancelled, false),
+        (Preparing, false, false, Cancelled, false),
+        (Preparing, true, false, Unknown, true),
+        (Preparing, true, true, Preparing, true),
+        (Unknown, true, false, Unknown, false),
+        (Unknown, true, true, Unknown, false),
+        (Unknown, false, false, Unknown, false),
     ] {
-        assert!(cancel_outcome(prior, submitted, false).is_err());
-        let result = cancel_outcome(prior, submitted, true).unwrap();
+        assert!(cancel_outcome(prior, submitted, reporting, false).is_err());
+        let result = cancel_outcome(prior, submitted, reporting, true).unwrap();
         assert_eq!((result.state, result.abort), (expected, abort));
     }
     for settled in [Cancelled, Completed, Failed] {
-        assert!(cancel_outcome(settled, true, true).is_err());
+        assert!(cancel_outcome(settled, true, false, true).is_err());
     }
 }
 
@@ -1149,11 +1254,37 @@ pub(crate) fn settle(
     problem: Option<serde_json::Value>,
     receipt: Option<Decision>,
 ) -> Result<Pending> {
+    let wait = receipt.is_none() && private::awaits_provider(c, store, &row.record.record_id)?;
+    settle_as(store, c, row, problem, receipt, wait, false)
+}
+/// The submitted media switch is proved to have changed nothing.
+pub(crate) fn not_applied(
+    store: &Store,
+    c: &Connection,
+    row: &Saved,
+    problem: serde_json::Value,
+) -> Result<Pending> {
+    settle_as(store, c, row, Some(problem), None, false, true)
+}
+/// The provider's owner gave up without observing the provider's end.
+pub(crate) fn abandon(store: &Store, c: &Connection, row: &Saved) -> Result<Pending> {
+    settle_as(store, c, row, None, None, false, false)
+}
+fn settle_as(
+    store: &Store,
+    c: &Connection,
+    row: &Saved,
+    problem: Option<serde_json::Value>,
+    receipt: Option<Decision>,
+    wait: bool,
+    not_applied: bool,
+) -> Result<Pending> {
     let id = &row.record.record_id;
     let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
     let mut p = base.progress.clone();
-    let started = get(c, id)?.is_some_and(|a| a.started)
-        || private::physical(c, id)?.is_some_and(|a| a.spent);
+    let started = !not_applied
+        && (get(c, id)?.is_some_and(|a| a.started)
+            || private::physical(c, id)?.is_some_and(|a| a.spent));
     p.previous = row.record.revision;
     p.state = if row.record.state.terminal() {
         if receipt.is_none() {
@@ -1161,16 +1292,25 @@ pub(crate) fn settle(
         }
         p.previous = 0;
         OperationState::Completed
+    } else if receipt.is_some() && row.record.state != OperationState::Unknown && reporting(c, id)?
+    {
+        OperationState::Preparing
+    } else if wait && base.progress.state == OperationState::Accepted {
+        OperationState::Preparing
     } else if started || row.record.state == OperationState::Unknown {
         OperationState::Unknown
-    } else if receipt.is_some() {
+    } else if receipt.is_some() || base.cancelled {
         OperationState::Cancelled
     } else {
         OperationState::Failed
     };
     p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
     let (tenant, actor, room) = base.scope;
-    let change = receipt.map_or(Change::Settle { problem }, Change::Decision);
+    let settle = Change::Settle {
+        problem,
+        not_applied,
+    };
+    let change = receipt.map_or(settle, Change::Decision);
     stage(
         store,
         c,
@@ -1280,7 +1420,8 @@ impl Pending {
         row.lease_until = None;
         for effect in &mut row.record.effects {
             if effect.state != EffectState::Confirmed {
-                effect.state = if p.state == OperationState::Unknown {
+                // A never-started effect is over, whatever the parent waits for.
+                effect.state = if p.state == OperationState::Unknown && effect.attempt > 0 {
                     EffectState::Unknown
                 } else {
                     EffectState::Cancelled
@@ -1428,6 +1569,9 @@ mod tests {
         let observed = Some(private::Physical {
             steps: 2,
             spent: true,
+            reporting: false,
+            provider_only: false,
+            unchanged: false,
         });
         assert!(state.prepare_step(&d, None, observed).is_err());
         d.progress.previous = 3;
@@ -1519,11 +1663,11 @@ mod tests {
                 cut
             };
             let members = |id: &str| {
-                let Lookup::Mounted(group) = occupancy::members(&c, runtime, "s", id).unwrap()
+                let Lookup::Mounted(last) = occupancy::last_audience(&c, runtime, "s", id).unwrap()
                 else {
                     panic!("unexpected historical audience")
                 };
-                group
+                last.map(|(_, group)| group).unwrap_or_default()
             };
             publish(&attempt);
             assert!(find(runtime, "s", "incumbent", None).is_none());
@@ -1582,17 +1726,70 @@ mod tests {
         d.progress.previous = 3;
         d.progress.revision = 4;
         assert!(s.prepare(&d, Some(&attempt)).is_err());
+        // The switch it started has not been reported. Neither "not applied"
+        // nor "unknown" may be written before that.
         d.progress.state = OperationState::Unknown;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        d.progress.state = OperationState::Preparing;
         let Change::Decision(ref mut v) = d.change else {
             unreachable!()
         };
-        v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
+        v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"preparing","disposition":"cancel_requested"});
         let update = s.prepare(&d, Some(&attempt)).unwrap();
         assert!(!update.released && update.abort_original);
         s.publish(update);
         assert!(s.open.contains("opr_a"));
         assert!(s.originals["opr_a"].cancelled);
+        assert_eq!(
+            s.originals["opr_a"].progress.state,
+            OperationState::Preparing
+        );
+        // A second request with another ID finds the first one. It stops nothing again.
+        let Change::Decision(ref mut v) = d.change else {
+            unreachable!()
+        };
+        v.record.push_str("_second");
+        v.operation.push_str("-second");
+        d.progress.previous = 4;
+        d.progress.revision = 5;
+        let update = s.prepare(&d, Some(&attempt)).unwrap();
+        assert!(!update.released && !update.abort_original);
+        s.publish(update);
+        // A proof that nothing changed needs a submitted switch without a result.
+        d.progress.previous = 5;
+        d.progress.revision = 6;
+        d.progress.state = OperationState::Cancelled;
+        d.change = Change::Settle {
+            problem: None,
+            not_applied: true,
+        };
+        assert!(s.prepare(&d, Some(&attempt)).unwrap().released);
+        assert!(s.prepare(&d, None).is_err());
+        let mut other = attempt.clone();
+        other.started = false;
+        assert!(s.prepare(&d, Some(&other)).is_err());
+        other.started = true;
+        other.observed = Some("{}".into());
+        assert!(s.prepare(&d, Some(&other)).is_err());
+        d.progress.state = OperationState::Unknown;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        // Once nobody can report it, the original finishes unknown. That is final.
+        d.change = Change::Settle {
+            problem: None,
+            not_applied: false,
+        };
+        d.progress.previous = 5;
+        d.progress.revision = 6;
+        d.progress.state = OperationState::Cancelled;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        d.progress.state = OperationState::Unknown;
+        let update = s.prepare(&d, Some(&attempt)).unwrap();
+        assert!(!update.released && !update.abort_original);
+        s.publish(update);
         assert_eq!(s.originals["opr_a"].progress.state, OperationState::Unknown);
+        d.progress.previous = 6;
+        d.progress.revision = 7;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
     }
 
     #[test]

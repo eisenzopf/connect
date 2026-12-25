@@ -280,3 +280,77 @@ impl AsyncWrite for Guarded {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod deadline_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::time::Instant;
+    use tokio::{io::AsyncReadExt, net::TcpListener};
+
+    /// Custody that stays current and never ends early: only its deadline acts.
+    struct Until(Instant);
+    impl connect_connector_api::dispatch::Authority for Until {
+        fn current(&self) -> bool {
+            true
+        }
+        fn deadline(&self) -> Instant {
+            self.0
+        }
+        fn ended(&self) -> CancellationToken {
+            CancellationToken::new()
+        }
+    }
+    fn permit(end: Instant) -> DispatchPermit {
+        DispatchPermit::from_host(Arc::new(Until(end)))
+    }
+
+    /// The caller keeps its request but stops polling it, so neither its own
+    /// deadline nor its drop can close the socket. The connection task must.
+    #[tokio::test]
+    async fn the_connection_task_closes_the_socket_at_the_custody_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let client = Client::new(&base, "token").unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        let request = client.request(Method::GET, &["silent"], None, permit(end));
+        tokio::pin!(request);
+        let mut bytes = [0; 4096];
+        let mut socket = tokio::select! {
+            _ = &mut request => panic!("the provider never answered"),
+            socket = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(socket.read(&mut bytes).await.unwrap() > 0);
+                socket
+            } => socket,
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while matches!(socket.read(&mut bytes).await, Ok(read) if read > 0) {}
+        })
+        .await
+        .expect("the connection task outlived its custody");
+        assert!(Instant::now() >= end, "closed before the custody deadline");
+        assert!(matches!(request.await, Err(Failure::Uncertain)));
+    }
+
+    /// Before the handshake ends there is no connection task to close anything.
+    #[tokio::test]
+    async fn a_silent_handshake_ends_at_the_custody_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("https://{}", listener.local_addr().unwrap());
+        let client = Client::new(&base, "token").unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        let accepted = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+            drop(socket);
+        };
+        let outcome = tokio::select! {
+            outcome = client.request(Method::GET, &["silent"], None, permit(end)) => outcome,
+            _ = accepted => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("no deadline"),
+        };
+        assert!(matches!(outcome, Err(Failure::Uncertain)));
+        assert!(Instant::now() >= end, "ended before the custody deadline");
+    }
+}

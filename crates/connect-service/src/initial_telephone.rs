@@ -482,6 +482,7 @@ impl Runner {
             media: OnceLock::new(),
             cancel: cancel.clone(),
             deadline,
+            ringing: crate::invite_expiry::Ringing::stating(origin.ring_limit(), deadline),
         });
         let context = route.originate.with_request_write_authority(writer.clone());
         let prepared = runtime

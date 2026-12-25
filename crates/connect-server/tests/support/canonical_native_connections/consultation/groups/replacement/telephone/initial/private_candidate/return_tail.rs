@@ -38,9 +38,7 @@ pub(super) async fn begin(
         operation_id: Some(OPERATION.into()),
         ..Default::default()
     };
-    clients[1]
-        .client
-        .send_native_dtmf(scope.clone(), DIGITS, 1000, "info")
+    super::super::super::tone(&mut clients[1].client, scope.clone(), DIGITS, 1000, "info")
         .await
         .unwrap();
     peer.wait_info_after(info_before).await;
@@ -94,11 +92,10 @@ pub(super) async fn finish(
     assert_eq!(recipients[0]["disposition"], "outcome_unknown");
     let count_at_return = peer.info.lock().unwrap().len();
     assert!((1..DIGITS.len()).contains(&(count_at_return - pending.info_before)));
-    let replay = clients[1]
-        .client
-        .send_native_dtmf(pending.scope, DIGITS, 1000, "info")
-        .await
-        .unwrap();
+    let replay =
+        super::super::super::tone(&mut clients[1].client, pending.scope, DIGITS, 1000, "info")
+            .await
+            .unwrap();
     assert_eq!(serde_json::to_value(replay).unwrap(), stopped);
     // Cross two original tone +70ms gap boundaries after actual captured return.
     tokio::time::sleep(Duration::from_millis(2200)).await;
@@ -135,22 +132,21 @@ pub(super) async fn finish(
     *peer.dialog.lock().unwrap() = Some(pending.public_dialog);
     let fresh = "private-sip-fresh-public-after-stopped-tail";
     let source = clients[1].id.clone();
-    clients[1]
-        .client
-        .send_native_dtmf(
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                session_id: Some("native-session".into()),
-                connection_id: Some(source),
-                operation_id: Some(fresh.into()),
-                ..Default::default()
-            },
-            "6",
-            100,
-            "info",
-        )
-        .await
-        .unwrap();
+    super::super::super::tone(
+        &mut clients[1].client,
+        CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            connection_id: Some(source),
+            operation_id: Some(fresh.into()),
+            ..Default::default()
+        },
+        "6",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
     let frame = tokio::time::timeout(Duration::from_secs(5), signal(&mut clients[0].client))
         .await
         .unwrap()

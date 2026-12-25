@@ -1,4 +1,5 @@
 use super::*;
+use connect_protocol::transitions::OperationState;
 fn require(
     c: &Connection,
     issuer: &str,
@@ -142,7 +143,7 @@ impl Store {
                         return Err(conflict());
                     }
                 } else if !managed {
-                    tx.execute("UPDATE operations SET state='cancelled',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,row.issuer_identity,row.request.completion_operation_id,crate::now()]).map_err(|_|Error::storage())?;
+                    crate::operations::update_operation(&tx, crate::operations::Prior::state(OperationState::Accepted), "UPDATE operations SET state='cancelled',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,row.issuer_identity,row.request.completion_operation_id,crate::now()])?;
                 }
                 tx.execute(
                     "UPDATE client_enrollments SET state='revoked' WHERE id=?1",

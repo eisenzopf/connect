@@ -168,7 +168,9 @@ Installed Store policy admission uses the same bounded refusal distinctions as
 the handler: permission denial is 403 `auth/forbidden`, exhausted capacity is
 429 `capacity/capacity_exceeded`, temporary authority contention is 503
 `authorization/authority_unavailable`, and SQL availability failure is 503
-`storage/storage_unavailable`. No refusal receipt admits a mutation; retry with
+`storage/storage_unavailable`. `conversation.subscribe` also answers 503
+`authorization/authority_unavailable` to a current member while Session history
+is temporarily unavailable. No refusal receipt admits a mutation; retry with
 the same logical operation ID after recovery. This does not qualify availability
 propagation from every authentication backend or cryptographic resolver.
 

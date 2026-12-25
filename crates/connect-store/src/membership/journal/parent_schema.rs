@@ -6,6 +6,8 @@ use super::{storage, Connection, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 const BASE: &str = include_str!("../../../migrations/162_conversation_addresses.sql");
+/// The journal append checks its own rows, so the table keeps only a guard.
+const APPEND: &str = include_str!("../../../migrations/163_checks_in_the_journal_append.sql");
 const VIEW: &str = "connect_current_participants_v161";
 
 pub(crate) fn require_empty(c: &Connection) -> Result<()> {
@@ -511,6 +513,10 @@ fn programs() -> BTreeMap<String, String> {
             ("insert", "INSERT".into()),
             ("update", format!("UPDATE OF {columns}")),
         ] {
+            // `checked_rows!` in journal_append.rs states this check for new events.
+            if table == "journal" && action == "insert" {
+                continue;
+            }
             let name = format!("connect_parent_v161_{table}_{action}");
             let sql=format!("CREATE TRIGGER {name} BEFORE {kind} ON {table} WHEN NEW.{pid} IS NOT NULL AND ({reject}) BEGIN SELECT RAISE(ABORT,'participant parent mismatch'); END");
             definitions.insert(name, sql);
@@ -630,6 +636,7 @@ pub(crate) fn install(c: &Connection) -> Result<()> {
     for sql in programs().values() {
         c.execute_batch(sql).map_err(storage)?;
     }
+    c.execute_batch(APPEND).map_err(storage)?;
     validate(c)
 }
 
@@ -1198,6 +1205,42 @@ mod tests {
         assert_eq!(epochs(VIEW, &r.bob), [after.membership_epoch]);
         // An identity without a journal grant keeps its one SQL row.
         assert_eq!(epochs(VIEW, &r.alice).len(), 1);
+    }
+
+    /// The append reads the membership of the moment it runs. An epoch that is
+    /// refused now is accepted once the member has it, by the same statement.
+    #[test]
+    fn a_journal_append_checks_the_current_membership_each_time() {
+        use crate::journal_append::{append_new, JournalRow};
+        let r = Room::seeded(1);
+        let _writer = crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]);
+        let bob = r.member(&r.bob);
+        let append = |complete: bool, epoch: u64| {
+            let mut row = JournalRow::new(
+                format!("{complete}-{epoch}"),
+                &r.bob,
+                &r.cid,
+                "conversation_changed",
+            );
+            row.recipient_participant_id = Some(&bob.participant_id);
+            row.recipient_epoch = Some(epoch);
+            if complete {
+                row.resource_revision = Some(1);
+                row.source_json = Some(r#"{"kind":"probe","correlation_id":"probe"}"#.into());
+                row.data_json = Some("{}".into());
+            }
+            let c = r.store.connection_for_local_mutation().unwrap();
+            append_new(&c, &[row])
+        };
+        let next = bob.membership_epoch + 1;
+        assert!(append(false, next).is_err() && append(true, next).is_err());
+        r.readmit_bob();
+        let now = r.member(&r.bob);
+        assert_eq!(now.participant_id, bob.participant_id);
+        assert_eq!(now.membership_epoch, next);
+        assert_eq!(append(false, next).unwrap(), 1);
+        assert_eq!(append(true, next).unwrap(), 1);
+        assert!(append(false, next + 1).is_err() && append(true, next + 1).is_err());
     }
 
     /// ALIGN-021 M-021b: a message audience row names the participant's exact

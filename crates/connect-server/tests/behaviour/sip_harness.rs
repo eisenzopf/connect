@@ -8,8 +8,11 @@
 
 use super::replace_harness::*;
 use connect_protocol::provisioning::*;
-use connect_server::canonical::CanonicalServerConfig;
-use connect_store::{Scope, TelephoneReplacementPolicy};
+use connect_server::{
+    canonical::CanonicalServerConfig,
+    canonical_telephone::{CanonicalTelephoneConfig, CanonicalTelephoneRoute},
+};
+use connect_store::{InitialTelephonePolicy, Scope, TelephoneReplacementPolicy};
 use rvoip_sip_core::{
     parser::parse_message,
     prelude::{HeaderName, Message, Method, StatusCode},
@@ -26,6 +29,7 @@ use std::{
 use tokio::{net::UdpSocket, time::Instant};
 
 pub const PHONE_NUMBER: &str = "+14155550123";
+pub const ROUTE_REFERENCE: &str = "behaviour_phone_route";
 pub const CONFIRMATION: [&str; 3] = ["5", "5", "#"];
 
 #[derive(Clone)]
@@ -379,6 +383,11 @@ impl Phone {
     pub fn received(&self, method: Method) -> bool {
         self.methods.lock().unwrap().contains(&method)
     }
+    /// How many requests of this kind reached the phone, repeats included.
+    pub fn count(&self, method: Method) -> usize {
+        let seen = self.methods.lock().unwrap();
+        seen.iter().filter(|m| **m == method).count()
+    }
     /// Distinct calls placed to this phone.
     pub fn calls(&self) -> usize {
         self.invites
@@ -524,11 +533,15 @@ impl Phone {
     }
     /// The person on the phone hangs up.
     pub async fn hang_up(&self) {
+        self.hanging_up().await
+    }
+    /// The same, to run while a test holds the rest of the call.
+    pub fn hanging_up(&self) -> impl std::future::Future<Output = ()> {
         let (remote, message) = self.in_dialog("BYE", "", None);
-        self.socket
-            .send_to(message.as_bytes(), remote)
-            .await
-            .unwrap();
+        let socket = self.socket.clone();
+        async move {
+            socket.send_to(message.as_bytes(), remote).await.unwrap();
+        }
     }
     pub fn final_response(&self, method: &str) -> Option<u16> {
         self.responses
@@ -667,6 +680,24 @@ pub async fn configure_phone(host: &mut Host, phone: Phone) -> PhoneRoute {
 
 /// As above, with the exact permissions of the route's own account.
 pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -> PhoneRoute {
+    let owner = host.owner.identity_id.clone();
+    let (endpoint, route_key) = provision_phone(host, &owner, account);
+    let route = replacement_route(&route_key.id, phone.address);
+    let sip_bind = load_telephone(host, vec![route], vec![], None, phone.networks).await;
+    PhoneRoute {
+        phone,
+        endpoint,
+        route_token: route_key.token,
+        sip_bind,
+    }
+}
+
+/// A verified telephone endpoint for `identity`, and the account that dials it.
+pub fn provision_phone(
+    host: &Host,
+    identity: &str,
+    account: Scope,
+) -> (String, connect_store::IssuedCredential) {
     let store = host.server().store.clone();
     let admin = store.authenticate(&host.admin).unwrap();
     let ProvisioningOutcome::Identity {
@@ -694,7 +725,7 @@ pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -
             &route_key.id,
             ProvisioningCommand::Endpoint {
                 operation_id: "behaviour-telephone-endpoint".into(),
-                identity_id: host.owner.identity_id.clone(),
+                identity_id: identity.into(),
                 device: DeviceSpec {
                     id: "behaviour-phone".into(),
                     kind: "telephone".into(),
@@ -703,7 +734,7 @@ pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -
                 transport: EndpointTransport::Telephone,
                 address: PHONE_NUMBER.into(),
                 capabilities: vec!["audio".into()],
-                secret_ref: Some("behaviour_phone_route".into()),
+                secret_ref: Some(ROUTE_REFERENCE.into()),
             },
         )
         .unwrap()
@@ -721,55 +752,65 @@ pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -
             },
         )
         .unwrap();
+    (endpoint_id, route_key)
+}
+
+/// The route that moves a call to the phone at `address`.
+pub fn replacement_route(credential_id: &str, address: SocketAddr) -> CanonicalTelephoneRoute {
+    CanonicalTelephoneRoute {
+        credential_id: credential_id.into(),
+        policy: TelephoneReplacementPolicy {
+            route_reference: ROUTE_REFERENCE.into(),
+            sip_authority: address.to_string(),
+            confirmation_digits: CONFIRMATION.concat(),
+            timeout_seconds: 10,
+        },
+    }
+}
+
+/// Restart the server with a telephone listener of its own.
+pub async fn load_telephone(
+    host: &mut Host,
+    routes: Vec<CanonicalTelephoneRoute>,
+    initial: Vec<InitialTelephonePolicy>,
+    outbound: Option<connect_server::config::SipOutboundConfig>,
+    networks: &[&str],
+) -> SocketAddr {
     let sip_bind = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
     // A media range of its own per test, so parallel runs do not collide.
     let base = 20000 + (sip_bind.port() % 600) * 64;
-    host.config.telephone = Some(
-        connect_server::canonical_telephone::CanonicalTelephoneConfig {
-            carrier_networks: [(
-                "behaviour_phone_route".into(),
-                phone
-                    .networks
+    host.config.telephone = Some(CanonicalTelephoneConfig {
+        carrier_networks: if networks.is_empty() {
+            Default::default()
+        } else {
+            [(
+                ROUTE_REFERENCE.into(),
+                networks
                     .iter()
                     .map(|network| network.parse().unwrap())
                     .collect(),
             )]
-            .into(),
-            media_bind_ip: None,
-            advertised: None,
-            media_public_ip: None,
-            bind: sip_bind,
-            media_port_start: base,
-            media_port_end: base + 63,
-            outbound: None,
-            initial: vec![],
-            routes: vec![
-                connect_server::canonical_telephone::CanonicalTelephoneRoute {
-                    credential_id: route_key.id.clone(),
-                    policy: TelephoneReplacementPolicy {
-                        route_reference: "behaviour_phone_route".into(),
-                        sip_authority: phone.address.to_string(),
-                        confirmation_digits: CONFIRMATION.concat(),
-                        timeout_seconds: 10,
-                    },
-                },
-            ],
+            .into()
         },
-    );
+        media_bind_ip: None,
+        advertised: None,
+        media_public_ip: None,
+        bind: sip_bind,
+        media_port_start: base,
+        media_port_end: base + 63,
+        outbound,
+        initial,
+        routes,
+    });
     // Load it the way an operator would: through the configuration file.
     let path = host.temp.path().join("behaviour-telephone.toml");
     std::fs::write(&path, toml::to_string(&host.config).unwrap()).unwrap();
     host.config = CanonicalServerConfig::load(&path).unwrap();
     host.restart().await;
-    PhoneRoute {
-        phone,
-        endpoint: endpoint_id,
-        route_token: route_key.token,
-        sip_bind,
-    }
+    sip_bind
 }
 
 /// While the replace to the phone is pending, behave like a person who picks

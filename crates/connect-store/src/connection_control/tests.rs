@@ -21,6 +21,7 @@ mod handoff_sources;
 mod movement_restart;
 mod native_operation_writer;
 mod observation_routes;
+mod open_movements;
 mod private_consultation;
 mod private_provider;
 mod replacement_sources;
@@ -89,6 +90,19 @@ struct Fixture {
     pids: Vec<String>,
     endpoints: Vec<String>,
     cid: String,
+}
+fn operation_state_on(
+    c: &rusqlite::Connection,
+    record: &str,
+) -> connect_protocol::transitions::OperationState {
+    let state: String = c
+        .query_row(
+            "SELECT state FROM private_execution_operations WHERE record_id=?1",
+            [record],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_value(json!(state)).unwrap()
 }
 /// Count the current records of one kind. The Session owner keeps most of them
 /// in its journal, where the old table would always count zero.
@@ -225,10 +239,15 @@ impl Fixture {
     /// (for example an identity kind change): republish the unchanged
     /// Session roster against the fresh member directory.
     fn republish_session(&self) {
+        self.republish_session_named("session");
+    }
+    /// A change to the Conversation withdraws every Session's roster. The
+    /// service publishes each one again.
+    fn republish_session_named(&self, sid: &str) {
         self._session_host
             .as_ref()
             .unwrap()
-            .republish(&self.keys[0], &self.cid, "session")
+            .republish(&self.keys[0], &self.cid, sid)
             .unwrap();
     }
     /// End this process and open the installation again. The Session host is
@@ -572,7 +591,7 @@ impl Fixture {
         self.session_control(
             actor,
             &format!("leave-{actor}"),
-            3,
+            self.runtime_session().session.topology_revision,
             Action::Leave { participant_id },
         )
         .unwrap();
@@ -606,6 +625,60 @@ impl Fixture {
     }
     fn count(&self, table: &str) -> u64 {
         stored(&self.store, table)
+    }
+    /// The state of one private consultation or return.
+    fn operation_state(&self, record: &str) -> connect_protocol::transitions::OperationState {
+        operation_state_on(&self.store.connection().unwrap(), record)
+    }
+    /// The private audio that this completed consultation established.
+    fn private_lifetime(
+        &self,
+        record: &str,
+    ) -> Option<crate::transitions::private_execution::links::Lifetime> {
+        let c = self.store.connection().unwrap();
+        crate::transitions::private_execution::links::applied_lifetime(&c, record, true).unwrap()
+    }
+    /// Remove this person from the Conversation. The Session owner then
+    /// publishes the call again without them.
+    fn removed_from_the_call(&self, index: usize) {
+        let host = self._session_host.as_ref().unwrap();
+        let mut roster = host.roster_before_removal(&self.admin, &self.cid, "session");
+        // Handoffs moved the call on without the test host.
+        let current = {
+            let c = self.store.connection().unwrap();
+            crate::runtime_membership::adapters::roster(&c, "session").unwrap()
+        };
+        roster.session = self.runtime_session().session.clone();
+        self.remove_member(index);
+        for entry in &mut roster.members {
+            let id = &entry.member.participant_id;
+            if let Some(now) = current.iter().find(|now| &now.participant == id) {
+                entry.role = now.role.clone();
+            }
+            if id == &self.pids[index] {
+                entry.member.active = false;
+                entry.state = "removed".into();
+            }
+        }
+        // The administrator may be the one who is gone.
+        let staying = &self.keys[(index + 1) % 3];
+        let staying = self.store.revalidate(staying).unwrap().identity_id;
+        let reader = self
+            .store
+            .issue(&staying, Scope::operator(), crate::now() + 600)
+            .unwrap();
+        let room = self.store.membership_snapshot(&reader.id, &self.cid);
+        roster.conversation_revision = room.unwrap().revision;
+        roster.session.revision += 1;
+        roster.session.topology_revision += 1;
+        self.store.publish_runtime_roster(roster).unwrap();
+    }
+    /// Give this grant another end.
+    fn set_expiry(&self, key: &str, at: i64) {
+        let owner = self.store.revalidate(key).unwrap().identity_id;
+        self.store
+            .set_credential_expiry_for_test(&owner, key, at)
+            .unwrap();
     }
     /// Setup steps of `phase` held in memory (decision D4).
     fn held(

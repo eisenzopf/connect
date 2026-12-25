@@ -25,14 +25,13 @@ struct Current<'a> {
     bank: &'a FinalResourceBank,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
-    candidate_lifetime: Option<&'a crate::canonical_media::PhysicalRetirement>,
+    parties: &'a super::parties::Parties,
     private_exit: Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>,
     public_rtp: crate::canonical_media::NativeQuicCut,
 }
 impl Current<'_> {
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
-        self.candidate_lifetime
-            .is_none_or(|candidate| !candidate.peer_ended())
+        !self.parties.ended()
             && self.binding == (attempt.record, attempt.attempt_id, attempt.effect_id)
             && attempt.record == self.i.read.context().operation_record_id
             && self.i.read.current()
@@ -58,9 +57,9 @@ impl HandoffFinalCurrent for Current<'_> {
     ) -> rvoip_core::staged_streams::ControlResult<
         Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
     > {
-        if self
-            .candidate_lifetime
-            .is_none_or(|candidate| !candidate.peer_ended())
+        #[cfg(feature = "test-support")]
+        self.i.policy.switch_faults.inside()?;
+        if !self.parties.ended()
             && self.public_rtp.is_current()
             && self.private_exit.as_ref().is_none_or(|exit| exit.current())
             && self.i.read.current()
@@ -135,7 +134,30 @@ impl HandoffFinalCurrent for Current<'_> {
             && self.bank.participant_current(controller, source, None)
     }
 }
+/// What Core said about the one switch of this attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Switch {
+    /// Core was never entered, or answered that it published nothing.
+    Unchanged,
+    /// Core was entered and has not answered.
+    Entered,
+    /// Core answered that part of the switch may have happened.
+    Possible,
+}
+impl Switch {
+    /// An ended attempt changed nothing only if Core said so, its begin is
+    /// certain, and the prepared switch and its resources are gone. Until then
+    /// the same object could still switch.
+    fn proves_no_effect(self, begin_unknown: bool, retired: bool) -> bool {
+        self == Self::Unchanged && !begin_unknown && retired
+    }
+}
 pub(super) enum Outcome {
+    /// Nobody's audio, role or connection changed.
+    NotApplied {
+        attempt: connect_store::NativeHandoffAttempt,
+        error: Error,
+    },
     Uncertain {
         attempt: connect_store::NativeHandoffAttempt,
         error: Error,
@@ -238,13 +260,10 @@ impl Runtime {
         lease: Arc<connect_store::NativeHandoffLease>,
         until: tokio::time::Instant,
         worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
-        candidate_lifetime: Option<Arc<crate::canonical_media::PhysicalRetirement>>,
+        parties: Arc<super::parties::Parties>,
         owner_shadow: Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
     ) -> Result<Outcome> {
-        if candidate_lifetime
-            .as_ref()
-            .is_some_and(|candidate| candidate.peer_ended())
-        {
+        if parties.ended() {
             return Err(Error::forbidden());
         }
         let role_projection = self.role_scopes.session(sid.as_str())?;
@@ -345,6 +364,7 @@ impl Runtime {
         let mut post = PostCustody::new(self, lease.attempt_binding())?;
         let mut prepared = Some(cut);
         let mut after_unpublished = false;
+        let mut switch = Switch::Unchanged;
         let mut attempt: Option<connect_store::NativeHandoffAttempt> = None;
         let mut timing = CutTiming {
             entered: tokio::time::Instant::now(),
@@ -482,15 +502,13 @@ impl Runtime {
                         }
                         let dispatch = post.begin_dispatch();
                         let begin_cancel = cancel.clone();
-                        let begin_candidate = candidate_lifetime.clone();
+                        let begin_parties = parties.clone();
                         let pin = worker_pin.clone();
                         let result = handoff_store_call("begin_and_seal", move || {
                             let _pin = pin;
                             let issue = || {
                                 if begin_cancel.is_cancelled()
-                                    || begin_candidate
-                                        .as_ref()
-                                        .is_some_and(|candidate| candidate.peer_ended())
+                                    || begin_parties.ended()
                                     || tokio::time::Instant::now() >= until
                                 {
                                     return Err(Error::forbidden());
@@ -593,7 +611,7 @@ impl Runtime {
                     phase = "stage-public-rtp";
                     let public_rtp = sealed.stage(entries, release)?;
                     let mut current = Current {
-                        candidate_lifetime: candidate_lifetime.as_deref(),
+                        parties: &parties,
                         i: &i,
                         binding,
                         bank,
@@ -629,6 +647,7 @@ impl Runtime {
                     )?;
                     let mut commit = || {
                         pilot_mark("physical_enter");
+                        switch = Switch::Entered;
                         // Hold the real Session model through this one attempt.
                         // Core itself then reports the contention.
                         #[cfg(feature = "test-support")]
@@ -677,7 +696,10 @@ impl Runtime {
                         commit()
                     };
                     let result = match physical {
-                        ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
+                        ManagedCutAttempt::StillUnpublished(same) => {
+                            switch = Switch::Unchanged;
+                            Turn::Still(same)
+                        }
                         ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
                             outcome,
                             handle,
@@ -710,6 +732,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
+                            switch = Switch::Unchanged;
                             core_failure = Some(("refused", obligation.failure_boundary(), error));
                             post.install(obligation);
                             Turn::Terminal(Error::forbidden())
@@ -718,6 +741,7 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
+                            switch = Switch::Possible;
                             core_failure =
                                 Some(("effect-possible", obligation.failure_boundary(), error));
                             post.install(obligation);
@@ -815,12 +839,19 @@ impl Runtime {
                     }
                     let observer = post.release();
                     drop(turn_resources.take());
+                    drop(prepared.take());
                     let cleanup_confirmed = observer.wait().await.is_ok();
                     let Some(attempt) = attempt.take() else {
                         return Err(error);
                     };
                     timing.report(&attempt, phase, &error, core_failure, cleanup_confirmed);
-                    return Ok(Outcome::Uncertain { attempt, error });
+                    return Ok(
+                        if switch.proves_no_effect(begin_unknown, cleanup_confirmed) {
+                            Outcome::NotApplied { attempt, error }
+                        } else {
+                            Outcome::Uncertain { attempt, error }
+                        },
+                    );
                 }
             }
             if let Err(error) = self
@@ -829,6 +860,7 @@ impl Runtime {
             {
                 let observer = post.release();
                 drop(turn_resources.take());
+                drop(prepared.take());
                 let cleanup_confirmed = observer.wait().await.is_ok();
                 let Some(attempt) = attempt.take() else {
                     return Err(error);
@@ -840,7 +872,13 @@ impl Runtime {
                     core_failure,
                     cleanup_confirmed,
                 );
-                return Ok(Outcome::Uncertain { attempt, error });
+                return Ok(
+                    if switch.proves_no_effect(begin_unknown, cleanup_confirmed) {
+                        Outcome::NotApplied { attempt, error }
+                    } else {
+                        Outcome::Uncertain { attempt, error }
+                    },
+                );
             }
         }
     }
@@ -849,6 +887,17 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_finished_switch_that_core_never_published_proves_no_effect() {
+        assert!(Switch::Unchanged.proves_no_effect(false, true));
+        // The begin may still commit, or the same prepared switch still act.
+        assert!(!Switch::Unchanged.proves_no_effect(true, true));
+        assert!(!Switch::Unchanged.proves_no_effect(false, false));
+        for unclear in [Switch::Entered, Switch::Possible] {
+            assert!(!unclear.proves_no_effect(false, true), "{unclear:?}");
+        }
+    }
 
     #[test]
     fn native_handoff_clock_projection_keeps_crossed_second_and_original_lease_ceiling() {

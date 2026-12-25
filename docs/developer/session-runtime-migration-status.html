@@ -73,6 +73,7 @@ th{font-weight:600}
 <p id="owner-cutover"><strong>December 21 · integration baseline.</strong> This checkout includes <a href="https://github.com/eisenzopf/connect/pull/15">Claude’s PR 15</a> through 6b0a28cf0, D2 through 8acf95930 and origin/main through 9cd5c0b43. The previous D2 run recorded 174 Store, 32 service, two Session-end and seven WebRTC failures. Its scope predates this integration. The current batch covers selected regressions. Provider tests and the full Gate 6 matrix remain separate. <a href="connect-contract-master.html">Contract master</a> · <a href="connect-top-down-validation.html">Top-down index</a>.</p>
 <h3>What has to finish before the migration can close?</h3>
 <p id="batch-checks"><strong>1053 distinct regression checks</strong> · 603 passed · 450 unrun. Shared checks count once across the 28 changes. 0 of 28 have final behavior sign-off.</p>
+<p><strong>The edit plan is not signed.</strong> Later work has changed files that its reviews recorded, and has changed other files that no change group covers. <code>scripts/check-runtime-edit-plan.py --stale</code> lists every one. They get one new review after the last integration. Until then, no entry in the plan counts as signed off for the current code.</p>
 <p>The <a href="connect-runtime-edit-plan.html#active-batch">28-item implementation batch</a> has two historical reviews. Later changes require fresh checks and independent sign-off. Full migration sign-off also needs the <a href="session-runtime-migration-status.html#workstreams">14 overlapping workstreams</a>. The strict master lists 27 transaction groups and 12 wire claims with outstanding evidence. All 126 orchestration cases have named selectors. Independent acceptance of the 63 requirements is separate. These scopes overlap. The full Gate 6 matrix and live provider tests have separate approval requirements.</p>
 <ul>
 <li><a href="connect-runtime-edit-plan.html#batch-ALIGN-020">Routing and snapshots</a> affect <a href="session-runtime-migration-status.html#row-RT-5">RT-5 authority</a> and <a href="session-runtime-migration-status.html#row-RT-8">RT-8 views</a>. A device or transport switch keeps the incumbent until confirmed duplex media.</li>
@@ -140,7 +141,7 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 22, 2026",
+updated:"December 25, 2026",
 commit:"ef29bdcfe · local migration changes through batch 147",
 pr:"https://github.com/eisenzopf/connect/pull/15",
 summary:"53 of 53 findings have source corrections. 0 await source changes. 28 batch items await sign-off, including 5 P1s. Those counts cover the original edit inventory. The current batch uncovered regressions during verification. The 254 passes are from an earlier rerun. See the named checks below for current results. Closure also requires independent review, media behavior and deployment qualification.",
@@ -209,6 +210,7 @@ earlierIssues:[
 "Superseded Dec 12: D2 is replaced by D6 (one command at a time). Was: plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 25", "22c438a91 pushed to PR 15 after a full run on a clean clone on the local Mac. No failure is new against the earlier full runs. Store library 2242 passed and 720 failed, of which 714 are on the known list and six passed alone three times of three. Service library 1036 passed and 1 failed (load-sensitive cold reopen). Server selection: 9 failed, five of them old command API tests, two telephone cases with a third person. The gate6 subset passed 6 of 9; the three failures are Rust SDK device move cases. Conformance co_r025 passed 17 of 17. Not run: the whole gate6_canonical_runtime suite, live Chromium and the full Gate 6 matrix."],
 ["Dec 22", "Branch checkpoint · Work remains in progress. The mounted Store run passed 727 checks. The next SIP and authority batch passed all 132, including the three allocation deadline failures, prior-slot occupancy, missing admission records, device withdrawal and replay. Later changes to dialog reads, direct DTMF authority, camera selection and savepoint coverage await their own rerun."],
 ["Dec 22", "RT-0 · RT-3 · All six decoder controls and the signed replacement behavior passed. The separate cost run measured a 21.8 ms switch but observed a 261 ms maximum earlier gap on the old route. It failed the 100 ms limit. The new measurement runs caller traffic independently from the controller and retains the existing bounds."],
 ["Dec 22", "RT-4 · RT-8 · RT-10 · Reviewers matched all selected tests across local runs, including the 17 session end checks. The linked workstream receipts still refer to earlier builds while the integrated batch runs. Acceptance awaits current source fingerprints and independent sign-off."],

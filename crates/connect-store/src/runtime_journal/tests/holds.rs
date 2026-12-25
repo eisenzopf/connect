@@ -144,6 +144,7 @@ fn rolled_back_retention_never_publishes_a_lower_journal_count() {
     assert_eq!(rows.len(), 1);
     tx.execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
         .unwrap();
+    crate::events::order::pruned(&tx, 1, rows[0]).unwrap();
     drop(permit);
     assert!(crate::conversations::capacity(&tx, 1, 0, &store).unwrap());
     tx.rollback().unwrap();

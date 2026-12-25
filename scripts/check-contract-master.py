@@ -151,19 +151,19 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1352','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1363','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
-       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:739','request')]),
+       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:740','request')]),
        'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:319','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
-       'Client.close':('transport',[(SDK+'worker.rs:833','close')]),
-       'Stream.send_rtp':('notice',[(SDK+'worker.rs:573','send_media')]),
-       'Stream.send_clock':('notice',[(SDK+'worker.rs:573','send_media')]),
-       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:593','request_keyframe')]),
-       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:611','receive_video_feedback')]),
-       'Stream.receive_packet':('notice',[(SDK+'worker.rs:547','receive_media')]),
+       'Client.close':('transport',[(SDK+'worker.rs:834','close')]),
+       'Stream.send_rtp':('notice',[(SDK+'worker.rs:574','send_media')]),
+       'Stream.send_clock':('notice',[(SDK+'worker.rs:574','send_media')]),
+       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:594','request_keyframe')]),
+       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:612','receive_video_feedback')]),
+       'Stream.receive_packet':('notice',[(SDK+'worker.rs:548','receive_media')]),
     }
 
 

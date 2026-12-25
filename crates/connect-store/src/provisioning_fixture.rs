@@ -123,12 +123,39 @@ impl Store {
         tx.commit()
     }
 
+    /// Give a mounted grant another end, as an administrator's change does.
+    pub fn set_credential_expiry_for_test(
+        &self,
+        owner: &str,
+        credential: &str,
+        expires_at: i64,
+    ) -> connect_protocol::Result<()> {
+        let held = self.write_identity_authority(owner)?;
+        let c = self.connection_with_authority(&held)?;
+        crate::operations::application::installed(&c)
+            .expect("mounted grants")
+            .credentials
+            .observe_for_test(credential, owner, None, Some(expires_at))?;
+        Directory::refresh_subject(&c, owner)
+    }
+
     /// Keep an actual expiry transaction open until the target writer is
     /// admitted on another Store connection. No lock or SQL handle escapes.
     pub fn with_credential_expiry_for_test<T>(
         &self,
         owner: &str,
         credential: &str,
+        while_held: impl FnOnce() -> T,
+    ) -> rusqlite::Result<T> {
+        self.observe_credential_expiry_for_test(owner, credential, crate::now() - 1, while_held)
+    }
+
+    /// The same unit for any moved expiry. No command moves one.
+    pub(crate) fn observe_credential_expiry_for_test<T>(
+        &self,
+        owner: &str,
+        credential: &str,
+        until: i64,
         while_held: impl FnOnce() -> T,
     ) -> rusqlite::Result<T> {
         let held = self
@@ -141,7 +168,7 @@ impl Store {
             assert_eq!(
                 tx.execute(
                     "UPDATE credentials SET expires_at=?3 WHERE id=?1 AND identity_id=?2",
-                    params![credential, owner, crate::now() - 1]
+                    params![credential, owner, until]
                 )?,
                 1
             );
@@ -151,7 +178,7 @@ impl Store {
         if let Some(installed) = installed {
             installed
                 .credentials
-                .observe_for_test(credential, owner, None, Some(crate::now() - 1))
+                .observe_for_test(credential, owner, None, Some(until))
                 .expect("mounted grant");
             Directory::refresh_subject(&tx, owner).expect("mounted grant");
         }

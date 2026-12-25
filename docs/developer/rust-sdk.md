@@ -163,18 +163,21 @@ gaps remain distinct from local queue loss. `Client::media_stats` reports queue,
 overflow, malformed packet and unknown-handle counters. Closing the client
 clears queued media and wakes packet readers.
 
-`Stream::refresh` reads recorded native binding metadata from the authorized
-server snapshot. Ordinary offer and stream-control captures commit atomically
-with their operation. `negotiated` records bound parameters; `active` and `paused`
-record captured controls. A confirmed retired Connection exposes known streams
-as `ended`, including after normal restart. Core termination and its receipt
-can precede this separate retirement observation. A missing or mismatched capture is
+`Stream::refresh` reads the current native binding metadata from the authorized
+server snapshot. The Session owner holds it in memory with the live Connection
+and changes it together with the control revision, after the operation that
+captured the change is committed. `negotiated` records bound parameters; `active`
+and `paused` record captured controls. A confirmed retired Connection exposes
+known streams as `ended`, including after normal restart, because its retirement
+record names them. If the server stopped before it could record a retirement,
+the streams are unavailable, not `ended`. Core termination and its receipt can
+precede this separate retirement observation. A missing or mismatched capture is
 unavailable; the SDK never substitutes its local negotiation cache. Stream IDs
 are scoped by Connection. Resource observation versions are independent of
 native-control revisions and cannot be used as `expected_revision`.
 
-Schema112 stores at most32current bindings and64current/ended summaries per
-Connection. Every snapshot page checks current Connection/Session visibility,
+A Connection describes at most 32 current bindings and 64 current and ended
+summaries. No live state is written to SQLite. Every snapshot page checks current Connection/Session visibility,
 membership epoch and recipient ceilings. This metadata grants no media I/O.
 Pre-alpha existing state requires a fresh schema112 database. Transition-specific
 captures, reliable data I/O and the remaining typed controls are still G6-060
@@ -317,6 +320,10 @@ consultation reference contributes its original host record ID; an unobserved ID
 requires an authorized recovery read within the same deadline. The caller's
 `policy_ref` and other extensions keep their original values, including explicit
 nulls and array order. Typed absent optionals are omitted from the wire.
+
+A Conversation role change also lasts beyond this call. The host refuses it as
+`forbidden` unless the caller is the Conversation's creator, a member with the
+`manager` role or an administrator. Anyone else uses `HandoffRole::Session`.
 
 `HandoffResult` records the retained/admitted/retired topology and, when captured,
 the native role change. Participant authority revision, Session topology and

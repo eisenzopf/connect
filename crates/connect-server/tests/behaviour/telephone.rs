@@ -13,16 +13,23 @@
 //! contract for the switch.
 #![allow(clippy::unwrap_used)]
 
+#[path = "../support/invite_peer.rs"]
+mod invite_peer;
 #[path = "replace_harness.rs"]
 mod replace_harness;
 #[path = "sip_harness.rs"]
 mod sip_harness;
+#[path = "telephone_after_move.rs"]
+mod telephone_after_move;
+#[path = "telephone_membership.rs"]
+mod telephone_membership;
 use replace_harness::*;
 use sip_harness::*;
 
 use connect_client::canonical::{CanonicalClient, CanonicalClientConfig, CommandScope};
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
-use rvoip_sip_core::prelude::Method;
+use connect_store::{InitialTelephonePolicy, Scope};
+use rvoip_sip_core::prelude::{Method, StatusCode};
 use rvoip_uctp::v2::payloads::{OperationUpdated, Payload};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -2171,5 +2178,103 @@ async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_befo
     assert_eq!(route.phone.calls(), 1);
     let _ = owner.shutdown().await;
     close(call).await;
+    host.finish().await;
+}
+
+/// A phone that is asked to take over a call is told how long it may ring. If
+/// the server dies meanwhile, the phone stops by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_left() {
+    let mut host = Host::start("EdDSA").await;
+    let mut peer = invite_peer::InvitePeer::start(StatusCode::ProxyAuthenticationRequired).await;
+    let owner = host.owner.identity_id.clone();
+    let (endpoint, account) = provision_phone(&host, &owner, Scope::operator());
+    let route = replacement_route(&account.id, peer.address);
+    let trunk = peer.trunk();
+    load_telephone(&mut host, vec![route], vec![], Some(trunk), &[]).await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&owner, "ring-reader", &[]);
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("ring", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    controller.http.transition(command.clone()).await.unwrap();
+    let stated = peer.retried().await;
+    assert!(
+        (7..=10).contains(&stated),
+        "the route allows ten seconds: {stated}"
+    );
+    peer.cancelled().await;
+    let done = settle(&mut controller, &command).await;
+    assert_ne!(state_of(&done), "completed");
+    natives_still_talk(&mut call, "after the unanswered transfer").await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// The same holds for the first call to a person who is reached by telephone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_invitation_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_left() {
+    use connect_client::session_control::{Action, Request};
+    let mut host = Host::start("EdDSA").await;
+    let mut peer = invite_peer::InvitePeer::start(StatusCode::Unauthorized).await;
+    let invitee = host.peer.identity_id.clone();
+    let (endpoint_id, account) = provision_phone(&host, &invitee, Scope::operator());
+    let phone = host
+        .server()
+        .store
+        .issue(
+            &invitee,
+            Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let policy = InitialTelephonePolicy {
+        endpoint_id,
+        endpoint_credential_id: phone.id,
+        route_credential_id: account.id,
+        route_reference: ROUTE_REFERENCE.into(),
+        sip_authority: peer.address.to_string(),
+        timeout_seconds: 12,
+    };
+    let trunk = peer.trunk();
+    load_telephone(&mut host, vec![], vec![policy], Some(trunk), &[]).await;
+    let mut client = CanonicalClient::open(host.owner.clone()).await.unwrap();
+    let mut input = connect_client::conversations::CreateRequest::persistent(vec![invitee.clone()]);
+    input.tenant_id = Some(TENANT.into());
+    let room = client
+        .create_conversation("ring-room", input)
+        .await
+        .unwrap();
+    let participant = |identity: &str| {
+        room.participants
+            .iter()
+            .find(|p| p.identity_id == identity)
+            .unwrap()
+            .participant_id
+            .clone()
+    };
+    client
+        .session_command(Request {
+            operation_id: "ring-invite".into(),
+            conversation_id: room.id.clone(),
+            session_id: SESSION.into(),
+            by_participant: Some(participant(&host.owner.identity_id)),
+            expected_revision: None,
+            action: Action::Invite {
+                participants: vec![participant(&invitee)],
+                medium: "voice".into(),
+                intent: "call".into(),
+                capabilities: json!({"audio":["g.711-mu"]}),
+            },
+        })
+        .await
+        .unwrap();
+    let stated = peer.retried().await;
+    assert!(
+        (9..=12).contains(&stated),
+        "the invitation allows twelve seconds: {stated}"
+    );
+    peer.cancelled().await;
+    client.close();
     host.finish().await;
 }

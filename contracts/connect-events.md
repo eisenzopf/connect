@@ -7,7 +7,10 @@ Gate 6 target; G6-008.
 Each Conversation event binds opaque event ID, installation cursor, Conversation
 ID, optional Session/Connection/Participant IDs, operation correlation, kind,
 authoritative revision, provenance, audience and observed time. One installation
-sequence orders all subjects. Commit related facts and exact recipients in one
+sequence orders all subjects. The source of a Conversation fact is correlated to
+its Conversation ID, that of a Session fact to its Session ID, and that of a
+participant joined or left fact to the event ID itself. Commit related facts and
+exact recipients in one
 [atomic append](connect-operations.md#runtime-ownership-and-journal-checkpoints).
 
 `conversation.get` returns an authorized snapshot at a committed high watermark.
@@ -16,6 +19,11 @@ read the snapshot or resync boundary, then drain strictly newer authorized
 `conversation.event` items in sequence. Recheck changes before waiting. Filtering
 and unrelated subjects can leave gaps. Never merge by observed time, use a pair
 of independent journal positions or disclose the number of private events.
+
+When a client asks for the current state just after an offer completed, the read
+waits until that Connection is listed. After two seconds it answers `authority-busy`
+instead, never a partial page. Retry the same read. It holds no authority while
+waiting. A Connection hidden from the reader never delays it.
 
 Persist the last processed cursor. Reauthenticate on reconnect and deduplicate
 redelivery by event ID. Seal cursors to the installation, identity, Conversation,
@@ -73,6 +81,11 @@ lease is 30 seconds and ends no later than credential expiry. A subscriber queue
 holds at most 256 event references; notification pressure never blocks media or
 the journal. Queue loss requires a detectable gap, resync or disconnect. Apply
 revocation immediately and check each queued delivery against current access.
+
+An event's `source.kind` names the part of the server that recorded it. It is
+informational. New values can appear at any time, so a client must accept a value
+it does not know and must not decide anything by it. Event `kind` and its typed
+`data` carry the meaning.
 
 ## Transient observations
 

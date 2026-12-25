@@ -90,6 +90,8 @@ fn captured_private_source_keeps_exact_pair_and_closes_without_retiring_native_m
 #[test]
 fn private_source_requires_committed_exact_receipt_and_reuses_interval_before_waiting_writer() {
     let (f, sources, candidate, origin, _, endpoint) = fixture();
+    // Each immediate read refuses when it crosses a whole second.
+    let _clock = crate::test_clock::Clock::at(crate::now());
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     created(&f, &context, "captured-private");
     let applied = Arc::new(export_attempt(&f, &context).delivered());
@@ -173,51 +175,89 @@ fn private_source_requires_committed_exact_receipt_and_reuses_interval_before_wa
     assert_eq!(page(&f, 0).observations.len(), 1);
 }
 #[test]
-fn private_source_rejects_uncertain_memory_and_stale_generation_before_buffer_replay() {
-    for uncertainty in [true, false] {
-        let (f, sources, candidate, origin, _, endpoint) = fixture();
-        let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
-        let applied = Arc::new(delivered(&f, &context));
-        let _native = established(&f, &sources, &candidate, &origin);
-        let source = f
-            .store
-            .bind_private_provider_observation_source(
-                &publisher(&f),
-                &context,
-                applied.clone(),
-                caps(),
-            )
-            .unwrap();
-        f.store
-            .publish_session_observation(&source, "one", transcript())
-            .unwrap();
-        assert_eq!(page(&f, 0).observations.len(), 1);
-        {
-            let c = f.change_fixture();
-            if uncertainty {
-                c.execute(
-                    "UPDATE private_provider_contexts SET export_uncertain=1 WHERE delivery_id=?1",
-                    [context.delivery_id()],
-                )
-                .unwrap();
-            } else {
-                c.execute(
-                    "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                    [candidate.connection_id()],
-                )
-                .unwrap();
-            }
-        }
-        assert!(page(&f, 0).observations.is_empty());
-        assert!(f
-            .store
-            .publish_session_observation(&source, "late", transcript())
-            .is_err());
-        assert!(f
-            .store
-            .try_private_provider_media_read(&context, &applied)
-            .is_err());
-    }
+fn private_source_rejects_uncertain_memory_and_a_departed_speaker_before_buffer_replay() {
+    // An export nobody confirmed cannot become a source.
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    created(&f, &context, "unconfirmed-private-memory");
+    let export = export_attempt(&f, &context);
+    f.store.private_provider_export_uncertain(&export).unwrap();
+    let unconfirmed = Arc::new(export.delivered());
+    // Without a confirmed context the private audio is not prepared either.
+    // The second half passes the same read with a delivered context.
+    let native = settled(|| {
+        f.store.try_native_consultation_scene_read(
+            &origin,
+            &crate::ConsultationMediaOrigin::Native(sources[1].clone()),
+            &[sources[0].clone(), candidate.clone()]
+                .into_iter()
+                .map(crate::ConsultationMediaOrigin::Native)
+                .collect::<Vec<_>>(),
+            &[sources[2].clone()],
+            &[],
+        )
+    });
+    assert_eq!(native.err().unwrap().code, "forbidden");
+    assert_eq!(
+        settled(|| f.store.bind_private_provider_observation_source(
+            &publisher(&f),
+            &context,
+            unconfirmed.clone(),
+            caps(),
+        ))
+        .err()
+        .unwrap()
+        .code,
+        "forbidden"
+    );
+    assert!(page(&f, 0).observations.is_empty());
+
+    // The provider's participant leaves. Its earlier lines are hidden too.
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let applied = Arc::new(delivered(&f, &context));
+    let _native = established(&f, &sources, &candidate, &origin);
+    let source = f
+        .store
+        .bind_private_provider_observation_source(&publisher(&f), &context, applied.clone(), caps())
+        .unwrap();
+    f.store
+        .publish_session_observation(&source, "one", transcript())
+        .unwrap();
+    assert_eq!(page(&f, 0).observations.len(), 1);
+    f.leave_session(2);
+    assert!(page(&f, 0).observations.is_empty());
+    assert!(f
+        .store
+        .publish_session_observation(&source, "late", transcript())
+        .is_err());
+    assert!(settled(|| f.store.try_private_provider_media_read(&context, &applied)).is_err());
+}
+
+/// Lines were published. A confirmed export cannot become uncertain later: its
+/// receipt consumes the attempt that alone may report a doubt.
+#[test]
+fn published_private_lines_end_with_the_device_they_came_from() {
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    let applied = Arc::new(delivered(&f, &context));
+    let _native = established(&f, &sources, &candidate, &origin);
+    let source = f
+        .store
+        .bind_private_provider_observation_source(&publisher(&f), &context, applied.clone(), caps())
+        .unwrap();
+    f.store
+        .publish_session_observation(&source, "one", transcript())
+        .unwrap();
+    assert_eq!(page(&f, 0).observations.len(), 1);
+    // The consultant's device goes away and its generation advances.
+    f.retire_offer(&candidate);
+    assert!(page(&f, 0).observations.is_empty());
+    assert!(f
+        .store
+        .publish_session_observation(&source, "late", transcript())
+        .is_err());
+    assert!(settled(|| f.store.try_private_provider_media_read(&context, &applied)).is_err());
 }
 
 #[test]

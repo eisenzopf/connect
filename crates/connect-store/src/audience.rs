@@ -60,6 +60,53 @@ pub(crate) fn session_runtime(
         .ok_or_else(|| Error::new("authority-busy", "Session runtime has not loaded"))
 }
 
+/// A confirmed membership change withdraws the Session roster until its owner
+/// publishes the next one, and reads of it answer busy until then. Only a
+/// reader that roster can still admit is told to retry. A removed member, or
+/// one with no grant, is refused as before. So is everybody, by the roster
+/// itself, once no owner is left to publish.
+fn session_source(
+    c: &Connection,
+    cid: &str,
+    sid: &str,
+    reader: Option<(&str, bool)>,
+) -> Result<Option<(String, bool)>> {
+    let owner = session_runtime(c)?;
+    let rosters = &owner.memberships;
+    let busy = match rosters.session_access(cid, sid, reader.map(|(identity, _)| identity)) {
+        Err(e) if e.code == "authority-busy" => e,
+        answer => return answer,
+    };
+    let current = match reader {
+        Some((identity, _)) => Some(member(c, identity, cid, true)?),
+        None => None,
+    };
+    if rosters.named(cid, sid, current.as_ref())? != Some(false) {
+        return Err(busy);
+    }
+    match reader {
+        Some((identity, true))
+            if rosters.named(cid, sid, None)? == Some(true)
+                && session_history(c, identity, cid, sid)? =>
+        {
+            Err(busy)
+        }
+        _ => Err(Error::forbidden()),
+    }
+}
+
+/// The Session's tenant, for a caller whose role was already admitted.
+pub(crate) fn session_tenant(c: &Connection, cid: &str, sid: &str) -> Result<Option<String>> {
+    let owner = session_runtime(c)?;
+    let rosters = &owner.memberships;
+    match rosters.session_tenant(cid, sid) {
+        Err(e) if e.code == "authority-busy" && rosters.named(cid, sid, None)? == Some(false) => {
+            Err(Error::forbidden())
+        }
+        answer => answer,
+    }
+}
+
 pub(crate) fn session_history(
     c: &Connection,
     identity: &str,
@@ -88,6 +135,25 @@ pub(crate) fn session_history(
     )
     .and_then(|mut statement| statement.query_row(params![cid, identity, sid], |r| r.get(0)))
     .map_err(|_| Error::storage())
+}
+
+/// A current history share of this source. A share of a Session also covers
+/// that Session's record, whenever it is finished, until the share is revoked
+/// or this appearance of the reader ends.
+fn history_shared(c: &Connection, m: &MemberView, kind: ContentKind, id: &str) -> Result<bool> {
+    use crate::membership::journal::shared;
+    if shared(c, m, kind, id)? {
+        return Ok(true);
+    }
+    if kind != ContentKind::Record {
+        return Ok(false);
+    }
+    match crate::records::objects::current(c, id)? {
+        Some(d) if d.epochs.is_some() && d.scope.conversation_id == m.conversation_id => {
+            shared(c, m, ContentKind::Session, &d.scope.session_id)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn indexed_source(
@@ -163,10 +229,7 @@ pub(crate) fn source_owner(
         };
     }
     if kind == ContentKind::Session {
-        return Ok(session_runtime(c)?
-            .memberships
-            .session_access(conversation, id, None)?
-            .map(|(owner, _)| owner));
+        return Ok(session_source(c, conversation, id, None)?.map(|(owner, _)| owner));
     }
     c.query_row(
         "SELECT owner_id FROM audience_resources WHERE id=?1 AND conversation_id=?2 AND kind=?3",
@@ -204,7 +267,7 @@ fn identity_audience(
             Err(e) if e.code == "forbidden" => return Ok(false),
             Err(e) => return Err(e),
         };
-        if history && crate::membership::journal::shared(c, &current, kind, id)? {
+        if history && history_shared(c, &current, kind, id)? {
             return Ok(true);
         }
         if uses_index(kind) {
@@ -276,10 +339,7 @@ fn identity_audience(
             params![conversation,id,m.participant_id,m.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage());
     }
     if kind == ContentKind::Session {
-        let Some((_, original)) =
-            session_runtime(c)?
-                .memberships
-                .session_access(conversation, id, Some(identity))?
+        let Some((_, original)) = session_source(c, conversation, id, Some((identity, history)))?
         else {
             return Ok(false);
         };
@@ -319,16 +379,13 @@ pub(crate) fn visible(
         let Some((owner, original)) = indexed_source(c, conversation, kind, id, Some(&m))? else {
             return Ok(false);
         };
-        return Ok(actor.permits_recipient(&owner)
-            && (original || crate::membership::journal::shared(c, &m, kind, id)?));
+        return Ok(
+            actor.permits_recipient(&owner) && (original || history_shared(c, &m, kind, id)?)
+        );
     }
     if kind == ContentKind::Session {
-        let Some((owner, original)) = session_runtime(c)?.memberships.session_access(
-            conversation,
-            id,
-            Some(&actor.identity_id),
-        )?
-        else {
+        let reader = Some((actor.identity_id.as_str(), true));
+        let Some((owner, original)) = session_source(c, conversation, id, reader)? else {
             return Ok(false);
         };
         return Ok(actor.permits_recipient(&owner)
@@ -435,7 +492,7 @@ pub(crate) fn source_members(
             for (m, _) in current {
                 if indexed_source(c, conversation, kind, id, Some(&m))?
                     .is_some_and(|(_, original)| original)
-                    || crate::membership::journal::shared(c, &m, kind, id)?
+                    || history_shared(c, &m, kind, id)?
                 {
                     members.push(m.identity_id);
                 }

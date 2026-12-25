@@ -348,6 +348,10 @@ impl Desk {
         }
     }
     pub(crate) async fn settled(&mut self, call: &Call, operation: &str) {
+        self.ended(call, operation, "completed").await;
+    }
+    /// Wait until `operation` ends in exactly `state`.
+    pub(crate) async fn ended(&mut self, call: &Call, operation: &str, state: &str) -> Value {
         let owner = call.f.client.identity_id.clone();
         wait_state(
             (&call.f, &owner),
@@ -355,12 +359,34 @@ impl Desk {
             &call.cid,
             Some(PRIMARY),
             operation,
-            &["completed"],
+            &[state],
             Duration::from_secs(20),
         )
-        .await;
+        .await
+    }
+    /// The agent cancels `operation`, off the threads that carry audio.
+    pub(crate) async fn cancel(&self, call: &Call, operation: &str) {
+        let (store, key, operation) = (
+            call.f.server.store.clone(),
+            self.key.clone(),
+            operation.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let action = connect_protocol::transitions::OperationAction::Cancel {
+                operation_id: format!("cancel-{operation}"),
+                target_operation_id: operation,
+                reason: None,
+            };
+            store.execute_operation_action(&key, action).unwrap();
+        })
+        .await
+        .unwrap();
     }
     pub(crate) async fn give_back(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.ask_back(call, leg, operation).await;
+        self.settled(call, operation).await;
+    }
+    pub(crate) async fn ask_back(&mut self, call: &Call, leg: &Leg, operation: &str) {
         let command = TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
@@ -371,9 +397,12 @@ impl Desk {
             ..leg.consult.clone()
         };
         self.controller.transition(command).await.unwrap();
-        self.settled(call, operation).await;
     }
     pub(crate) async fn hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.ask_hand_off(call, leg, operation).await;
+        self.settled(call, operation).await;
+    }
+    pub(crate) async fn ask_hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
         let command = TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
@@ -393,6 +422,5 @@ impl Desk {
             ..leg.consult.clone()
         };
         self.controller.transition(command).await.unwrap();
-        self.settled(call, operation).await;
     }
 }

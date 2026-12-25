@@ -4328,6 +4328,18 @@
       "path": "patches/rvoip/connect-sip-media-negotiated-source.patch",
       "sha256": "80706f27971524a11ce8773d2ffaf20975851ade834fe8160563d4656596085d",
       "source": "Let a symmetric RTP policy hold the media to the negotiated machine: the first source and every later one may differ from the negotiated address only in the port. A listener with a peer policy uses it. Check the Contact of a new call behind a route like the Contact of an answer. Tests for a name whose lookup changes during a call."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-invite-expires.patch",
+      "sha256": "08a288e0d8ad11e97501f07148329681a5ad043c8346284c78b4b9021517199f",
+      "source": "Let the submission policy state how long an initial INVITE may ring. Write the time still left as one Expires header before signing, on the first request and on each authenticated or session-timer retry."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-dtmf-source-lock-release.patch",
+      "sha256": "e942705304bffa0f0d6b4b6b623c73df149ff87ad646eb37d5875c3bae030f02",
+      "source": "Give the confirmed revision that signal writes check its own release-recording lock beside NativeFlow.state, whose packet path stays unchanged. A refused signal write waits for the refusing lock's own release or its deadline and never counts as a pass."
     }
   ]
 }

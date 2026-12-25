@@ -1,7 +1,7 @@
 //! A device change after a completed public handoff. Every connection is a
 //! signed Session offer, as in the service, so packet grants need no SQL row.
 use super::*;
-use crate::connection_control::tests::{handoff_reads, handoff_roles};
+use crate::connection_control::tests::{handoff_order, handoff_reads, handoff_roles};
 use connect_protocol::transitions::OutgoingDisposition;
 
 struct HandedOver {
@@ -60,7 +60,7 @@ impl HandedOver {
     }
 }
 
-fn install(
+pub(super) fn install(
     store: &Store,
     target: &NativeMediaOrigin,
     source: &NativeMediaOrigin,
@@ -276,4 +276,54 @@ async fn an_ordinary_observer_moves_without_the_handoff_permission() {
         .unwrap();
     assert_eq!(origin.runtime_successor_current(), Some(true));
     assert!(origin.capture_publication_direction().is_err());
+}
+
+/// Two handoffs later the first agent hears nobody. Moving to another device
+/// must not bring back what the first handoff had let them hear.
+#[tokio::test]
+async fn a_device_move_after_the_next_handoff_does_not_revive_an_old_observer() {
+    let (f, offers) = handoff_order::call().await;
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let [first, caller, second, third] = &people[..] else {
+        unreachable!()
+    };
+    f.engage_session();
+    let sources = [first, caller, second, third].map(Arc::clone);
+    let older = handoff_order::admit(&f, &sources, 0, "older", |_| true);
+    let observing = [[first, caller], [first, second]];
+    let heard = handoff_order::complete_with(&f, &sources, &older, None, 1, &observing);
+    let sources = [second, caller, third, first].map(Arc::clone);
+    let newer = handoff_order::admit(&f, &sources, 2, "newer", |_| true);
+    handoff_order::complete(&f, &sources, &newer, Some(first), 2);
+
+    let target = (
+        key(&f),
+        endpoint(&f, vec!["audio".into()], "replacement"),
+        "device-after-two-handoffs".into(),
+    );
+    let mut scene = Scene::from_parts(f, first.clone(), caller.clone(), listener(), target, 1);
+    let draft = Move::accepted_after_handoff(&mut scene).await;
+    let _writer = draft.db.clone();
+    let candidate = draft.origin.clone();
+    let answer = draft.commit().await;
+    candidate.confirm_runtime_successor(answer).unwrap();
+    offers[0].retire();
+    let store = &scene.f.store;
+    for other in [caller, second, third] {
+        let id = other.connection_id();
+        assert!(
+            !handoff_order::hears(store, &candidate, other),
+            "hears {id}"
+        );
+        assert!(
+            !handoff_order::hears(store, other, &candidate),
+            "{id} hears"
+        );
+    }
+    assert!(
+        handoff_order::hears(store, caller, third),
+        "the call goes on"
+    );
+    assert!(heard.iter().all(|route| route.admit().is_err()));
 }

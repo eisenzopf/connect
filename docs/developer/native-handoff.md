@@ -123,9 +123,18 @@ adopt this native attempt or manufacture a result.
 `begin_native_handoff` consumes a prepared lease plus its fresh exact reader and
 atomically marks the single possibly submitted attempt. Duplicate begin, stale
 roles/revisions/generations, cancellation and changed target grants refuse before
-execution. An error after begin records uncertainty and keeps the reservation;
-it never authorizes another Core call. Restart fails an unsubmitted preparation,
-keeps a possibly submitted attempt unknown, and cannot borrow predecessor tokens.
+execution. An error after begin never authorizes another Core call. If Core was
+never entered or answered that it published nothing, and the prepared switch is
+gone, the handoff ends `failed` (or `cancelled` when that was requested) with
+`problem.code=native-handoff-not-applied`. Both people keep what they had and the
+next handoff may follow. Every other error records uncertainty and keeps the
+reservation. Restart fails an unsubmitted preparation, keeps a possibly submitted
+attempt unknown, and cannot borrow predecessor tokens.
+
+A published handoff that waits to be saved keeps the next Session revision, so
+`session.end` answers `conflict` until it is saved. That refusal asks the Store
+again. If the worker ends without a result, the revision is given back and the
+Session can be ended while the handoff stays unproven.
 
 The trusted native runtime may turn an actual paired Core media/participant
 observation into `NativeHandoffApplied`. Attribution must match the original
@@ -142,7 +151,10 @@ must remain unresolved.
 `complete_native_handoff` projects an already recorded outcome in one transaction.
 Session scope changes only the selected engagement. Conversation scope atomically
 updates the source default to observer, the target default to the captured source
-role and the selected Session; other Sessions retain their admitted roles.
+role and the selected Session; other Sessions retain their admitted roles. It
+changes Conversation roles, so admission refuses it as `forbidden` unless the
+caller is the creator, a `manager` or an administrator, or both people already
+have those roles. An assistant is no exception.
 Observe preserves the source presence as observer. Leave marks that presence
 left and the captured outgoing Connections retiring; physical cleanup remains a
 separate pending result. Conversation membership and historical access remain
@@ -201,7 +213,8 @@ exact accepted owner command under a current named grant, with no worker, native
 custody or effect. It records an attributable `problem`, a failed intention and
 one operation event; replay changes nothing. It can report a changed target
 policy without pretending that policy remains executable. It cannot turn a
-prepared or possibly submitted attempt into a known failure. The coordinator
+prepared or submitted attempt into a known failure; only that attempt can prove
+that it changed nothing (`record_native_handoff_not_applied`). The coordinator
 distinguishes missing actual decoded audio (`not-ready`) from a definitive
 unsupported profile or policy refusal. Status and transition replies preserve
 the durable optional `problem` through the typed SDK and HTTP surface.
@@ -231,7 +244,10 @@ The existing original-private-human profile remains available with that context.
 
 The actual public native test qualifies human-to-AI and AI-to-human takeover,
 including initially Observer targets of both kinds, observe with Session scope
-and leave with Conversation scope. Four scenarios use 23 strict audio probes:
+and leave with Conversation scope. In the AI-to-human case with Conversation scope
+the assistant did not create the Conversation: it is refused as a plain member and
+hands over once it holds the `manager` role. That step was added on December 23,
+2026; earlier runs had no such rule. Four scenarios use 23 strict audio probes:
 the original duplex stays usable through preparation, incoming/retained audio
 flows only after the attributed commit, outgoing Observer never publishes, and
 leave retires its physical port. Each completes one attempt and replays the same
@@ -270,6 +286,21 @@ Cancellation, stale topology, policy denial and uncertainty are not readiness re
 request, declared ready row or generic receipt cannot stand in for actual decoded
 duplex readiness, current policy or the actual role/media commit.
 
+### When a prepared handoff can no longer switch
+
+A Rust Session-owned handoff that is reserved but has not switched ends at once
+as failed with `forbidden`, and its unsent effect is cancelled, when one of these
+is lost: the connection of the current agent, the caller or the new device, or
+the requester's permission. The same happens when any member is removed from the
+Conversation, also one who has no part in the handoff, because the switch names
+the member revision it was planned for. Revoking only the credential of an
+uninvolved member leaves the handoff open.
+
+A cancelled handoff leaves its prepared device connected and muted, because a
+later handoff may use the same preparation. The server's test silence to that
+device can therefore continue after the cancel, for up to 30 seconds from its
+start or until the first packet is delivered.
+
 ### Recovering an original under a different model
 
 For a Rust Session-owned native Observe handoff, the admission transaction records
@@ -285,10 +316,12 @@ qualification before adding a compatibility edge.
 [Reviewed model identities and directions](../../orchestration/native-handoff-recovery.json)
 
 If a compatible server finds a confirmed physical switch with unfinished Session
-role projection after process death, the signed caller recovers the original as
-`unknown` with the confirmed effect. A reader that cannot interpret the admission
+role projection after process death, the signed caller reads the original as
+`unknown` with the confirmed effect. Nobody is left to report that switch, so the
+result is final. A reader that cannot interpret the admission
 binding returns `unknown` with `problem.code=unsupported-orchestration-model`
-to a currently authorized caller. The unfinished original, its revision and its
+to a currently authorized caller. That is what the caller can read now, not the
+stored result. The unfinished original, its revision and its
 applied observation remain available for a compatible server. This also applies
 to Rust-owned originals whose older admission observation lacks a model pin.
 Retry using the same logical operation ID.

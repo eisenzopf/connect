@@ -1,10 +1,10 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
@@ -76,10 +76,10 @@ pub use transitions::{
     InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephonePolicy, InitialTelephoneRead,
     InitialTelephoneReadyObservation, InitialTelephoneRuntimeObservation,
     InitialTelephoneSignalDirection, InitialTelephoneSignalRead, InitialTelephoneSignaling,
-    InitialTelephoneSource, NativeConsultationApplied, NativeConsultationAttempt,
-    NativeConsultationLease, NativeConsultationOrigin, NativeConsultationPreparation,
-    NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
-    NativeConsultationReturnLease, NativeConsultationReturnOrigin,
+    InitialTelephoneSource, InstalledTelephone, InstalledTelephoneOrigin,
+    NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
+    NativeConsultationOrigin, NativeConsultationPreparation, NativeConsultationReturnApplied,
+    NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
     NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,
@@ -163,7 +163,7 @@ pub use peer_authority::{
     NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
     NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
     NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    HandoffSilenceEpoch, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
     NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
@@ -206,6 +206,7 @@ mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod endpoint_directory;
 mod provisioning;
+pub mod ringing;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
@@ -1070,7 +1071,6 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
-        authority_writer_boundary::occupancy::install(&connection)?;
         runtime_membership::topology::install(&connection)?;
         if let Some(owner) = runtime_ownership.permit(path)? {
             runtime_membership::topology::restore(&connection, &owner)?;
@@ -1277,6 +1277,8 @@ impl Store {
         Ok(directory)
     }
 }
+#[cfg(test)]
+mod source_scan;
 #[cfg(test)]
 mod test_clock;
 

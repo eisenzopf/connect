@@ -19,13 +19,15 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 mod consultation;
+mod lifecycle;
 mod movement;
 mod native_finish;
 mod registration;
 mod topology;
 pub(super) use registration::{
     commanded_pair, commanded_trio, gateway_pair_room, gateway_room, native_pair,
-    signal_pair_roster, signal_trio, signal_trio_late_listener, withheld_source, CodecPair,
+    signal_pair_roster, signal_trio, signal_trio_late_listener, unpublished, withheld_source,
+    CodecPair,
 };
 
 pub(super) struct Setup {
@@ -985,9 +987,16 @@ impl Owner {
         if !proof.current() {
             return Err(Error::forbidden());
         }
-        self.published(&proof.directory(), now)
+        let directory = proof.directory();
+        let roster = self.published(&directory, now)?;
+        directory
+            .current()
+            .then_some(roster)
+            .ok_or_else(Error::forbidden)
     }
 
+    /// The roster from a pinned directory, current or not. The commit of a
+    /// role change withdraws its own directory before the roster is published.
     fn published(&self, proof: &crate::RuntimeSessionDirectory, now: i64) -> Result<RuntimeRoster> {
         let invitation = self.invitation.as_ref().unwrap();
         let Action::Invite {
@@ -1048,9 +1057,6 @@ impl Owner {
             updated_at: now,
             ended_reason: self.roster.ending().map(|end| end.reason.to_string()),
         };
-        if !proof.current() {
-            return Err(Error::forbidden());
-        }
         Ok(RuntimeRoster {
             closed: false,
             codec_policy: None,

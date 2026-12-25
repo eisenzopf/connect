@@ -1,5 +1,6 @@
 //! Owned native handoff: actual opaque Core plan, one attempt and captured facts.
 mod managed_final;
+mod parties;
 use crate::{
     authentication::canonical_principal,
     canonical_consultation::{descriptor, retry_metadata, store_call, MovementWait},
@@ -406,7 +407,8 @@ impl Runtime {
         let previous = if previous.is_some() {
             previous
         } else {
-            self.handoffs
+            let last = self
+                .handoffs
                 .lock()
                 .map_err(|_| Error::storage())?
                 .values()
@@ -417,7 +419,23 @@ impl Runtime {
                         ))
                 })
                 .max_by_key(|a| a.audience_revision)
-                .map(|a| a.handle.audience().clone())
+                .map(|a| {
+                    (
+                        a.receipt.record_id().to_owned(),
+                        a.handle.audience().clone(),
+                    )
+                });
+            // A private consultation that returned left no closed audience in
+            // place of the one that this handoff had issued.
+            match last {
+                Some((handoff, audience))
+                    if !store
+                        .native_handoff_audience_replaced(&handoff, remote.connection_id())? =>
+                {
+                    Some(audience)
+                }
+                _ => None,
+            }
         };
         let request = AudioHandoffRequest {
             operation_id: record.to_owned(),
@@ -687,9 +705,10 @@ impl Runtime {
         );
         // Connections are projected under their principal's tenant.
         let followed_tenant = principal.tenant.clone();
-        // Retain the selected physical candidate's completion notice even if
-        // its custodian removes it from the registry before settlement.
-        let candidate = self.media.entry(&request.admitted).map_err(denied)?;
+        let parties = Arc::new(parties::Parties::capture(
+            self,
+            [&request.admitted, &request.old, &request.retained],
+        )?);
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
         *stage = HandoffStage::Prepare;
@@ -735,7 +754,6 @@ impl Runtime {
         )?;
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
-        let candidate_lifetime = Some(candidate.physical_retirement.clone());
         let execution = permit
             .run(lease.clone(), until, |lease, until| {
                 self.commit_prepared_handoff(
@@ -745,32 +763,45 @@ impl Runtime {
                     lease,
                     until,
                     pin,
-                    candidate_lifetime,
+                    parties.clone(),
                     owner_shadow.clone(),
                 )
             })
             .await;
         let (physical, result_capacity) = match execution {
             Err(error) => {
-                if lease.session_owner_reservation().is_some() {
-                    let id = ConnectionId::from_string(
-                        candidate.origin.runtime_connection_id().to_owned(),
-                    );
-                    if !self.stop.is_cancelled()
-                        && error.code != "reconciliation-required"
-                        && (candidate.physical_retirement.peer_ended()
-                            || !self.native_connection_live(&id))
-                    {
-                        self.settle_lost_handoff_candidate(lease, &candidate)
-                            .await?;
-                    }
+                if lease.session_owner_reservation().is_some()
+                    && !self.stop.is_cancelled()
+                    && error.code != "reconciliation-required"
+                {
+                    self.settle_withdrawn_handoff(lease, &parties).await?;
                 }
                 return Err(error);
             }
             Ok(done) => done,
         };
         *stage = HandoffStage::Settlement;
+        let mut held_record = None;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
+            managed_final::Outcome::NotApplied { attempt, error } => {
+                if let Some(shadow) = &owner_shadow {
+                    shadow.settle(false);
+                }
+                let attempt = Arc::new(attempt);
+                tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Started Handoff attempt changed nothing");
+                let recorded = self
+                    .settle_not_applied_handoff(&result_capacity, attempt.clone())
+                    .await;
+                if let Err(refused) = recorded {
+                    // Without that record nobody else learns the proof.
+                    tracing::warn!(target:"connect_service::canonical_handoff",code=%refused.code,"Unchanged Handoff could not be recorded; it stays uncertain");
+                    result_capacity.remember_unknown(attempt.clone())?;
+                    return self
+                        .settle_uncertain_handoff(result_capacity, attempt)
+                        .await;
+                }
+                return Err(error);
+            }
             managed_final::Outcome::Uncertain { attempt, error } => {
                 if let Some(shadow) = &owner_shadow {
                     shadow.settle_uncertain();
@@ -811,7 +842,7 @@ impl Runtime {
                     } else {
                         shadow.settle(true);
                     }
-                    shadow.hold_for_record(record.as_str());
+                    held_record = Some(shadow.hold_for_record(record.as_str()));
                 }
                 (attempt, outcome, handle, observed, cleanup)
             }
@@ -822,7 +853,8 @@ impl Runtime {
             phase = "physical-published-pending-ledger",
             "Native handoff published; durable settlement follows"
         );
-        let held_record = record.clone();
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
         let p = outcome
             .media
             .participant_handoff
@@ -865,10 +897,10 @@ impl Runtime {
             )
             .await?;
         let settled = self.settle_handoff(receipt, result_capacity).await;
-        if let Some(shadow) = &owner_shadow {
-            shadow.release_record(&held_record, settled.is_ok());
-        }
         settled?;
+        if let Some(held) = held_record {
+            held.committed();
+        }
         if carry_failed {
             return Err(Error::new(
                 "native-confirmation-lost",
@@ -918,21 +950,22 @@ impl Runtime {
             scope,
         )
     }
-    async fn settle_lost_handoff_candidate(
+    /// End a reserved handoff whose switch can never be made.
+    async fn settle_withdrawn_handoff(
         &self,
         lease: Arc<connect_store::NativeHandoffLease>,
-        candidate: &crate::canonical_media::Connection,
+        parties: &parties::Parties,
     ) -> Result<()> {
         // Subscribe before reading the journal. The exact custodian signals
-        // only after the candidate's retirement commits. An early signal is
+        // only after a party's retirement commits. An early signal is
         // retained. No authority reader, physical permit or SQL unit is held.
-        let completion = candidate.physical_retirement.notice();
+        let completion = parties.pending_retirement(self);
         let settle = || {
             retry_metadata(&self.media.store, &self.stop, || {
                 let store = self.media.store.clone();
                 let lease = lease.clone();
-                handoff_store_call("settle_retired_candidate", move || {
-                    store.refuse_retired_native_handoff_candidate(&lease)
+                handoff_store_call("settle_withdrawn", move || {
+                    store.refuse_withdrawn_native_handoff(&lease)
                 })
             })
         };
@@ -945,8 +978,8 @@ impl Runtime {
                 .saturating_sub(chrono::Utc::now().timestamp())
                 .max(0) as u64;
             tracing::debug!(target: "connect_service::canonical_handoff",
-                record = lease.record_id(), phase = "awaiting-candidate-retirement",
-                "Awaiting the physically lost candidate's durable disposition");
+                record = lease.record_id(), phase = "awaiting-party-retirement",
+                "Awaiting the disconnected party's durable disposition");
             tokio::select! {
                 biased;
                 _ = self.stop.cancelled() => return Ok(()),
@@ -957,6 +990,26 @@ impl Runtime {
         Ok(())
     }
 
+    async fn settle_not_applied_handoff(
+        &self,
+        capacity: &crate::orchestration_owner::effects::HandoffReceipt,
+        attempt: Arc<connect_store::NativeHandoffAttempt>,
+    ) -> Result<()> {
+        capacity
+            .settle(
+                attempt.attempt_binding(),
+                self.keep_recording(attempt.attempt_binding().0, || {
+                    let attempt = attempt.clone();
+                    move |store| {
+                        pilot_scope("settle_not_applied", || {
+                            store.record_native_handoff_not_applied(&attempt)
+                        })
+                    }
+                }),
+            )
+            .await
+    }
+
     async fn settle_uncertain_handoff(
         &self,
         capacity: crate::orchestration_owner::effects::HandoffReceipt,
@@ -965,12 +1018,13 @@ impl Runtime {
         capacity
             .settle(
                 attempt.attempt_binding(),
-                retry_metadata(&self.media.store, &self.stop, || {
-                    let store = self.media.store.clone();
+                self.keep_recording(attempt.attempt_binding().0, || {
                     let attempt = attempt.clone();
-                    handoff_store_call("settle_uncertain", move || {
-                        store.record_native_handoff_uncertain(&attempt)
-                    })
+                    move |store| {
+                        pilot_scope("settle_uncertain", || {
+                            store.record_native_handoff_uncertain(&attempt)
+                        })
+                    }
                 }),
             )
             .await?;
@@ -997,12 +1051,9 @@ impl Runtime {
         &self,
         receipt: &Arc<connect_store::NativeHandoffApplied>,
     ) -> Result<()> {
-        retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
+        self.keep_recording(receipt.record_id(), || {
             let r = receipt.clone();
-            handoff_store_call("settle_applied", move || {
-                store.record_native_handoff_applied(&r)
-            })
+            move |store| pilot_scope("settle_applied", || store.record_native_handoff_applied(&r))
         })
         .await?;
         tracing::debug!(
@@ -1011,14 +1062,12 @@ impl Runtime {
             phase = "applied-recorded-pending-completion",
             "Recorded the native switch before projecting its roles"
         );
-        let complete = retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
-            let r = receipt.clone();
-            handoff_store_call("settle_completed", move || {
-                store.complete_native_handoff(&r)
+        let complete = self
+            .keep_recording(receipt.record_id(), || {
+                let r = receipt.clone();
+                move |store| pilot_scope("settle_completed", || store.complete_native_handoff(&r))
             })
-        })
-        .await?;
+            .await?;
         if complete.is_none() {
             return Err(Error::new(
                 "reconciliation-required",
