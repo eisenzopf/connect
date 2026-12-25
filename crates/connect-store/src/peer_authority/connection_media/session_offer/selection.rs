@@ -208,6 +208,14 @@ impl NativeReconciliationRead {
     }
 }
 
+// A member joined later than an audience when their first public offer was
+// made in a newer topology than the one the audience was taken in. The same
+// topology is not later: those two offers address each other or neither may
+// hear the other. A connection that never offered publicly joined nothing.
+fn joined_later(joined: Option<u64>, audience_topology: u64) -> bool {
+    joined.is_some_and(|joined| joined > audience_topology)
+}
+
 impl Active {
     // Whether this is somebody who joined after `earlier` took its audience.
     // The two may select each other's public media when the newcomer's own
@@ -219,9 +227,7 @@ impl Active {
     fn joined_after(&self, earlier: &Active) -> bool {
         let later = &self.view.session;
         let prior = &earlier.view.session;
-        if self
-            .joined
-            .is_none_or(|joined| joined <= prior.session.topology_revision)
+        if !joined_later(self.joined, prior.session.topology_revision)
             || later.session.id != prior.session.id
             || later.conversation_k != prior.conversation_k
             || later.session.conversation_id != prior.session.conversation_id
@@ -308,6 +314,18 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_first_public_offer_in_a_newer_topology_counts_as_joining_later() {
+        assert!(joined_later(Some(8), 7));
+        assert!(joined_later(Some(u64::MAX), 0));
+        // The same topology, an older one, and no public offer at all.
+        assert!(!joined_later(Some(7), 7));
+        assert!(!joined_later(Some(3), 7));
+        assert!(!joined_later(Some(0), 0));
+        assert!(!joined_later(None, 0));
+        assert!(!joined_later(None, u64::MAX));
+    }
 
     #[test]
     fn initial_leg_membership_requires_the_same_active_appearance_in_both_audiences() {
