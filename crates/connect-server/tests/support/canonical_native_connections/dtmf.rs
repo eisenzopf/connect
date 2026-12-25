@@ -506,14 +506,7 @@ pub(super) fn signal_scope() -> Scope {
     scope
 }
 fn stream_revision(f: &Fixture, connection: &str) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [connection],
-            |r| r.get(0),
-        )
-        .unwrap()
+    connection_stream_revision(f, connection)
 }
 async fn http_settled(
     http: &mut CanonicalHttpClient,

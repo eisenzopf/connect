@@ -133,6 +133,44 @@ async fn enroll_kind_with_scope(
     else {
         panic!()
     };
+    let config = if let Some(scope) = scope {
+        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
+    } else if handoff {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.extend([
+            "stream.subscribe".into(),
+            "stream.unsubscribe".into(),
+            "session.handoff".into(),
+        ]);
+        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
+    } else {
+        party_with_capabilities(f, &identity, index, true, vec!["audio".into()])
+    };
+    admit(
+        f,
+        owner,
+        cid,
+        name,
+        index,
+        public_media,
+        kind,
+        identity,
+        config,
+    )
+    .await
+}
+/// Add an existing identity to the conversation and its call.
+async fn admit(
+    f: &Fixture,
+    owner: &mut CanonicalClient,
+    cid: &str,
+    name: &str,
+    index: usize,
+    public_media: bool,
+    kind: IdentityKind,
+    identity: String,
+    config: CanonicalClientConfig,
+) -> Peer {
     let room = owner
         .list_conversations(Default::default())
         .await
@@ -156,19 +194,6 @@ async fn enroll_kind_with_scope(
     let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
     else {
         panic!()
-    };
-    let config = if let Some(scope) = scope {
-        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
-    } else if handoff {
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.extend([
-            "stream.subscribe".into(),
-            "stream.unsubscribe".into(),
-            "session.handoff".into(),
-        ]);
-        party_with_scope(f, &identity, index, vec!["audio".into()], scope)
-    } else {
-        party_with_capabilities(f, &identity, index, true, vec!["audio".into()])
     };
     let mut client = CanonicalClient::open(config.clone()).await.unwrap();
     // Existing invitations preserve their original Session intent/capabilities.
@@ -504,8 +529,29 @@ fn audio_probe_category(name: &str) -> &'static str {
         _ => "other",
     }
 }
+/// Samples in one 20 ms frame, and in each of its seven number marks.
+const FRAME: usize = 160;
+const MARK: usize = 16;
+/// Loud audio that carries the number of its frame, so a receiver can tell
+/// which frames are missing. The marks survive the server's resampling.
+fn numbered_frame(number: usize) -> Vec<u8> {
+    let loud = |high: bool| if high { 0x80 } else { 0x00 };
+    (0..FRAME)
+        .map(|at| match at / MARK {
+            bit if bit < 7 => loud(number >> bit & 1 == 1),
+            _ => loud(at % MARK < MARK / 2),
+        })
+        .collect()
+}
+fn frame_number(payload: &[u8]) -> usize {
+    (0..7)
+        .filter(|bit| payload[MARK * bit + MARK / 2] >= 0x80)
+        .fold(0, |number, bit| number | 1 << bit)
+}
 struct NativeProbeSequence {
     receiver: usize,
+    /// Its place in the talk, counted by the sender from zero.
+    number: usize,
     handle: u16,
     sequence: u32,
     decoded_samples: usize,
@@ -529,7 +575,20 @@ async fn probe_sequences_with_video(
     allowed: &[usize],
     name: &str,
     capture: bool,
+    video: Option<(usize, &mut replacement::decoded_readiness::VideoTail)>,
+) -> Vec<NativeProbeSequence> {
+    observe_audio(peers, source, allowed, name, capture, video, 11).await
+}
+/// Talk for two seconds and require at least `minimum` marked frames at each
+/// allowed receiver. Pass zero to judge the returned frames yourself.
+async fn observe_audio(
+    peers: &mut [Peer],
+    source: usize,
+    allowed: &[usize],
+    name: &str,
+    capture: bool,
     mut video: Option<(usize, &mut replacement::decoded_readiness::VideoTail)>,
+    minimum: usize,
 ) -> Vec<NativeProbeSequence> {
     use rvoip_uctp::substrate::{
         pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
@@ -594,14 +653,17 @@ async fn probe_sequences_with_video(
                     stream_local_id: p.handle,
                     seq: p.sequence,
                     rtp: RtpMediaPayload {
-                        payload: (0..160)
-                            .map(|i| if i % 16 < 8 { 0x80 } else { 0x00 })
-                            .collect::<Vec<_>>()
-                            .into(),
+                        payload: numbered_frame(sent_packets).into(),
                         payload_type: 0,
                         sequence_number: p.sequence as u16,
                         timestamp: {
-                            let timestamp = (p.clock.elapsed().as_micros() * 8 / 1000) as u32;
+                            // A device counts samples, so its stamps are whole
+                            // frames apart. A new talk moves on to the time
+                            // that passed in silence.
+                            let timestamp = previous_timestamp.map_or_else(
+                                || (p.clock.elapsed().as_millis() / 20) as u32 * FRAME as u32,
+                                |last: u32| last.wrapping_add(FRAME as u32),
+                            );
                             if let Some(previous) = previous_timestamp {
                                 let step = timestamp.wrapping_sub(previous);
                                 timestamp_steps = Some(match timestamp_steps {
@@ -663,6 +725,7 @@ async fn probe_sequences_with_video(
                     assert!(original_sequences.len() < 2048);
                     original_sequences.push(NativeProbeSequence {
                         receiver: i,
+                        number: frame_number(&packet.rtp.payload),
                         handle: packet.stream_local_id,
                         sequence: packet.seq,
                         decoded_samples: pcm.len(),
@@ -706,13 +769,16 @@ async fn probe_sequences_with_video(
     );
     eprintln!("private-group audio {name}: source={source} allowed={allowed:?} frames={counts:?} sent={sent_packets} received={received_packets:?} source_timestamp_steps={timestamp_steps:?}");
     for i in allowed {
-        if counts[*i] <= 10 {
+        if counts[*i] < minimum {
             eprintln!(
                 "native-audio-minimum-failure {}",
                 json!({"probe":audio_probe_category(name),"source_index":source,"receiver_index":i,"allowed_indices":allowed,"sent_packets":sent_packets,"received_packets":received_packets[*i],"non_silent_packets":counts[*i],"timestamp_step_min":timestamp_steps.map(|v|v.0),"timestamp_step_max":timestamp_steps.map(|v|v.1)})
             );
         }
-        assert!(counts[*i] > 10, "{name}: too few marked frames: {counts:?}");
+        assert!(
+            counts[*i] >= minimum,
+            "{name}: too few marked frames: {counts:?}"
+        );
     }
     original_sequences
 }
@@ -789,9 +855,10 @@ async fn production_private_candidate_revocation_stops_exact_audio_keeps_disjoin
 #[path = "groups/credential_refresh.rs"]
 mod credential_refresh;
 
-async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
+/// A running call between two people who hear each other: `RA` and `PA`.
+async fn public_call() -> (Fixture, Vec<Peer>, String) {
     let codecs::Running {
-        mut f,
+        f,
         mut clients,
         cid,
         sh,
@@ -826,7 +893,7 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         sequence: 1,
         live: true,
     };
-    let mut peers = vec![
+    let peers = vec![
         make(
             ra,
             f.peer.identity_id.clone(),
@@ -842,8 +909,12 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
             th,
         ),
     ];
-    // A signed receiver can select only members in its captured offer
-    // audience. Both ends of B must accept before either offer is admitted.
+    (f, peers, cid)
+}
+async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
+    let (mut f, mut peers, cid) = public_call().await;
+    // Both ends of B accept before either offer is admitted, so each offer
+    // addresses the other.
     for (index, name) in [
         (201, "groups-candidate-a"),
         (202, "groups-primary-b"),
@@ -1139,3 +1210,6 @@ mod replacement;
 
 #[path = "groups/sdk_movements.rs"]
 mod sdk_movements;
+
+#[path = "groups/later_guest.rs"]
+mod later_guest;

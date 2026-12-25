@@ -85,10 +85,10 @@ pub(super) async fn verify(
         .unwrap()
         .pop()
         .unwrap();
-    let padded = f
-        .server
-        .store
-        .mutate_record(
+    // The closing server may still hold the record's authority. A refusal
+    // that names this asks for the same logical operation again.
+    let padded = loop {
+        let edited = f.server.store.mutate_record(
             &scope,
             "private-tls-size-fixture",
             RecordMutationKind::Redact,
@@ -104,9 +104,16 @@ pub(super) async fn verify(
                     manifest: bytes.manifest.clone(),
                 }))
             },
-        )
-        .unwrap()
-        .unwrap();
+        );
+        match edited {
+            Err(error)
+                if error.code == "authority-busy" && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            edited => break edited.unwrap().unwrap(),
+        }
+    };
     let mut remote = reader(f, remote_key).await;
     let private_ref = reference(&mut private, cid, &uuid).await;
     let remote_ref = reference(&mut remote, cid, &uuid).await;
