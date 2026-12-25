@@ -108,13 +108,19 @@ impl Session {
     /// membership epoch. A private device never appears here, so the answer
     /// is the same with and without a private consultation.
     pub fn alone(&self) -> Option<(&ParticipantId, u64)> {
-        let mut present = self
-            .appearances
-            .connections
-            .keys()
-            .filter(|person| self.has_public_appearance(person));
-        let person = present.next().filter(|_| present.next().is_none())?;
-        Some((person, self.permit_of(person)?.epoch))
+        let mut present = self.connected_in_public();
+        let alone = present.next().filter(|_| present.next().is_none())?;
+        Some((alone.0, alone.1?))
+    }
+
+    /// Everybody whom this Session connects in public, with their membership
+    /// epoch. A reader's snapshot may show only some of them, so "alone" for
+    /// that reader has to be counted over those the reader sees.
+    pub fn connected_in_public(&self) -> impl Iterator<Item = (&ParticipantId, Option<u64>)> {
+        let people = self.appearances.connections.keys();
+        people
+            .filter(|person| self.has_public_appearance(person))
+            .map(|person| (person, self.permit_of(person).map(|permit| permit.epoch)))
     }
 
     fn pending_appearance(&self, participant: &ParticipantId) -> bool {

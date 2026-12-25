@@ -33,7 +33,7 @@
           "contracts/openapi-canonical-http.json:706",
           "contracts/connect-uctp.md:13",
           "contracts/sdk-gate-6-api.json:447",
-          "contracts/connect-events.md:51",
+          "contracts/connect-events.md:58",
           "contracts/connect-operations.md:237"
         ],
         "yaml": "ORCH-INVITE/first-addressed and ORCH-INVITE/additional-accepted require targets. ORCH-INVITE/solo admits the initial empty set without activity. ORCH-INVITE/deliver covers invitations. Public readiness remains separate."
@@ -74,8 +74,8 @@
         "contract": "Only the invited target rejects. A creator or manager cancels pending invitations. Preserve established appearances. Initial activation needs public readiness for every accepted Participant.",
         "contracts": [
           "contracts/connect-uctp.md:20",
-          "contracts/connect-events.md:51",
-          "contracts/connect-events.md:62",
+          "contracts/connect-events.md:58",
+          "contracts/connect-events.md:69",
           "contracts/connect-operations.md:237"
         ],
         "yaml": "ORCH-INVITE-DECISION covers accept, reject and cancellation. ORCH-INVITE-DECISION/cancel-ends applies while inviting. ORCH-SESSION-START governs initial activation. ORCH-PRESENCE/joined covers presence."
@@ -221,7 +221,7 @@
         "contracts": [
           "contracts/connect-transitions.md:21",
           "contracts/native-lifecycle-profile.md:9",
-          "contracts/connect-events.md:51",
+          "contracts/connect-events.md:58",
           "contracts/connect-operations.md:237"
         ],
         "yaml": "ORCH-CONNECTION-PREPARE and ORCH-CONNECTION-CONFIRM cover reservation, answer and private readiness. ORCH-SESSION-START/native-flow-observed requires eligible public Connections."
@@ -1020,7 +1020,7 @@
         ],
         "contract": "Bound hints and reauthorize recovery. Replace periodic status checks with event-driven waits and actual deadlines. A dropped hint must not erase a committed fact.",
         "contracts": [
-          "contracts/connect-events.md:94",
+          "contracts/connect-events.md:101",
           "contracts/connect-operations.md:167",
           "contracts/connect-operations.md:184",
           "contracts/connect-operations.md:237"
