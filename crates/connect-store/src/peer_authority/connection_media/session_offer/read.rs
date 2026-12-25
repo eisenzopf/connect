@@ -163,6 +163,12 @@ impl NativeMediaOrigin {
         Ok(streams)
     }
 
+    /// What this live Session connection was admitted with. Reading its media
+    /// needs all of it, whoever sent the command.
+    pub(in crate::peer_authority) fn session_scopes(&self) -> Option<&[AuthorityScope]> {
+        self.session_active().map(|active| active.lifetime().0)
+    }
+
     pub(in crate::peer_authority::connection_media) fn session_active(
         &self,
     ) -> Option<&Arc<Active>> {

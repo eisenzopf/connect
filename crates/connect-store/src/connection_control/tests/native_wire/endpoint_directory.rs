@@ -1,5 +1,6 @@
 use super::*;
 use crate::changed_rows::Changed as _;
+use crate::media_authorization::established::Key;
 use crate::{EndpointDirectory, VerifiedEndpoint};
 use std::{cell::Cell, sync::Arc};
 use EndpointTransport::{Quic, Webrtc, Webtransport};
@@ -46,9 +47,9 @@ fn native_directory_is_scoped_by_exact_device_identity_tenant_and_transport() {
         |kind| directory.native(&original.tenant, &original.identity, &original.device, kind);
     assert!(Arc::ptr_eq(&lookup(&Quic).unwrap(), &original));
     assert_eq!(refusal(lookup(&EndpointTransport::Telephone)), "forbidden");
-    assert_eq!(refusal(lookup(&Webrtc)), "not-ready");
+    assert_eq!(refusal(lookup(&Webrtc)), "forbidden");
     let wt = extra_endpoint_for_transport(&f, Webtransport);
-    assert_eq!(refusal(lookup(&Webtransport)), "not-ready");
+    assert_eq!(refusal(lookup(&Webtransport)), "forbidden");
     verify(&f, &wt);
     assert_eq!(lookup(&Webtransport).unwrap().id, wt);
     for (tenant, actor, device) in [
@@ -62,7 +63,7 @@ fn native_directory_is_scoped_by_exact_device_identity_tenant_and_transport() {
     ] {
         assert_eq!(
             refusal(directory.native(tenant, actor, device, &Quic)),
-            "not-ready"
+            "forbidden"
         );
     }
     // Holding the primary writer cannot block the independent directory.
@@ -141,7 +142,123 @@ fn a_second_verification_or_revocation_cannot_temporarily_expose_a_unique_siblin
     assert_eq!(refusal(first()), "not-ready");
     unchanged();
     drop(writer);
-    assert_eq!(refusal(first()), "not-ready");
+    // The revocation is final, so a repeat has nothing to wait for.
+    assert_eq!(refusal(first()), "forbidden");
+}
+
+/// The directory between a commit and its refresh, as the commit hook leaves
+/// it. Endpoints are journal state now, so no SQL row can open that window.
+struct Unsettled<'a> {
+    f: &'a Fixture,
+    pending: crate::endpoint_directory::Suspended,
+}
+
+impl<'a> Unsettled<'a> {
+    fn after(f: &'a Fixture, keys: impl IntoIterator<Item = Key>) -> Self {
+        let mut pending = Default::default();
+        f.store
+            .media_authorization
+            .endpoints
+            .suspend(&keys.into_iter().collect(), &mut pending)
+            .unwrap();
+        Self { f, pending }
+    }
+
+    fn settle(self) {
+        let c = self.f.store.connection().unwrap();
+        let endpoints = &self.f.store.media_authorization.endpoints;
+        endpoints.settle(&c, self.pending, true);
+    }
+}
+
+fn entering(id: &str, owner: &VerifiedEndpoint, transport: &str) -> Key {
+    let subject = json!([owner.device, owner.tenant, owner.identity]).to_string();
+    Key::new(&format!("native-endpoint:{transport}"), id, Some(&subject))
+}
+
+#[test]
+fn a_first_verification_that_is_not_yet_readable_answers_busy_and_then_selects() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let own = directory.verified(&f.endpoints[0]).unwrap();
+    let id = extra_endpoint_for_transport(&f, Webtransport);
+    let lookup = || directory.native(&own.tenant, &own.identity, &own.device, &Webtransport);
+    assert_eq!(refusal(lookup()), "forbidden");
+    let window = Unsettled::after(&f, [entering(&id, &own, "webtransport")]);
+    assert_eq!(refusal(lookup()), "authority-busy");
+    // The other transport of the same device has nothing pending.
+    assert!(Arc::ptr_eq(&select(&directory, &own).unwrap(), &own));
+    // Nothing was verified after all: the answer is final again.
+    window.settle();
+    assert_eq!(refusal(lookup()), "forbidden");
+    let window = Unsettled::after(&f, [entering(&id, &own, "webtransport")]);
+    assert_eq!(refusal(lookup()), "authority-busy");
+    verify(&f, &id);
+    assert_eq!(lookup().unwrap().id, id);
+    // A ticket that a later change replaced settles nothing.
+    window.settle();
+    assert_eq!(lookup().unwrap().id, id);
+}
+
+#[test]
+fn a_change_of_the_selected_endpoint_that_may_still_fail_answers_not_ready() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let own = directory.verified(&f.endpoints[0]).unwrap();
+    let independent = directory.verified(&f.endpoints[1]).unwrap();
+    let window = Unsettled::after(&f, [Key::new("endpoint", &own.id, None)]);
+    assert!(own.withdrawn());
+    assert_eq!(refusal(select(&directory, &own)), "not-ready");
+    assert!(select(&directory, &independent).is_ok());
+    // The change failed, so the endpoint is selectable again, as a new entry.
+    window.settle();
+    let restored = select(&directory, &own).unwrap();
+    assert_eq!(restored.id, own.id);
+    assert!(!restored.withdrawn() && !Arc::ptr_eq(&restored, &own));
+}
+
+#[test]
+fn either_mark_of_a_changing_endpoint_alone_answers_not_ready() {
+    for withdrawn in [true, false] {
+        let f = Fixture::new();
+        let directory = f.store.endpoint_directory().unwrap();
+        let own = directory.verified(&f.endpoints[0]).unwrap();
+        let independent = directory.verified(&f.endpoints[1]).unwrap();
+        let endpoints = &f.store.media_authorization.endpoints;
+        if withdrawn {
+            endpoints.withdraw_only_for_test(&own.id);
+        } else {
+            endpoints.suspend_only_for_test(&own.id);
+        }
+        assert_eq!(own.withdrawn(), withdrawn);
+        assert_eq!(directory.verified(&own.id).is_some(), withdrawn);
+        assert_eq!(refusal(select(&directory, &own)), "not-ready");
+        assert!(select(&directory, &independent).is_ok());
+    }
+}
+
+#[test]
+fn a_running_verification_is_visible_only_to_the_devices_own_person() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let own = directory.verified(&f.endpoints[0]).unwrap();
+    let stranger = directory.verified(&f.endpoints[1]).unwrap();
+    let id = extra_endpoint_for_transport(&f, Webtransport);
+    let lookup = |tenant: &str, identity: &str| {
+        refusal(directory.native(tenant, identity, &own.device, &Webtransport))
+    };
+    let window = Unsettled::after(&f, [entering(&id, &own, "webtransport")]);
+    assert_eq!(lookup(&own.tenant, &own.identity), "authority-busy");
+    assert_eq!(lookup("other", &own.identity), "forbidden");
+    assert_eq!(lookup(&own.tenant, &stranger.identity), "forbidden");
+    window.settle();
+    // A verified endpoint with a second one pending tells a stranger no more.
+    verify(&f, &id);
+    let second = Unsettled::after(&f, [entering("another", &own, "webtransport")]);
+    assert_eq!(lookup(&own.tenant, &own.identity), "authority-busy");
+    assert_eq!(lookup("other", &own.identity), "forbidden");
+    assert_eq!(lookup(&own.tenant, &stranger.identity), "forbidden");
+    second.settle();
 }
 
 thread_local! {

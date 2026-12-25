@@ -217,6 +217,9 @@ impl ControlSlot {
         }
         self.resolved = true;
         drop(current);
+        if revision != self.revision {
+            self.active.revision_changed.notify(usize::MAX);
+        }
         if recovered {
             let origin = control.origin();
             if let Some(owner) = origin.owner.upgrade() {

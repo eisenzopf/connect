@@ -8,7 +8,7 @@ use connect_store::{
 };
 use rvoip_auth_core::bearer::ValidatedBearer;
 use rvoip_uctp::v2::{
-    auth_dispatch::{AuthorityLease, DispatchError},
+    auth_dispatch::{AuthorityLease, DispatchError, MAX_DISPATCH_WAIT},
     auth_peer::{AuthorityLifetime, PeerAuthority, RetirementReason},
     payloads::{Device, Payload},
     Envelope, Identifier, Scope,

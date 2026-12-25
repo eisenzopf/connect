@@ -509,6 +509,8 @@ impl SessionOffers {
             if moved {
                 let mut streams = active.streams.lock().unwrap_or_else(|p| p.into_inner());
                 streams.audience(from, to, gates);
+                drop(streams);
+                active.revision_changed.notify(usize::MAX);
             }
         }
     }

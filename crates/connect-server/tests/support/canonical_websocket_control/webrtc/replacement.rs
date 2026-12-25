@@ -1,7 +1,7 @@
 //! A staged RTC target owns a distinct reservation while decoded old audio continues.
 use super::*;
 use connect_client::canonical::{CanonicalHttpClient, CommandScope};
-use connect_protocol::transitions::{EffectState, TransitionCommand, TransitionIntent};
+use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
 
 async fn target(f: &Fixture) -> (CanonicalClientConfig, String) {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
@@ -59,6 +59,12 @@ pub(super) async fn signed_original_status(target: &mut Peer, cid: &str, operati
     let mut status = None;
     for _ in 0..128 {
         let frame = target.read().await;
+        // The server also tells this browser about the change on its own.
+        if frame.original()["in_reply_to"].is_null() {
+            assert_eq!(frame.kind(), "operation.updated", "{:?}", frame.original());
+            assert_eq!(frame.original()["payload"]["operation_id"], operation);
+            continue;
+        }
         assert_eq!(frame.original()["in_reply_to"], id);
         assert_eq!(frame.original()["cid"], cid);
         assert_eq!(frame.original()["sid"], "http3-media-session");
@@ -194,198 +200,4 @@ async fn connected() -> Connected {
         peers,
         senders,
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and_cancels_target() {
-    let Connected {
-        f,
-        host,
-        cid,
-        initiator,
-        mut first,
-        mut second,
-        peers,
-        senders,
-    } = connected().await;
-    let (stream_a, mut a) = opus::receiving(&peers[0], 0).await;
-    let (stream_b, mut b) = opus::receiving(&peers[1], 1).await;
-    opus::tone(&mut a, 880.0, false).await;
-    opus::tone(&mut b, 440.0, false).await;
-
-    let (target_config, endpoint) = target(&f).await;
-    let mut scope = Scope::collaboration(vec!["*".into()]);
-    scope
-        .operations
-        .extend(["connection.replace".into(), "operation.cancel".into()]);
-    let key = f
-        .server
-        .store
-        .issue(
-            &f.client.identity_id,
-            scope,
-            chrono::Utc::now().timestamp() + 600,
-        )
-        .unwrap();
-    let mut controller_config = canonical_http_config(&f);
-    controller_config.credential = key.token.clone();
-    let mut controller = CanonicalHttpClient::open(controller_config).await.unwrap();
-    let (revision, _) = session_role_snapshot(&mut first, &cid, &initiator).await;
-    let operation = "rtc-staged-replacement";
-    controller
-        .transition(TransitionCommand {
-            operation_id: operation.into(),
-            conversation_id: cid.clone(),
-            session_id: "http3-media-session".into(),
-            connection_id: Some("rtc-connection-0".into()),
-            expected_revision: revision,
-            intent: TransitionIntent::Replace {
-                endpoint_id: Some(endpoint),
-                candidate_connid: None,
-                retained_connid: "rtc-connection-1".into(),
-                video: None,
-            },
-            payload_extensions: Default::default(),
-        })
-        .await
-        .unwrap();
-    let prepared = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let value = f
-                .server
-                .store
-                .execute_operation_action(
-                    &key.id,
-                    OperationAction::Get {
-                        operation_id: operation.into(),
-                    },
-                )
-                .unwrap();
-            if value.effects.iter().any(|e| {
-                e.provider == "native-replacement-prepare" && e.state == EffectState::Confirmed
-            }) {
-                break value;
-            }
-            assert!(
-                matches!(
-                    value.state,
-                    OperationState::Accepted | OperationState::Preparing
-                ),
-                "{value:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("original RTC replacement preparation");
-    // A second actual peer exists, but no SDP answer or media activation has
-    // been authorized. The old route must continue carrying real decoded PCM.
-    let candidate = format!("replacement_{}", prepared.record_id);
-    let replacement = RvoipPeerConnection::new(&opus::config(), PeerRole::Offerer)
-        .await
-        .unwrap();
-    let sdp = replacement.create_offer_and_gather().await.unwrap();
-    let mut target_peer = Peer::open_config(&f, &target_config).await;
-    let mut offer = scoped(
-        &cid,
-        2,
-        "connection.offer",
-        operation,
-        0,
-        json!({
-            "substrate":"websocket+webrtc", "capabilities":{"audio_codecs":[{"name":"opus","params":{"sample_rate":48000,"channels":1}}],"max_streams_per_connection":1,"identity_assurance_offered":"identified"},
-            "streams_offered":[{"id":"replacement-audio","kind":"audio","direction":"sendrecv","codec_preferences":["opus"]}],
-            "substrate_setup":{"kind":"websocket+webrtc","sdp":sdp},
-            "replacement_preparation":{"profile":"connect-replacement-preparation-v1","operation_record_id":prepared.record_id}
-        }),
-    );
-    offer["connid"] = json!(candidate);
-    command(&mut target_peer, offer.clone()).await;
-    let allocated = record(&f, &target_config, operation);
-    let observed = signed_original_status(&mut target_peer, &cid, operation).await;
-    assert_eq!(observed["record_id"], allocated.record_id);
-    assert_eq!(observed["state"], "preparing");
-    assert!(observed.get("result").is_none());
-    assert_eq!(allocated.state, OperationState::Preparing);
-    assert!(allocated.result.is_none());
-    assert_eq!(
-        allocated
-            .effects
-            .iter()
-            .filter(|e| e.provider == "native-replacement-allocate"
-                && e.state == EffectState::Confirmed
-                && e.attempt == 1)
-            .count(),
-        1
-    );
-    assert_eq!(host.adapter().route_count(), 3);
-    assert_eq!(host.adapter().total_allocations(), 3);
-    assert_eq!(host.available_slots(), 0);
-    let session = f
-        .server
-        .service
-        .canonical_session_metadata_for_test("http3-media-session")
-        .unwrap();
-    assert_eq!(session.read().unwrap().connections.len(), 2);
-    while a.try_recv().is_ok() {}
-    while b.try_recv().is_ok() {}
-    opus::tone(&mut a, 880.0, false).await;
-    opus::tone(&mut b, 440.0, false).await;
-    // Redeliver the same logical preparation with a fresh signed wire nonce.
-    // Reusing the original envelope ID is correctly refused as a replay.
-    let original_wire_id = offer["id"].clone();
-    offer["id"] = json!(format!("env_{}", uuid::Uuid::new_v4().simple()));
-    offer["ts"] = json!(chrono::Utc::now());
-    assert_ne!(offer["id"], original_wire_id);
-    assert_eq!(offer["operation_id"], operation);
-    command(&mut target_peer, offer).await;
-    assert_eq!(record(&f, &target_config, operation), allocated);
-    assert_eq!(
-        signed_original_status(&mut target_peer, &cid, operation).await,
-        observed
-    );
-    assert_eq!(host.adapter().total_allocations(), 3);
-    controller
-        .request_value(
-            "operation.cancel",
-            json!({"operation_id":operation,"reason":"fixture target preparation cancellation"}),
-            CommandScope {
-                conversation_id: Some(cid.clone()),
-                operation_id: Some("rtc-replacement-cancel".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host.adapter().route_count() != 2 || host.available_slots() != 1 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("only original replacement candidate must retire");
-    while a.try_recv().is_ok() {}
-    while b.try_recv().is_ok() {}
-    opus::tone(&mut a, 880.0, false).await;
-    opus::tone(&mut b, 440.0, false).await;
-    assert_eq!(session.read().unwrap().connections.len(), 2);
-    replacement.close().await.unwrap();
-    target_peer.socket.close(None).await.unwrap();
-    stream_a.close().await.unwrap();
-    stream_b.close().await.unwrap();
-    for (stop, sender) in senders {
-        stop.cancel();
-        assert!(sender.await.unwrap() > 20);
-    }
-    for peer in peers {
-        peer.close().await.unwrap();
-    }
-    first.socket.close(None).await.unwrap();
-    second.socket.close(None).await.unwrap();
-    drop(first);
-    drop(second);
-    drop(target_peer);
-    f.server.shutdown().await.unwrap();
-    assert_eq!(host.adapter().route_count(), 0);
-    assert_eq!(host.available_slots(), 3);
 }

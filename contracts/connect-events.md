@@ -20,6 +20,11 @@ read the snapshot or resync boundary, then drain strictly newer authorized
 and unrelated subjects can leave gaps. Never merge by observed time, use a pair
 of independent journal positions or disclose the number of private events.
 
+When a client asks for the current state just after an offer completed, the read
+waits until that Connection is listed. After two seconds it answers `authority-busy`
+instead, never a partial page. Retry the same read. It holds no authority while
+waiting. A Connection hidden from the reader never delays it.
+
 Persist the last processed cursor. Reauthenticate on reconnect and deduplicate
 redelivery by event ID. Seal cursors to the installation, identity, Conversation,
 membership epoch and operation and recipient ceilings. Require an authorized snapshot
@@ -34,10 +39,31 @@ Participant. The native source is an independently observed direction-appropriat
 flow under its original installed lifetime; provisional readiness JSON and
 negotiation alone cannot satisfy it. Private candidates, retired generations,
 foreign runtime rows and sources without current authority do not supply public
-readiness. SIP additionally requires the actual owned connected observation and
-current independent Endpoint/route authority. Pending invitees do not count as
-accepted Participants. The bounded lifecycle worker rechecks accepted Sessions
+readiness. A browser (WebRTC) source is the first authenticated RTP that really
+crossed its activated audio ports in every negotiated direction. Video decides
+only for a Connection without audio, because a camera may stay off. Silence
+that is sent counts. A completed offer, a connected ICE or DTLS state and a
+client's own report cannot satisfy it. SIP additionally requires the actual
+owned connected observation and current independent Endpoint/route authority.
+Pending invitees do not count as accepted Participants. The bounded lifecycle worker rechecks accepted Sessions
 after membership/public-scope changes without another media submission.
+
+Known limits of browser and native readiness, which both require media in every
+negotiated direction:
+
+- A browser that never sends on a negotiated audio stream is not admitted at
+  all: its offer fails when the setup deadline passes. A browser that is
+  admitted and then falls silent before its first authenticated packet crosses
+  the activated ports keeps the Session accepted until it is heard. A native
+  client that sends nothing also keeps the Session accepted. The Browser SDK's
+  mute still sends silence and counts.
+- A browser offer that only listens is refused as `unsupported_feature`. A
+  listen-only native client flows from what it hears, but a speaker who
+  negotiated both directions and hears nobody does not. That Session stays
+  accepted.
+
+Telephone readiness differs: it follows the owned connected dialog and guarded
+media admission and waits for no packet in either direction.
 
 Commit the last required readiness observation, Active phase, observed start
 time and immutable `session_started` fact together. Record the ready public
@@ -66,8 +92,9 @@ its cursor-bearing event, with the subscription's reply correlation.
 
 Hints are bounded best effort. Later invitations, replay and hint loss do not
 rewrite the original fact. Current source access and membership epochs govern
-recovery. The native first-start implementation does not yet qualify Participant
-joined/left, last-Connection loss/grace, browser, SIP or remote hosting profiles.
+recovery. The native and browser first-start implementation does not yet qualify
+Participant joined/left, last-Connection loss/grace, SIP or remote hosting
+profiles.
 
 ## Bounded delivery
 

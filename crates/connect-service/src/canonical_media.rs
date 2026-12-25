@@ -161,6 +161,8 @@ pub(crate) struct Policy {
     pub(crate) session_owner:
         std::sync::OnceLock<crate::back_reference::BackRef<crate::session_runtime::SessionRuntime>>,
     #[cfg(feature = "test-support")]
+    busy_first_routes: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
             (String, route_enrollment_fixture::RouteEnrollmentBoundary),
@@ -854,6 +856,8 @@ impl Policy {
             commits: Default::default(),
             session_owner: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
+            busy_first_routes: Default::default(),
+            #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),
             #[cfg(feature = "test-support")]
             route_enrollment_observations: Default::default(),
@@ -937,9 +941,22 @@ impl Policy {
             routes: Default::default(),
             owner_attachment: Default::default(),
         });
-        connection
-            .prepare_snapshot_route(&self.store, None)
-            .map_err(packet_authority_error)?;
+        // Really hold this Connection's own route map through its first
+        // registration, which then reports the contention itself.
+        #[cfg(feature = "test-support")]
+        let held = self
+            .busy_first_routes
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .ok()
+            .map(|_| connection.snapshots.lock());
+        let prepared = connection.prepare_snapshot_route(&self.store, None);
+        #[cfg(feature = "test-support")]
+        drop(held);
+        prepared.map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
         self.project_attach(&connection, read.target());
@@ -1024,13 +1041,13 @@ impl Policy {
         connection: &Connection,
         expires: i64,
         fact: connect_store::NativeConnectionFlowFact,
-    ) {
+    ) -> bool {
         let Some(owner) = self
             .session_owner
             .get()
             .and_then(crate::back_reference::BackRef::upgrade)
         else {
-            return;
+            return false;
         };
         let origin = &connection.origin;
         let (Some(bound), Ok(id), Ok(participant)) = (
@@ -1038,7 +1055,7 @@ impl Policy {
             connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
             connect_session_runtime::ParticipantId::new(origin.participant_id()),
         ) else {
-            return;
+            return false;
         };
         let (slot, generation) = bound.snapshot();
         // Only the physical binding identifies the predecessor. Prepared
@@ -1049,7 +1066,7 @@ impl Policy {
                 .replaces()
                 .map(|old| old.as_str().to_owned())
         });
-        if !matches!(
+        let projected = matches!(
             owner.turn(slot, |s| {
                 let result = if s.conversation() != Some(origin.conversation_id())
                     || expires <= chrono::Utc::now().timestamp()
@@ -1064,7 +1081,10 @@ impl Policy {
                             writer.delivery.observed(
                                 origin,
                                 bound.registered,
-                                connection.original_view.endpoint_transport.as_str(),
+                                connection
+                                    .original_view
+                                    .endpoint_transport
+                                    .event_substrate(),
                                 replaces,
                                 expires,
                                 fact,
@@ -1078,9 +1098,11 @@ impl Policy {
                 (result, vec![])
             }),
             Ok(true)
-        ) {
+        );
+        if !projected {
             tracing::debug!(target:"connect_service::session_runtime","Stale public readiness projection refused");
         }
+        projected
     }
     fn project_detach(&self, connection: &Connection) {
         let Some(owner) = self

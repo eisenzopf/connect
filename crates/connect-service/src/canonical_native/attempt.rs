@@ -42,7 +42,7 @@ pub(super) fn ordinary(a: &AuthorizedEnvelope) -> bool {
 }
 
 /// WebSocket carries RTC signaling only. Do not advertise it as a generic
-/// native media transport or accept an unmarked preparation on this path.
+/// native media transport. The Session owner must have admitted the offer.
 pub(super) fn offer_transport(
     physical: &Physical,
     grant: &PeerAuthorityGuard,
@@ -69,7 +69,7 @@ impl Runtime {
         let proof = proof(a)?;
         let transport = offer_transport(physical, proof)?;
         let rtc = physical.binding.transport() == rvoip_core::Transport::WebSocket;
-        if rtc && (!ordinary(a) || self.webrtc.get().is_none()) {
+        if rtc && self.webrtc.get().is_none() {
             return Err(Error::forbidden());
         }
         if proof.admitted_session_offer() || ordinary(a) {

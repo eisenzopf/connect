@@ -55,6 +55,10 @@ enum Endpoint {
 }
 
 impl Policy {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn busy_first_routes_for_test(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        self.busy_first_routes.clone()
+    }
     pub(crate) fn enroll_initial_receive_participant(
         &self,
         leg: &Arc<crate::initial_telephone::policy::Leg>,

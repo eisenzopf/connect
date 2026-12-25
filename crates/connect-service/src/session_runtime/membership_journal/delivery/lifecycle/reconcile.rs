@@ -97,6 +97,16 @@ fn capabilities(flows: &[Arc<Flow>]) -> Value {
     Value::Object(common)
 }
 
+/// The observation that completed this set names its own transition. Native
+/// engines report flow; browsers and phones report a ready public connection.
+fn start_event(flows: &[Arc<Flow>]) -> Event {
+    let last = flows.iter().max_by_key(|flow| flow.at);
+    match last.map(|flow| flow.connection.transport.as_str()) {
+        Some("quic" | "webtransport") | None => Event::NativeFlowObserved,
+        Some(_) => Event::PublicConnectionReady,
+    }
+}
+
 impl Snapshot {
     fn cause(&self, pid: &str, epoch: u64) -> Option<Departure> {
         self.departures
@@ -272,7 +282,7 @@ impl Snapshot {
                 session_engagement: SessionEngagement::Negotiating,
                 ..Default::default()
             },
-            Event::NativeFlowObserved,
+            start_event(&self.flows),
             &guards,
         ) {
             if row.effects != [connect_orchestration::Effect::JournalStartSessionIfAbsent] {
@@ -1130,3 +1140,7 @@ async fn joined_label_comes_from_the_authorized_generation() {
     drop(w);
     drop(db);
 }
+
+#[cfg(test)]
+#[path = "reconcile/browser_start.rs"]
+mod browser_start;

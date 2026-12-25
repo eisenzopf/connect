@@ -55,6 +55,7 @@ pub use runtime_successor::NativePrivateReplacement;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
+pub(in crate::peer_authority) use session_offer::session_owned;
 use session_offer::{
     attach_private_keys, held_occupant, held_slot, installed_roster, receiver_revision,
     require_private_scope,
@@ -78,6 +79,7 @@ pub use replacement_continuation::{
 mod video_restore;
 pub use video_restore::NativeVideoRestoreRead;
 mod roles;
+pub(crate) use roles::legacy_connection_counts;
 pub use roles::SessionRoleMediaRead;
 mod returns;
 pub use consultation::{NativeConsultationRead, NativeConsultationSelection};

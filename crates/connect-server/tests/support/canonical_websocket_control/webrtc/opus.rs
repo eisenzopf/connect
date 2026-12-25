@@ -391,7 +391,7 @@ async fn signed_opus_refuses_unmet_sdp_profiles_without_media_admission() {
         .await
         .unwrap();
         assert_eq!(
-            record(&f, &f.client, &operation).state,
+            settled(&f, &f.client, &operation).await.state,
             OperationState::Failed
         );
         peer.close().await.unwrap();

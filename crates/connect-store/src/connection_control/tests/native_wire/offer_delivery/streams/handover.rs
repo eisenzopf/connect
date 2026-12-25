@@ -15,6 +15,13 @@ use connect_protocol::{
 };
 
 const MOVED: &str = "new-device";
+const AGAIN: &str = "third-device";
+/// What the controlled owner says about the consulted person's devices.
+const STAYED: usize = 0;
+const ONE_MOVE: usize = 1;
+const ONE_MOVE_ENDED: usize = 2;
+const TWO_MOVES: usize = 3;
+const TWO_MOVES_ENDED: usize = 4;
 
 struct Scene {
     f: Fixture,
@@ -117,21 +124,30 @@ fn device_change(f: &Fixture, private: &str) -> Arc<AtomicUsize> {
     f.store
         .install_runtime_publications(
             move |_, _, _| {
-                if read.load(Ordering::Acquire) == 0 {
+                let state = read.load(Ordering::Acquire);
+                if state == STAYED {
                     return Ok(Some(vec![]));
                 }
-                Ok(Some(vec![crate::RuntimePublication {
-                    topology_revision: 100,
+                let twice = matches!(state, TWO_MOVES | TWO_MOVES_ENDED);
+                let live = matches!(state, ONE_MOVE | TWO_MOVES);
+                let step = |n: u64, id: &str, old: &str| crate::RuntimePublication {
+                    topology_revision: 99 + n,
                     target: ConnectionState {
-                        connection_id: MOVED.into(),
-                        generation: source.generation + 1,
+                        connection_id: id.into(),
+                        generation: source.generation + n,
                         revision: 2,
-                        replaces: Some(source.connection_id.clone()),
+                        replaces: Some(old.into()),
                         ..source.clone()
                     },
-                    current_identity: Some(owner.clone()),
+                    // Only the last device of the line can still be there.
+                    current_identity: (live && twice == (n == 2)).then(|| owner.clone()),
                     claimed_candidate: false,
-                }]))
+                };
+                let mut line = vec![step(1, MOVED, &source.connection_id)];
+                if twice {
+                    line.push(step(2, AGAIN, MOVED));
+                }
+                Ok(Some(line))
             },
             |_, _, _| panic!("a live snapshot never reads receipts"),
         )
@@ -143,10 +159,10 @@ impl Scene {
     /// Whether this member lists the consulted person, before and after a
     /// device change, and with which streams.
     fn listed(&self, member: usize) -> [bool; 2] {
-        [(0, self.private.as_str()), (1, MOVED)].map(|(moved, name)| {
+        [(STAYED, self.private.as_str()), (ONE_MOVE, MOVED)].map(|(moved, name)| {
             self.moved.store(moved, Ordering::Release);
             let items = all(&reader(&self.f), member);
-            self.moved.store(0, Ordering::Release);
+            self.moved.store(STAYED, Ordering::Release);
             let found = connections(&items)
                 .into_iter()
                 .find(|c| c.connection_id == name);
@@ -154,14 +170,14 @@ impl Scene {
                 .iter()
                 .any(|s| s.connection_id.as_deref() == Some(name));
             // The controlled move has no physical owner, so it has no stream.
-            assert_eq!(heard, found.is_some() && moved == 0, "{name}");
+            assert_eq!(heard, found.is_some() && moved == STAYED, "{name}");
             let shown = found.is_some();
             assert!(found.is_none_or(|c| c.state == "ready"));
             // The later-page check has to agree with the first capture.
             let actor = self.f.store.revalidate(&self.f.keys[member]).unwrap();
             let state = ConnectionState {
                 connection_id: name.into(),
-                replaces: (moved == 1).then(|| self.private.clone()),
+                replaces: (moved == ONE_MOVE).then(|| self.private.clone()),
                 ..connections(&all(&reader(&self.f), 2))
                     .into_iter()
                     .find(|c| c.connection_id == self.private)
@@ -175,6 +191,53 @@ impl Scene {
             assert_eq!(later, shown, "{name}: a later page disagrees");
             shown
         })
+    }
+
+    /// Whether this member sees that the private leg and its new device ended,
+    /// on the first page and on a later one.
+    fn sees_the_end(&self, member: usize) -> bool {
+        self.moved.store(ONE_MOVE_ENDED, Ordering::Release);
+        let items = all(&reader(&self.f), member);
+        self.moved.store(STAYED, Ordering::Release);
+        let first = connections(&items)
+            .into_iter()
+            .filter(|c| [self.private.as_str(), MOVED].contains(&c.connection_id.as_str()))
+            .inspect(|c| assert_eq!(c.state, "retired"))
+            .count();
+        let actor = self.f.store.revalidate(&self.f.keys[member]).unwrap();
+        let source = connections(&all(&reader(&self.f), 2))
+            .into_iter()
+            .find(|c| c.connection_id == self.private)
+            .unwrap();
+        let ended = [(&*self.private, None), (MOVED, Some(self.private.clone()))];
+        let later = ended.map(|(name, replaces)| {
+            let state = ConnectionState {
+                connection_id: name.into(),
+                state: "retired".into(),
+                replaces,
+                ..source.clone()
+            };
+            let store = &self.f.store;
+            store
+                .snapshot_connection_visible_for_test(&actor, &self.f.cid, &state)
+                .unwrap()
+        });
+        assert_eq!(later, [first == 2; 2], "a later page disagrees");
+        assert!(first == 0 || first == 2, "{first}");
+        first == 2
+    }
+
+    /// The consulted person's devices after two moves, as this member reads
+    /// them in one snapshot, and whether each is still there.
+    fn line(&self, member: usize, devices: usize) -> Vec<(String, String)> {
+        self.moved.store(devices, Ordering::Release);
+        let items = all(&reader(&self.f), member);
+        self.moved.store(STAYED, Ordering::Release);
+        connections(&items)
+            .into_iter()
+            .filter(|c| [self.private.as_str(), MOVED, AGAIN].contains(&c.connection_id.as_str()))
+            .map(|c| (c.connection_id, c.state))
+            .collect()
     }
 
     fn private(&self, when: &str) {
@@ -386,7 +449,44 @@ async fn a_consulted_person_is_listed_for_the_customer_only_after_the_confirmed_
     for member in 0..3 {
         assert_eq!(scene.listed(member), [true; 2], "public to member {member}");
     }
+    // Being public now does not disclose that the private connection ended.
+    assert_eq!(
+        [0, 1, 2].map(|m| scene.sees_the_end(m)),
+        [true, false, true]
+    );
     // Being public now does not disclose what was recorded in private.
+    assert_eq!(scene.mentions(1), 0);
+}
+
+/// A person can change device more than once while they talk in private. The
+/// customer then learns the one device that is live after the handoff, and
+/// neither the two before it nor that any of them ended.
+#[tokio::test]
+async fn two_private_moves_stay_unknown_to_the_customer_after_the_handoff_and_the_end() {
+    let scene = consulting().await;
+    let state = |id: &str, state: &str| (id.to_owned(), state.to_owned());
+    let line = |last: &str| {
+        vec![
+            state(&scene.private, "retired"),
+            state(MOVED, "retired"),
+            state(AGAIN, last),
+        ]
+    };
+    let pair = |when: &str| {
+        for member in [0, 2] {
+            assert_eq!(scene.line(member, TWO_MOVES), line("ready"), "{when}");
+            let ended = scene.line(member, TWO_MOVES_ENDED);
+            assert_eq!(ended, line("retired"), "{when}: ended");
+        }
+    };
+    pair("consulting");
+    for devices in [TWO_MOVES, TWO_MOVES_ENDED] {
+        assert!(scene.line(1, devices).is_empty(), "consulting");
+    }
+    scene.hand_over();
+    pair("handed over");
+    assert_eq!(scene.line(1, TWO_MOVES), [state(AGAIN, "ready")]);
+    assert!(scene.line(1, TWO_MOVES_ENDED).is_empty(), "the end");
     assert_eq!(scene.mentions(1), 0);
 }
 

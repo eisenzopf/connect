@@ -1,4 +1,4 @@
-//! Fresh current control for the original RTC offer after its SDP handler exits.
+//! Fresh current control for an original prepared offer after its handler exits.
 use super::*;
 
 /// Keeps the original Write interval private until both the lease and the
@@ -33,7 +33,7 @@ impl Store {
         attempt: Arc<crate::NativeOfferLease>,
         wait: &AuthorityWait,
     ) -> Result<PendingOfferActivation> {
-        let proof = self.acquire_original_offer(credential, &origin, &attempt, wait, true)?;
+        let proof = self.acquire_original_offer(credential, &origin, &attempt, wait)?;
         Ok(PendingOfferActivation {
             proof: Arc::new(proof),
             origin,
@@ -41,18 +41,6 @@ impl Store {
         })
     }
 
-    /// Fresh bounded control for the exact original WebRTC offer after its SDP
-    /// handler has released all readers. This creates neither an attempt nor
-    /// an effect. The Store-issued origin is attribution, never a saved grant.
-    pub fn resume_webrtc_offer_authority(
-        &self,
-        credential: &str,
-        origin: &NativeMediaOrigin,
-        attempt: &crate::NativeOfferLease,
-        wait: &AuthorityWait,
-    ) -> Result<PeerAuthorityGuard> {
-        self.resume_original_offer_authority(credential, origin, attempt, wait, false)
-    }
     /// One fresh current mutation interval after quarantined transport/codec
     /// preparation. Callers release every earlier reader before this boundary
     /// and retain this exact writer through Core activation and Store completion.
@@ -63,17 +51,7 @@ impl Store {
         attempt: &crate::NativeOfferLease,
         wait: &AuthorityWait,
     ) -> Result<PeerAuthorityGuard> {
-        self.resume_original_offer_authority(credential, origin, attempt, wait, true)
-    }
-    fn resume_original_offer_authority(
-        &self,
-        credential: &str,
-        origin: &NativeMediaOrigin,
-        attempt: &crate::NativeOfferLease,
-        wait: &AuthorityWait,
-        mutation: bool,
-    ) -> Result<PeerAuthorityGuard> {
-        let proof = self.acquire_original_offer(credential, origin, attempt, wait, mutation)?;
+        let proof = self.acquire_original_offer(credential, origin, attempt, wait)?;
         self.observe_original_offer(credential, origin, attempt, &proof)?;
         Ok(proof)
     }
@@ -83,12 +61,10 @@ impl Store {
         origin: &NativeMediaOrigin,
         attempt: &crate::NativeOfferLease,
         wait: &AuthorityWait,
-        mutation: bool,
     ) -> Result<PeerAuthorityGuard> {
         current_owner(self, origin)?;
         let transport = origin.intent.endpoint_transport()?;
         if !origin.matches_original_offer(attempt)
-            || (!mutation && transport != connect_protocol::provisioning::EndpointTransport::Webrtc)
             || !matches!(
                 transport,
                 connect_protocol::provisioning::EndpointTransport::Quic
@@ -116,11 +92,7 @@ impl Store {
         let wait = wait.bounded(remaining);
         let mut request = origin.binding.clone();
         request.command = PeerCommand::NativeConnectionOffer(origin.intent.clone());
-        let mode = if mutation {
-            PeerAdmissionMode::NativeOfferActivation
-        } else {
-            PeerAdmissionMode::Read
-        };
+        let mode = PeerAdmissionMode::NativeOfferActivation;
         let mut proof = self.admit_peer_authority_scoped(&request, &wait, mode)?;
         proof.limit_expiry(expires_at)?;
         Ok(proof)

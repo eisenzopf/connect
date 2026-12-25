@@ -27,6 +27,8 @@ mod selection;
 mod selector;
 mod signed;
 mod streams;
+mod transport;
+pub(in crate::peer_authority) use transport::session_owned;
 mod wake;
 pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
@@ -63,6 +65,7 @@ pub(super) struct Active {
     // slot is confirmed the current pair or handoff authorizes media.
     pending_controller: Option<RuntimeCredentialWitness>,
     stream_revision: std::sync::atomic::AtomicU64,
+    revision_changed: Arc<event_listener::Event>,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
     control: std::sync::Mutex<control_slot::ControlState>,
     // The same physical streams under every later credential. Changed only
@@ -279,10 +282,7 @@ impl SessionOfferLease {
     pub fn candidate(&self) -> Result<Arc<RuntimeCandidate>> {
         if !self.current()
             || self.active.phase.load(Ordering::Acquire) != PENDING
-            || !matches!(
-                self.active.endpoint.transport,
-                EndpointTransport::Quic | EndpointTransport::Webtransport
-            )
+            || !session_owned(&self.active.endpoint.transport)
         {
             return Err(Error::forbidden());
         }
@@ -381,6 +381,14 @@ impl SessionOfferLease {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn settle_elsewhere_for_test(&self, others: &[String]) {
+        let owner = self.origin.owner.upgrade().unwrap();
+        let cid = self.origin.conversation_id();
+        let offers = &owner.session_offers;
+        offers.settle_elsewhere_for_test(cid, others, &self.active);
+    }
+
     fn announced(&self) {
         if let Some(owner) = self.origin.owner.upgrade() {
             let cid = self.origin.conversation_id();
@@ -467,6 +475,7 @@ impl Store {
             admission: plan.generation.clone(),
             pending_controller: plan.controller.clone(),
             stream_revision: Default::default(),
+            revision_changed: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
             streams: Default::default(),

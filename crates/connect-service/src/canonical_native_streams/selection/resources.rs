@@ -14,8 +14,8 @@ impl Selection<'_> {
         // The adapter sees the envelope token. A registered child can
         // already be cancelled while that parent remains live.
         self.check_lifetime()?;
-        let staged = self
-            .native
+        let native = self.engine.native()?.clone();
+        let staged = native
             .stage_native_subscription_resources(
                 &self.runtime.core,
                 &self.id,
@@ -59,8 +59,7 @@ impl Selection<'_> {
             .ok_or_else(Error::forbidden)?;
         let receipt = self.armed.check_resumed(self.runtime, authority)?;
         self.physical.validate(&resource, authority)?;
-        let binding = self
-            .native
+        let binding = native
             .physical_source(&self.id)
             .map_err(|_| Error::forbidden())?;
         if !Arc::ptr_eq(&binding, &self.physical.binding)

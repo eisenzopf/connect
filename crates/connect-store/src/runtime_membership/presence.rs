@@ -36,12 +36,7 @@ impl RoleGrant {
     pub(crate) fn watch_media(&self, watch: &mut crate::media_authorization::Watch) {
         watch.generation(&self.role);
         watch.generation(&self.presence.life);
-        watch.listen(
-            self.presence
-                .media_changed
-                .get_or_init(Default::default)
-                .listen(),
-        );
+        watch.listen(self.presence.media_changes());
     }
     pub(crate) fn current(&self) -> bool {
         self.role.current() && self.presence.active()
@@ -114,6 +109,10 @@ impl Member {
 }
 
 impl Presence {
+    /// The next settled change. Listen before reading `active`.
+    pub(crate) fn media_changes(&self) -> event_listener::EventListener {
+        self.media_changed.get_or_init(Default::default).listen()
+    }
     pub(super) fn observe_telephone_role(self: &Arc<Self>) -> RuntimeTelephoneRole {
         RuntimeTelephoneRole {
             physical: self.clone(),

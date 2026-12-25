@@ -910,6 +910,51 @@ where
     }
 }
 
+/// Repeat a read that others already wait for until it is answered or refused.
+/// Slow storage is neither. A busy lock waits for its holder. A failed read
+/// names no holder, so it repeats once and then waits for a commit, which
+/// shows that storage works again. Two failing readers cannot wake each other.
+/// Neither may ever come, so `until` ends the wait with the last failure.
+pub(super) async fn answered<T, F, Fut>(
+    store: &connect_store::Store,
+    stop: &tokio_util::sync::CancellationToken,
+    until: tokio::time::Instant,
+    mut read: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut events = MovementWait::new(store);
+    let mut repeated = false;
+    loop {
+        events.arm()?;
+        let error = match events.turn(read()).await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if stop.is_cancelled() || tokio::time::Instant::now() >= until {
+            return Err(error);
+        }
+        let contention = error.code == "authority-busy";
+        if !contention {
+            if error.code != "storage-unavailable" {
+                return Err(error);
+            }
+            if !std::mem::replace(&mut repeated, true) {
+                tokio::task::yield_now().await;
+                continue;
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(error),
+            _ = tokio::time::sleep_until(until) => return Err(error),
+            _ = events.changed(contention) => {}
+        }
+    }
+}
+
 impl crate::Service {
     /// Server-owned provider composition over this runtime's actual native scene.
     /// Both named credentials are independently checked by the Store. This is

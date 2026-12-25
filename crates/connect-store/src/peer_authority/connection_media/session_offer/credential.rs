@@ -15,7 +15,8 @@ impl Active {
             return Err(Error::forbidden());
         }
         let slot = self.control.lock().map_err(|_| Error::storage())?;
-        if slot.held.is_some() {
+        // A private ICE attempt holds the same slot, an uncertain one too.
+        if slot.held.is_some() || slot.ice.is_some() {
             return Err(Error::new(
                 "authority-busy",
                 "An earlier control still owns this connection",
@@ -198,6 +199,7 @@ impl NativeMediaOrigin {
             admission: old.admission.clone(),
             pending_controller: old.pending_controller.clone(),
             stream_revision: revision.into(),
+            revision_changed: old.revision_changed.clone(),
             catalog: arc_swap::ArcSwapOption::new(old.catalog.load_full()),
             control: std::sync::Mutex::new(control.clone()),
             streams: old.streams.clone(),
