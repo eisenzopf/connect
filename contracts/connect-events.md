@@ -29,13 +29,17 @@ the restored high watermark. Use fresh request IDs and current grants on every r
 ## Who is alone
 
 In a snapshot, the `session_participant` item of a Participant carries `alone: true`
-while nobody else is connected to that Session in public. Otherwise the field is
-absent, which means the same as `false`. It clears when somebody joins.
+while nobody else whom the reader may see is connected to that Session in public.
+Otherwise the field is absent, which means the same as `false`. It clears when
+somebody the reader may see joins.
 
 - The live Session answers for every snapshot. The value is never stored, counted or
   sent as an event. The journal facts `session_participant_joined` and
   `session_participant_left` tell a client when to read again.
 - Only a reader who may see that Participant's item can see the field.
+- It is counted over the Participants whose items this reader gets. Somebody the
+  reader may not see changes nothing, so the field can't tell that they are
+  connected. Such a reader can see one Participant as alone while others are there.
 - It counts public connections and nothing else. A private consultation changes
   nothing: a customer on hold is not alone, and an agent whose customer has hung up is
   shown as alone while they still talk to a consultant. The field can't tell anybody

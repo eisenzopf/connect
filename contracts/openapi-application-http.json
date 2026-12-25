@@ -9007,7 +9007,7 @@
         "additionalProperties": false,
         "properties": {
           "alone": {
-            "description": "Nobody else is connected to this Session in public right now. Absent\notherwise. A private consultation never changes it.",
+            "description": "Nobody else whom this reader may see is connected to this Session in\npublic right now. Absent otherwise. A private consultation never\nchanges it.",
             "type": "boolean"
           },
           "membership_epoch": {
