@@ -58,14 +58,16 @@ the native SDK adds the UCTP profile wrapper. HTTP responses include the profile
 | health | none | installation ID, schema, profile; optional runtime readiness |
 | provider_status | conversation_id | deliveries: job/message/connector IDs, state, nullable provider_id, sms_decision and sms_grant_id |
 | call_start | request_id, conversation_id, route_id, destination: E.164 | durable call receipt |
-| call_status | conversation_id, call_id | current durable call state |
+| call_status | conversation_id, call_id | current durable call state; for an `uncertain` call also `custody`: `held` while it blocks its Conversation, else `released` |
 | call_end | request_id, conversation_id, call_id | durable end intent |
+| call_release | request_id, conversation_id, call_id, release: attestation, original_stopped, call_over, optional accepted_by_unknown | the unchanged call, no longer held; needs operation.reconcile and operation.observe |
 | session_invite | request_id, conversation_id, participant_id, media | durable invitation inside the existing conversation |
 | session_accept / session_reject / session_cancel / session_end | request_id, conversation_id, session_id, optional reason | idempotent durable session transition |
 | session_get | conversation_id, session_id | current durable session state |
 | sip_dial | request_id, conversation_id, session_id, destination: SIP URI | durable outbound SIP leg intent |
-| sip_status | conversation_id, sip_leg_id | current durable SIP leg state |
+| sip_status | conversation_id, sip_leg_id | current durable SIP leg state, with `custody` as in `call_status` |
 | sip_end | request_id, conversation_id, sip_leg_id, optional reason | durable SIP termination intent |
+| sip_release | request_id, conversation_id, sip_leg_id, release: attestation, call_over, original_stopped and optional accepted_by_unknown for a leg of another copy, without_ring_limit for a leg of this server that a restart left `uncertain` | the unchanged leg, no longer held; needs operation.reconcile and operation.observe |
 | context_view | conversation_id, limit | authorized ordered context with source provenance, watermark, omission count, and bounded provider-delivery outcomes |
 | context_deliveries | conversation_id, before: opaque cursor or null, limit | newest-first authorized delivery receipts and next cursor |
 | availability_set | request_id, available/unavailable, optional preferred_route, expires_at | expiring self-owned observation |

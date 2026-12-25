@@ -23,6 +23,7 @@ pub struct StoreCredentialBinding {
     pub(crate) may_replace: bool,
     pub(crate) may_read_operation: bool,
     pub(crate) may_cancel_operation: bool,
+    pub(crate) may_release: bool,
     principal: AuthenticatedPrincipal,
 }
 impl StoreCredentialBinding {
@@ -72,6 +73,8 @@ impl StoreCredentialBinding {
             may_replace: meta.actor.permits("connection.replace"),
             may_read_operation: meta.actor.permits("operation.get"),
             may_cancel_operation: meta.actor.permits("operation.cancel"),
+            may_release: meta.actor.permits("operation.reconcile")
+                && meta.actor.permits("operation.observe"),
             durable_keys: meta.durable_keys.map(|(tenant, principal)| {
                 connect_session_runtime::binding::DurableKeys { tenant, principal }
             }),

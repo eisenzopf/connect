@@ -38,6 +38,7 @@ fn decision() -> Evidence {
         requested: true,
         digest: [7; 32],
         at: 1234,
+        release: None,
     }
 }
 
@@ -324,6 +325,7 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
         may_replace: true,
         may_read_operation: true,
         may_cancel_operation: true,
+        may_release: true,
         expires_at: None,
     };
     let claim = PeerOperationClaim {

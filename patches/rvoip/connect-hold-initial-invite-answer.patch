@@ -1,0 +1,855 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index 8be3bfc..66019fb 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -50,7 +50,7 @@ use tracing::{debug, warn};
+ 
+ mod initial_participant;
+ pub use initial_participant::{
+-    SipInitialAnswer, SipInitialCallObservation, SipInitialParticipantContext,
++    SipInitialAnswer, SipInitialAnswerHold, SipInitialCallObservation, SipInitialParticipantContext,
+ };
+ mod device_replacement;
+ pub use device_replacement::{SipReplacementDialog, SipDeviceReplacementContext, SipDeviceReplacementSignal, SipManagedRouteRole,SipManagedRouteScope,SipFinalRouteFailure,SipFinalRouteView,SipCurrentMediaRoute,SipManagedRouteResource};
+diff --git a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+index ff6c7a4..7b10dd5 100644
+--- a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
++++ b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+@@ -182,6 +182,65 @@ impl SipInitialCallObservation {
+     }
+ }
+ 
++/// Holds back the ACK of every 2xx to one initial INVITE. The host records that
++/// the phone answered and then releases it. Without a release the library sends
++/// no ACK, and one BYE to each phone that answered at 64*T1. Dropping this
++/// releases nothing.
++pub struct SipInitialAnswerHold {
++    held: rvoip_sip_dialog::manager::InviteAnswerHold,
++    adapter: Weak<SipAdapter>,
++    session: SessionId,
++}
++impl fmt::Debug for SipInitialAnswerHold {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str("SipInitialAnswerHold(redacted)")
++    }
++}
++impl SipInitialAnswerHold {
++    /// A phone answered and waits for its ACK. The name is that of the audio
++    /// codec its answer selects, as the route will report it, or none when the
++    /// answer can't be used. Then the release still ends the call properly.
++    pub async fn answered(&self) -> Option<String> {
++        let response = self.held.answered().await;
++        let answer = std::str::from_utf8(response.body()).ok()?;
++        self.adapter
++            .upgrade()?
++            .coordinator
++            .media_adapter()
++            .audio_codec_of_uac_answer(&self.session, answer)
++            .await
++    }
++    /// The host recorded the answer. False when that was too late: nothing is
++    /// sent then.
++    pub fn release(&self) -> bool {
++        self.held.release()
++    }
++}
++impl SipInitialCallObservation {
++    /// Hold every answer to this call from before its INVITE is sent. One hold
++    /// exists for each call.
++    pub fn hold_answer(&self) -> CoreResult<SipInitialAnswerHold> {
++        let unavailable = || RvoipError::InvalidState("initial SIP answer hold unavailable");
++        let route = self.route.upgrade().ok_or_else(unavailable)?;
++        let adapter = self.adapter.upgrade().ok_or_else(unavailable)?;
++        if route.state.lock().unwrap_or_else(|p| p.into_inner()).wire
++            != SipOutboundWireState::NotStarted
++        {
++            return Err(unavailable());
++        }
++        let held = adapter
++            .coordinator
++            .dialog_adapter()
++            .hold_initial_invite_answers(&route.sip_call_id)
++            .ok_or_else(unavailable)?;
++        Ok(SipInitialAnswerHold {
++            held,
++            adapter: self.adapter.clone(),
++            session: route.session_id.clone(),
++        })
++    }
++}
++
+ struct ManagedMedia {
+     bridge: Arc<crate::media_stream::guarded::SipGuardedMedia>,
+     controller: Arc<StreamController>,
+diff --git a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+index 3da79ab..a62ee76 100644
+--- a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+@@ -4837,6 +4837,17 @@ impl DialogAdapter {
+         .await
+     }
+ 
++    /// Hold the ACK of every 2xx to the initial INVITE with this Call-ID.
++    pub(crate) fn hold_initial_invite_answers(
++        &self,
++        call_id: &str,
++    ) -> Option<rvoip_sip_dialog::manager::InviteAnswerHold> {
++        self.dialog_api
++            .dialog_manager()
++            .core()
++            .hold_invite_answers(call_id)
++    }
++
+     /// Compatibility facade for cancelling the exact pending INVITE.
+     pub async fn send_cancel(&self, session_id: &SessionId) -> Result<()> {
+         self.send_cancel_with_options(session_id, CancelRequestOptions::default())
+diff --git a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+index 5e8f4b4..453fdd0 100644
+--- a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+@@ -2576,6 +2576,33 @@ impl MediaAdapter {
+         result
+     }
+ 
++    /// The audio codec that this answer to our offer selects, by the name the
++    /// route reports once it is negotiated. This reads only: the ordinary
++    /// negotiation decides later whether the answer is taken.
++    pub(crate) async fn audio_codec_of_uac_answer(
++        &self,
++        session_id: &SessionId,
++        answer: &str,
++    ) -> Option<String> {
++        let session = self.store.get_session(session_id).await.ok()?;
++        let offer = SdpSession::from_str(exact_initial_uac_offer(&session)?).ok()?;
++        let answer = SdpSession::from_str(answer).ok()?;
++        let (payload_type, codec, sample_rate, channels) =
++            validate_uac_audio_answer(&offer, &answer, self.g729_annex_b).ok()?;
++        let unbound = SocketAddr::from(([0, 0, 0, 0], 0));
++        let negotiated = crate::session_store::state::NegotiatedConfig {
++            local_addr: unbound,
++            remote_addr: unbound,
++            codec,
++            sample_rate,
++            channels,
++            fmtp: None,
++        };
++        crate::media_stream::codec_descriptor(&negotiated, payload_type)
++            .ok()
++            .map(|(codec, _)| codec.name)
++    }
++
+     pub(crate) async fn negotiate_sdp_as_uac_lane_owned(
+         &self,
+         session: &mut SessionState,
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index f053e1c..752fe88 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -8173,6 +8173,10 @@ impl UnifiedCoordinator {
+         &self.dialog_adapter
+     }
+ 
++    pub(crate) fn media_adapter(&self) -> &Arc<MediaAdapter> {
++        &self.media_adapter
++    }
++
+     /// Send out-of-dialog MESSAGE and retry when a configured UAC auth option
+     /// can answer a 401/407 challenge.
+     pub(crate) async fn send_message_oob_with_optional_auth(
+diff --git a/crates/sip/rvoip-sip/src/lib.rs b/crates/sip/rvoip-sip/src/lib.rs
+index da5aef9..f361c5b 100644
+--- a/crates/sip/rvoip-sip/src/lib.rs
++++ b/crates/sip/rvoip-sip/src/lib.rs
+@@ -514,7 +514,7 @@ pub mod types;
+ // Peer types
+ pub use adapter::{
+     SipAdapter, SipDeviceReplacementContext, SipDeviceReplacementSignal, SipInboundContextPolicy,
+-    SipInboundContextPolicyError, SipInitialAnswer, SipInitialCallObservation,
++    SipInboundContextPolicyError, SipInitialAnswer, SipInitialAnswerHold, SipInitialCallObservation,
+     SipInitialParticipantContext,
+ };
+ pub use originate::{
+diff --git a/crates/sip/sip-dialog/src/manager/core.rs b/crates/sip/sip-dialog/src/manager/core.rs
+index 1c8c33a..6fabeb5 100644
+--- a/crates/sip/sip-dialog/src/manager/core.rs
++++ b/crates/sip/sip-dialog/src/manager/core.rs
+@@ -700,6 +700,8 @@ pub struct DialogManager {
+     /// Unlike `active_invite_failover_by_dialog`, entries remain until the
+     /// corresponding late-response tombstones are removed.
+     pub(crate) invite_failover_plans_by_dialog: Arc<DashMap<DialogId, Vec<u64>>>,
++    /// Initial INVITEs whose 2xx waits for the host's record of the answer.
++    pub(crate) invite_answer_holds: Arc<super::invite_answer_hold::InviteAnswerHolds>,
+     pub(crate) invite_failover_attempts: Arc<
+         DashMap<Arc<TransactionKey>, super::transaction_integration::InviteFailoverAttemptIndex>,
+     >,
+@@ -1130,6 +1132,7 @@ impl DialogManager {
+             )),
+             active_invite_failover_by_dialog: Arc::new(DashMap::with_capacity(index_capacity)),
+             invite_failover_plans_by_dialog: Arc::new(DashMap::with_capacity(index_capacity)),
++            invite_answer_holds: Arc::default(),
+             invite_failover_attempts: Arc::new(DashMap::with_capacity(
+                 retained_attempt_capacity.min(INITIAL_RETAINED_ATTEMPT_INDEX_CAPACITY),
+             )),
+@@ -1874,6 +1877,7 @@ impl DialogManager {
+             )),
+             active_invite_failover_by_dialog: Arc::new(DashMap::with_capacity(index_capacity)),
+             invite_failover_plans_by_dialog: Arc::new(DashMap::with_capacity(index_capacity)),
++            invite_answer_holds: Arc::default(),
+             invite_failover_attempts: Arc::new(DashMap::with_capacity(
+                 retained_attempt_capacity.min(INITIAL_RETAINED_ATTEMPT_INDEX_CAPACITY),
+             )),
+@@ -2259,7 +2263,7 @@ impl DialogManager {
+         }
+     }
+ 
+-    async fn process_global_transaction_event(&self, event: TransactionEvent) {
++    pub(crate) async fn process_global_transaction_event(&self, event: TransactionEvent) {
+         match &event {
+             TransactionEvent::StateChanged {
+                 transaction_id,
+@@ -2273,6 +2277,10 @@ impl DialogManager {
+             _ => {}
+         }
+ 
++        if self.hold_invite_answer(&event).await {
++            return;
++        }
++
+         // Response-derived NAT, Service-Route, GRUU, and outbound-flow state
+         // is protocol metadata, not a second dialog response state machine.
+         // Apply it once at the canonical transaction-event ingress, including
+diff --git a/crates/sip/sip-dialog/src/manager/invite_answer_hold.rs b/crates/sip/sip-dialog/src/manager/invite_answer_hold.rs
+new file mode 100644
+index 0000000..b7305f5
+--- /dev/null
++++ b/crates/sip/sip-dialog/src/manager/invite_answer_hold.rs
+@@ -0,0 +1,268 @@
++//! Holds back every 2xx to one initial INVITE until its host recorded the
++//! answer.
++//!
++//! An acknowledged call that its host never recorded would survive a crash
++//! unseen. So a host that keeps such a record takes a hold on the Call-ID
++//! before it sends the INVITE. While the hold is closed, nothing reads a 2xx to
++//! that INVITE: no ACK goes out for the first answer, for a repeat, for a fork
++//! or for an answer that crossed a CANCEL. [`InviteAnswerHold::release`] hands
++//! each held response to the ordinary path, which then does all of that as it
++//! always did.
++//!
++//! No worker waits. The response is kept here and its event ends. RFC 3261
++//! 13.2.2.4 asks for an ACK to each 2xx. When the host releases nothing within
++//! 64*T1 of the first one, this departs from it on purpose: each fork gets one
++//! BYE and no ACK, and the call ends as one that timed out. The far end stops
++//! repeating its 2xx at the same time (13.3.1.4).
++use super::core::DialogManager;
++use crate::transaction::{TransactionEvent, TransactionKey};
++use dashmap::{mapref::entry::Entry, DashMap};
++use rvoip_sip_core::{Method, Response};
++use std::sync::{Arc, Mutex, MutexGuard};
++use tokio::sync::watch;
++use tracing::warn;
++
++/// Forks kept for one INVITE. A further one is not acknowledged either, and its
++/// far end repeats it until the hold is released.
++const HELD_FORKS: usize = 16;
++
++pub(crate) type InviteAnswerHolds = DashMap<String, Arc<Gate>>;
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Phase {
++    /// The host has not recorded an answer.
++    Waiting,
++    /// The time is over. A 2xx gets a BYE and never an ACK.
++    Expired,
++}
++
++struct Held {
++    phase: Phase,
++    /// The deadline runs from the first 2xx, or from the loss of the host.
++    armed: bool,
++    answers: Vec<(Option<String>, TransactionEvent)>,
++}
++
++pub(crate) struct Gate {
++    held: Mutex<Held>,
++    first: watch::Sender<Option<Arc<Response>>>,
++}
++
++impl Gate {
++    fn lock(&self) -> MutexGuard<'_, Held> {
++        self.held
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner())
++    }
++}
++
++/// The host's side of a hold. Dropping it releases nothing: an answer that was
++/// not released is never acknowledged.
++pub struct InviteAnswerHold {
++    manager: DialogManager,
++    call_id: String,
++    gate: Arc<Gate>,
++}
++
++impl std::fmt::Debug for InviteAnswerHold {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("InviteAnswerHold(redacted)")
++    }
++}
++
++impl InviteAnswerHold {
++    /// The first 2xx, once there is one. It has not been acknowledged.
++    pub async fn answered(&self) -> Arc<Response> {
++        let mut first = self.gate.first.subscribe();
++        loop {
++            if let Some(response) = first.borrow_and_update().clone() {
++                return response;
++            }
++            // This hold keeps the sender alive.
++            if first.changed().await.is_err() {
++                std::future::pending::<()>().await;
++            }
++        }
++    }
++
++    /// The host recorded that this INVITE was answered. False when that came
++    /// too late, or was said before: then this sends nothing.
++    pub fn release(&self) -> bool {
++        let answers = {
++            let mut held = self.gate.lock();
++            if held.phase != Phase::Waiting || !self.manager.forget_answer_hold(self) {
++                return false;
++            }
++            std::mem::take(&mut held.answers)
++        };
++        let manager = self.manager.clone();
++        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
++            runtime.spawn(async move {
++                for (_, answer) in answers {
++                    manager.process_global_transaction_event(answer).await;
++                }
++            });
++        }
++        true
++    }
++}
++
++impl Drop for InviteAnswerHold {
++    fn drop(&mut self) {
++        let mut held = self.gate.lock();
++        if held.phase == Phase::Waiting && !held.armed {
++            held.armed = self
++                .manager
++                .arm_answer_hold(self.call_id.clone(), &self.gate);
++        }
++    }
++}
++
++impl DialogManager {
++    /// Hold every 2xx to the initial INVITE with this Call-ID. Take it before
++    /// the INVITE is sent. None when the Call-ID is held already.
++    pub fn hold_invite_answers(&self, call_id: &str) -> Option<InviteAnswerHold> {
++        let gate = Arc::new(Gate {
++            held: Mutex::new(Held {
++                phase: Phase::Waiting,
++                armed: false,
++                answers: Vec::new(),
++            }),
++            first: watch::channel(None).0,
++        });
++        match self.invite_answer_holds.entry(call_id.to_owned()) {
++            Entry::Occupied(_) => return None,
++            Entry::Vacant(entry) => entry.insert(gate.clone()),
++        };
++        Some(InviteAnswerHold {
++            manager: self.clone(),
++            call_id: call_id.to_owned(),
++            gate,
++        })
++    }
++
++    fn forget_answer_hold(&self, hold: &InviteAnswerHold) -> bool {
++        self.invite_answer_holds
++            .remove_if(&hold.call_id, |_, gate| Arc::ptr_eq(gate, &hold.gate))
++            .is_some()
++    }
++
++    /// True when this event is a 2xx that a hold took. Then nothing else may
++    /// read it.
++    pub(crate) async fn hold_invite_answer(&self, event: &TransactionEvent) -> bool {
++        let TransactionEvent::SuccessResponse {
++            transaction_id,
++            response,
++            ..
++        } = event
++        else {
++            return false;
++        };
++        if transaction_id.method() != &Method::Invite || self.invite_answer_holds.is_empty() {
++            return false;
++        }
++        let Some((call_id, gate)) = response.call_id().and_then(|call_id| {
++            let entry = self.invite_answer_holds.get(call_id.as_str())?;
++            Some((entry.key().clone(), entry.value().clone()))
++        }) else {
++            return false;
++        };
++        let tag = response.to().and_then(|to| to.tag()).map(str::to_owned);
++        {
++            let mut held = gate.lock();
++            // Released between the lookup and here.
++            if !self
++                .invite_answer_holds
++                .get(&call_id)
++                .is_some_and(|current| Arc::ptr_eq(current.value(), &gate))
++            {
++                return false;
++            }
++            if held.answers.len() >= HELD_FORKS
++                || held.answers.iter().any(|(known, _)| *known == tag)
++            {
++                return true;
++            }
++            held.answers.push((tag, event.clone()));
++            if held.phase == Phase::Waiting {
++                if !held.armed {
++                    held.armed = self.arm_answer_hold(call_id, &gate);
++                }
++                if held.answers.len() == 1 {
++                    gate.first.send_replace(Some(Arc::new(response.clone())));
++                }
++                return true;
++            }
++        }
++        self.end_unacknowledged_answer(transaction_id, response)
++            .await;
++        true
++    }
++
++    /// One protocol deadline for each INVITE that was answered and not
++    /// released. False when no runtime is left to keep it.
++    fn arm_answer_hold(&self, call_id: String, gate: &Arc<Gate>) -> bool {
++        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
++            return false;
++        };
++        let horizon = self.transaction_manager.timer_settings().t1 * 64;
++        let (manager, gate) = (self.clone(), gate.clone());
++        runtime.spawn(async move {
++            tokio::time::sleep(horizon).await;
++            let answers: Vec<_> = {
++                let mut held = gate.lock();
++                let current = manager
++                    .invite_answer_holds
++                    .get(&call_id)
++                    .is_some_and(|current| Arc::ptr_eq(current.value(), &gate));
++                if !current {
++                    return;
++                }
++                held.phase = Phase::Expired;
++                held.answers.iter().map(|(_, e)| e.clone()).collect()
++            };
++            let mut first = None;
++            for answer in &answers {
++                if let TransactionEvent::SuccessResponse {
++                    transaction_id,
++                    response,
++                    ..
++                } = answer
++                {
++                    first.get_or_insert_with(|| transaction_id.clone());
++                    manager
++                        .end_unacknowledged_answer(transaction_id, response)
++                        .await;
++                }
++            }
++            if let Some(transaction_id) = first {
++                manager.fail_unacknowledged_invite(&transaction_id).await;
++            }
++            // Forks may still repeat their 2xx for as long again.
++            tokio::time::sleep(horizon).await;
++            manager
++                .invite_answer_holds
++                .remove_if(&call_id, |_, current| Arc::ptr_eq(current, &gate));
++        });
++        true
++    }
++
++    async fn end_unacknowledged_answer(
++        &self,
++        transaction_id: &TransactionKey,
++        response: &Response,
++    ) {
++        if let Err(error) = self
++            .start_bye_for_late_invite_success(transaction_id, response)
++            .await
++        {
++            warn!(
++                error_class = error.diagnostic_class(),
++                "Failed to end an answered INVITE that was never acknowledged"
++            );
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/sip/sip-dialog/src/manager/invite_answer_hold/tests.rs b/crates/sip/sip-dialog/src/manager/invite_answer_hold/tests.rs
+new file mode 100644
+index 0000000..baea736
+--- /dev/null
++++ b/crates/sip/sip-dialog/src/manager/invite_answer_hold/tests.rs
+@@ -0,0 +1,299 @@
++use super::*;
++use crate::dialog::{Dialog, DialogId, DialogState};
++use crate::manager::transaction_integration::CandidateWirePlan;
++use crate::transaction::{timer::TimerSettings, TransactionManager};
++use rvoip_sip_core::{
++    builder::{SimpleRequestBuilder, SimpleResponseBuilder},
++    Message, StatusCode,
++};
++use rvoip_sip_transport::{resolver::ResolvedTarget, transport::TransportType, Transport};
++use std::{net::SocketAddr, time::Duration};
++
++const T1: Duration = Duration::from_millis(20);
++const CALL_ID: &str = "held-answer";
++
++#[derive(Debug, Default)]
++struct Wire(Mutex<Vec<(Method, Option<String>)>>);
++
++impl Wire {
++    fn sent(&self, method: Method) -> Vec<String> {
++        self.0
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(sent, _)| *sent == method)
++            .map(|(_, tag)| tag.clone().unwrap_or_default())
++            .collect()
++    }
++}
++
++#[async_trait::async_trait]
++impl Transport for Wire {
++    fn local_addr(&self) -> rvoip_sip_transport::Result<SocketAddr> {
++        Ok("127.0.0.1:5060".parse().unwrap())
++    }
++    async fn send_message(
++        &self,
++        message: Message,
++        _: SocketAddr,
++    ) -> rvoip_sip_transport::Result<()> {
++        if let Message::Request(request) = message {
++            let tag = request.to().and_then(|to| to.tag()).map(str::to_owned);
++            self.0.lock().unwrap().push((request.method(), tag));
++        }
++        Ok(())
++    }
++    async fn close(&self) -> rvoip_sip_transport::Result<()> {
++        Ok(())
++    }
++    fn is_closed(&self) -> bool {
++        false
++    }
++}
++
++struct Call {
++    manager: DialogManager,
++    wire: Arc<Wire>,
++    dialog: DialogId,
++    transaction: TransactionKey,
++    hold: InviteAnswerHold,
++}
++
++impl Call {
++    async fn dial() -> Self {
++        let wire = Arc::new(Wire::default());
++        let (_incoming, incoming) = tokio::sync::mpsc::channel(16);
++        let timers = TimerSettings {
++            t1: T1,
++            ..TimerSettings::default()
++        };
++        let (transactions, mut events) =
++            TransactionManager::new_with_config(wire.clone(), incoming, Some(16), Some(timers))
++                .await
++                .unwrap();
++        tokio::spawn(async move { while events.recv().await.is_some() {} });
++        let manager = DialogManager::new(Arc::new(transactions), "127.0.0.1:5060".parse().unwrap())
++            .await
++            .unwrap();
++        let hold = manager.hold_invite_answers(CALL_ID).unwrap();
++        assert!(manager.hold_invite_answers(CALL_ID).is_none());
++
++        let (dialog, transaction) = invite(&manager, CALL_ID).await;
++        Self {
++            manager,
++            wire,
++            dialog,
++            transaction,
++            hold,
++        }
++    }
++
++    async fn answer(&self, tag: &str) {
++        let invite = self
++            .manager
++            .transaction_manager
++            .original_request(&self.transaction)
++            .await
++            .unwrap()
++            .unwrap();
++        let response = SimpleResponseBuilder::response_from_request(&invite, StatusCode::Ok, None)
++            .to("Bob", "sip:bob@example.com", Some(tag))
++            .contact("sip:bob@127.0.0.1:5094", None)
++            .build();
++        self.manager
++            .process_global_transaction_event(TransactionEvent::SuccessResponse {
++                transaction_id: self.transaction.clone(),
++                response,
++                need_ack: true,
++                source: "127.0.0.1:5094".parse().unwrap(),
++            })
++            .await;
++    }
++
++    fn sent(&self, method: Method) -> Vec<String> {
++        self.wire.sent(method)
++    }
++}
++
++async fn invite(manager: &DialogManager, call_id: &str) -> (DialogId, TransactionKey) {
++    let mut dialog = Dialog::new(
++        call_id.into(),
++        "sip:alice@example.com".parse().unwrap(),
++        "sip:bob@example.com".parse().unwrap(),
++        Some("alice".into()),
++        None,
++        true,
++    );
++    dialog.state = DialogState::Early;
++    let id = dialog.id.clone();
++    manager.store_dialog(dialog).await.unwrap();
++    let invite = SimpleRequestBuilder::new(Method::Invite, "sip:bob@example.com")
++        .unwrap()
++        .from("Alice", "sip:alice@example.com", Some("alice"))
++        .to("Bob", "sip:bob@example.com", None)
++        .contact("sip:alice@127.0.0.1:5060", None)
++        .call_id(call_id)
++        .cseq(1)
++        .via("127.0.0.1:5060", "UDP", Some(&format!("z9hG4bK-{call_id}")))
++        .max_forwards(70)
++        .build();
++    let target = ResolvedTarget::immediate("127.0.0.1:5094".parse().unwrap(), TransportType::Udp);
++    let (transaction, _) = manager
++        .send_request_with_candidate_wire_plan(
++            invite,
++            vec![target],
++            Some(&id),
++            CandidateWirePlan::default(),
++        )
++        .await
++        .unwrap();
++    (id, transaction)
++}
++
++async fn soon(what: &str, condition: impl Fn() -> bool) {
++    for _ in 0..600 {
++        if condition() {
++            return;
++        }
++        tokio::time::sleep(Duration::from_millis(5)).await;
++    }
++    panic!("never happened: {what}");
++}
++
++#[tokio::test]
++async fn nothing_is_acknowledged_before_the_host_released_the_answer() {
++    let call = Call::dial().await;
++    let hold = &call.hold;
++    tokio::time::timeout(T1, hold.answered())
++        .await
++        .expect_err("nobody answered yet");
++    call.answer("first").await;
++    call.answer("fork").await;
++    for _ in 0..3 {
++        // Repeats of both, as the far end sends them.
++        call.answer("first").await;
++        call.answer("fork").await;
++    }
++    let first = hold.answered().await;
++    assert_eq!(first.to().and_then(|to| to.tag()), Some("first"));
++    assert!(call.sent(Method::Ack).is_empty());
++    assert!(call.sent(Method::Bye).is_empty());
++    let state = || call.manager.get_dialog_state(&call.dialog).unwrap();
++    assert_eq!(state(), DialogState::Early);
++
++    assert!(hold.release());
++    assert!(!hold.release());
++    soon("the fork ends", || call.sent(Method::Bye) == ["fork"]).await;
++    let mut acks = call.sent(Method::Ack);
++    acks.sort();
++    assert_eq!(acks, ["first", "fork"]);
++    assert_eq!(state(), DialogState::Confirmed);
++
++    // From here on the ordinary path answers a repeat.
++    call.answer("first").await;
++    assert_eq!(call.sent(Method::Ack).len(), 3);
++    assert_eq!(call.sent(Method::Bye), ["fork"]);
++    assert!(call.manager.invite_answer_holds.is_empty());
++}
++
++#[tokio::test]
++async fn an_answer_that_is_never_released_gets_one_bye_and_no_ack() {
++    let call = Call::dial().await;
++    call.answer("first").await;
++    call.answer("fork").await;
++    tokio::time::sleep(T1 * 32).await;
++    assert!(call.sent(Method::Bye).is_empty());
++    soon("both forks end", || call.sent(Method::Bye).len() >= 2).await;
++    // The host stored the answer too late.
++    assert!(!call.hold.release());
++    call.answer("first").await;
++    call.answer("late fork").await;
++    soon("a late fork ends", || {
++        call.sent(Method::Bye).contains(&"late fork".to_owned())
++    })
++    .await;
++    let mut ended = call.sent(Method::Bye);
++    ended.dedup();
++    assert_eq!(ended, ["first", "fork", "late fork"]);
++    assert!(call.sent(Method::Ack).is_empty());
++    tokio::time::sleep(T1 * 70).await;
++    assert!(call.manager.invite_answer_holds.is_empty());
++}
++
++#[tokio::test]
++async fn a_host_that_went_away_leaves_the_invite_held() {
++    let call = Call::dial().await;
++    let Call {
++        manager,
++        wire,
++        dialog,
++        transaction,
++        hold,
++    } = call;
++    drop(hold);
++    let call = Call {
++        hold: manager.hold_invite_answers("another-call").unwrap(),
++        manager,
++        wire,
++        dialog,
++        transaction,
++    };
++    call.answer("first").await;
++    soon("the call ends", || call.sent(Method::Bye) == ["first"]).await;
++    assert!(call.sent(Method::Ack).is_empty());
++}
++
++#[tokio::test]
++async fn an_answer_that_crossed_a_cancel_waits_too() {
++    let call = Call::dial().await;
++    call.manager
++        .cancel_invite_transaction_with_dialog(&call.transaction)
++        .await
++        .unwrap();
++    call.answer("first").await;
++    assert!(call.sent(Method::Ack).is_empty());
++    assert!(
++        !call
++            .manager
++            .invite_cancel_bye_is_causally_ready(&call.dialog)
++            .await
++    );
++    assert!(call.hold.release());
++    soon("the ACK", || call.sent(Method::Ack) == ["first"]).await;
++
++    let call = Call::dial().await;
++    call.manager
++        .cancel_invite_transaction_with_dialog(&call.transaction)
++        .await
++        .unwrap();
++    call.answer("first").await;
++    let settled = || {
++        call.manager
++            .wire_unknown_invite_has_terminal_failure(&call.dialog)
++    };
++    assert!(!settled().await);
++    soon("the BYE", || call.sent(Method::Bye) == ["first"]).await;
++    // The teardown has nothing left to wait for.
++    tokio::time::sleep(T1).await;
++    assert!(settled().await);
++    assert!(call.sent(Method::Ack).is_empty());
++}
++
++/// One worker reads the events of many calls in turn. The held answer ends its
++/// own event at once, and the next call is answered as if nothing was held.
++#[tokio::test]
++async fn a_held_answer_does_not_keep_the_worker_from_another_call() {
++    let mut call = Call::dial().await;
++    tokio::time::timeout(T1 * 5, call.answer("held"))
++        .await
++        .expect("the held answer kept its worker");
++    (call.dialog, call.transaction) = invite(&call.manager, "another-call").await;
++    call.answer("other").await;
++    assert_eq!(call.sent(Method::Ack), ["other"]);
++    assert_eq!(
++        call.manager.get_dialog_state(&call.dialog).unwrap(),
++        DialogState::Confirmed
++    );
++    assert!(call.hold.release());
++    soon("the held call", || call.sent(Method::Ack).len() == 2).await;
++}
+diff --git a/crates/sip/sip-dialog/src/manager/mod.rs b/crates/sip/sip-dialog/src/manager/mod.rs
+index 3f04b4b..a0ad087 100644
+--- a/crates/sip/sip-dialog/src/manager/mod.rs
++++ b/crates/sip/sip-dialog/src/manager/mod.rs
+@@ -15,6 +15,7 @@ pub mod unified;
+ // Helper modules for dialog operations
+ pub mod dialog_operations;
+ pub mod identity_verify;
++pub mod invite_answer_hold;
+ pub mod message_routing;
+ pub mod outbound_flow;
+ pub mod protocol_handlers;
+@@ -44,6 +45,7 @@ pub use identity_verify::{
+     PassportClaimSummary, SharedSigner, SharedVerifier, SignerErrorKind, VerificationOutcome,
+     VerificationPolicy,
+ };
++pub use invite_answer_hold::InviteAnswerHold;
+ pub use message_routing::{DialogMatcher, MessageRouter};
+ pub use protocol_handlers::{MethodHandler, ProtocolHandlers};
+ pub use request_lifecycle::RequestLifecycle;
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+index 22cd583..8022aad 100644
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -3994,6 +3994,22 @@ impl DialogManager {
+         }
+     }
+ 
++    /// End an INVITE whose 2xx was never acknowledged and got a BYE instead.
++    /// A CANCEL that crossed it has nothing left to wait for, as after a 487.
++    pub(crate) async fn fail_unacknowledged_invite(&self, transaction_id: &TransactionKey) {
++        if let Some(claim) = self
++            .invite_failover_attempts
++            .get(transaction_id)
++            .and_then(|attempt| attempt.cancel_terminal_delivery.claim())
++        {
++            claim.commit();
++        }
++        self.process_global_transaction_event(TransactionEvent::TransactionTimeout {
++            transaction_id: transaction_id.clone(),
++        })
++        .await;
++    }
++
+     async fn emit_invite_internal_failure(
+         &self,
+         dialog_id: DialogId,
+@@ -4145,7 +4161,7 @@ impl DialogManager {
+         })
+     }
+ 
+-    async fn start_bye_for_late_invite_success(
++    pub(crate) async fn start_bye_for_late_invite_success(
+         &self,
+         invite_transaction: &TransactionKey,
+         response: &Response,

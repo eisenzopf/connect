@@ -487,6 +487,38 @@
         ],
         "type": "string"
       },
+      "Input_CopiedCallRelease": {
+        "additionalProperties": false,
+        "description": "Ends the hold on a call that another copy of this installation accepted, in\na server opened from its backup, or on a SIP leg that a crash of this server\nleft uncertain. The call stays `uncertain`, nothing is sent, and this server\nnever dials or ends the call because of it.",
+        "properties": {
+          "accepted_by_unknown": {
+            "description": "The caller knows that the call does not say which server accepted it,\nand `original_stopped` speaks for every server that may have.",
+            "type": "boolean"
+          },
+          "attestation": {
+            "description": "What the caller knows about the call: 1 to 512 bytes, no control\ncharacters. It is kept as the caller's claim and not shown to others.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "call_over": {
+            "description": "Nobody is on this call any more: it has ended, or it was never answered\nand its phone can no longer ring. A carrier can keep\na call up after the server stopped. Without this the release is\nrefused, also after a takeover.",
+            "type": "boolean"
+          },
+          "original_stopped": {
+            "description": "The original server is stopped or no longer has the call. Without this\nthe release is refused, unless an operator recorded for this copy that\nit takes over from the original. Leave it out for a leg that this\nserver dialled itself.",
+            "type": "boolean"
+          },
+          "without_ring_limit": {
+            "description": "Only for a SIP leg that this server dialled itself, before a restart:\nthe caller knows that it was dialled without a ring limit.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attestation"
+        ],
+        "type": "object"
+      },
       "Input_CreateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -520,6 +552,33 @@
         "required": [
           "policy",
           "initial_participants"
+        ],
+        "type": "object"
+      },
+      "Input_CustodyRelease": {
+        "additionalProperties": false,
+        "description": "Ends what the server still holds for a telephone call lost in a restart.\nThe call's recorded outcome does not change, and nothing is sent.",
+        "properties": {
+          "attestation": {
+            "description": "What the caller knows about the call: 1 to 512 bytes, no control\ncharacters. It is kept as the caller's claim and not shown to others.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "expected_revision": {
+            "description": "The revision of the call that this decision was made for.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "without_ring_limit": {
+            "description": "The caller knows that this call was dialled without a ring limit.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "attestation"
         ],
         "type": "object"
       },
@@ -1127,6 +1186,7 @@
                 "type": "string"
               },
               "evidence_id": {
+                "description": "Evidence recorded earlier. Absent for `unresolved`.",
                 "type": "string"
               },
               "operation_id": {
@@ -1134,6 +1194,17 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/Input_ReconcileOutcome"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Input_CustodyRelease"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Present for `unresolved`, and only then."
               },
               "target_operation_id": {
                 "type": "string"
@@ -1143,8 +1214,7 @@
               "action",
               "operation_id",
               "target_operation_id",
-              "outcome",
-              "evidence_id"
+              "outcome"
             ],
             "type": "object"
           }
@@ -1247,12 +1317,21 @@
         ]
       },
       "Input_ReconcileOutcome": {
-        "enum": [
-          "completed",
-          "cancelled",
-          "failed"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "completed",
+              "cancelled",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "unresolved",
+            "description": "The recorded outcome stays. Only what the server holds ends.",
+            "type": "string"
+          }
+        ]
       },
       "Input_ReplacementVideo": {
         "additionalProperties": false,
@@ -3052,6 +3131,36 @@
           },
           {
             "additionalProperties": false,
+            "description": "End the hold on a call that another copy of this installation accepted.",
+            "properties": {
+              "call_id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "call_release",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/Input_CopiedCallRelease"
+              },
+              "request_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "request_id",
+              "conversation_id",
+              "call_id",
+              "release"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "conversation_id": {
                 "type": "string"
@@ -3287,6 +3396,36 @@
               "request_id",
               "conversation_id",
               "sip_leg_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "End the hold on a SIP leg that another copy of this installation accepted.",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "sip_release",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/Input_CopiedCallRelease"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "sip_leg_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "request_id",
+              "conversation_id",
+              "sip_leg_id",
+              "release"
             ],
             "type": "object"
           },
@@ -4225,6 +4364,17 @@
           "conversation_id": {
             "type": "string"
           },
+          "custody": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Output_CallCustody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only a status read of an uncertain call shows this: whether it still\nblocks its Conversation, or no longer does."
+          },
           "destination": {
             "type": "string"
           },
@@ -4271,6 +4421,21 @@
           "ended_reason"
         ],
         "type": "object"
+      },
+      "Output_CallCustody": {
+        "description": "It says nothing about the outcome or about the phone.",
+        "oneOf": [
+          {
+            "const": "held",
+            "description": "A connection slot, and the Session or Conversation cannot finish.",
+            "type": "string"
+          },
+          {
+            "const": "released",
+            "description": "Someone released it. The slot is free again.",
+            "type": "string"
+          }
+        ]
       },
       "Output_Capabilities": {
         "description": "Current caller-visible routes and permissions for a resolved participant.",
@@ -5027,6 +5192,33 @@
           "revision",
           "closed",
           "policy"
+        ],
+        "type": "object"
+      },
+      "Output_CustodyRelease": {
+        "additionalProperties": false,
+        "description": "Ends what the server still holds for a telephone call lost in a restart.\nThe call's recorded outcome does not change, and nothing is sent.",
+        "properties": {
+          "attestation": {
+            "description": "What the caller knows about the call: 1 to 512 bytes, no control\ncharacters. It is kept as the caller's claim and not shown to others.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "expected_revision": {
+            "description": "The revision of the call that this decision was made for.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "without_ring_limit": {
+            "description": "The caller knows that this call was dialled without a ring limit.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "attestation"
         ],
         "type": "object"
       },
@@ -6726,6 +6918,7 @@
                 "type": "string"
               },
               "evidence_id": {
+                "description": "Evidence recorded earlier. Absent for `unresolved`.",
                 "type": "string"
               },
               "operation_id": {
@@ -6733,6 +6926,17 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/Output_ReconcileOutcome"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Output_CustodyRelease"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Present for `unresolved`, and only then."
               },
               "target_operation_id": {
                 "type": "string"
@@ -6742,8 +6946,7 @@
               "action",
               "operation_id",
               "target_operation_id",
-              "outcome",
-              "evidence_id"
+              "outcome"
             ],
             "type": "object"
           }
@@ -6876,6 +7079,17 @@
           "created_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "custody": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Output_CallCustody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the server still holds for a telephone call lost in a restart.\nAbsent for every other operation."
           },
           "effects": {
             "items": {
@@ -8630,12 +8844,21 @@
         "type": "object"
       },
       "Output_ReconcileOutcome": {
-        "enum": [
-          "completed",
-          "cancelled",
-          "failed"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "completed",
+              "cancelled",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "unresolved",
+            "description": "The recorded outcome stays. Only what the server holds ends.",
+            "type": "string"
+          }
+        ]
       },
       "Output_ReconciliationReference": {
         "additionalProperties": false,
@@ -9375,6 +9598,17 @@
           "created_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "custody": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Output_CallCustody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only a status read of an uncertain leg shows this: whether it still\nblocks its Conversation, or no longer does."
           },
           "destination": {
             "type": "string"
@@ -11366,6 +11600,36 @@
         ],
         "type": "object"
       },
+      "Request_call_release": {
+        "additionalProperties": false,
+        "description": "End the hold on a call that another copy of this installation accepted.",
+        "properties": {
+          "call_id": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "op": {
+            "const": "call_release",
+            "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/Input_CopiedCallRelease"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "request_id",
+          "conversation_id",
+          "call_id",
+          "release"
+        ],
+        "type": "object"
+      },
       "Request_sip_status": {
         "additionalProperties": false,
         "properties": {
@@ -11384,6 +11648,36 @@
           "op",
           "conversation_id",
           "sip_leg_id"
+        ],
+        "type": "object"
+      },
+      "Request_sip_release": {
+        "additionalProperties": false,
+        "description": "End the hold on a SIP leg that another copy of this installation accepted.",
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "op": {
+            "const": "sip_release",
+            "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/Input_CopiedCallRelease"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "sip_leg_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "request_id",
+          "conversation_id",
+          "sip_leg_id",
+          "release"
         ],
         "type": "object"
       },
@@ -12594,6 +12888,36 @@
           },
           {
             "additionalProperties": false,
+            "description": "End the hold on a call that another copy of this installation accepted.",
+            "properties": {
+              "call_id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "call_release",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/Input_CopiedCallRelease"
+              },
+              "request_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "request_id",
+              "conversation_id",
+              "call_id",
+              "release"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "conversation_id": {
                 "type": "string"
@@ -12829,6 +13153,36 @@
               "request_id",
               "conversation_id",
               "sip_leg_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "End the hold on a SIP leg that another copy of this installation accepted.",
+            "properties": {
+              "conversation_id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "sip_release",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/Input_CopiedCallRelease"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "sip_leg_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "request_id",
+              "conversation_id",
+              "sip_leg_id",
+              "release"
             ],
             "type": "object"
           },
@@ -13309,7 +13663,13 @@
             "$ref": "#/components/schemas/Request_call_status"
           },
           {
+            "$ref": "#/components/schemas/Request_call_release"
+          },
+          {
             "$ref": "#/components/schemas/Request_sip_status"
+          },
+          {
+            "$ref": "#/components/schemas/Request_sip_release"
           },
           {
             "$ref": "#/components/schemas/Request_context_view"
@@ -14854,6 +15214,11 @@
       "response_kind": null
     },
     {
+      "selector": "call_release",
+      "supported": true,
+      "response_kind": "call"
+    },
+    {
       "selector": "session_invite",
       "supported": false,
       "response_kind": null
@@ -14897,6 +15262,11 @@
       "selector": "sip_end",
       "supported": false,
       "response_kind": null
+    },
+    {
+      "selector": "sip_release",
+      "supported": true,
+      "response_kind": "sip_leg"
     },
     {
       "selector": "context_view",
@@ -14977,7 +15347,7 @@
     "crates/connect-protocol/examples/application_http_schema.rs": "8d75682cc96f62ee45f3caec605cdce7e97db3e1b819102a1bdf974e05d946ab",
     "crates/connect-protocol/examples/check_ice_restart_offer.rs": "25d6d67af68fd2686491810ca6976f6a5cf07f29c00eae0d5903315b4a116382",
     "crates/connect-protocol/examples/enrollment_schema.rs": "a7538cdfa8560bb67582a571f70ee6a2796e1e3765b2fb99b27e6217d815ca3f",
-    "crates/connect-protocol/src/application_api.rs": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7",
+    "crates/connect-protocol/src/application_api.rs": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346",
     "crates/connect-protocol/src/attachments.rs": "77ab58a48700c9950f936314c097dd2c20a82c32b74e8468e5891b759412b7cb",
     "crates/connect-protocol/src/canonical_discovery.rs": "1fc644fa5e2cf6b0ab6011e60bb65a2e1b2d521c91477927fcaf3665ad824366",
     "crates/connect-protocol/src/canonical_http.rs": "bfce1e17098887fd322f70d8060073b1514756df26a7c18088c6a4f2d0f8d36e",
@@ -14991,7 +15361,7 @@
     "crates/connect-protocol/src/events/provider_call.rs": "f16ef81dc64621dc05a5cedf49112ea9f0a71bf6cbd10273e6ab8c091ca6a9bd",
     "crates/connect-protocol/src/events.rs": "79a3983e29efdbdb51c107d42ca0e2f4e98c968cc3a84d11e6172e56b3eff7cd",
     "crates/connect-protocol/src/incoming_contacts.rs": "f46b4702132ea27213a09c66a9e2ebf91fce2607090e0f006456812cdca3485d",
-    "crates/connect-protocol/src/lib.rs": "490cbb5182ad3b3311dec9dd95ff047a781a1018c669cec3b0f45a9960637534",
+    "crates/connect-protocol/src/lib.rs": "b1851bb0619070afbdccad5cd39e0a37ff8c952db4ef1041021ae25404e13479",
     "crates/connect-protocol/src/media_diagnostics.rs": "5dc1e277f7d606b3b14a559421d257456ff8a531c35d33aa8f000e457ed3a553",
     "crates/connect-protocol/src/media_profile.rs": "76f11be195ae22cb3b1e4fed25804af14e73ff2f6a8512664cafb024dd7efc54",
     "crates/connect-protocol/src/membership.rs": "2d090361c2f18774b5f191a2a65492e6caa2e3d433dc138426030877f952d247",
@@ -15031,7 +15401,7 @@
     "crates/connect-protocol/src/tasks/principal.rs": "15fd3964780deb097cbdb6ca8cce6410b9856e20a6e59a76594352a169a59548",
     "crates/connect-protocol/src/tasks/request.rs": "9def8ad3c4297b05fdfaab0824f2e077dc0d58840b7d09f01ae64323ddb82018",
     "crates/connect-protocol/src/tasks/validation.rs": "2e39602776e6da4850a94c4ea803b5ebdbdb8252377b791d48a35e871a053197",
-    "crates/connect-protocol/src/transitions.rs": "0872094c820201288027fe1beef173fa40b13a90b03836181e2cec554aa244de",
+    "crates/connect-protocol/src/transitions.rs": "e3f07439432df96b977c8f787d02e9502027766abc6d4bf6b9c2e786b45b474e",
     "crates/connect-protocol/src/user_delegation.rs": "208746e9ffac0bae03bdd6fa2177a9801d7dca273f56458c820e2e656e22b35a",
     "crates/connect-protocol/src/video_profile.rs": "d1b626fb37196a0c4eb974d7db12aa6c11031a94a51bddca478d388cd65c356c",
     "crates/connect-protocol/src/webrtc_ice_restart/offer/negotiated.rs": "cc07caa3e052cdd26056fe90bf968cf7618b07fa2ace343449b3714eb335e7e0",

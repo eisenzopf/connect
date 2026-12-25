@@ -342,6 +342,7 @@ impl Original {
                 problem: self.problem.clone(),
                 effects: vec![],
                 causal_event_ids: vec![],
+                custody: None,
                 events_omitted: 0,
             },
             tenant: a.tenant.clone(),

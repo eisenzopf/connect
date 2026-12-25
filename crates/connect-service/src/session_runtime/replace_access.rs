@@ -57,6 +57,19 @@ impl Caller {
                 }
                 Ok(())
             }
+            OperationAction::Reconcile {
+                operation_id,
+                target_operation_id,
+                release: Some(_),
+                ..
+            } if self.may_release => {
+                id(operation_id)?;
+                id(target_operation_id)?;
+                if operation_id == target_operation_id || !claim.action.well_formed() {
+                    return Err(Error::new("invalid-request", "Invalid release decision"));
+                }
+                Ok(())
+            }
             _ => Err(Error::forbidden()),
         }
     }

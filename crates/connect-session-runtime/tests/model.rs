@@ -30,6 +30,7 @@ fn startup_accepts_only_the_compiler_input() {
         include_bytes!("../../../orchestration/history/v3-reconciliation.yaml").as_slice(),
         include_bytes!("../../../orchestration/history/v3-before-membership.yaml").as_slice(),
         include_bytes!("../../../orchestration/history/v3-before-contact-pairing.yaml").as_slice(),
+        include_bytes!("../../../orchestration/history/v3-before-lost-calls.yaml").as_slice(),
         changed.as_slice(),
         &CHART[1..],
         &[],

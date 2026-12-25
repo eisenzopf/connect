@@ -348,6 +348,9 @@ export class MediaChannel {
                 if (e.observation !== null) {
                     if (!job.key ||
                         !exact(e.observation, [
+                            ...(Object.hasOwn(Object(e.observation), "custody")
+                                ? ["custody"]
+                                : []),
                             "key",
                             "state",
                             "revision",

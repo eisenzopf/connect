@@ -125,6 +125,9 @@ pub struct OperationRecord {
     /// The capacity reservation this operation took when it was accepted, if
     /// any.
     pub reservation: Option<Reservation>,
+    /// An attributed `custody.release` decision ended what this operation
+    /// held. Its outcome stays Unknown and nothing is held again.
+    pub released: bool,
 }
 
 /// The capacity entry an operation took when it was accepted. Tenant and kind

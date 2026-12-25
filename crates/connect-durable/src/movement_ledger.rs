@@ -282,6 +282,12 @@ impl Ledger {
             .filter(|r| r.row.state.is_open() || r.row.state == OperationState::Unknown)
             .map(|r| r.row.clone())
     }
+    pub(crate) fn telephone_dials(&self) -> impl Iterator<Item = EffectRecord> + '_ {
+        self.attempts
+            .values()
+            .filter(|(_, e)| e.provider == Provider::SipReplace && e.state != EffectState::Failed)
+            .map(|(_, e)| e.clone())
+    }
     pub(crate) fn unfinished_effects(&self) -> impl Iterator<Item = EffectRecord> + '_ {
         self.attempts
             .values()

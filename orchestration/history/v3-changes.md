@@ -347,7 +347,7 @@ same correlated witness as `ORCH-OPERATION/applied` and finishes the original
 operation. `unknown` keeps its rule: no row leaves it, so it may be written
 only once the confirmation can no longer arrive.
 
-The [previous release](v3-before-abort-applied.yaml) keeps its first 265
+The [release before it](v3-before-abort-applied.yaml) keeps its first 265
 transition rows intact. Original handoff records for its SHA-256
 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
 remain readable under the release catalog.
@@ -423,3 +423,62 @@ The [previous release](v3-before-handoff-heard.yaml) keeps its 287 transition
 rows intact. Original handoff records for its SHA-256
 `d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722`
 remain readable under the release catalog.
+
+## December 25 · Calls lost in a restart
+
+These rows were written on December 23 as rows 267 to 274 and got their
+numbers when they were joined with the two releases above.
+
+Rows 291–296 serve ALIGN-029. The
+[settlement design](../../docs/developer/telephone-unknown-settlement.md)
+explains them. A lost call is one whose dial was sent by an earlier runtime
+and never retired. What this installation holds for it and what happened to
+it are separate facts, so no row here assigns `Operation.effect`.
+
+- `capacity-release-known` and `capacity-live-started` replace
+  `capacity-release` and `capacity-live` under new event names. The earlier
+  rows also accepted an `unknown` hold with no check of who ends it. They stay
+  in the history and are listed in `history_only`.
+- `custody-release` ends an `unknown` hold on an attributed decision. It needs
+  current authority, a lost call, the end of its ringing time and attributed
+  evidence. `Capacity.hold` becomes the new last value `released`, which no
+  row leaves.
+- `restart-connected` holds a lost call that had been answered.
+  `restart-connected-released` and `restart-unknown-released` keep a release
+  at every later restart.
+
+`custody-release` and both `restart-connected` rows have no caller in the
+product yet. The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
+checks every guard and shows that an `unknown` hold has no other way out.
+
+The [previous release](v3-before-lost-calls.yaml) keeps its 290
+transition rows intact. Original handoff records for its SHA-256
+`d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4`
+remain readable under the release catalog.
+
+## December 25 · Calls another copy accepted
+
+Row 297 serves ALIGN-029 for a restored backup. The
+[addendum](../../docs/developer/telephone-release-addendum.md) explains it. The
+original of a restored copy may still be on the call or dial it later, so the
+end of a ringing time proves nothing. `custody-release-copy` therefore has its
+own event and never reads a clock. It needs current authority, a call that a
+named other copy accepted (or one that names no copy, if the person accepts
+that explicitly), the statement that the original server is stopped or
+no longer has the call, the statement that the call itself is over
+(`callOver`), and attributed evidence. A recorded takeover can stand in for the
+statement about the server and never for the one about the call, because a
+carrier can keep the call up without the server. It assigns no
+`Operation.effect`.
+
+The [lost call test](../../crates/connect-orchestration/tests/lost_calls.rs)
+checks every guard, and that neither release accepts the other's facts.
+
+Row 298, `custody-release-unanswered`, is the only release that no person
+decides. Jonathan allowed it on December 23 for unanswered calls only. It needs a
+lost call, the end of its ringing time, no recorded answer under the rule that an
+answer is stored before its ACK (`unanswered`), and a dial made by this very copy
+(`dialledHere`). It has its own event, so no person's statement stands in for a
+missing fact. `currentAuthority` and `attributedEvidence` are missing on purpose.
+The [design](../../docs/developer/telephone-unanswered-release.md) keeps it
+switched off for each phone line until a check on that line passed.

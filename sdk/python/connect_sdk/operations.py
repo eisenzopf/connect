@@ -162,6 +162,22 @@ class Operations(TaskOperations, ABC):
         return self.request({"op": "call_end", "request_id": request_id,
                              "conversation_id": conversation_id, "call_id": call_id})["data"]
 
+    def call_release(self, request_id, conversation_id, call_id, attestation,
+                     original_stopped, call_over, accepted_by_unknown=False):
+        """End the hold on a call that another copy of the installation accepted.
+
+        The call stays uncertain and nothing is sent. Pass original_stopped=True
+        only when the original server is stopped or no longer has it, and
+        call_over=True only when the call has ended or can no longer ring.
+        """
+        release = {"attestation": attestation, "original_stopped": original_stopped,
+                   "call_over": call_over}
+        if accepted_by_unknown:
+            release["accepted_by_unknown"] = True
+        return self.request({"op": "call_release", "request_id": request_id,
+                             "conversation_id": conversation_id, "call_id": call_id,
+                             "release": release})["data"]
+
     def session_invite(self, request_id, conversation_id, participant_id, media):
         return self.request({"op": "session_invite", "request_id": request_id,
                              "conversation_id": conversation_id,
@@ -202,6 +218,29 @@ class Operations(TaskOperations, ABC):
         return self.request({"op": "sip_end", "request_id": request_id,
                              "conversation_id": conversation_id,
                              "sip_leg_id": sip_leg_id})["data"]
+
+    def sip_release(self, request_id, conversation_id, sip_leg_id, attestation,
+                    original_stopped, call_over, accepted_by_unknown=False,
+                    without_ring_limit=False):
+        """End the hold on a SIP leg that this server can't settle itself.
+
+        Another copy of the installation accepted it, or a restart of this
+        server left it uncertain. For the second kind pass
+        original_stopped=False and without_ring_limit=True.
+
+        The SIP leg stays uncertain and nothing is sent. Pass original_stopped=True
+        only when the original server is stopped or no longer has it, and
+        call_over=True only when the call has ended or can no longer ring.
+        """
+        release = {"attestation": attestation, "original_stopped": original_stopped,
+                   "call_over": call_over}
+        if accepted_by_unknown:
+            release["accepted_by_unknown"] = True
+        if without_ring_limit:
+            release["without_ring_limit"] = True
+        return self.request({"op": "sip_release", "request_id": request_id,
+                             "conversation_id": conversation_id, "sip_leg_id": sip_leg_id,
+                             "release": release})["data"]
 
     def context_view(self, conversation_id, limit=100):
         return self.request({"op": "context_view", "conversation_id": conversation_id,

@@ -314,7 +314,9 @@ Administrative mutations return the same typed `Operation[Json]` interface for
 status, readiness and completion. The original Rust kind validates the
 provisioning outcome; Python exposes its immutable JSON. Cancellation and
 reconciliation create distinct `Operation[DecisionReceipt]` decisions and retain
-their original target. Stable record, key, scope and submitted uncertainty fences
+their original target. A telephone call that the server lost in a restart shows
+`custody` as `held`; `release_lost_call()` ends that and leaves its outcome as
+recorded ([operations.md](operations.md)). Stable record, key, scope and submitted uncertainty fences
 apply. No automatic retry or configuration reload occurs.
 
 On an explicitly constructed administrative client,

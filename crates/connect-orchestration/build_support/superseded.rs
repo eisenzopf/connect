@@ -84,9 +84,11 @@ pub fn validate(
 
 /// The December 14 correction also retires one V3 selector. The rules for a
 /// person who is gone from a private consultation retire ten V3 rows and two
-/// V2 rows, and the rule that private audio was heard before a handoff retires
-/// two more. These exact reviewed inputs may remain in the historical tables
-/// but no caller of the service interpreter or typed steps may dispatch them.
+/// V2 rows, the rule that private audio was heard before a handoff retires
+/// two more, and the lost call rules (ALIGN-029) retire two that let an unknown
+/// hold end unguarded. These exact reviewed inputs may remain in the historical
+/// tables but no caller of the service interpreter or typed steps may dispatch
+/// them.
 pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String>, String> {
     let list: List = serde_json::from_slice(list).map_err(|e| e.to_string())?;
     let reviewed = [
@@ -109,6 +111,8 @@ pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String
         "ORCH-RETURN/restored",
         "ORCH-HANDOFF/begin-linked",
         "ORCH-HANDOFF/begin-linked-ephemeral",
+        "ORCH-OPERATION/capacity-release",
+        "ORCH-OPERATION/capacity-live",
     ];
     let replacements = [
         "ORCH-INVITE/solo",
@@ -127,6 +131,8 @@ pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String
         "ORCH-RETURN/restored-remote-alone-consultant-gone",
         "ORCH-RETURN/restored-with-agent",
         "ORCH-RETURN/restored-with-agent-consultant-gone",
+        "ORCH-OPERATION/capacity-release-known",
+        "ORCH-OPERATION/capacity-live-started",
     ];
     if list.history_only != reviewed
         || !reviewed.iter().all(|id| active.contains(*id))

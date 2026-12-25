@@ -20,7 +20,7 @@ impl Directory {
             && call.core.as_deref() == Some(phone.runtime_connection_id())
             && call.call.as_deref() == Some(phone.sip_call_id())
             && call.ready.is_some()
-            && call.retired.is_none()
+            && !call.gone()
             && call.accepted
             && call.state == OperationState::Completed)
             .then_some(call)
@@ -251,7 +251,10 @@ pub(crate) fn captured(
     {
         return Ok(Some(Captured::Mismatch));
     }
+    // A release ends this installation's connection, as a retirement does. A
+    // consultation can then still return. It claims nothing of the far end.
     let result = match (&child.retired, &child.closure) {
+        (None, None) if child.released.is_some() => Captured::Retired,
         (None, None) => Captured::Live {
             revision: connected["stream_revision"]
                 .as_u64()

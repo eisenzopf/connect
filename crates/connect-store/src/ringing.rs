@@ -3,8 +3,9 @@
 //! the limit here.
 use std::time::Duration;
 
-/// The longest time any outgoing call may ring. Change it here only.
-pub const LONGEST_RING: Duration = Duration::from_secs(180);
+/// The longest time any outgoing call may ring. A lost call without a recorded
+/// limit counts the same time, so the number is kept with that rule.
+pub const LONGEST_RING: Duration = Duration::from_secs(connect_call_settlement::DEFAULT_RING_LIMIT);
 
 /// The whole seconds that the first INVITE of a call states when `left` remains
 /// until the call must be answered.

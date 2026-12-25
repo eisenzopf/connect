@@ -1185,6 +1185,7 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
         problem: None,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     };
     let claim = PeerOperationClaim {

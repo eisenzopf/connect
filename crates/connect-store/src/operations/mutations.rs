@@ -26,6 +26,8 @@ pub(super) fn apply(
         | Operation::ContactPairingRevoke { .. }
         | Operation::SipDial { .. }
         | Operation::SipEnd { .. }
+        | Operation::SipRelease { .. }
+        | Operation::CallRelease { .. }
         | Operation::CallStart { .. }
         | Operation::CallEnd { .. } => Err(connect_protocol::Error::storage()),
         Operation::SessionInvite { .. }

@@ -11,6 +11,7 @@ mod artifacts;
 mod availability;
 mod connector_observations;
 mod connector_registry;
+mod copied_calls;
 mod contacts;
 mod context;
 mod discovery;
@@ -64,6 +65,7 @@ mod transitions;
 pub use transitions::consultation_owner::{
     ConsultationCommand, ConsultationOwner, ConsultationRecord, ConsultationTurn,
 };
+pub use transitions::private_execution::sip::custody::refusal as lost_call_refusal;
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,

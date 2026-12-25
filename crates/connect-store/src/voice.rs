@@ -62,6 +62,14 @@ pub(crate) fn get(c: &Connection, conversation: &str, id: &str) -> Result<Call> 
     }
     Ok(row.call)
 }
+/// The call as its readers see it.
+pub(crate) fn status(c: &Connection, conversation: &str, id: &str) -> Result<Call> {
+    let custody = journal::required(c)?.row(id)?.custody();
+    Ok(Call {
+        custody,
+        ..get(c, conversation, id)?
+    })
+}
 impl Store {
     /// Immutable operator binding. Enable/disable is the only in-place change.
     pub fn configure_voice_route(&self, operator: &str, value: &VoiceRoute) -> Result<()> {
@@ -588,6 +596,7 @@ impl Store {
             state: incoming.state.clone(),
             provider_id: Some(incoming.provider_id.clone()),
             ended_reason: incoming.ended_reason.clone(),
+            custody: None,
             end_requested: false,
         };
         index.import(

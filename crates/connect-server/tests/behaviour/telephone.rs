@@ -2299,6 +2299,7 @@ async fn an_invitation_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_
         route_reference: ROUTE_REFERENCE.into(),
         sip_authority: peer.address.to_string(),
         timeout_seconds: 12,
+        release_unanswered: false,
     };
     let trunk = peer.trunk();
     load_telephone(&mut host, vec![], vec![policy], Some(trunk)).await;

@@ -577,6 +577,7 @@ fn old_operation_decisions_without_an_owner_are_refused_and_record_nothing() {
             target_operation_id: "failed".into(),
             outcome: ReconcileOutcome::Failed,
             evidence_id: proof.clone(),
+            release: None,
         })
     });
 }

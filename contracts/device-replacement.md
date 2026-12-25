@@ -583,7 +583,9 @@ repeats no attempt. It closes every move that an earlier process left unfinished
   failed record.
 - If a device signal, a takeover or a call may have been sent, the move and that
   attempt become `unknown`. The move keeps its reserved capacity, also after
-  further restarts, and no retry sends it again. A begun call is never
+  further restarts, and no retry sends it again. For a move to a phone, its
+  original owner can end that with an attributed release through
+  `operation.reconcile`. The move stays `unknown`, and nothing is sent. A begun call is never
   redialled. Start-up finds it by its recorded Call-ID and only counts it in the
   log. The dead process cannot cancel the call, so the INVITE itself limits the
   ringing: its `Expires` value tells the phone to give up. See

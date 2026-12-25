@@ -354,7 +354,9 @@ impl Store {
             .collect();
         for (id, cid) in calls {
             let row = index.row(&id)?;
-            if matches!(row.call.state.as_str(), "starting" | "ending") {
+            // A call queued in another copy is not sent here, so it holds nothing.
+            let unsent = row.call.state == "pending" && row.foreign(&index.copy);
+            if unsent || matches!(row.call.state.as_str(), "starting" | "ending") {
                 let held = self.runtime_conversation_authority(|_| Ok(vec![cid.clone()]))?;
                 let mut c = self.connection_with_authority(&held)?;
                 let tx = c
@@ -366,6 +368,7 @@ impl Store {
                     return Err(conflict());
                 }
                 current.call.state = "uncertain".into();
+                current.released |= unsent;
                 current.observe_end();
                 index.save(self, tx, current, true, i64::MAX)?;
             }

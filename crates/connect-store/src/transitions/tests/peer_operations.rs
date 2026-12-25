@@ -684,6 +684,7 @@ fn canonical_operation_cancel_replay_and_attributed_reconciliation_share_current
         target_operation_id: "target".into(),
         outcome: ReconcileOutcome::Cancelled,
         evidence_id: evidence.clone(),
+        release: None,
     };
     let PeerCommand::Operation(claim) = &mut request.command else {
         panic!()
@@ -740,6 +741,7 @@ fn canonical_operation_cancel_replay_and_attributed_reconciliation_share_current
         target_operation_id: "target".into(),
         outcome: ReconcileOutcome::Cancelled,
         evidence_id: format!("obs_{}", uuid::Uuid::new_v4()),
+        release: None,
     };
     assert!(f
         .store

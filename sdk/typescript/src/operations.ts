@@ -2,6 +2,7 @@ import type { SnapshotQuery, EventQuery, ObservationQuery } from "./events.js";
 import { TaskOperations } from "./task_operations.js";
 import { ConnectError } from "./errors.js";
 import type {
+    CopiedCallRelease,
     MembershipRequest,
     ArtifactLink,
     ConversationCreate,
@@ -368,6 +369,21 @@ export abstract class Operations extends TaskOperations {
             call_id,
         });
     }
+    /** End the hold on a call that another copy of the installation accepted. */
+    callRelease(
+        request_id: string,
+        conversation_id: string,
+        call_id: string,
+        release: CopiedCallRelease,
+    ) {
+        return this.data("call", {
+            op: "call_release",
+            request_id,
+            conversation_id,
+            call_id,
+            release,
+        });
+    }
     sessionInvite(
         request_id: string,
         conversation_id: string,
@@ -468,6 +484,22 @@ export abstract class Operations extends TaskOperations {
             request_id,
             conversation_id,
             sip_leg_id,
+        });
+    }
+    /** End the hold on a SIP leg that another copy of the installation
+     * accepted, or that a restart of this server left uncertain. */
+    sipRelease(
+        request_id: string,
+        conversation_id: string,
+        sip_leg_id: string,
+        release: CopiedCallRelease,
+    ) {
+        return this.data("sip_leg", {
+            op: "sip_release",
+            request_id,
+            conversation_id,
+            sip_leg_id,
+            release,
         });
     }
     contextView(conversation_id: string, limit = 100) {

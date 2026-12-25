@@ -1,4 +1,5 @@
 //! Own configured telephone agent, using the original canonical Session invite.
+mod answer;
 mod changes;
 pub(crate) mod policy;
 mod private_candidate;
@@ -24,6 +25,9 @@ use tokio_util::sync::CancellationToken;
 pub struct InitialTelephoneRoute {
     pub policy: InitialTelephonePolicy,
     pub originate: SipOriginateContext,
+    /// The operator's check of a trunk: no answer is recorded, so none is
+    /// acknowledged either.
+    pub withhold_ack: bool,
 }
 impl std::fmt::Debug for InitialTelephoneRoute {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -105,6 +109,51 @@ impl LastAttempt {
             _ = woken => {}
         }
         true
+    }
+}
+/// Repeat one durable write of an owned call. Unavailable storage waits for the
+/// next commit or release. Storage can also recover without either, so the
+/// deadline makes one last attempt. The step never dials or admits.
+async fn until_stored<T: Send + 'static>(
+    store: &Arc<connect_store::Store>,
+    stops: [&CancellationToken; 2],
+    deadline: tokio::time::Instant,
+    step: impl Fn(&connect_store::Store) -> Result<T> + Send + Sync + 'static,
+) -> Result<T> {
+    let step = Arc::new(step);
+    let mut events = crate::canonical_consultation::MovementWait::new(store);
+    let mut attempts = LastAttempt::new(deadline);
+    loop {
+        events.arm()?;
+        let scope = events.release_scope();
+        let (store, step) = (store.clone(), step.clone());
+        let (result, mut turn) = crate::canonical_consultation::store_call(move || {
+            Ok(crate::canonical_consultation::in_scope(scope, || {
+                connect_store::Store::contended_attempt(|| step(&store))
+            }))
+        })
+        .await?;
+        let error = match result {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if !matches!(
+            error.code.as_str(),
+            "storage-unavailable" | "capacity-exceeded" | "authority-busy"
+        ) {
+            return Err(error);
+        }
+        let woken = async {
+            tokio::select! { biased;
+                _ = turn.released(), if turn.blocked() => {}
+                _ = events.changed(true) => {}
+            }
+        };
+        tokio::select! { biased;
+            _ = stops[0].cancelled() => return Err(Error::forbidden()),
+            _ = stops[1].cancelled() => return Err(Error::forbidden()),
+            again = attempts.next(woken) => if !again { return Err(error) },
+        }
     }
 }
 struct Active {
@@ -550,11 +599,20 @@ impl Runner {
             .media
             .register_initial_telephone(&leg)
             .map_err(|_| Error::forbidden())?;
+        // From before the INVITE until the call is over: also an answer that
+        // crosses a cancel is recorded before the library acknowledges it.
+        let recorder = answer::Recorder::start(
+            &runtime.media.store,
+            observer.hold_answer().map_err(|_| Error::forbidden())?,
+            signal.clone(),
+            route.withhold_ack,
+        );
         let result = self
             .call(
                 &runtime,
                 prepared,
                 observer.clone(),
+                &recorder,
                 leg.clone(),
                 writer,
                 deadline,
@@ -579,6 +637,7 @@ impl Runner {
             .core
             .end_connection(leg.connection(), EndReason::Normal)
             .await;
+        recorder.finish().await;
         let absent = Absence {
             observer: observer.clone(),
         };
@@ -606,6 +665,7 @@ impl Runner {
         runtime: &Arc<Runtime>,
         prepared: rvoip_core::orchestrator::PreparedOutboundConnection,
         observer: Arc<SipInitialCallObservation>,
+        recorder: &answer::Recorder,
         leg: Arc<policy::Leg>,
         writer: Arc<write::InviteAuthority>,
         deadline: tokio::time::Instant,
@@ -646,6 +706,12 @@ impl Runner {
             ).await
         }
             .map_err(|error| { tracing::debug!(target:"connect_service::initial_telephone",?error,"Owned initial activation refused"); Error::forbidden() })?;
+        let answer::Stored {
+            accepted: recorded,
+            codec: planned,
+        } = recorder.stored(deadline, &cancel).await?;
+        // The ACK was allowed after that write. Only then does the library
+        // report the answer and start the media.
         let answer = observer
             .wait_answered(deadline, cancel.clone())
             .await
@@ -658,18 +724,9 @@ impl Runner {
         let codec = observer
             .negotiated_audio_codec()
             .map_err(|_| Error::forbidden())?;
-        let capture = leg
-            .signal
-            .capture_answer(answer.external_reference().expose_secret(), &codec.name)?;
-        let store = runtime.media.store.clone();
-        let recorded = crate::canonical_consultation::store_call(move || {
-            if private {
-                store.record_private_initial_telephone_answer(&capture)
-            } else {
-                store.record_initial_telephone_answer(&capture)
-            }
-        })
-        .await?;
+        if !codec.name.eq_ignore_ascii_case(&planned) {
+            return Err(Error::forbidden());
+        }
         let origin = recorded.media.ok_or_else(|| {
             Error::new(
                 &recorded
@@ -784,49 +841,22 @@ impl Runner {
         leg.admitted.set(joined).map_err(|_| Error::forbidden())?;
         // Core admission is already observed. Retain this exact owned leg and
         // retry only its durable metadata, never originate/admit a second call.
-        // The call is live here: unavailable storage waits for the next commit
-        // or release. Storage can also recover without either, so the setup
-        // deadline makes one last attempt before the normal teardown.
-        let store = runtime.media.store.clone();
-        let mut events = crate::canonical_consultation::MovementWait::new(&store);
-        let mut attempts = LastAttempt::new(deadline);
-        loop {
-            events.arm()?;
-            let scope = events.release_scope();
-            let store = store.clone();
-            let saved = origin.clone();
-            let ready = policy::Ready { leg: leg.clone() };
-            let (result, mut turn) = crate::canonical_consultation::store_call(move || {
-                Ok(crate::canonical_consultation::in_scope(scope, || {
-                    connect_store::Store::contended_attempt(|| {
-                        if private {
-                            store.record_private_initial_telephone_connected(saved, &ready)
-                        } else {
-                            store.record_initial_telephone_connected(saved, &ready)
-                        }
-                    })
-                }))
-            })
-            .await?;
-            let Err(error) = result else { break };
-            if !matches!(
-                error.code.as_str(),
-                "storage-unavailable" | "capacity-exceeded" | "authority-busy"
-            ) {
-                return Err(error);
-            }
-            let woken = async {
-                tokio::select! { biased;
-                    _ = turn.released(), if turn.blocked() => {}
-                    _ = events.changed(true) => {}
+        // The call is live here, so this waits for the storage.
+        let ready_leg = policy::Ready { leg: leg.clone() };
+        let saved = origin.clone();
+        until_stored(
+            &runtime.media.store,
+            [&runtime.stop, &leg.cancel],
+            deadline,
+            move |store| {
+                if private {
+                    store.record_private_initial_telephone_connected(saved.clone(), &ready_leg)
+                } else {
+                    store.record_initial_telephone_connected(saved.clone(), &ready_leg)
                 }
-            };
-            tokio::select! { biased;
-                _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
-                _ = leg.cancel.cancelled() => return Err(Error::forbidden()),
-                again = attempts.next(woken) => if !again { return Err(error) },
-            }
-        }
+            },
+        )
+        .await?;
         if !private {
             // NotReady may mean that Core has not selected a publisher yet.
             // Its selection hint is registered before each attempt.
@@ -835,7 +865,7 @@ impl Runner {
                 .staged_media_selection_clock(&sid)
                 .map_err(|_| Error::forbidden())?
                 .notifier();
-            let mut events = crate::canonical_consultation::MovementWait::new(&store);
+            let mut events = crate::canonical_consultation::MovementWait::new(&runtime.media.store);
             loop {
                 let selected = selection.notified();
                 tokio::pin!(selected);

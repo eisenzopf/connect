@@ -475,7 +475,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
     }
     commands.restore_budget(owner)?;
     controls.restore_budget(owner);
-    private.install(owner, signer.clone());
+    private.install(owner, signer.clone())?;
     let _ = index.set(Ledger {
         commands,
         signer,

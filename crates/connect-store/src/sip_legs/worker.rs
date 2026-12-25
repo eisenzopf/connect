@@ -121,13 +121,19 @@ impl Store {
     }
     pub fn recover_sip_legs(&self) -> Result<usize> {
         let index = self.telephone()?.sip.clone();
-        let pending: Vec<_> = index
-            .read()?
-            .legs
-            .values()
-            .filter(|r| matches!(r.leg.state.as_str(), "starting" | "active" | "ending"))
-            .map(|r| (r.leg.id.clone(), r.digest))
-            .collect();
+        // A leg queued in another copy is not dialled here, so it holds nothing.
+        let pending: Vec<_> = {
+            let rows = index.read()?;
+            rows.legs
+                .values()
+                .filter(|r| match r.leg.state.as_str() {
+                    "starting" | "active" | "ending" => true,
+                    "pending" => r.foreign(&rows.copy),
+                    _ => false,
+                })
+                .map(|r| (r.leg.id.clone(), r.digest))
+                .collect()
+        };
         let mut count = 0;
         for (id, digest) in pending {
             self.with_sip_leg(&index, &id, |db, row| {

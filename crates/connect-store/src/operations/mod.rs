@@ -328,14 +328,14 @@ fn execute_context(
     }
     if matches!(
         operation,
-        Operation::SipDial { .. } | Operation::SipEnd { .. }
+        Operation::SipDial { .. } | Operation::SipEnd { .. } | Operation::SipRelease { .. }
     ) {
         current_actor(c, actor)?;
         return crate::sip_legs::stage(c, store, actor, operation, resources, &digest, context);
     }
     if matches!(
         operation,
-        Operation::CallStart { .. } | Operation::CallEnd { .. }
+        Operation::CallStart { .. } | Operation::CallEnd { .. } | Operation::CallRelease { .. }
     ) {
         current_actor(c, actor)?;
         return crate::voice::journal::stage(

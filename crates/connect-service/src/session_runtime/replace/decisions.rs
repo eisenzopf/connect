@@ -1,6 +1,7 @@
 //! Private operation.cancel decisions for runtime-owned offers, controls and
-//! replacements. The target remains authoritative for its own physical outcome.
+//! replacements, and releases of lost telephone moves (see `custody`). The target remains authoritative for its own physical outcome.
 //! Current admission of that exact target is required on every read and retry.
+use super::custody;
 use super::{DurableKeys, DurableSink, OperationKey, ReplaceCarriers, ReplaceMedia, Replacer};
 use crate::session_runtime::{
     durable_binding::DurableBinding,
@@ -11,14 +12,14 @@ use connect_durable::{
     Durable, Error as Storage,
 };
 use connect_protocol::{
-    transitions::{id, OperationAction, OperationRecord, OperationState},
+    transitions::{id, CallCustody, OperationAction, OperationRecord, OperationState},
     Error, Result,
 };
 use connect_store::PeerOperationClaim;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -58,20 +59,23 @@ impl Signal {
 // media payload, result or live owner is captured in a decision.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Evidence {
+pub(super) struct Evidence {
     version: u8,
     tenant: String,
     owner: String,
-    operation: String,
-    target: String,
-    target_record: String,
+    pub(super) operation: String,
+    pub(super) target: String,
+    pub(super) target_record: String,
     target_k: i64,
-    conversation: String,
-    session: String,
-    state: OperationState,
+    pub(super) conversation: String,
+    pub(super) session: String,
+    pub(super) state: OperationState,
     requested: bool,
     digest: [u8; 32],
-    at: i64,
+    pub(super) at: i64,
+    /// Present when the decision ends custody instead of asking to cancel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<Box<custody::Release>>,
 }
 
 impl Evidence {
@@ -112,12 +116,24 @@ impl Evidence {
                     return Err(conflict());
                 }
             }
+            OperationAction::Reconcile {
+                target_operation_id,
+                release: Some(_),
+                ..
+            } if caller.may_release => {
+                if target_operation_id != &self.target || digest(claim)? != self.digest {
+                    return Err(conflict());
+                }
+            }
             _ => return Err(Error::forbidden()),
         }
         self.record()
     }
 
     fn record(&self) -> Result<OperationRecord> {
+        if let Some(release) = &self.release {
+            return Ok(custody::receipt(self, release));
+        }
         crate::session_runtime::replace_submit::decision_record(
             &self.operation,
             &self.target,
@@ -156,6 +172,22 @@ impl Evidence {
 pub(crate) struct Snapshot(Arc<HashMap<OperationKey, Arc<Evidence>>>);
 
 impl Snapshot {
+    #[cfg(test)]
+    pub(super) fn alter(&mut self, change: impl Fn(&mut custody::Release)) {
+        for saved in Arc::make_mut(&mut self.0).values_mut() {
+            if let Some(release) = Arc::make_mut(saved).release.as_deref_mut() {
+                change(release);
+            }
+        }
+    }
+
+    /// Every committed release: target, time in Unix seconds, and evidence.
+    pub(super) fn releases(&self) -> impl Iterator<Item = (i64, i64, &custody::Release)> {
+        self.0
+            .values()
+            .filter_map(|saved| Some((saved.target_k, saved.at, saved.release.as_deref()?)))
+    }
+
     pub(crate) fn restore(
         &mut self,
         entry: &Entry,
@@ -235,7 +267,14 @@ impl Snapshot {
             }
             _ => true,
         };
+        // Only a move with no recorded outcome can have been released. The
+        // start-up recovery checks the release against the dial itself.
+        let released = saved.release.is_none()
+            || (saved.state == OperationState::Unknown
+                && target.command == Command::ConnectionReplace
+                && target.status()? == Status::Unknown);
         if !consistent
+            || !released
             || initiator != &saved.owner
             || target.op.get() != saved.target_k
             || ids.encode(target.op) != saved.target_record
@@ -266,6 +305,10 @@ pub(super) struct Index {
     settled: HashMap<OperationKey, Arc<Evidence>>,
     pending: HashMap<OperationKey, String>,
     limit: u64,
+    /// Telephone moves an earlier runtime left unknown.
+    pub(super) lost: custody::Lost,
+    /// Moves with a release being written. An unresolved commit stays here.
+    releasing: HashSet<String>,
 }
 
 impl Index {
@@ -301,6 +344,15 @@ impl Index {
                 "Cancellation receipts full",
             ));
         }
+        if proposed.release.is_some() {
+            let record = &proposed.target_record;
+            if self.custody(record) != Some(CallCustody::Held) {
+                return Err(custody::already());
+            }
+            if !self.releasing.insert(record.clone()) {
+                return Err(busy());
+            }
+        }
         self.pending
             .insert(key.clone(), proposed.target_record.clone());
         Ok(None)
@@ -308,10 +360,16 @@ impl Index {
 }
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
-    pub(in crate::session_runtime) fn install_decisions(&self, recovered: Snapshot, limit: u64) {
+    pub(in crate::session_runtime) fn install_decisions(
+        &self,
+        recovered: Snapshot,
+        limit: u64,
+        lost: custody::Lost,
+    ) {
         *self.decisions.lock().unwrap_or_else(|e| e.into_inner()) = Index {
             recovered,
             limit,
+            lost,
             ..Index::default()
         };
     }
@@ -321,7 +379,7 @@ fn busy() -> Error {
     Error::new("authority-busy", "Cancellation decision in progress")
 }
 
-fn conflict() -> Error {
+pub(super) fn conflict() -> Error {
     Error::new(
         "conflict",
         "Cancellation intent disagrees with the original",
@@ -329,18 +387,27 @@ fn conflict() -> Error {
 }
 
 pub(crate) fn digest(claim: &PeerOperationClaim) -> Result<[u8; 32]> {
-    let OperationAction::Cancel {
-        target_operation_id,
-        reason,
-        ..
-    } = &claim.action
-    else {
-        return Err(Error::forbidden());
+    let normalized = match &claim.action {
+        OperationAction::Cancel {
+            target_operation_id,
+            reason,
+            ..
+        } => serde_json::json!({
+            "type": "operation.cancel", "cid": claim.conversation_id, "sid": claim.session_id,
+            "connid": claim.connection_id, "operation_id": target_operation_id, "reason": reason,
+        }),
+        OperationAction::Reconcile {
+            target_operation_id,
+            outcome,
+            release: Some(release),
+            ..
+        } => serde_json::json!({
+            "type": "operation.reconcile", "cid": claim.conversation_id, "sid": claim.session_id,
+            "connid": claim.connection_id, "operation_id": target_operation_id,
+            "outcome": outcome, "release": release,
+        }),
+        _ => return Err(Error::forbidden()),
     };
-    let normalized = serde_json::json!({
-        "type": "operation.cancel", "cid": claim.conversation_id, "sid": claim.session_id,
-        "connid": claim.connection_id, "operation_id": target_operation_id, "reason": reason,
-    });
     let body = serde_jcs::to_vec(&normalized).map_err(|_| Error::storage())?;
     Ok(Sha256::digest(body).into())
 }
@@ -405,7 +472,12 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
     ) -> Result<Option<OperationRecord>> {
         let operation = match &claim.action {
             OperationAction::Get { operation_id }
-            | OperationAction::Cancel { operation_id, .. } => operation_id,
+            | OperationAction::Cancel { operation_id, .. }
+            | OperationAction::Reconcile {
+                operation_id,
+                release: Some(_),
+                ..
+            } => operation_id,
             _ => return Ok(None),
         };
         let Some(saved) = self.decision(&caller.key(operation)?)? else {
@@ -440,12 +512,25 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
         }
         let key = caller.key(operation_id)?;
         let now = chrono::Utc::now().timestamp();
-        let record = cancel_reply(operation_id, &target, now)?;
-        let evidence = Arc::new(Evidence {
+        // Refuse a target that has not registered the request.
+        cancel_reply(operation_id, &target, now)?;
+        let evidence = Arc::new(self.evidence(&key, claim, target, now, None)?);
+        self.commit(key, evidence, current, signal).await
+    }
+
+    pub(super) fn evidence(
+        &self,
+        key: &OperationKey,
+        claim: &PeerOperationClaim,
+        target: OperationRecord,
+        now: i64,
+        release: Option<Box<custody::Release>>,
+    ) -> Result<Evidence> {
+        Ok(Evidence {
             version: 1,
             tenant: key.tenant.clone(),
             owner: key.owner.clone(),
-            operation: operation_id.clone(),
+            operation: key.operation.clone(),
             target: target.operation_id,
             target_k: self
                 .carriers
@@ -462,7 +547,18 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
             requested: target.cancel_requested,
             digest: digest(claim)?,
             at: now,
-        });
+            release,
+        })
+    }
+
+    pub(super) async fn commit(
+        &self,
+        key: OperationKey,
+        evidence: Arc<Evidence>,
+        current: Fence,
+        signal: Signal,
+    ) -> Result<OperationRecord> {
+        let record = evidence.record()?;
         let fact = evidence.fact(key.keys).map_err(|_| Error::storage())?;
         let ledger = self.carriers.decisions.clone();
         {
@@ -491,9 +587,15 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
             // Unresolved commits stay fenced until verified restart.
             if !matches!(committed, Err(Storage::Storage | Storage::Closed)) {
                 index.pending.remove(&key);
+                if evidence.release.is_some() {
+                    index.releasing.remove(&evidence.target_record);
+                }
             }
             match committed {
                 Ok(_) => {
+                    if evidence.release.is_some() {
+                        index.mark_released(&evidence.target_record);
+                    }
                     index.settled.insert(key, evidence);
                     drop(index);
                     signal.publish();

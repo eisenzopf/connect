@@ -108,7 +108,16 @@ async fn production_sigkill_sip_submission_keeps_external_uncertainty_without_re
     submitted("ES256").await;
 }
 
-async fn submitted(algorithm: &str) {
+/// A server process that has dialled one ringing phone.
+struct Victim {
+    child: Child,
+    peer: PeerSip,
+    prepared: Prepared,
+    workspace: std::path::PathBuf,
+    // Last: the files outlive the process that uses them.
+    temp: Scratch,
+}
+async fn dialled(algorithm: &str) -> Victim {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -157,6 +166,106 @@ async fn submitted(algorithm: &str) {
     *peer.ledger.lock().unwrap() = Some(prepared.config.database.clone());
     std::fs::write(temp.path().join("proceed"), b"go").unwrap();
     until(|| peer.unique() == 1 && temp.path().join("submitted.json").exists()).await;
+    Victim {
+        child,
+        peer,
+        prepared,
+        workspace: workspace.to_owned(),
+        temp,
+    }
+}
+
+fn operation_of(prepared: &Prepared, peer: &PeerSip) -> (rusqlite::Connection, String) {
+    let db = rusqlite::Connection::open_with_flags(
+        &prepared.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let call = peer.calls.lock().unwrap()[0].clone();
+    (db, call)
+}
+
+/// The phone picked up, the store was busy, and the server died. The phone was
+/// never acknowledged, so it gives up, and the journal shows no answer. Its BYE
+/// after a restart gets a 481.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_a_server_killed_before_the_answer_is_stored_sent_no_ack() {
+    let mut victim = dialled("EdDSA").await;
+    let (db, call) = operation_of(&victim.prepared, &victim.peer);
+    victim
+        .peer
+        .acks_need_record
+        .store(true, std::sync::atomic::Ordering::Release);
+    let lock = rusqlite::Connection::open(&victim.prepared.config.database).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    victim.peer.answer("phone").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    victim.peer.answer("phone").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    victim.child.0.kill().unwrap();
+    victim.child.0.wait().unwrap();
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(victim.peer.count(Method::Ack), 0);
+    assert_eq!(victim.peer.count(Method::Bye), 0);
+    assert_eq!(journal::answers(&db, &call), 0);
+
+    // The phone gives up after a restart. The server knows no such dialog.
+    let config = victim.prepared.config.clone();
+    let sip = config.telephone.as_ref().unwrap().bind;
+    let server = RunningCanonicalServer::start(config).await.unwrap();
+    let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let from = phone.local_addr().unwrap();
+    let bye = format!(
+        "BYE sip:connect@{sip} SIP/2.0\r\n\
+         Via: SIP/2.0/UDP {from};branch=z9hG4bKgivesup;rport\r\n\
+         Max-Forwards: 70\r\n\
+         From: <sip:phone@{from}>;tag=phone\r\n\
+         To: <sip:connect@{sip}>;tag=gone\r\n\
+         Call-ID: {call}\r\n\
+         CSeq: 1 BYE\r\n\
+         Content-Length: 0\r\n\r\n"
+    );
+    phone.send_to(bye.as_bytes(), sip).await.unwrap();
+    let mut reply = [0; 2048];
+    let (length, _) = tokio::time::timeout(Duration::from_secs(5), phone.recv_from(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = String::from_utf8_lossy(&reply[..length]);
+    assert!(reply.starts_with("SIP/2.0 481 "), "{reply}");
+    assert_eq!(journal::answers(&db, &call), 0);
+    server.shutdown().await.unwrap();
+}
+
+/// Killed after the ACK: the answer is in the journal, always.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_a_server_killed_after_the_ack_has_the_answer_in_its_journal() {
+    let mut victim = dialled("EdDSA").await;
+    let (db, call) = operation_of(&victim.prepared, &victim.peer);
+    victim
+        .peer
+        .acks_need_record
+        .store(true, std::sync::atomic::Ordering::Release);
+    victim.peer.answer("phone").await;
+    victim.peer.wait_method(Method::Ack).await;
+    victim.child.0.kill().unwrap();
+    victim.child.0.wait().unwrap();
+    assert!(
+        !victim.peer.task.is_finished(),
+        "external SIP fixture failed"
+    );
+    assert_eq!(journal::answers(&db, &call), 1);
+}
+
+async fn submitted(algorithm: &str) {
+    let Victim {
+        temp,
+        mut child,
+        peer,
+        prepared,
+        workspace,
+    } = dialled(algorithm).await;
+    let workspace = workspace.as_path();
     assert!(!peer.task.is_finished(), "external SIP fixture failed");
     let db = rusqlite::Connection::open_with_flags(
         &prepared.config.database,
@@ -253,6 +362,7 @@ async fn submitted(algorithm: &str) {
             target_operation_id: original.0.clone(),
             outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
             evidence_id: "caller-declared-completion".into(),
+            release: None,
         },
     );
     assert_eq!(reconcile.unwrap_err().code, "reconciliation-required");

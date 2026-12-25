@@ -923,6 +923,7 @@ impl Owner {
             problem: None,
             effects: vec![],
             causal_event_ids: vec![],
+            custody: None,
             events_omitted: 0,
         };
         if matches!(request.action, Action::Invite { .. }) && request.expected_revision.is_none() {

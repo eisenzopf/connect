@@ -11,6 +11,8 @@ description = "In-memory owner of live Connect Sessions. No storage, clocks, I/O
 [dependencies]
 # Typed, deterministic Session transitions compiled from orchestration/connect.yaml.
 connect-orchestration = { path = "../connect-orchestration" }
+# Who may end what a lost telephone move holds; pure, over the same chart.
+connect-call-settlement = { path = "../connect-call-settlement" }
 # Lock-free route publication for media readers; no I/O.
 arc-swap.workspace = true
 

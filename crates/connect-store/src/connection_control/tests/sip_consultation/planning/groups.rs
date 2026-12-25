@@ -113,6 +113,7 @@ impl Groups {
             route_reference: "second-private-route".into(),
             sip_authority: "127.0.0.1:5099".into(),
             timeout_seconds: 30,
+            release_unanswered: false,
         };
         let reserved = old
             .f

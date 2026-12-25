@@ -453,12 +453,17 @@ impl Runtime {
         // bound writer resolves. Every intake opens after the constructor.
         let recovered = recovering(
             "replace-closeouts",
-            crate::session_runtime::replace_wiring::recover(&store, &durable)
-                .inspect_err(|error| tracing::error!(?error, "Replace close-out recovery refused"))
-                .map_err(|_| Error::storage()),
+            crate::session_runtime::replace_wiring::recover(
+                &store,
+                &durable,
+                membership_catalog.decisions.clone(),
+            )
+            .inspect_err(|error| tracing::error!(?error, "Replace close-out recovery refused"))
+            .map_err(|_| Error::storage()),
         )?;
         let capacity = crate::session_runtime::replace_wiring::recovered_capacity(recovered.rehold)
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+            .with_lost(recovered.lost);
         // Prepared connections are visible, and journal commands can be
         // settled, only through the bound writer. Before it this recovery
         // finds no offer and cannot commit, so it must follow the binding.
