@@ -1,4 +1,5 @@
 //! Own configured telephone agent, using the original canonical Session invite.
+mod admission_turn;
 mod changes;
 pub(crate) mod policy;
 mod private_candidate;
@@ -49,6 +50,7 @@ pub(crate) struct Host {
     stop: CancellationToken,
     state: Mutex<State>,
     capacity: usize,
+    turns: Arc<admission_turn::Turns>,
 }
 fn enrollment_error(error: StreamControlError) -> Error {
     match error {
@@ -204,6 +206,7 @@ impl Service {
                 private: BTreeMap::new(),
             }),
             capacity: self.store.limits().connections,
+            turns: Arc::default(),
         });
         self.install_session_initializer("initial-telephone", Arc::new(Initializer(host.clone())))?;
         runtime
@@ -296,6 +299,7 @@ impl Initializer {
                 let runner = Runner {
                     runtime: host.runtime.clone(),
                     adapter: host.adapter.clone(),
+                    turns: host.turns.clone(),
                 };
                 state.jobs.spawn(async move {
                 let result = runner.run(request, target, route, cancel).await;
@@ -366,6 +370,7 @@ impl SessionInitializer for Initializer {
 struct Runner {
     runtime: crate::back_reference::BackRef<Runtime>,
     adapter: Arc<SipAdapter>,
+    turns: Arc<admission_turn::Turns>,
 }
 impl Runner {
     async fn run(
@@ -669,9 +674,6 @@ impl Runner {
             .set(origin.clone())
             .map_err(|_| Error::forbidden())?;
         leg.codec.set(codec).map_err(|_| Error::forbidden())?;
-        let revision = runtime
-            .participant_revision_until(&sid, deadline, &cancel)
-            .await?;
         // Answered but not yet admitted. Unavailable storage ends this attempt
         // and its cleanup owns the call; contention waits for its release.
         contended(
@@ -695,6 +697,17 @@ impl Runner {
         );
         let callback_read = admission_read.clone();
         let callback_cancel = cancel.clone();
+        // Another phone of this Session that answered at the same moment
+        // finishes its admission first, or waits for this one. The revision is
+        // read inside the turn, so that phone cannot make it stale.
+        let _turn = self
+            .turns
+            .take(sid.as_str(), [&runtime.stop, &cancel], deadline)
+            .await
+            .ok_or_else(Error::forbidden)?;
+        let revision = runtime
+            .participant_revision_until(&sid, deadline, &cancel)
+            .await?;
 
         let adapter = self.adapter.clone();
         let callback_leg = leg.clone();

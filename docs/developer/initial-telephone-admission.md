@@ -50,6 +50,13 @@ and requested admission remain the same. The adapter reuses its activation
 receipt; final admission does not send another INVITE. Drop/failure keeps cleanup
 with the original preparation supervisor.
 
+A refused final admission ends the answered call, so it is not tried with a
+stale revision. Each phone reads its fresh revision and commits inside its
+Session's admission turn (`initial_telephone/admission_turn.rs`). Two phones
+that one invitation rings and that answer at the same moment are so admitted one
+after the other. The turn orders these admissions only; it holds no media and no
+storage, and it ends with the call's stop or deadline.
+
 ## Observed answer and guarded media
 
 The adapter captures a sticky bounded answer fact from route creation. Ringing,
