@@ -80,8 +80,13 @@ A dial answered with a refused audio address ends. A later offer with one gets
 `488`, and the call keeps its old audio.
 The audio of a call stays with the machine that its description names. Connect
 sends there and listens only to that machine; the port may differ, as behind a
-NAT that keeps the address. Packets from any other machine are dropped. A carrier
-whose audio comes from another machine than the one it names is not heard.
+NAT that keeps the address. Packets from any other machine are dropped.
+
+So only a peer whose description names the address its audio really comes from
+works. A carrier or an exchange with a public media address does. A SIP phone or a
+small exchange behind the NAT of a home or an office doesn't: it names its private
+address and sends from its public one, so it is not heard, and listing a network
+doesn't change that.
 
 A description of the audio that can't be read is refused in the same way, because
 nobody could tell which address it names.
