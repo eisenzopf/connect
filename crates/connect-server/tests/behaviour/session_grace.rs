@@ -173,9 +173,12 @@ async fn position(f: &Fixture, cid: &str) -> String {
     http.conversation_snapshot(cid, query).await.unwrap().cursor
 }
 
-/// The reason of every public end of this Session after `cursor`.
-async fn ends(f: &Fixture, cid: &str, mut cursor: String) -> Vec<String> {
-    let mut reasons = Vec::new();
+/// How a Session ends when nobody comes back in time.
+const NOBODY_CAME_BACK: (u64, &str) = (408, "reconnect-grace-expired");
+
+/// Every public end of this Session after `cursor`.
+async fn ends(f: &Fixture, cid: &str, mut cursor: String) -> Vec<(u64, String)> {
+    let mut found = Vec::new();
     loop {
         let query = serde_json::from_value(json!({"after": cursor, "limit": 50})).unwrap();
         let (store, cid) = (f.server.store.clone(), cid.to_owned());
@@ -190,11 +193,11 @@ async fn ends(f: &Fixture, cid: &str, mut cursor: String) -> Vec<String> {
         assert!(!page.resync_required);
         for event in page.events {
             if let connect_protocol::events::JournalData::SessionEnded(end) = event.data {
-                reasons.push(end.reason);
+                found.push((end.reason_code, end.reason));
             }
         }
         if !page.has_more {
-            return reasons;
+            return found;
         }
         cursor = page.cursor;
     }
@@ -232,7 +235,7 @@ async fn a_refused_save_delays_the_end_after_grace_but_never_loses_it() {
     assert_eq!(faults.refusals_left(), 0);
     assert_eq!(
         ends(&f, &call.cid, before).await,
-        ["reconnect-grace-expired"]
+        [(NOBODY_CAME_BACK.0, NOBODY_CAME_BACK.1.to_owned())]
     );
     source.close();
     peer.close();
@@ -260,7 +263,7 @@ async fn a_slow_cleanup_delays_the_end_after_grace_but_never_loses_it() {
     assert_eq!(view.state, "ended", "the end was lost with a slow cleanup");
     assert_eq!(
         ends(&f, &call.cid, before).await,
-        ["reconnect-grace-expired"]
+        [(NOBODY_CAME_BACK.0, NOBODY_CAME_BACK.1.to_owned())]
     );
     source.close();
     peer.close();
@@ -293,7 +296,7 @@ async fn coming_back_as_the_time_runs_out_gives_the_call_or_a_clear_end() {
         );
         if view.state == "ended" {
             assert!(!here, "a device stayed in an ended Session");
-            assert_eq!(ended, ["reconnect-grace-expired"]);
+            assert_eq!(ended, [(NOBODY_CAME_BACK.0, NOBODY_CAME_BACK.1.to_owned())]);
         } else {
             assert!(
                 back.is_ok() && here,

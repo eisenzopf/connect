@@ -738,9 +738,10 @@ impl Writer {
     ) -> Result<(), Refusal> {
         let sid = view.id.clone();
         let events = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
-        let reason = match fenced {
-            Fenced::Grace(_) => "reconnect-grace-expired",
-            Fenced::Interrupted(_) => INTERRUPTED,
+        // canonical-runtime.md fixes the code and reason of an expired grace.
+        let (reason_code, reason) = match fenced {
+            Fenced::Grace(_) => (408, "reconnect-grace-expired"),
+            Fenced::Interrupted(_) => (0, INTERRUPTED),
         };
         let original = OriginalId::new(reason).map_err(|_| Refusal::WrongScope)?;
         let now = chrono::Utc::now().timestamp_millis();
@@ -775,7 +776,7 @@ impl Writer {
                 session: view,
                 by_participant: None,
                 by_membership_epoch: None,
-                reason_code: 0,
+                reason_code,
                 reason: original.as_str().into(),
                 ended_at: now / 1000,
             }),
