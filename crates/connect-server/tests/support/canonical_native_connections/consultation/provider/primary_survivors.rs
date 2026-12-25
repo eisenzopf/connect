@@ -81,5 +81,6 @@ pub(super) async fn prove(
         [],
         |r| r.get(0),
     );
-    assert_eq!(attempts, 1);
+    // The server gave this call back itself, without anybody's return.
+    assert_eq!(attempts, 0);
 }

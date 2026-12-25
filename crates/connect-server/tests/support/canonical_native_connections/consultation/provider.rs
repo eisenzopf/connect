@@ -39,6 +39,8 @@ mod public_context;
 mod restart_followup;
 #[path = "provider/return_cleanup.rs"]
 mod return_cleanup;
+#[path = "provider/server_return.rs"]
+mod server_return;
 #[path = "provider/storage_held.rs"]
 mod storage_held;
 #[cfg(unix)]
@@ -1968,14 +1970,13 @@ pub(super) async fn case(
         }
         // Keep all original owners alive outside the caught future. A return
         // assertion must not bypass their explicit shutdown/drain paths.
-        let returned = std::panic::AssertUnwindSafe(perform_return(
-            &f,
-            &cid,
-            record_id.as_str(),
-            revision,
-            !matches!(mode, Case::AutomaticRemoteEof | Case::AutomaticPrimaryEof),
-            retired,
-        ))
+        let returned = std::panic::AssertUnwindSafe(async {
+            if mode.server_returns() {
+                server_return::observe(&f, &cid, record_id.as_str(), revision, &retired).await;
+                return None;
+            }
+            Some(perform_return(&f, &cid, record_id.as_str(), revision, true, retired).await)
+        })
         .catch_unwind()
         .await;
         let returned = match returned {
@@ -1999,13 +2000,8 @@ pub(super) async fn case(
             }
         };
         if mode == Case::AutomaticAiCaller {
+            let returned = returned.as_ref().unwrap();
             followup_revision = Some(returned["result"]["session_revision"].as_u64().unwrap());
-        }
-        if mode == Case::AutomaticPrimaryEof {
-            assert_eq!(
-                returned["result"]["retained_connection_ids"],
-                json!(["codec-source"])
-            );
         }
         let shutdown = bridge.shutdown().await;
         match mode {
