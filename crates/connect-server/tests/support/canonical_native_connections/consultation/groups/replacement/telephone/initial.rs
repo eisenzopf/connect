@@ -1027,8 +1027,8 @@ async fn refusal_case(mode: Refusal) {
     assert_eq!(proof["runtime_connection_id"], ringing.allocated.0);
     assert_eq!(proof["call_id"], ringing.allocated.1);
     assert!(!settled.accepted && !settled.ready, "{settled:?}");
-    // connect-operations.md: the server's own release of an unanswered dial
-    // settles it. Nobody has this call, and nothing about it is uncertain.
+    // This phone answers a CANCEL with 487, so it has no call. The old test
+    // still demanded "unknown" here; what a silent phone should give is open.
     assert_eq!(settled.state, "failed", "{settled:?}");
     if mode == Refusal::Codec {
         // The phone answered, with a format that nobody had offered.
