@@ -592,7 +592,7 @@ pub async fn join_audio_in(
     stream: &str,
 ) -> u16 {
     let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    offer_audio(client, (cid, session), operation, connection, offer).await
+    offer_audio_with(client, (cid, session), operation, connection, offer).await
 }
 
 /// Open an isolated audio connection that may later take a call over.
@@ -603,10 +603,10 @@ pub async fn prepare_audio(
     connection: &str,
 ) -> u16 {
     let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"handoff_preparation":{"profile":"connect-handoff-preparation-v1"},"streams_offered":[{"id":format!("{connection}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    offer_audio(client, (cid, SESSION), operation, connection, offer).await
+    offer_audio_with(client, (cid, SESSION), operation, connection, offer).await
 }
 
-async fn offer_audio(
+async fn offer_audio_with(
     client: &mut CanonicalClient,
     (cid, session): (&str, &str),
     operation: &str,
