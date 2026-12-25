@@ -78,6 +78,11 @@ list. So a phone system next to Connect keeps working. A carrier behind a home
 router that names its private address for audio needs that network in the list.
 A dial answered with a refused audio address ends. A later offer with one gets
 `488`, and the call keeps its old audio.
+The audio of a call stays with the machine that its description names. Connect
+sends there and listens only to that machine; the port may differ, as behind a
+NAT that keeps the address. Packets from any other machine are dropped. A carrier
+whose audio comes from another machine than the one it names is not heard.
+
 A description of the audio that can't be read is refused in the same way, because
 nobody could tell which address it names.
 That also holds for a body that is no SDP at all: an INVITE with a multipart

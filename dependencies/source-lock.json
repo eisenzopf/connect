@@ -4322,6 +4322,12 @@
       "path": "patches/rvoip/connect-sip-dialog-peers-follow-up.patch",
       "sha256": "2c45ba159150a84ebfbd03408195bfe28cd2b33de6724faa6ef0fc4bf1903096",
       "source": "Refuse to start a listener that has both a peer policy and ICE, because ICE candidates are not held to the policy. Count 198.18.0.0/15, 192.0.0.0/24 and 240.0.0.0/4 as internal. Test the media address in the SDP of an ACK on the wire."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-media-negotiated-source.patch",
+      "sha256": "80706f27971524a11ce8773d2ffaf20975851ade834fe8160563d4656596085d",
+      "source": "Let a symmetric RTP policy hold the media to the negotiated machine: the first source and every later one may differ from the negotiated address only in the port. A listener with a peer policy uses it. Check the Contact of a new call behind a route like the Contact of an answer. Tests for a name whose lookup changes during a call."
     }
   ]
 }
