@@ -101,7 +101,8 @@ pub struct SipMediaConfig {
     pub outbound: Option<SipOutboundConfig>,
     /// The carrier's networks. With any listed, calls and their requests must
     /// come from them. With none, a call may use only the address it dialled
-    /// or, when it called us, the one it came from.
+    /// or, when it called us, the one it came from. A call from a private,
+    /// loopback or link-local address is taken only if that address is listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carrier_networks: Vec<rvoip_sip::PeerNetwork>,
     /// Explicit durable authority for inbound dialogs.

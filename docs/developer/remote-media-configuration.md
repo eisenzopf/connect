@@ -82,7 +82,10 @@ address gets `403` and changes nothing.
 
 For the inbound listener, `sip.carrier_networks` is a plain list. With any network
 in it, only calls from those networks are taken. With none, a call is held to the
-address it came from.
+address it came from, and that has to be a public one: the sender of a UDP packet
+can put any address on it, and Connect's answers and audio would go there. A
+phone system or carrier on a private, loopback or link-local address has to be in
+the list, or its calls get `403`.
 
 Protect TURN values through the server secret reference file selected by
 `CONNECT_SECRET_REFERENCES`, for example:

@@ -4298,6 +4298,12 @@
       "path": "patches/rvoip/connect-sip-dialog-media-text.patch",
       "sha256": "b70b616bec4a021e0508c73c7bebf0fbb77200b99a4dc14d92952c55f9b30d70",
       "source": "Judge the SDP of a peer as the text that is handed on, with wrong bytes replaced, and refuse a body that can't be read as an SDP. A wrong byte hid the media addresses from the check while the media negotiation still read them. Lines with an address that stand out of place count too."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-caller-source.patch",
+      "sha256": "8bca7758c49b92890e5116732a2752bfbd3b50b6503bbec1f3d1c68333cf5d6e",
+      "source": "Take a new call from an internal address only if the policy lists it. Without a list every source counted, and a forged internal one aimed the answers, later requests and media at a machine inside."
     }
   ]
 }

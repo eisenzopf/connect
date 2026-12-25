@@ -122,7 +122,8 @@ impl OutboundHarness {
             )
             .unwrap();
         config.sip = Some(SipMediaConfig {
-            carrier_networks: Default::default(),
+            // The test phone calls from this machine, an internal address.
+            carrier_networks: vec!["127.0.0.1".parse().unwrap()],
             bind: free_udp_address(),
             media_bind_ip: None,
             advertised: None,
