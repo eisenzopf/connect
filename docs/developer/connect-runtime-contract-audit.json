@@ -1985,7 +1985,7 @@
         "crates/connect-session-runtime/src/session/cut.rs:8",
         "crates/connect-session-runtime/src/session/cut.rs:189",
         "crates/connect-session-runtime/src/session/publication.rs:16",
-        "crates/connect-service/src/canonical_handoff.rs:563",
+        "crates/connect-service/src/canonical_handoff.rs:545",
         "crates/connect-store/src/transitions/handoff_source.rs:294",
         "crates/connect-store/src/transitions/handoff_source/owned.rs:142",
         "crates/connect-store/src/transitions/native_handoffs.rs:919",

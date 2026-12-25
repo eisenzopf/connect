@@ -2273,7 +2273,6 @@
         "RS-895",
         "RS-896",
         "RS-897",
-        "RS-898",
         "RS-223",
         "RS-227",
         "RS-236",
@@ -4853,7 +4852,7 @@
         "RS-982",
         "RS-987",
         "RS-986",
-        "RS-985",
+        "RS-1608",
         "RS-1024",
         "RS-1025",
         "RS-1026",
@@ -14041,7 +14040,7 @@
         ],
         [
           "crates/connect-store/src/runtime_membership/topology/attempts/occupancy.rs",
-          "confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay"
+          "confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay"
         ],
         [
           "crates/connect-store/src/runtime_membership/topology/completed.rs",

@@ -485,7 +485,7 @@
           "contracts/private-consultation.md:59",
           "contracts/connect-operations.md:237"
         ],
-        "yaml": "ORCH-CONSULT/consult.applied records the private switch. ORCH-RETURN/begin, ORCH-RETURN/restored and ORCH-RETURN/unknown cover the linked return. Require separate correlated witnesses."
+        "yaml": "ORCH-CONSULT/applied-parties-present records the private switch. ORCH-RETURN/begin, ORCH-RETURN/restored-with-agent and ORCH-RETURN/unknown cover the linked return. Require separate correlated witnesses."
       },
       "impact": "SQLite writes",
       "case": "Consult, private return and interrupted return",
@@ -524,7 +524,7 @@
           "contracts/connect-transitions.md:56",
           "contracts/connect-operations.md:237"
         ],
-        "yaml": "ORCH-HANDOFF/begin and ORCH-HANDOFF/begin-linked initiate transfer. ORCH-REPLACE/request-publish covers the cut. Verify role scope and outgoing disposition independently of the shared publication guard."
+        "yaml": "ORCH-HANDOFF/begin and ORCH-HANDOFF/begin-linked-heard initiate transfer. ORCH-REPLACE/request-publish covers the cut. Verify role scope and outgoing disposition independently of the shared publication guard."
       },
       "impact": "SQLite writes",
       "case": "Transfer with and without leaving the old leg",
@@ -1887,7 +1887,7 @@
           ]
         }
       ],
-      "route_sha256": "b7eba75bb85b1f093b8bdc208b2d35af789a3f822ad8bad5bdcef3d1f3945ac4"
+      "route_sha256": "052ab5c7727aeebcf14862fd3e63127f65f71d8632129d3aac59dd6d3dca11fa"
     },
     "participant.remove": {
       "stages": [
@@ -2031,7 +2031,7 @@
           ]
         }
       ],
-      "route_sha256": "4f10d4c5291d2a4bfd11fc46f683bd0649e3f7790c6ade763ef12831e60d3c20"
+      "route_sha256": "7e2ad128b3be4a972d127dc7d6bef70e2b05e3816cf5eb795bf541f4cf97b612"
     },
     "session.invite": {
       "stages": [
@@ -3584,7 +3584,7 @@
           ]
         }
       ],
-      "route_sha256": "81f1df1555bf81815ed61465fcb3d4d86d560e59ef3cfafabdd56d489fbac8a1"
+      "route_sha256": "e6601d88d96c558acb742f43687d2140e6d42de6b5dfabca9e1a45ea34482d0c"
     },
     "session.handoff": {
       "stages": [

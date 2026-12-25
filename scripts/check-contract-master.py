@@ -615,6 +615,9 @@ def graph():
                 # Preserve allocated IDs when an earlier section grows.
                 # Source locations below always use the actual heading position.
                 anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
+                         ('contracts/connect-events.md','Returning during reconnect grace'):131,
+                         ('contracts/connect-operations.md','Operation notices'):144,
+                         ('contracts/connect-transitions.md','Session membership during negotiation'):338,
                          ('contracts/connectors/profile-v2.md','Replacement route lifetime'):115}
                 key=old.get('id','Section/'+p[10:]+'/'+str(anchors.get((p,h),start)))
                 linked=[k for k,x in tx.items() if any(r.startswith(p+':') and
@@ -915,8 +918,8 @@ def verify(rows):
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
-                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':246,'Historical rule':19,'Artifact':170,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':170}.items():
+                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':257,'Historical rule':33,'Artifact':170,
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':177}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 
