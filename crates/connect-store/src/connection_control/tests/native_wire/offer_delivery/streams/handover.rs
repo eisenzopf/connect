@@ -69,7 +69,6 @@ async fn consulting() -> Scene {
         .unwrap();
     f.store
         .complete_native_consultation(&receipt)
-        .unwrap()
         .unwrap();
     // The consulted person's first connection is not part of the handoff.
     legs[2].lease.retire();

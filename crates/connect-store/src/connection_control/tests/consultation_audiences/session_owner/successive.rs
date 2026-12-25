@@ -346,10 +346,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     assert!(f.store.try_native_connection_current(b).unwrap());
     assert!(
         !crate::transitions::private_execution::floor::returned_after(

@@ -141,10 +141,7 @@ fn handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenan
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     for index in [0, 2] {
         let mut scope = f.store.revalidate(&f.keys[index]).unwrap().scope;
         scope.operations.push("session.handoff".into());
@@ -258,10 +255,7 @@ fn a_colleague_who_is_only_asked_in_private_has_nothing_to_hand_over() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     for index in [1, 2] {
         handoff_reads::add_policy(&f, index);
     }
@@ -283,10 +277,7 @@ fn an_unrelated_private_talk_still_holds_its_caller() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     handoff_reads::add_policy(&f, 2);
     scene.push(guest);
     scene.push(one_more_agent(&mut f));
@@ -325,10 +316,7 @@ impl PrivateTalk {
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         for index in [0, 2] {
             handoff_reads::add_policy(&f, index);
             let mut operations = f.store.revalidate(&f.keys[index]).unwrap().scope.operations;
@@ -807,10 +795,7 @@ fn private_leg_joins(overtaken: bool) {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     for index in [0, 2] {
         let mut scope = f.store.revalidate(&f.keys[index]).unwrap().scope;
         scope.operations.push("session.handoff".into());

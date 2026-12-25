@@ -71,18 +71,23 @@ pub(super) fn fixture_full() -> ReturnFixture {
 pub(super) fn completed(fixture: consultation_audiences::EstablishedFixture) -> ReturnFixture {
     let (f, .., receipt) = &fixture;
     f.store.record_native_consultation_decoded(receipt).unwrap();
-    f.store
-        .complete_native_consultation(receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(receipt).unwrap();
     returning(fixture, 4)
 }
 
 /// The return of an applied consultation, whatever its own outcome is.
 pub(super) fn returning(
-    (f, mut sources, candidate, origin, execution, _): consultation_audiences::EstablishedFixture,
+    fixture: consultation_audiences::EstablishedFixture,
     expected_revision: u64,
 ) -> ReturnFixture {
+    returning_beside(fixture, expected_revision).0
+}
+
+/// The same, with the consultation's own receipt still in hand.
+fn returning_beside(
+    (f, mut sources, candidate, origin, execution, receipt): consultation_audiences::EstablishedFixture,
+    expected_revision: u64,
+) -> (ReturnFixture, crate::NativeConsultationApplied) {
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -129,7 +134,8 @@ pub(super) fn returning(
         payload_extensions: Default::default(),
     };
     sources.push(candidate);
-    (f, command, key, origin.record_id().into(), sources)
+    let asked = (f, command, key, origin.record_id().into(), sources);
+    (asked, receipt)
 }
 #[test]
 fn native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention() {
@@ -233,6 +239,24 @@ fn native_return_changed_primary_context_revision_and_original_epoch_refuse_befo
         assert_eq!(f.count("operations"), count);
         assert_eq!(f.count("native_consultation_returns"), 0);
     }
+}
+/// The completion of the switch moves the Session on. A return that was let in
+/// before it could never be completed itself.
+#[test]
+fn a_return_waits_for_the_completion_of_the_recorded_switch() {
+    let ((f, mut command, key, parent, _), receipt) =
+        returning_beside(consultation_audiences::established_fixture(), 3);
+    let refused = f.store.admit_transition_command(&key, command.clone());
+    assert_eq!(refused.unwrap_err().code, "not-ready");
+    f.store.complete_native_consultation(&receipt).unwrap();
+    // Nobody has to be heard first. Nothing was kept under the refused name,
+    // so the same operation is asked again.
+    let refused = f.store.admit_transition_command(&key, command.clone());
+    assert!(refused.is_err(), "the revision before the completion");
+    command.expected_revision = 4;
+    let admitted = f.store.admit_transition_command(&key, command).unwrap();
+    assert_eq!(admitted.state, OperationState::Accepted);
+    assert_ne!(admitted.record_id, parent);
 }
 #[test]
 fn native_return_cancelled_before_submission_keeps_private_floor_and_current_authority_on_replay() {

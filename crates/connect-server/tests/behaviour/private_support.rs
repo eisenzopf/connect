@@ -252,20 +252,7 @@ impl Desk {
             .await
             .unwrap();
 
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.extend([
-            "session.consult".into(),
-            "session.consult.return".into(),
-            "session.handoff".into(),
-            "operation.cancel".into(),
-        ]);
-        let key = store
-            .issue(
-                &call.f.client.identity_id,
-                scope,
-                chrono::Utc::now().timestamp() + 600,
-            )
-            .unwrap();
+        let key = Self::own_key(call);
         let controller = http_as(&call.f, &key.token).await;
         let desk = Self {
             primary,
@@ -277,6 +264,21 @@ impl Desk {
             controller,
         };
         (desk, candidate)
+    }
+    /// A key of the agent that may only ask for private talks and end them.
+    pub(crate) fn own_key(call: &Call) -> connect_store::IssuedCredential {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.extend([
+            "session.consult".into(),
+            "session.consult.return".into(),
+            "session.handoff".into(),
+            "operation.cancel".into(),
+        ]);
+        let until = chrono::Utc::now().timestamp() + 600;
+        let store = &call.f.server.store;
+        store
+            .issue(&call.f.client.identity_id, scope, until)
+            .unwrap()
     }
     /// Ask for a private consultation and admit the consulted person's leg.
     pub(crate) async fn consult(
@@ -451,6 +453,15 @@ impl Desk {
         self.settled(call, operation).await;
     }
     pub(crate) async fn ask_back(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.try_back(call, leg, operation).await.unwrap();
+    }
+    /// Ask for the call back, which may be refused.
+    pub(crate) async fn try_back(
+        &mut self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> Result<(), String> {
         let command = TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
@@ -460,7 +471,8 @@ impl Desk {
             },
             ..leg.consult.clone()
         };
-        self.controller.transition(command).await.unwrap();
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
     }
     pub(crate) async fn hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
         self.ask_hand_off(call, leg, operation).await;

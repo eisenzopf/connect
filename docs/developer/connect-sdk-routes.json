@@ -3136,7 +3136,7 @@
         "layer": "service",
         "fn": "Runtime::settle_consultation",
         "ref": "crates/connect-service/src/canonical_consultation.rs:546",
-        "note": "Record the applied receipt and decoded evidence before completing the private lifetime."
+        "note": "Record the applied receipt and complete the consultation, then listen for its first private sound."
       },
       {
         "layer": "store",

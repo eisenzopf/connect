@@ -173,7 +173,7 @@ fn primary_private_content_floor_precedes_submission_and_rejects_broad_or_public
 #[test]
 fn unsubmitted_cancel_releases_primary_floor_but_uncertain_submission_keeps_it_closed() {
     for started in [false, true] {
-        let (f, sources, command, origin) = consultation_reads::fixture();
+        let (f, sources, command, origin) = consultation_reads::fixture_with_consultant(IdentityKind::Human, false);
         let candidate = candidate(&f, &origin);
         let lease = prepare(&f, &sources, &candidate, &origin);
         let attempt = if started {
@@ -341,6 +341,31 @@ pub(super) fn establish<T>(
     (receipt, captured)
 }
 
+/// A private audience is people and assistants. Anybody else is refused before
+/// Core is asked, and the caller stays with the agent.
+#[test]
+fn an_external_or_a_system_consultant_is_refused_before_the_switch() {
+    for kind in [IdentityKind::External, IdentityKind::System] {
+        let (f, sources, candidate, origin, _) = unprepared_fixture(kind.clone(), false);
+        let heard = || {
+            let hears = |to, from| f.store.try_native_media_read(to, Some(from)).is_ok();
+            assert!(!hears(&sources[1], &candidate));
+            [(0, 1), (1, 0)].map(|(to, from)| hears(&sources[to], &sources[from]))
+        };
+        let before = heard();
+        let lease = prepare(&f, &sources, &candidate, &origin);
+        let preparation = lease.preparation();
+        let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+        let refused = f.store.begin_native_consultation(lease, read);
+        let error = refused.map(drop).unwrap_err();
+        assert_eq!(error.code, "unsupported-consultant", "{kind:?}");
+        // It never began, so the reservation ends and the call goes on.
+        let settled = f.store.settle_native_consultation_preparation(&preparation);
+        assert!(settled.unwrap());
+        assert_eq!(heard(), before);
+    }
+}
+
 /// Once a consultation has an audience attempt, Core may act on it. The path
 /// for one that never started must leave it alone from then on.
 #[test]
@@ -375,10 +400,7 @@ fn a_consultation_with_an_audience_attempt_is_never_ended_as_unstarted() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
 }
 
 #[test]
@@ -535,10 +557,7 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
         .record_native_consultation_decoded(&receipt)
         .unwrap();
     assert!(original_epoch.current());
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let established = f
         .store
         .install_confirmed_native_private_audio(
@@ -560,16 +579,53 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
 }
 
 #[test]
-fn native_private_lifetime_requires_decoded_media_and_does_not_infer_ai_context_readiness() {
+fn native_private_lifetime_completes_at_the_recorded_switch_without_waiting_for_sound() {
+    let (f, sources, candidate, origin, _, receipt) = established_fixture();
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+    assert_eq!(f.runtime_session().session.topology_revision, 4);
+    assert!(f.private_lifetime(origin.record_id()).is_some());
+    assert!(f
+        .store
+        .try_native_media_read(&candidate, Some(&sources[0]))
+        .is_ok());
+    // The first sound comes later. It is saved once, and the finished answer
+    // stays as it was.
+    let heard = || {
+        f.store.connection().unwrap().query_row(
+            "SELECT decoded_audio_observed FROM issued_native_consultations WHERE operation_record_id=?1",
+            [origin.record_id()], |row| row.get::<_, bool>(0),
+        ).unwrap()
+    };
+    assert!(!heard());
+    for _ in 0..2 {
+        f.store
+            .record_native_consultation_decoded(&receipt)
+            .unwrap();
+        assert!(heard());
+        assert_eq!(
+            f.store.complete_native_consultation(&receipt).unwrap(),
+            done
+        );
+    }
+    // Nothing that happens after the switch turns it into a failure.
+    assert!(f
+        .store
+        .record_native_consultation_interrupted(&receipt, "timeout")
+        .is_err());
+    assert_eq!(
+        f.store.complete_native_consultation(&receipt).unwrap(),
+        done
+    );
+}
+
+#[test]
+fn native_private_lifetime_does_not_infer_ai_context_readiness() {
     let not_established = |f: &Fixture, record: &str, state: OperationState| {
         assert!(f.private_lifetime(record).is_none());
         assert_eq!(f.operation_state(record), state);
         assert_eq!(f.runtime_session().session.topology_revision, 3);
     };
-    let (f, _, _, origin, _, receipt) = established_fixture();
-    assert!(f.store.complete_native_consultation(&receipt).is_err());
-    not_established(&f, origin.record_id(), OperationState::Preparing);
-
     // An AI colleague needs a confirmed provider context first. Until then no
     // private audio is even reserved for it.
     let (f, sources, candidate, origin, _) = unprepared_fixture(IdentityKind::Ai, false);
@@ -599,11 +655,7 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    let done = f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(done.state, OperationState::Completed);
     let result: connect_protocol::transitions::TransitionCompletion =
         serde_json::from_value(done.result.clone().unwrap()).unwrap();
@@ -645,10 +697,7 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
         )
         .is_err());
     assert_eq!(
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap(),
+        f.store.complete_native_consultation(&receipt).unwrap(),
         done
     );
     // No worker can take up the finished original again.
@@ -671,10 +720,7 @@ fn native_private_lifetime_outlives_execution_source_but_obeys_current_physical_
     );
     // Historical completion retries never recreate or unretire a physical slot.
     assert_eq!(
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap(),
+        f.store.complete_native_consultation(&receipt).unwrap(),
         done
     );
 }
@@ -700,19 +746,11 @@ fn native_private_lifetime_recording_failure_rolls_back_completion_revision_and_
         .unwrap()
         .execute_batch("DROP TRIGGER isolated_private_completion_failure;")
         .unwrap();
-    let done = f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(done.state, OperationState::Completed);
     assert_eq!(done.effects.len(), 1);
     assert_eq!(done.effects[0].attempt, 1);
-    let replay = f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    let replay = f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(done, replay);
     assert_eq!(f.runtime_session().session.topology_revision, 4);
     assert!(f.private_lifetime(origin.record_id()).is_some());
@@ -752,13 +790,11 @@ fn native_private_lifetime_refuses_unqualified_preparation_or_replaced_physical_
         .unwrap();
     // The engine lost this exact leg. Its slot advances to a new generation.
     f.retire_offer(&candidate);
-    assert!(f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(f.count("native_private_lifetimes"), 0);
-    let c = f.store.connection().unwrap();
-    assert_eq!(
-        runtime_session_on(&c, "session").session.topology_revision,
-        3
-    );
+    // The switch happened, so the consultation reads completed. The lost leg
+    // gets no audio from that.
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+    assert!(f.store.try_native_media_read(&candidate, None).is_err());
 }
 
 #[test]
@@ -798,7 +834,6 @@ fn native_private_lifetime_graph_commit_waits_for_current_media_readers() {
     drop(read);
     let done = result
         .recv_timeout(std::time::Duration::from_secs(3))
-        .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(done.state, OperationState::Completed);
@@ -860,10 +895,7 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
                 .record_native_consultation_decoded(&receipt)
                 .unwrap();
             if completed {
-                f.store
-                    .complete_native_consultation(&receipt)
-                    .unwrap()
-                    .unwrap();
+                f.store.complete_native_consultation(&receipt).unwrap();
             }
             // No command changes a credential's recipients after issue. Its
             // media permission is the other ceiling that can fall.
@@ -885,7 +917,6 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
                     f.store
                         .complete_native_consultation(&receipt)
                         .unwrap()
-                        .unwrap()
                         .state,
                     OperationState::Completed
                 );
@@ -900,8 +931,10 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
                 } else {
                     assert!(f.store.try_native_media_read(&candidate, None).is_err());
                 }
-                assert!(f.store.complete_native_consultation(&receipt).is_err());
-                assert_eq!(f.count("native_private_lifetimes"), 0);
+                // The answer to the consultation doesn't depend on what the
+                // consultant may still do, and it gives no right back.
+                f.store.complete_native_consultation(&receipt).unwrap();
+                assert!(f.store.try_native_media_read(&candidate, None).is_err());
             }
         }
     }
@@ -929,10 +962,7 @@ fn finish_first_consultation(
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let chosen = vec![sources[0].clone(), candidate.clone(), sources[1].clone()];
     // The general consultation fixture includes a fourth isolated leg. End that
     // incarnation before transferring the three live endpoints to the owner.

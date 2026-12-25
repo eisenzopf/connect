@@ -2,9 +2,9 @@
 //! AI provider context readiness remains a separate initialization boundary.
 mod ending;
 pub(crate) mod live;
-mod returning;
 #[cfg(test)]
 mod movement_wait_tests;
+mod returning;
 #[cfg(test)]
 mod scheduling_tests;
 mod session_owner;
@@ -34,7 +34,8 @@ pub(crate) struct AppliedAudience {
     /// The agent was told that the call returns, and whether the remote is there.
     told: Option<bool>,
     confirmation_carried: bool,
-    source_expires_at: i64,
+    /// The consultant's first private sound is recorded.
+    heard: bool,
     session_owner: Option<Arc<session_owner::Enrollment>>,
     pub original_receivers: std::collections::BTreeSet<String>,
     pub retirements: ReceiverRetirements,
@@ -46,6 +47,8 @@ pub(crate) type ReceiverRetirements = Vec<(
     String,
     crate::back_reference::BackRef<crate::canonical_media::PhysicalRetirement>,
 )>;
+/// Longer than any call. The end of the private audience ends the wait.
+const UNTIL_ENDED: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
@@ -600,7 +603,7 @@ impl Runtime {
                     told: None,
                     original_receivers,
                     retirements,
-                    source_expires_at: origin.request().expires_at,
+                    heard: false,
                     session_owner,
                     confirmation_carried: false,
                 },
@@ -608,7 +611,13 @@ impl Runtime {
         // Core has switched. A failed record cannot undo that. The Session may
         // answer at once that somebody was lost, so what a restore needs is
         // kept first.
-        self.tell_session(sid.as_str(), &record, Report::Applied);
+        #[cfg(feature = "test-support")]
+        let told = !self.media.switch_faults.untold();
+        #[cfg(not(feature = "test-support"))]
+        let told = true;
+        if told {
+            self.tell_session(sid.as_str(), &record, Report::Applied);
+        }
 
         // The sealed Core commit pins the exact unchanged native ports. This
         // carries confirmation; it is not another negotiation/readiness claim.
@@ -638,20 +647,18 @@ impl Runtime {
         })
         .await
     }
-    async fn settle_consultation(&self, record: &str) -> Result<()> {
-        let (session, handle, receipt, receivers, carried, expires, session_owner) = {
+    async fn settle_consultation(self: &Arc<Self>, record: &str) -> Result<()> {
+        let (session, receipt, receivers, carried, session_owner) = {
             let saved = self
                 .consultation_audiences
                 .lock()
                 .map_err(|_| Error::storage())?;
             let a = saved.get(record).ok_or_else(Error::storage)?;
             (
-                SessionId::from_string(a.session.clone()),
-                a.handle.clone(),
+                a.session.clone(),
                 a.receipt.clone(),
                 a.original_receivers.clone(),
                 a.confirmation_carried,
-                a.source_expires_at,
                 a.session_owner.clone(),
             )
         };
@@ -671,6 +678,7 @@ impl Runtime {
                 }
             })
             .await?;
+            self.complete_consultation(record, &receipt).await?;
             return Err(Error::new(
                 "native-confirmation-lost",
                 "Native route confirmation could not follow the actual audience commit",
@@ -678,45 +686,110 @@ impl Runtime {
         }
         // The pair's right to its audio comes from the switch recorded above.
         // It doesn't wait for a first sound. If the agent or the consultant is
-        // gone, this refuses and their own loss decides the outcome below.
-        let handed_over = self
-            .hand_over_private_pair(session.as_str(), record, session_owner.as_deref())
+        // gone, this refuses, and the Session gives the call back.
+        let _logged = self
+            .hand_over_private_pair(&session, record, session_owner.as_deref())
             .await;
-        let remaining = (expires - chrono::Utc::now().timestamp()).clamp(0, 30) as u64;
-        let outcome = self
-            .core
-            .wait_private_consultation_audio(
-                &session,
-                &handle,
-                tokio::time::Instant::now() + Duration::from_secs(remaining),
-                self.stop.child_token(),
-            )
-            .await
-            .map_err(denied)?;
-        use rvoip_core::staged_streams::consultation::PrivateConsultationMediaOutcome as Media;
-        let failure = match outcome {
-            Media::DecodedAudioObserved => None,
-            Media::MediaTimeout => Some("timeout"),
-            Media::Cancelled => Some("cancelled"),
-            Media::PrimaryEnded => Some("primary-ended"),
-            Media::ConsultantEnded => Some("consultant-ended"),
-            Media::AlreadyRestored => Some("already-restored"),
+        // The switch is what was asked for. Silence, or a loss right after it,
+        // doesn't make it undone.
+        self.complete_consultation(record, &receipt).await?;
+        self.listen_for_private_sound(record);
+        Ok(())
+    }
+    async fn complete_consultation(
+        &self,
+        record: &str,
+        receipt: &Arc<connect_store::NativeConsultationApplied>,
+    ) -> Result<()> {
+        let completed = self
+            .keep_recording(record, || {
+                let proof = receipt.clone();
+                move |store| store.complete_native_consultation(&proof)
+            })
+            .await;
+        let Err(refused) = completed else {
+            return Ok(());
         };
+        if self.stop.is_cancelled() {
+            return Err(refused);
+        }
+        tracing::debug!(target:"connect_service::canonical_consultation",original=%record,code=%refused.code,"The completion was refused; the recorded switch completes the consultation");
         self.keep_recording(record, || {
             let proof = receipt.clone();
-            move |store| match failure {
-                Some(reason) => store.record_native_consultation_interrupted(&proof, reason),
-                None => {
-                    store.record_native_consultation_decoded(&proof)?;
-                    store.complete_native_consultation(&proof).map(|_| ())
+            move |store| store.settle_switched_consultation(&proof)
+        })
+        .await
+        .map(drop)
+    }
+
+    /// Record once that the consultant was heard after the switch. A handoff to
+    /// them needs that. Silence is no failure, so this waits as long as this
+    /// private audience lasts. After the agent's move to another device it is
+    /// called again for the audience that followed.
+    pub(crate) fn listen_for_private_sound(self: &Arc<Self>, record: &str) {
+        let (session, handle, receipt) = {
+            let audiences = self
+                .consultation_audiences
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let Some(a) = audiences.get(record).filter(|a| !a.heard) else {
+                return;
+            };
+            (
+                SessionId::from_string(a.session.clone()),
+                a.handle.clone(),
+                a.receipt.clone(),
+            )
+        };
+        // The wait can last as long as the call, so it must not keep the runtime.
+        let (core, stop) = (self.core.clone(), self.stop.child_token());
+        let runtime = Arc::downgrade(self);
+        let record = record.to_owned();
+        let work = async move {
+            use rvoip_core::staged_streams::consultation::PrivateConsultationMediaOutcome as Media;
+            let heard = core
+                .wait_private_consultation_audio(
+                    &session,
+                    &handle,
+                    tokio::time::Instant::now() + UNTIL_ENDED,
+                    stop,
+                )
+                .await;
+            // Any other answer means that this audience is over. Whoever ended
+            // it has recorded that.
+            if !matches!(heard, Ok(Media::DecodedAudioObserved)) {
+                return;
+            }
+            let Some(runtime) = runtime.upgrade() else {
+                return;
+            };
+            let recorded = runtime
+                .keep_recording(&record, || {
+                    let proof = receipt.clone();
+                    move |store| store.record_native_consultation_decoded(&proof)
+                })
+                .await;
+            match recorded {
+                Ok(()) => {
+                    if let Some(a) = runtime
+                        .consultation_audiences
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get_mut(&record)
+                    {
+                        a.heard = true;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(target: "connect_service::canonical_consultation",
+                        original = %record, code = %error.code,
+                        "The first private sound can't be recorded")
                 }
             }
-        })
-        .await?;
-        if failure.is_none() {
-            handed_over?;
+        };
+        if let Ok(mut running) = self.work.lock() {
+            running.spawn(work);
         }
-        Ok(())
     }
 
     /// Renew the pair's private routes, then give the call to its Session

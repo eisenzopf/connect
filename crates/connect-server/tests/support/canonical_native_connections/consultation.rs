@@ -486,6 +486,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     // and membership epoch. A later join cannot widen a signed offer's audience.
     let mut session = codecs::open_voice_session(&f, dtmf_algorithm.is_some()).await;
     let cid = session.cid.clone();
+    let customer = session.config.credential.clone();
     let room = session
         .target
         .list_conversations(Default::default())
@@ -978,6 +979,7 @@ async fn private_candidate_case_with_auxiliary_checks(
         assert_eq!(applied.record_id, origin.record_id());
         if let Some(Auxiliary::Early(case)) = auxiliary {
             let private = f.server.store.authenticate(&private_config.credential);
+            let customer = f.server.store.authenticate(&customer);
             early::Scene {
                 f,
                 probes,
@@ -987,6 +989,7 @@ async fn private_candidate_case_with_auxiliary_checks(
                 issuer: credential.id.clone(),
                 operation: command.operation_id.clone(),
                 consultant: private.unwrap().credential_id,
+                customer: customer.unwrap().credential_id,
             }
             .run(case)
             .await;

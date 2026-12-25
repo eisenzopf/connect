@@ -52,9 +52,31 @@ pub(in crate::transitions) fn issued(c: &Connection, id: &str) -> Result<Option<
 pub(in crate::transitions) struct Completion {
     pub audience: String,
     pub candidate: String,
-    pub sip: bool,
-    pub returned: bool,
 }
+/// The consultant's device that is ready to be switched in, its private audience
+/// and whether it is a telephone. A telephone must still be in its answered
+/// private call.
+pub(in crate::transitions) fn ready_candidate(
+    c: &Connection,
+    id: &str,
+    selection: &str,
+) -> Result<(String, String, bool)> {
+    read(c, |state| {
+        let (_, runtime, candidate) = state.links.binding(id).ok_or_else(Error::forbidden)?;
+        let sip = candidate.sip_policy.is_some();
+        if sip {
+            state
+                .sip
+                .require_private_ready(id, runtime, candidate, selection)?;
+        }
+        Ok((
+            candidate.connection.clone(),
+            candidate.audience.clone(),
+            sip,
+        ))
+    })
+}
+/// What the recorded switch says about its own consultation.
 pub(in crate::transitions) fn completion(
     c: &Connection,
     row: &super::super::rows::Saved,
@@ -77,24 +99,12 @@ pub(in crate::transitions) fn completion(
             || !a.submitted()
             || a.applied.is_none()
             || a.applied != issued.applied
-            || !a.decoded
-            || a.failure.is_some()
         {
             return Err(Error::forbidden());
-        }
-        let sip = candidate.sip_policy.is_some();
-        // A call may have retired since a published decision. Its receipt
-        // remains replayable but cannot authorize a fresh completion.
-        if sip && row.record.state != OperationState::Completed {
-            state
-                .sip
-                .require_private_ready(id, runtime, candidate, &issued.plan.selection)?;
         }
         Ok(Completion {
             audience: candidate.audience.clone(),
             candidate: candidate.connection.clone(),
-            sip,
-            returned: state.returned(id),
         })
     })
 }

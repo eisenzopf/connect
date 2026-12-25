@@ -95,6 +95,31 @@ pub(crate) fn recorded(c: &Connection, record: &str) -> Result<Option<Floor>> {
     })
 }
 
+/// A new handoff out of a consultation needs the consultant's first private
+/// sound. A consultation that this journal doesn't know, or that isn't private,
+/// is judged by the other checks.
+pub(crate) fn require_heard(c: &Connection, record: &str) -> Result<()> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(());
+    };
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(());
+    };
+    crate::authority_facts::used_process_state();
+    let state = index.0.read().map_err(err)?;
+    let silent = state
+        .records
+        .get(record)
+        .is_some_and(|a| a.applied.is_some() && a.ended.is_none() && !a.decoded);
+    if silent {
+        return Err(Error::new(
+            "not-ready",
+            "The consulted person has not been heard yet",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

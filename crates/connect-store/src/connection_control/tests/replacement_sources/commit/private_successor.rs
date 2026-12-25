@@ -19,7 +19,6 @@ fn finish_private_scene(scene: consultation_audiences::EstablishedFixture) -> (M
         f.store
             .complete_native_consultation(&receipt)
             .unwrap()
-            .unwrap()
             .state,
         OperationState::Completed
     );

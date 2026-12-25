@@ -524,6 +524,8 @@ impl StorePeerAuthority {
                 runtime
                     .await_native_session_enrollment(&record_principal, command, deadline)
                     .await?;
+                // Nothing is admitted yet, so nothing here delays that save.
+                runtime.await_recorded_consultation(command, deadline).await;
             }
         }
         let invocation_id = e.id().to_owned();

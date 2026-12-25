@@ -43,7 +43,6 @@ impl Pending {
             .f
             .store
             .complete_native_consultation(&self.proof)
-            .unwrap()
             .unwrap();
         assert_eq!(done.state, OperationState::Completed);
         assert_eq!(done.record_id, self.record);
@@ -52,7 +51,6 @@ impl Pending {
             .f
             .store
             .complete_native_consultation(&self.proof)
-            .unwrap()
             .unwrap();
         assert_eq!(replay, done);
         // One lifetime, from one attempt with one confirmed effect.

@@ -1223,8 +1223,7 @@ fn private_provider_uncertainty_reserves_the_original_context_and_never_reexport
 }
 
 #[test]
-fn private_ai_completion_requires_independent_context_and_decoded_audio_then_follows_current_physical_grants(
-) {
+fn private_ai_completion_requires_independent_context_then_follows_current_physical_grants() {
     let (f, sources, candidate, origin, execution, endpoint) = fixture();
     let refused = || {
         f.store
@@ -1240,22 +1239,10 @@ fn private_ai_completion_requires_independent_context_and_decoded_audio_then_fol
     assert_eq!(refused(), "not-ready");
     let proof = delivered(&f, &context);
     let native_receipt = established(&f, &sources, &candidate, &origin);
-    // The context alone completes nothing before the AI's audio is decoded.
-    assert_eq!(
-        f.store
-            .complete_native_consultation(&native_receipt)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(f.count("confirmed_private_lifetimes"), 0);
-    f.store
-        .record_native_consultation_decoded(&native_receipt)
-        .unwrap();
+    // The switch needed that context. Completion doesn't wait for a sound.
     let completed = f
         .store
         .complete_native_consultation(&native_receipt)
-        .unwrap()
         .unwrap();
     assert_eq!(
         completed.state,
@@ -1846,7 +1833,7 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
-    unbusy(|| f.store.complete_native_consultation(&native_receipt)).unwrap();
+    unbusy(|| f.store.complete_native_consultation(&native_receipt));
     let transcript = f
         .store
         .record_private_provider_transcript(

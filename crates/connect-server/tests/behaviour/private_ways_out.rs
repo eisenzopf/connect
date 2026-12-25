@@ -17,7 +17,7 @@ enum Out {
 }
 
 /// The Session's own view: the chart name of the state, or `None` when over.
-fn live(call: &Call, record: &str) -> Option<&'static str> {
+pub(super) fn live(call: &Call, record: &str) -> Option<&'static str> {
     let service = &call.f.server.service;
     let state = service.live_consultation_for_test(replace_support::SESSION, record);
     state.unwrap().map(|(state, _)| state)

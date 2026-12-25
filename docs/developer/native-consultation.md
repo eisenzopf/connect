@@ -4,8 +4,9 @@ G6-039 is complete for the installed canonical runtime and its qualified local
 native/designated-provider profiles. `session.consult` admits durable intention. Once a trusted
 coordinator registers a fresh candidate and its signed native preparation finishes,
 an exact authenticated replay can apply the private audio bridge and silent remote
-hold. Actual decoded audio is recorded separately. Native human consultants now
-complete after verified private preparation and actual decoded media, with a
+hold. The consultation is `completed` when that switch is recorded, for people and
+assistants alike. The consultant's first private sound is recorded separately and
+changes nobody's operation. The pair keeps a
 separate active private lifetime. AI provider initialization, configured invitation
 and authorized return are installed; see the current
 [private provider guide](private-provider-context.md). The [completion audit](../evidence/gate-6/private-consultation-complete.json)
@@ -119,10 +120,14 @@ can advance its native stream observation; a retired/replaced or later observed
 slot is never revived or overwritten. Journal attribution uses the original actor
 epoch, so readmission cannot inherit the old operation's private progress.
 
-This audience-application observation is not consulting audio readiness or overall
-operation completion. The native human completion path additionally requires actual
-decoded media and verified distinct private preparation. AI context/provider
-readiness remains a separate boundary. The native coordinator now calls this attempt API.
+Recording this audience application completes the operation right away. The begin
+has already checked everything that `completed` proves: the consultant's device is
+the one that was prepared, muted, for this consultation, every selected connection
+is current, and an assistant has its private context. Core isn't called without
+that. Completion is not evidence that somebody was heard. The native coordinator
+listens for the consultant's first decoded sound for as long as the private audience
+lasts and records it once. Until then a handoff out of the consultation is refused
+with `not-ready`. A return never needs it.
 Generic worker, provider observation, attestation/reconciliation and cleanup
 hooks cannot claim its effects. The dedicated native coordinator owns its later
 restoration and readiness work.

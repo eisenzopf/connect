@@ -161,7 +161,9 @@ impl Evidence {
         let (revision, deliveries) = match (&self.progress, &self.change) {
             (None, Change::Return { .. }) if self.ordinary_anchor == 0 => (1, Vec::new()),
             // Nobody's operation changes, so nobody's operation list does.
-            (None, Change::Ended(_)) if self.ordinary_anchor == 0 && !o.restore => {
+            (None, Change::Ended(_) | Change::Decoded | Change::Failure(_))
+                if self.ordinary_anchor == 0 && !o.restore =>
+            {
                 (self.version, Vec::new())
             }
             (Some(p), change)
@@ -899,8 +901,10 @@ fn stage_inner(
     }
     // Use the same allocation prefix as the journal INSERT. The writer
     // holds this transaction through append, including gaps after pruning.
-    let (progress, ordinary_anchor) = if matches!(change, Change::Return { .. } | Change::Ended(_))
-    {
+    let (progress, ordinary_anchor) = if matches!(
+        change,
+        Change::Return { .. } | Change::Ended(_) | Change::Decoded | Change::Failure(_)
+    ) {
         (None, 0)
     } else if let Some(parent) = &parent {
         let p = control::basis(parent, previous.as_deref(), &change)?;
@@ -925,7 +929,7 @@ fn stage_inner(
                 FROM private_execution_operations o JOIN operation_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
                 WHERE o.record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(err)?;
         let state =
-            if matches!(change, Change::Failure(_) | Change::Uncertain) || state == "unknown" {
+            if matches!(change, Change::Uncertain) || state == "unknown" {
                 OperationState::Unknown
             } else if state == "preparing"
                 || (state == "accepted"

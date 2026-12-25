@@ -144,6 +144,13 @@ pub(super) fn due(
     let Some(original) = native_control::admission(c, &row.record.record_id)? else {
         return Ok(None);
     };
+    // A recorded switch needs nobody's confirmation at its deadline.
+    if row.record.command_type == "session.consult"
+        && original.expires <= crate::now()
+        && private_execution::physical(c, &row.record.record_id)?.is_some_and(|p| p.switched)
+    {
+        return Ok(Some(None));
+    }
     // The exact confirmation of a started switch can still arrive.
     if crate::runtime_membership::topology::attempts::reporter::awaited(c, &row.record.record_id)? {
         return Ok(None);

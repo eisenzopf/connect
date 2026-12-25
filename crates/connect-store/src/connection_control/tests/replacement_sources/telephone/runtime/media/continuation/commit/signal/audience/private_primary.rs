@@ -153,11 +153,7 @@ impl Scene {
             .store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        self.f
-            .store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        self.f.store.complete_native_consultation(&receipt).unwrap();
     }
     fn signal(
         &self,
@@ -385,11 +381,7 @@ fn sip_primary_captured_audience_records_its_generation_and_establishes_current_
     s.f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    let completed =
-        s.f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+    let completed = s.f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(
         completed.result.as_ref().unwrap()["admitted_connection_ids"],
         json!([s.candidate.connection_id()])

@@ -213,18 +213,19 @@ Session (`ORCH-CONSULT/remote-fenced`, `ORCH-END/remote-end`). A later return
 reports no continuing remote call. Before the private audience is applied, the
 same departure ends the preparation (`ORCH-CONSULT/connection-ended-preparing`).
 
-This also holds when the remote leaves before the first private sound. The
-consultation can still complete. Its result then does not list the remote among
-the retained Connections. A remote who comes back on a new Connection is not the
+This also holds when the remote leaves before the first private sound. If they
+are gone before the switch is recorded, the consultation's result does not list
+them among the retained Connections. A remote who comes back on a new Connection is not the
 one on hold and hears nobody of the private pair.
 
 ## How long the private audio lasts
 
 The pair may hear each other from the recorded switch. That record is the only
 source of this right. If it cannot be saved, no private route is renewed and the
-prepared ones end. A missing first sound leaves the operation `unknown`, but
-does not end the audio, and a return is still accepted. A cancel after the
-switch does not undo it either.
+prepared ones end. The consultation completes right after it. Silence does not
+end the audio and is no failure: a return is still accepted, and only a handoff
+waits for the consultant's first sound. A cancel after the switch does not undo
+it either.
 
 The right ends at the first of these events:
 

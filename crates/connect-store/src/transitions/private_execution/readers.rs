@@ -33,11 +33,10 @@ pub(crate) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
             "at"=>Value::Integer(a.at),
             "worker"=>text(p.map(|p|&p.worker)),
             "until"=>p.map_or(Value::Null,|p|Value::Integer(p.until)),
-            "state" if a.uncertain || a.failure.is_some()=>Value::Text("unknown".into()),
+            "state" if a.uncertain && !a.switched()=>Value::Text("unknown".into()),
             "state" if a.plan.is_some()=>Value::Text("preparing".into()),
             "state"=>Value::Null,
-            "problem"=>a.failure.as_ref().map_or(Value::Null,|reason|
-                Value::Text(serde_json::json!({"code":"native-consultation-interrupted","reason":reason}).to_string())),
+            "problem"=>Value::Null,
             "steps"=>Value::Integer(a.events.len() as i64),
             "attempt_id"=>text(p.map(|p|&p.attempt)),
             "credential_id"=>Value::Text(a.credential.clone()),

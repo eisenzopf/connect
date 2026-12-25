@@ -479,7 +479,7 @@ pub(crate) fn applied_lifetime(
         || runtime != attempt.runtime
         || !attempt.submitted()
         || attempt.applied.is_none()
-        || confirmed && (!attempt.decoded || attempt.failure.is_some())
+        || confirmed && attempt.failure.is_some()
     {
         return Err(Error::forbidden());
     }

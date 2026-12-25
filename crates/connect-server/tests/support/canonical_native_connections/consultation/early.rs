@@ -1,6 +1,6 @@
 //! What happens between the recorded private switch and the first private sound.
-//! The pair's audio follows the switch. The operation's own answer follows the
-//! sound that the consultant decodes.
+//! The pair's audio and the operation's own answer follow the switch. The sound
+//! that the consultant decodes is recorded beside them.
 use super::*;
 use connect_protocol::transitions::{OperationRecord, OperationState};
 
@@ -16,7 +16,7 @@ pub(super) enum Case {
     RemoteAndAgentLeave,
     /// The consultant loses access.
     ConsultantRevoked,
-    /// Nobody speaks until the operation gives up waiting.
+    /// Nobody speaks for longer than an operation ever waited for a sound.
     Unheard,
     /// The agent returns to the customer before anybody spoke.
     ReturnedUnheard,
@@ -32,6 +32,7 @@ pub(super) struct Scene {
     pub issuer: String,
     pub operation: String,
     pub consultant: String,
+    pub customer: String,
 }
 
 impl Scene {
@@ -93,18 +94,6 @@ impl Scene {
         self.f.server.store.revoke(&operator, credential).unwrap();
     }
 
-    /// The credential that the server admitted this connection with.
-    fn credential_of(&self, connection: &str) -> String {
-        rusqlite::Connection::open(self.f.server.store.path())
-            .unwrap()
-            .query_row(
-                "SELECT credential_id FROM native_admission_sources WHERE connection_id=?1",
-                [connection],
-                |row| row.get(0),
-            )
-            .unwrap()
-    }
-
     async fn restore(&self, continuing: bool, retired: Vec<&str>) -> String {
         let revision = session_now(&self.f).topology_revision;
         let returned = perform_return(
@@ -130,7 +119,7 @@ impl Scene {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     self.pair_talks(81500).await;
                 }
-                self.revoke(&self.credential_of("codec-source"));
+                self.revoke(&self.customer);
                 wait_slots(&self.f, 3).await;
                 self.pair_talks(83000).await;
                 self.connection_is_gone(2).await;
@@ -143,43 +132,46 @@ impl Scene {
                 self.probes[2].close();
                 self.probes[0].close();
                 wait_slots(&self.f, 2).await;
-                self.state(OperationState::Unknown, 5).await;
-                let lost = evidence::Observation::Unheard("consultant-ended");
-                evidence::attempt(&self.f, &self.record, lost);
+                self.state(OperationState::Completed, 5).await;
+                evidence::attempt(&self.f, &self.record, evidence::Observation::Unheard);
             }
             Case::RemoteAndAgentLeave => {
                 self.probes[2].close();
                 self.probes[1].close();
-                wait_slots(&self.f, 2).await;
-                self.state(OperationState::Unknown, 5).await;
-                let lost = evidence::Observation::Unheard("primary-ended");
-                evidence::attempt(&self.f, &self.record, lost);
+                // The server closes the consultant's private leg as well.
+                wait_slots(&self.f, 1).await;
+                self.state(OperationState::Completed, 5).await;
+                evidence::attempt(&self.f, &self.record, evidence::Observation::Unheard);
             }
             Case::ConsultantRevoked => {
                 self.revoke(&self.consultant);
                 wait_slots(&self.f, 3).await;
                 self.connection_is_gone(0).await;
-                // Whether the customer hears the agent again at once is not
-                // this test's subject.
-                self.state(OperationState::Unknown, 5).await;
+                // The talk was private, so the consultation did complete. That
+                // the server gave the call back is recorded on its own.
+                self.state(OperationState::Completed, 5).await;
             }
             Case::Unheard => {
-                self.state(OperationState::Unknown, 40).await;
-                let silent = evidence::Observation::Unheard("timeout");
-                evidence::attempt(&self.f, &self.record, silent);
+                self.state(OperationState::Completed, 5).await;
+                tokio::time::sleep(Duration::from_secs(35)).await;
+                self.state(OperationState::Completed, 1).await;
+                evidence::attempt(&self.f, &self.record, evidence::Observation::Unheard);
                 // The recorded switch stands, so the pair can talk and the
                 // customer on hold hears none of it.
                 self.pair_talks(83000).await;
                 self.customer_hears_nothing().await;
-                // The late sound does not rewrite a finished answer.
-                self.state(OperationState::Unknown, 1).await;
+                // The late sound is recorded and changes no answer.
+                self.state(OperationState::Completed, 1).await;
+                evidence::attempt(&self.f, &self.record, evidence::Observation::Decoded);
                 self.restore(true, vec!["private-consultant"]).await;
                 self.public_talk().await;
             }
             Case::ReturnedUnheard => {
-                let returned = self.restore(true, vec!["private-consultant"]).await;
+                self.state(OperationState::Completed, 5).await;
+                self.restore(true, vec!["private-consultant"]).await;
                 self.public_talk().await;
-                evidence::cancelled(&self.f, &self.record, &returned);
+                self.state(OperationState::Completed, 1).await;
+                evidence::attempt(&self.f, &self.record, evidence::Observation::Unheard);
             }
         }
         for client in self.probes {
@@ -226,12 +218,12 @@ async fn production_private_talk_goes_on_when_the_customer_loses_access_long_aft
 }
 
 #[tokio::test]
-async fn production_private_talk_is_not_completed_when_the_consultant_leaves_with_the_customer() {
+async fn production_private_talk_reads_completed_when_the_consultant_leaves_with_the_customer() {
     case(Case::RemoteAndConsultantLeave).await;
 }
 
 #[tokio::test]
-async fn production_private_talk_is_not_completed_when_the_agent_leaves_with_the_customer() {
+async fn production_private_talk_reads_completed_when_the_agent_leaves_with_the_customer() {
     case(Case::RemoteAndAgentLeave).await;
 }
 
@@ -246,6 +238,6 @@ async fn production_private_talk_stays_open_and_returnable_after_nobody_spoke_in
 }
 
 #[tokio::test]
-async fn production_private_talk_returned_before_the_first_sound_is_never_completed() {
+async fn production_private_talk_returned_before_the_first_sound_reads_completed() {
     case(Case::ReturnedUnheard).await;
 }

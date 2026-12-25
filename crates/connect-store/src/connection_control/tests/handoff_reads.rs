@@ -306,10 +306,7 @@ fn handoff_read_cannot_take_an_unrelated_consultations_held_remote() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     let identity = f.store.revalidate(&f.keys[3]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -345,13 +342,7 @@ fn handoff_private_candidate_can_be_the_outgoing_observer_without_lending_privat
     for disposition in [OutgoingDisposition::Observe, OutgoingDisposition::Leave] {
         let (f, public, candidate, private, _, receipt) =
             consultation_audiences::established_fixture();
-        f.store
-            .record_native_consultation_decoded(&receipt)
-            .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         add_policy(&f, 0);
         add_policy(&f, 2);
         let selected = vec![candidate.clone(), public[1].clone(), public[0].clone()];
@@ -360,9 +351,17 @@ fn handoff_private_candidate_can_be_the_outgoing_observer_without_lending_privat
         command
             .payload_extensions
             .insert("consultation_record_id".into(), json!(private.record_id()));
+        // Silence is no failure, but nobody takes over a caller unheard. The
+        // same request is accepted once the consultant was heard.
+        let admit = || {
+            f.store
+                .admit_transition_command(&f.keys[0], command.clone())
+        };
+        assert_eq!(admit().unwrap_err().code, "not-ready");
         f.store
-            .admit_transition_command(&f.keys[0], command.clone())
+            .record_native_consultation_decoded(&receipt)
             .unwrap();
+        admit().unwrap();
         let origin = f.store.native_handoff_origin(&f.keys[0], command).unwrap();
         let scene = vec![
             public[0].clone(),
@@ -394,10 +393,7 @@ fn handoff_read_requires_its_own_private_reference_and_preserves_private_ai_hist
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         add_policy(&f, 0);
         add_policy(&f, 2);
         let selected = vec![public[0].clone(), public[1].clone(), candidate.clone()];
@@ -458,10 +454,7 @@ fn handoff_private_reference_can_select_a_separate_public_target_in_the_original
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
     f.engage_session();
@@ -539,10 +532,7 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
     // The generic consultation fixture also has another unselected public
@@ -701,10 +691,7 @@ fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() 
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
     f.retire_offer(&public[2]);
