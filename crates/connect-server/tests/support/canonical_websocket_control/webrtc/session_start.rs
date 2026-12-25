@@ -172,6 +172,12 @@ struct Call {
 
 /// Two browsers and nothing else, followed from the first offer to active.
 async fn browser_call() -> Call {
+    browser_call_while(None).await
+}
+
+/// `held`: how long somebody else keeps the Core Session while the second
+/// browser's start takes its last reading.
+async fn browser_call_while(held: Option<Duration>) -> Call {
     let f = configured_end_scope("EdDSA", 12, None, true).await;
     let _host = host(&f).await;
     let other = canonical_webtransport_media::other(&f);
@@ -181,6 +187,12 @@ async fn browser_call() -> Call {
     let mut first = Peer::open(&f).await;
     let mut second = Peer::open_config(&f, &other).await;
     let a = Browser::join(&f, &mut first, &f.client, &cid, 0).await;
+    if let Some(held) = held {
+        f.server
+            .service
+            .hold_session_at_browser_start_for_test(&cid, held)
+            .unwrap();
+    }
     let b = Browser::join(&f, &mut second, &other, &cid, 1).await;
     // Both offers completed and both microphones reach the server, yet
     // neither person hears anything.
@@ -261,6 +273,21 @@ async fn a_browser_only_call_starts_once_when_both_people_really_hear_each_other
             .iter()
             .all(|c| c["transport"] == "websocket+webrtc"));
     }
+    call.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_starts_although_another_join_holds_the_session_at_that_moment() {
+    // Without the wait the second browser's connection ends here and the call
+    // never turns active.
+    let call = browser_call_while(Some(Duration::from_millis(300))).await;
+    let pending = call
+        .f
+        .server
+        .service
+        .session_hold_at_browser_start_pending_for_test()
+        .unwrap();
+    assert!(!pending, "the start never met the held Session");
     call.finish().await;
 }
 

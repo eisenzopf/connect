@@ -453,6 +453,24 @@ impl Service {
             .busy_handoff_cuts
             .clone())
     }
+    /// Keep the Core Session of this conversation held, for `hold`, while its
+    /// next browser start takes the last reading before it is recorded ready.
+    #[cfg(feature = "test-support")]
+    pub fn hold_session_at_browser_start_for_test(
+        &self,
+        conversation: &str,
+        hold: std::time::Duration,
+    ) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.held_start.arm(conversation, hold);
+        Ok(())
+    }
+    /// Whether that hold still waits for a browser start.
+    #[cfg(feature = "test-support")]
+    pub fn session_hold_at_browser_start_pending_for_test(&self) -> Result<bool> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.held_start.armed())
+    }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
     pub fn canonical_session_metadata_for_test(

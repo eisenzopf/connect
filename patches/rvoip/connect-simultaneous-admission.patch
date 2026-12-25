@@ -23,7 +23,7 @@ index 5146323..1450461 100644
                      ticket.adopt_confirmed_binding(
                          &authority.target,
 diff --git a/crates/foundation/rvoip-core/src/participant_transitions.rs b/crates/foundation/rvoip-core/src/participant_transitions.rs
-index 61a6faa..c4e730e 100644
+index 61a6faa..17cf327 100644
 --- a/crates/foundation/rvoip-core/src/participant_transitions.rs
 +++ b/crates/foundation/rvoip-core/src/participant_transitions.rs
 @@ -125,6 +125,7 @@ struct Receipt {
@@ -42,7 +42,7 @@ index 61a6faa..c4e730e 100644
              revision: self.revision,
              membership_revision: member.revision(),
              appearance,
-@@ -356,6 +358,29 @@ impl ParticipantSession {
+@@ -356,6 +358,33 @@ impl ParticipantSession {
          })
      }
  
@@ -50,7 +50,11 @@ index 61a6faa..c4e730e 100644
 +    /// media was prepared. Its physical media is prepared only once, so it
 +    /// cannot be prepared again at the newer revision. Everything the first
 +    /// preparation checked is checked again now, and the target's own
-+    /// membership may not have changed. The connection binding stays the same.
++    /// membership may not have changed. A request that names a role is refused
++    /// when the person's role in this Session is another one by now. A request
++    /// that names none, such as a dialled telephone, takes the current role:
++    /// prepared media carries no role, and who may speak is decided from the
++    /// committed role. The connection binding stays the same.
 +    pub(crate) fn carry_admission(
 +        &self,
 +        admission: &mut PreparedParticipantAdmission,
@@ -72,7 +76,7 @@ index 61a6faa..c4e730e 100644
      fn check_admission_capacity(
          &self,
          participant: &ParticipantId,
-@@ -459,7 +484,14 @@ impl ParticipantSession {
+@@ -459,7 +488,14 @@ impl ParticipantSession {
          if self.ended {
              return Err(ParticipantTransitionError::Ended);
          }
@@ -89,10 +93,10 @@ index 61a6faa..c4e730e 100644
          }
          if self.receipts.len() + self.handoffs.len() + self.replacements.len()
 diff --git a/crates/foundation/rvoip-core/src/participant_transitions/tests.rs b/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
-index 1b9de54..be5a21b 100644
+index 1b9de54..8b3a17d 100644
 --- a/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
 +++ b/crates/foundation/rvoip-core/src/participant_transitions/tests.rs
-@@ -480,6 +480,84 @@ fn competing_admission_or_membership_role_change_invalidates_pending_ticket() {
+@@ -480,6 +480,111 @@ fn competing_admission_or_membership_role_change_invalidates_pending_ticket() {
      assert_eq!(s.connection_count(), 1);
  }
  
@@ -156,6 +160,33 @@ index 1b9de54..be5a21b 100644
 +        s.carry_admission(&mut ticket, &alice, &alice_ep, agent.clone()),
 +        Err(ParticipantTransitionError::Conflict)
 +    );
++    // A request that names no role takes the role she has by now.
++    let mut ticket = prepare(&s, &alice, &alice_ep, "conn_unnamed");
++    let supervisor = mutation(
++        &s,
++        &alice,
++        "supervisor",
++        ParticipantChange::SetSessionRole {
++            role: ParticipantRole::Supervisor,
++        },
++    );
++    s.apply(&bob, &alice, supervisor, None, None).unwrap();
++    let intent = mutation(
++        &s,
++        &alice,
++        "carry_unnamed",
++        ParticipantChange::Admit {
++            connection: ConnectionId::from_string("conn_unnamed"),
++            role_override: None,
++        },
++    );
++    s.carry_admission(&mut ticket, &alice, &alice_ep, None)
++        .unwrap();
++    assert_eq!(ticket.appearance().role(), &ParticipantRole::Supervisor);
++    let added = s
++        .apply(&alice, &alice, intent, Some(ticket), Some(&alice_ep))
++        .unwrap();
++    assert_eq!(added.role, ParticipantRole::Supervisor);
 +    // Alice's membership changed, whatever her Session role is.
 +    let mut ticket = prepare(&s, &alice, &alice_ep, "conn_member");
 +    alice
@@ -178,10 +209,10 @@ index 1b9de54..be5a21b 100644
  fn exhausted_capacity_keeps_receipts_and_retired_connection_tombstones() {
      let (m, b) = member("tenant_test", "alice");
 diff --git a/crates/foundation/rvoip-core/tests/participant_control.rs b/crates/foundation/rvoip-core/tests/participant_control.rs
-index 34a9074..95a7374 100644
+index 34a9074..017e8e7 100644
 --- a/crates/foundation/rvoip-core/tests/participant_control.rs
 +++ b/crates/foundation/rvoip-core/tests/participant_control.rs
-@@ -224,6 +224,137 @@ async fn pending_admission_reserves_sixth_slot_before_physical_accept() {
+@@ -224,6 +224,166 @@ async fn pending_admission_reserves_sixth_slot_before_physical_accept() {
      assert_eq!(f.orch.participant_capacity(&f.session).unwrap(), (5, 0));
  }
  
@@ -261,6 +292,35 @@ index 34a9074..95a7374 100644
 +        assert!(f.orch.connection_transport(id).is_ok());
 +        dave_audio.assert_audible_from(stream).await;
 +    }
++}
++
++#[tokio::test]
++async fn ringing_device_of_a_person_whose_role_changed_joins_with_the_role_of_now() {
++    let f = Fixture::new().await;
++    let (bob, bob_audio) = f.connection("bob", true).await;
++    f.join(&f.session, "bob", &bob).await;
++    let (first, _) = f.connection("alice", true).await;
++    f.join(&f.session, "alice", &first).await;
++    // A dialled telephone names no role.
++    let (phone, phone_audio, ringing) = held_admission(&f, "alice", None).await;
++    let observer = f.intent(
++        &f.session,
++        "alice",
++        "alice_observer",
++        ParticipantChange::SetSessionRole {
++            role: ParticipantRole::Observer,
++        },
++    );
++    f.apply(&f.session, observer).await.unwrap();
++    phone_audio.ready.store(true, Ordering::Release);
++    let added = ringing.await.unwrap().unwrap();
++    assert_eq!(added.kind, ParticipantObservationKind::ConnectionAdded);
++    assert_eq!(added.role, ParticipantRole::Observer);
++    assert_eq!(added.admitted, vec![phone.clone()]);
++    assert_eq!(f.adapter.ended.load(Ordering::SeqCst), 0);
++    // The role of now decides who is heard: an observer is not.
++    bob_audio.assert_silent_from(&phone_audio).await;
++    phone_audio.assert_audible_from(&bob_audio).await;
 +}
 +
 +#[tokio::test]

@@ -4254,7 +4254,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-simultaneous-admission.patch",
-      "sha256": "b5511f2d3c7980ab3ac7a05222441c123358c06cecd05ce3bf9bbfb9362bbf2b",
+      "sha256": "ebf87c9018d726c8c768a90156242e86a365e8164bfe227399bd730e84b27928",
       "source": "Admit a person whose media is already prepared although somebody else joined, left or changed role meanwhile. Every check of the first preparation runs again at the current revision, and a change of the person's own place still refuses. Before, the refusal ended their connection."
     }
   ]

@@ -23,6 +23,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 mod admission;
+#[cfg(feature = "test-support")]
+pub(crate) use admission::HeldStart;
 mod flow;
 mod gates;
 mod ice;
