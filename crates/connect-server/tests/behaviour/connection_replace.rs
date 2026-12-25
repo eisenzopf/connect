@@ -1613,6 +1613,8 @@ async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
     host.finish().await;
 }
 
+#[path = "moved_device_ends.rs"]
+mod moved_device_ends;
 #[path = "replacement_candidate.rs"]
 mod replacement_candidate;
 
