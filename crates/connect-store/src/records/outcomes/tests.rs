@@ -158,6 +158,7 @@ fn a_failed_call_freezes_only_its_own_people() {
     f.end("failed", "no-answer");
     let snapshot = f.pending().snapshot;
     assert_eq!(snapshot["audience_count"], 2);
+    assert_eq!(snapshot["appearance_count"], 2);
     let mut expected = vec![f.room.a.clone(), f.room.b.clone()];
     expected.sort();
     for people in ["audience", "appearances"] {

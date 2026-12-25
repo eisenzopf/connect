@@ -849,7 +849,9 @@ mod tests {
                 change_outcome(b)
             });
         assert!(transformed);
-        assert!(result.is_err());
+        // The credential itself ran out. The check after the transform says
+        // so; without it a later guard still refuses, as "forbidden".
+        assert_eq!(result.err().map(|e| e.code).as_deref(), Some("unauthorized"));
         let c = f.store.connection().unwrap();
         assert!(!journal::issued(&c, &f.uuid, &request.operation_id).unwrap());
         assert_eq!(

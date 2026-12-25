@@ -21,7 +21,15 @@ impl Fixture {
         let store =
             Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
                 .unwrap();
-        Self::in_store(dir, store, private, lost, policy)
+        Self::in_store(dir, store, private, true, lost, policy)
+    }
+    /// The peer was in the call's private part only, never in the Session.
+    fn peer_outside_the_session() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
+        Self::in_store(dir, store, true, false, 0, "connect-session-metadata-v1")
     }
     /// No command opens a second tenant, so it was there before the owner.
     fn beside_another_tenant() -> Self {
@@ -39,12 +47,13 @@ impl Fixture {
             .unwrap();
         drop(older);
         let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
-        Self::in_store(dir, store, true, 0, "connect-session-metadata-v1")
+        Self::in_store(dir, store, true, true, 0, "connect-session-metadata-v1")
     }
     fn in_store(
         dir: tempfile::TempDir,
         store: Store,
         private: bool,
+        peer_in_session: bool,
         lost: u64,
         policy: &str,
     ) -> Self {
@@ -58,6 +67,7 @@ impl Fixture {
             json!({"id":"appearance.1","target":{"kind":"party","index":1}}),
         ];
         let mut epochs = room.epochs();
+        epochs.retain(|epoch| peer_in_session || epoch.participant_id != room.b);
         if private {
             rules.push(json!({"id":"connection.0"}));
             epochs.push(RecordSourceEpoch {
@@ -207,6 +217,23 @@ fn source_policy_applies_subject_ceiling_and_hides_private_lineage_and_diagnosti
     assert!(!masked.contains("appearance.1"));
     assert!(!masked.contains("connection.0"));
     assert!(!masked.contains("session.capture"));
+}
+/// Being named by one private source of a record is no share of its Session.
+#[test]
+fn a_person_without_a_share_of_the_session_reads_no_source() {
+    let peer_key = |f: &Fixture| {
+        f.store
+            .issue(&f.room.peer, crate::Scope::operator(), crate::now() + 3600)
+            .unwrap()
+            .id
+    };
+    let f = Fixture::new(true);
+    assert!(f.sources(&peer_key(&f)).unwrap().contains("document"));
+    let f = Fixture::peer_outside_the_session();
+    let refused = f.sources(&peer_key(&f)).unwrap_err();
+    assert_eq!(refused.code, "forbidden", "{refused:?}");
+    // The other person's share is their own.
+    assert!(f.sources(&f.credential).unwrap().contains("document"));
 }
 #[test]
 fn only_complete_authorized_zero_omission_metadata_exposes_capture_diagnostics() {
