@@ -2,6 +2,8 @@
 use super::*;
 #[path = "consultation/capabilities.rs"]
 mod capabilities;
+#[path = "consultation/early.rs"]
+mod early;
 #[path = "consultation/evidence.rs"]
 mod evidence;
 #[path = "consultation/record_erasure.rs"]
@@ -184,9 +186,24 @@ async fn production_private_consultation_switches_actual_audio_without_leaking_t
     private_candidate_case(true, false, false, false, false, None).await;
 }
 #[tokio::test]
-async fn production_private_consultation_remote_eof_records_interruption_without_inventing_a_continuing_call(
-) {
+async fn production_private_consultation_completes_for_the_pair_when_the_customer_hangs_up_at_once()
+{
     private_candidate_case(true, true, false, false, false, None).await;
+}
+#[tokio::test]
+async fn production_private_consultation_keeps_its_audio_after_the_customer_hangs_up() {
+    private_candidate_case_with_auxiliary_checks(
+        true,
+        true,
+        false,
+        false,
+        false,
+        None,
+        false,
+        false,
+        Some(Auxiliary::LateRemoteEof),
+    )
+    .await;
 }
 #[tokio::test]
 async fn production_private_consultation_unconfigured_hold_fails_before_audience_io_and_preserves_public_audio(
@@ -300,6 +317,10 @@ async fn production_private_capability_delivery_uses_only_actual_private_connect
 }
 #[derive(Clone, Copy)]
 enum Auxiliary {
+    /// The customer hangs up after the private pair has heard each other.
+    LateRemoteEof,
+    /// Something happens right after the switch, before any private sound.
+    Early(early::Case),
     Capability(&'static str),
     Dtmf(&'static str),
     Sdk(&'static str),
@@ -955,26 +976,64 @@ async fn private_candidate_case_with_auxiliary_checks(
         )
         .await;
         assert_eq!(applied.record_id, origin.record_id());
+        if let Some(Auxiliary::Early(case)) = auxiliary {
+            let private = f.server.store.authenticate(&private_config.credential);
+            early::Scene {
+                f,
+                probes,
+                cid,
+                handles: [ph, th, sh],
+                record: origin.record_id().into(),
+                issuer: credential.id.clone(),
+                operation: command.operation_id.clone(),
+                consultant: private.unwrap().credential_id,
+            }
+            .run(case)
+            .await;
+            return;
+        }
         if lose_remote {
+            use connect_protocol::transitions::OperationState;
+            // The pair's audio follows the recorded switch. The customer's
+            // departure takes nothing back, before or after a first sound.
+            if matches!(auxiliary, Some(Auxiliary::LateRemoteEof)) {
+                assert_audio_reaches_other_participant(&mut probes, ph, &[th], 90000).await;
+                probes.swap(0, 1);
+                assert_audio_reaches_other_participant(&mut probes, th, &[ph], 91000).await;
+                probes.swap(0, 1);
+                observe_control(
+                    &f,
+                    &credential.id,
+                    &command.operation_id,
+                    ControlNeed::State(OperationState::Completed),
+                    Duration::from_secs(5),
+                )
+                .await;
+            }
             probes[2].close();
-            let lost = observe_control(
+            // Only the customer's own connection ends. The consultation stays
+            // open: the agent and the consultant hear each other.
+            wait_slots(&f, 3).await;
+            assert_audio_reaches_other_participant(&mut probes, ph, &[th], 83000).await;
+            probes.swap(0, 1);
+            assert_audio_reaches_other_participant(&mut probes, th, &[ph], 84000).await;
+            probes.swap(0, 1);
+            let settled = observe_control(
                 &f,
                 &credential.id,
                 &command.operation_id,
-                ControlNeed::State(connect_protocol::transitions::OperationState::Unknown),
+                ControlNeed::State(OperationState::Completed),
                 Duration::from_secs(5),
             )
             .await;
-            assert_eq!(lost.record_id, origin.record_id());
-            assert_eq!(lost.effects.len(), 1);
+            assert_eq!(settled.record_id, origin.record_id());
+            assert_eq!(settled.effects.len(), 1);
             assert_eq!(
-                lost.effects[0].state,
+                settled.effects[0].state,
                 connect_protocol::transitions::EffectState::Confirmed
             );
-            // Only the caller's own connection ends. The consultation stays
-            // open until someone ends or returns it (ORCH-CONSULT/remote-fenced).
+            evidence::attempt(&f, origin.record_id(), evidence::Observation::Decoded);
             wait_slots(&f, 3).await;
-            evidence::attempt(&f, origin.record_id(), evidence::Observation::RemoteEnded);
             if return_to_public {
                 let operator = f.server.store.authenticate(&f.admin).unwrap();
                 // The caller's own withdrawal may still hold the authority. A
@@ -994,7 +1053,7 @@ async fn private_candidate_case_with_auxiliary_checks(
                 if let Some(probe) = &sdk_probe {
                     probe.revoked(&f).await;
                 }
-                let returned = perform_return_with_sdk(
+                perform_return_with_sdk(
                     &f,
                     &cid,
                     origin.record_id(),
@@ -1004,11 +1063,6 @@ async fn private_candidate_case_with_auxiliary_checks(
                     sdk_probe.as_ref().map(|p| p.reference()),
                 )
                 .await;
-                evidence::cancelled(
-                    &f,
-                    origin.record_id(),
-                    returned["record_id"].as_str().unwrap(),
-                );
             }
 
             probes[1]

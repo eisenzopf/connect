@@ -179,7 +179,7 @@ impl Store {
         };
         let held = self.try_acquire_authority(&scopes)?;
         let c = self.try_connection()?;
-        if active::current_installed(self, &c, private.record_id())?.is_none() {
+        if active::current_switched(self, &c, private.record_id())?.is_none() {
             return Err(Error::forbidden());
         }
         let facts = Arc::new(request.capture(self, &c, &owner, private)?);

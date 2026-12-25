@@ -4250,6 +4250,12 @@
       "path": "patches/rvoip/connect-audience-member-change-release.patch",
       "sha256": "ddd2056a954ebbec0b2d9cf9de87b4a269f0c41856d034f2dc2207daf4a1607e",
       "source": "Report an audience switch that meets another change to a member's connection as busy, with the release of that member's permit as the event to wait for. Nothing has changed at that point, so the same plan may be tried again. Adds a test-only hold of one member's permit."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-consultation-outlives-held-remote.patch",
+      "sha256": "1b565f127a620af7d9108e27adcecbab550a6ad6cd9a2f499bc54f2c492b6e3e",
+      "source": "Watch only the two private members while a consultation waits for its first sound. The held customer takes no part in that audio, so their departure must not hide the end of a private member."
     }
   ]
 }

@@ -39,7 +39,8 @@ pub(super) fn no_private_offer(f: &Fixture) {
 // count as the consultation's own audience switch.
 pub(super) enum Observation {
     Started,
-    RemoteEnded,
+    /// No first sound, for this recorded reason.
+    Unheard(&'static str),
     Decoded,
 }
 
@@ -71,15 +72,15 @@ pub(super) fn attempt(f: &Fixture, record: &str, expected: Observation) {
     assert_eq!(changes[1], "begin");
     match expected {
         Observation::Started => assert_eq!(changes.len(), 2, "application was not withheld"),
-        Observation::RemoteEnded | Observation::Decoded => {
+        Observation::Unheard(_) | Observation::Decoded => {
             assert_eq!(
                 changes.len(),
                 4,
                 "expected one original preparation, submission, application and outcome"
             );
             assert!(changes[2]["applied"].is_string());
-            if matches!(expected, Observation::RemoteEnded) {
-                assert_eq!(changes[3], json!({"failure":"remote-ended"}));
+            if let Observation::Unheard(reason) = expected {
+                assert_eq!(changes[3], json!({"failure":reason}));
             } else {
                 assert_eq!(changes[3], "decoded");
             }

@@ -871,10 +871,14 @@ fn stage_inner(
     // reservation and private lifetime trigger paths for historical rows.
     let reserve = matches!(change, Change::Return { .. } | Change::Prepare { .. });
     let route = match (&change, previous.as_deref()) {
-        (Change::Begin | Change::Failure(_) | Change::NotApplied, Some(a)) if !a.origin.restore => {
+        (Change::Begin | Change::NotApplied, Some(a)) if !a.origin.restore => Some(id),
+        (Change::Failure(reason), Some(a)) if !a.origin.restore && links::ends_pair(reason) => {
             Some(id)
         }
-        (Change::Applied(_), Some(a)) => a.target.as_ref().map(|t| t.source.as_str()),
+        // An unclear return may already have joined the agent to the customer.
+        (Change::Applied(_) | Change::Uncertain, Some(a)) => {
+            a.target.as_ref().map(|t| t.source.as_str())
+        }
         (Change::Ended(_), Some(_)) => Some(id),
         _ => None,
     };

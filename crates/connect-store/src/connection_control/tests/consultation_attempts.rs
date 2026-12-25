@@ -1021,6 +1021,45 @@ fn native_consultation_actual_media_failure_preserves_applied_effect_and_records
 }
 
 #[test]
+fn the_pairs_audio_follows_the_recorded_switch_and_nothing_else_does() {
+    use crate::connection_control::private_consultation::active;
+    for (reason, heard) in [
+        ("timeout", true),
+        ("cancelled", true),
+        ("primary-ended", false),
+        ("consultant-ended", false),
+        ("already-restored", false),
+        ("native-confirmation-lost", false),
+    ] {
+        let (f, sources, _, origin) = fixture();
+        let receipt = capture(&f, &sources, &origin);
+        let read = |switched: bool| {
+            let c = f.store.connection().unwrap();
+            let record = origin.record_id();
+            if switched {
+                active::current_switched(&f.store, &c, record)
+            } else {
+                active::current_installed(&f.store, &c, record)
+            }
+            .map(|pair| pair.is_some())
+        };
+        // Core's own word about the switch is not its record.
+        assert!(!read(true).unwrap());
+        f.store
+            .record_native_consultation_applied(&receipt)
+            .unwrap();
+        assert!(read(true).unwrap());
+        // Moving a device still needs the completed consultation.
+        assert!(!read(false).unwrap());
+        f.store
+            .record_native_consultation_interrupted(&receipt, reason)
+            .unwrap();
+        assert_eq!(read(true).unwrap_or(false), heard, "{reason}");
+        assert!(!read(false).unwrap_or(false), "{reason}");
+    }
+}
+
+#[test]
 fn consultation_begin_drains_original_reader_and_pins_current_cut_without_extending_deadline() {
     let (f, sources, _, origin) = fixture();
     let lease = prepare(&f, &sources, &origin);

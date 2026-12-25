@@ -97,11 +97,11 @@ pub(super) struct Installing<'a> {
 }
 
 impl Installing<'_> {
-    /// After public completion an exact leg's credential can already be
+    /// After the recorded switch an exact leg's credential can already be
     /// revoked. The handoff issuer is still authenticated. Only a definite
     /// credential refusal denies that handoff. Generic forbidden also covers
     /// cancellation and missing Core metadata, so keep those unavailable.
-    pub(super) fn failed_after_completion(&mut self, error: &Error) {
+    pub(super) fn failed_after_switch(&mut self, error: &Error) {
         if error.code == "unauthorized" {
             self.outcome = Phase::CredentialDenied;
         }
@@ -408,7 +408,7 @@ mod tests {
                 outcome = &mut wait => panic!("matching handoff escaped enrollment: {outcome:?}"),
                 _ = std::future::ready(()) => {}
             }
-            installing.failed_after_completion(&cause);
+            installing.failed_after_switch(&cause);
             drop(installing);
             assert_eq!(wait.await, Err(expected));
             assert_eq!(

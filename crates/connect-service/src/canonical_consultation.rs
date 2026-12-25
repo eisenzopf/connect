@@ -676,6 +676,12 @@ impl Runtime {
                 "Native route confirmation could not follow the actual audience commit",
             ));
         }
+        // The pair's right to its audio comes from the switch recorded above.
+        // It doesn't wait for a first sound. If the agent or the consultant is
+        // gone, this refuses and their own loss decides the outcome below.
+        let handed_over = self
+            .hand_over_private_pair(session.as_str(), record, session_owner.as_deref())
+            .await;
         let remaining = (expires - chrono::Utc::now().timestamp()).clamp(0, 30) as u64;
         let outcome = self
             .core
@@ -693,12 +699,9 @@ impl Runtime {
             Media::MediaTimeout => Some("timeout"),
             Media::Cancelled => Some("cancelled"),
             Media::PrimaryEnded => Some("primary-ended"),
-            Media::RemoteEnded => Some("remote-ended"),
             Media::ConsultantEnded => Some("consultant-ended"),
             Media::AlreadyRestored => Some("already-restored"),
         };
-        let enrollment = session_owner.as_ref().filter(|_| failure.is_none());
-        let mut installing = enrollment.and_then(|owner| owner.begin());
         self.keep_recording(record, || {
             let proof = receipt.clone();
             move |store| match failure {
@@ -711,33 +714,46 @@ impl Runtime {
         })
         .await?;
         if failure.is_none() {
+            handed_over?;
+        }
+        Ok(())
+    }
+
+    /// Renew the pair's private routes, then give the call to its Session
+    /// owner. Both need the recorded switch, and neither needs the customer.
+    async fn hand_over_private_pair(
+        &self,
+        session: &str,
+        record: &str,
+        enrollment: Option<&session_owner::Enrollment>,
+    ) -> Result<()> {
+        let mut installing = enrollment.and_then(|owner| owner.begin());
+        retry_metadata(&self.media.store, &self.stop, || {
+            let media = self.media.clone();
+            let record = record.to_owned();
+            store_call(move || media.promote_active_private_routes(&record))
+        })
+        .await
+        .inspect_err(|error| {
+            if let Some(attempt) = installing.as_mut() {
+                attempt.failed_after_switch(error);
+            }
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %record, phase = "promote-switched-rtp", code = %error.code,
+                "Could not renew the consultation's private RTP routes");
+        })?;
+        if let (Some(enrollment), Some(mut installing)) = (enrollment, installing) {
             retry_metadata(&self.media.store, &self.stop, || {
-                let media = self.media.clone();
-                let record = record.to_owned();
-                store_call(move || media.promote_active_private_routes(&record))
+                self.install_consultation_owner(session, record, enrollment)
             })
             .await
             .inspect_err(|error| {
-                if let Some(attempt) = installing.as_mut() {
-                    attempt.failed_after_completion(error);
-                }
+                installing.failed_after_switch(error);
                 tracing::debug!(target: "connect_service::canonical_consultation",
-                    original = %record, phase = "promote-confirmed-rtp", code = %error.code,
-                    "Could not renew the decoded consultation's private RTP routes");
+                    original = %record, phase = "install-session-owner", code = %error.code,
+                    "Could not transfer the native consultation to its Session owner");
             })?;
-            if let (Some(enrollment), Some(mut installing)) = (enrollment, installing) {
-                retry_metadata(&self.media.store, &self.stop, || {
-                    self.install_consultation_owner(session.as_str(), record, enrollment)
-                })
-                .await
-                .inspect_err(|error| {
-                    installing.failed_after_completion(error);
-                    tracing::debug!(target: "connect_service::canonical_consultation",
-                        original = %record, phase = "install-session-owner", code = %error.code,
-                        "Could not transfer the decoded native consultation to its Session owner");
-                })?;
-                installing.finish();
-            }
+            installing.finish();
         }
         Ok(())
     }

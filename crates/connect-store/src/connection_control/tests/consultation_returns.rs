@@ -606,9 +606,18 @@ fn native_return_uncertainty_and_cancel_never_lift_private_floor_or_allow_second
         .begin_native_consultation_return(lease, read)
         .unwrap();
     drop(read);
+    // Nobody can tell whether the agent is back with the customer. The
+    // consultant must not go on hearing the agent on the old switch.
+    let pair = || {
+        use crate::connection_control::private_consultation::active;
+        let c = f.store.connection().unwrap();
+        active::current_switched(&f.store, &c, &parent).map(|pair| pair.is_some())
+    };
+    assert!(pair().unwrap());
     f.store
         .native_consultation_return_uncertain(&attempt)
         .unwrap();
+    assert_eq!(pair().unwrap_err().code, "forbidden");
     let replay = f.store.admit_transition_command(&key, command).unwrap();
     assert_eq!(replay.state, OperationState::Unknown);
     assert!(f

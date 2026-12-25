@@ -462,7 +462,7 @@ pub(crate) fn registered_current(
             historical_registration(c, record)?
         };
     let established = match purpose {
-        Purpose::InstalledMedia => active::current_installed(store, c, record)?,
+        Purpose::InstalledMedia => active::current_switched(store, c, record)?,
         Purpose::Media | Purpose::CurrentMedia => active::current(store, c, record)?,
         Purpose::Signal | Purpose::Presence => active::current_for(store, c, record, purpose)?,
     };

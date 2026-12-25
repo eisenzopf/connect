@@ -75,8 +75,12 @@ requests fail explicitly.
 `wait_private_consultation_audio` observes successfully decoded, freshly admitted
 audio from the exact consulting Connection after the committed switch. It
 returns `DecodedAudioObserved`, `MediaTimeout`, `Cancelled`, `PrimaryEnded`,
-`RemoteEnded`, `ConsultantEnded` or `AlreadyRestored`. It retains no permission
-reader while waiting. Neither resource readiness nor activity on an older
+`ConsultantEnded` or `AlreadyRestored`. It retains no permission
+reader while waiting. The sound is observed at the consultant only. It does not
+prove that the primary hears the consultant. The end of the primary or the
+consultant wins over a sound decoded before it. The held remote takes no part in
+this audio, so its end is not an answer here. It is reported at once as its own
+Connection's end. Neither resource readiness nor activity on an older
 public AI Connection satisfies this observation. This result alone does not
 assert `connection.ready` or Participant presence.
 
@@ -199,6 +203,38 @@ their own context view. It does not change any other view. A task, an
 assistant's own view and every provider view that isn't the private one above
 still show no item, no count and no watermark, also when they act for someone
 the line was shared with. A `system` identity counts as an assistant here.
+
+## When the remote leaves
+
+After the private audience is applied, the remote party's departure or loss of
+access ends only its own connection. The consultation stays open and its private
+members keep hearing each other until a return, a handoff or the end of the
+Session (`ORCH-CONSULT/remote-fenced`, `ORCH-END/remote-end`). A later return
+reports no continuing remote call. Before the private audience is applied, the
+same departure ends the preparation (`ORCH-CONSULT/connection-ended-preparing`).
+
+This also holds when the remote leaves before the first private sound. The
+consultation can still complete. Its result then does not list the remote among
+the retained Connections. A remote who comes back on a new Connection is not the
+one on hold and hears nobody of the private pair.
+
+## How long the private audio lasts
+
+The pair may hear each other from the recorded switch. That record is the only
+source of this right. If it cannot be saved, no private route is renewed and the
+prepared ones end. A missing first sound leaves the operation `unknown`, but
+does not end the audio, and a return is still accepted. A cancel after the
+switch does not undo it either.
+
+The right ends at the first of these events:
+
+- a return or a handoff is recorded as applied;
+- the outcome of a submitted return or handoff is unclear;
+- one of the two private members leaves or loses a right;
+- the Session ends, or a new server starts.
+
+Moving a device, and returning after such a move, still need the completed
+consultation. Each route also keeps its own expiry.
 
 ## Evidence boundary
 

@@ -43,6 +43,8 @@ the public leg.
 Cancel/return restores the earlier authorized speaking relationship. If the
 remote hangs up, end or explicitly settle the affected engagement and cancel
 pending media. Holding a connection does not fabricate a continuing remote call.
+An applied private consultation stays open for its private members, as
+`contracts/private-consultation.md` states.
 
 ## Participant handoff
 
@@ -172,9 +174,11 @@ memory. See the native consultation implementation boundary above.
 Schema 49 installs the primary's private original-audience floor before possible
 audience IO. Actual Core application confirms only the audience effect. Decoded
 audio is recorded separately. Schema 50 native human completion additionally binds
-the exact current physical scene and verified private preparation into a separate
-active lifetime, increments the Session revision once and releases the execution
-lease. Established media follows current peer/membership authority independently
+the exact current physical scene and verified private preparation into the
+completed consultation, increments the Session revision once and releases the
+execution lease. The pair's audio lasts from the recorded switch, before this
+completion. The Session revision does not change at the switch. See
+[private consultation](private-consultation.md#how-long-the-private-audio-lasts). Established media follows current peer/membership authority independently
 of the original execution credential; replay still requires current authorization.
 AI provider context readiness remains required before AI completion.
 Whole-Session provider transcript/context paths require Connection-bound context

@@ -1116,6 +1116,27 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
                 .authority_writer_boundary
                 .stage_handoff_control(&p.record)?;
         }
+        // An unclear return or handoff ends the private pair it came from.
+        if matches!(&signed.data.change, Change::Settle { .. })
+            && p.state == OperationState::Unknown
+        {
+            let parent = update.original.parent();
+            let source = match &parent.admission.returning {
+                Some(returning) => Some(returning.target.source.clone()),
+                None if p.command == "session.handoff" => {
+                    super::occupancy::consulted(&parent.admission.intent)?
+                }
+                None => None,
+            };
+            if let Some(source) = source {
+                store.authority_writer_boundary.stage_handoff_attempt(
+                    &p.session,
+                    &p.record,
+                    false,
+                    Some(&source),
+                )?;
+            }
+        }
     }
     let moment = match (&signed.data.change, p.state) {
         (Change::Admit(_), _) => Some(Moment::Admitted),

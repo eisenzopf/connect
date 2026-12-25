@@ -332,13 +332,15 @@ impl Store {
         if binding.returned {
             return Err(conflict());
         }
-        let context = crate::connection_control::private_consultation::active::validate(
-            self,
-            &tx,
-            &receipt.record,
-            selection,
-            audience,
-        )?;
+        // The customer may leave, or lose access, after the switch. The talk
+        // is complete without them, and the result then doesn't retain them.
+        use crate::connection_control::private_consultation::active;
+        let context = match active::validate(self, &tx, &receipt.record, selection, audience) {
+            Err(e) if !matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
+                active::validate_pair(self, &tx, &receipt.record, selection, audience)?
+            }
+            other => other?,
+        };
         let (human, _) = crate::connection_control::private_consultation::active::candidate_kind(
             &tx,
             self,
@@ -395,7 +397,8 @@ impl Store {
             .checked_add(1)
             .filter(|n| *n < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
-        let mut retained = vec![context.primary, context.remote];
+        let mut retained = vec![context.primary];
+        retained.extend(context.remote_checked.then_some(context.remote));
         retained.sort();
         let completion = TransitionCompletion {
             retained_connection_ids: retained,
