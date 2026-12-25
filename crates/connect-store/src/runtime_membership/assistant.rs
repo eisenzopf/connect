@@ -322,7 +322,7 @@ impl Store {
     /// An empty host registry after restart cannot establish release of a
     /// call whose original provider receipt still lacks terminal evidence.
     pub fn require_session_provider_releases(&self, cid: &str, sid: &str) -> Result<()> {
-        self.make_room_for_call(sid)?;
+        self.free_unanswered_calls_of(sid)?;
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
         let directory = index.directory.read().map_err(|_| Error::storage())?;

@@ -88,7 +88,7 @@ impl Directory {
 }
 
 impl Store {
-    /// A connection or a call is about to be admitted or a Session to end. If
+    /// A connection or a call is about to be admitted. If
     /// lost dials would refuse that, free those that nobody answered. It costs
     /// one look at an empty set while no dial is lost.
     pub(crate) fn make_room_for_call(&self, session: &str) -> Result<()> {
@@ -101,6 +101,19 @@ impl Store {
         };
         self.free_unanswered_calls((!full).then_some(session))
             .map(|_| ())
+    }
+
+    /// A Session is about to end. Only its own lost dials can keep it open, so
+    /// only those are looked at, however full the connections are. A fault in
+    /// another Session's call can't refuse this end.
+    pub(crate) fn free_unanswered_calls_of(&self, session: &str) -> Result<()> {
+        let c = self.connection()?;
+        let none = !read(&c, |d| Some(!d.unsettled.is_empty()))?.unwrap_or(false);
+        drop(c);
+        if none {
+            return Ok(());
+        }
+        self.free_unanswered_calls(Some(session)).map(|_| ())
     }
 
     /// Free the dials that nobody answered, of one Session or all. A start

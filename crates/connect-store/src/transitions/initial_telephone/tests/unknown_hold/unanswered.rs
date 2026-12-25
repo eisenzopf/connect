@@ -261,3 +261,23 @@ fn a_restored_copy_frees_only_the_dials_that_it_made_itself() {
     assert_eq!(phones.custody(&own), Some(CallCustody::Released));
     assert_eq!(phones.custody(&original), Some(CallCustody::Held));
 }
+
+#[test]
+fn ending_a_session_looks_only_at_its_own_dials_however_full_the_server_is() {
+    let mut phones = Phones::new(true);
+    let first = phones.invite("first");
+    let second = phones.invite("second");
+    let clock = crate::test_clock::Clock::at(phones.began);
+    let dials = [&first, &second].map(|r| phones.caller.begin_dial(phones.store(), r));
+    phones.restart();
+    phones.limit(2);
+    clock.set(phones.began + OVER + 2);
+    assert_eq!(occupied(phones.store()), 2);
+    phones
+        .store()
+        .require_session_provider_releases(&first.conversation_id, &first.session_id)
+        .unwrap();
+    assert_eq!(phones.custody(&dials[0]), Some(CallCustody::Released));
+    // Full connections are no reason to touch the call of another Session.
+    assert_eq!(phones.custody(&dials[1]), Some(CallCustody::Held));
+}
