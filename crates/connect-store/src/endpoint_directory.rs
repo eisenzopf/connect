@@ -105,6 +105,21 @@ impl Entries {
     }
 }
 
+/// Production latches both marks of a changing endpoint under one lock.
+/// These set one alone, to show that a reader refuses on either.
+#[cfg(test)]
+impl Index {
+    pub(crate) fn withdraw_only_for_test(&self, id: &str) {
+        let entries = self.0.get().unwrap().read().unwrap();
+        Withdrawals::default().invalidate(&entries.by_id[id].generation);
+    }
+
+    pub(crate) fn suspend_only_for_test(&self, id: &str) {
+        let mut entries = self.0.get().unwrap().write().unwrap();
+        entries.suspended.insert(id.to_owned(), Arc::new(()));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Index(OnceLock<RwLock<Entries>>);
 pub(crate) type Suspended = HashMap<String, Arc<()>>;

@@ -218,6 +218,26 @@ fn a_change_of_the_selected_endpoint_that_may_still_fail_answers_not_ready() {
 }
 
 #[test]
+fn either_mark_of_a_changing_endpoint_alone_answers_not_ready() {
+    for withdrawn in [true, false] {
+        let f = Fixture::new();
+        let directory = f.store.endpoint_directory().unwrap();
+        let own = directory.verified(&f.endpoints[0]).unwrap();
+        let independent = directory.verified(&f.endpoints[1]).unwrap();
+        let endpoints = &f.store.media_authorization.endpoints;
+        if withdrawn {
+            endpoints.withdraw_only_for_test(&own.id);
+        } else {
+            endpoints.suspend_only_for_test(&own.id);
+        }
+        assert_eq!(own.withdrawn(), withdrawn);
+        assert_eq!(directory.verified(&own.id).is_some(), withdrawn);
+        assert_eq!(refusal(select(&directory, &own)), "not-ready");
+        assert!(select(&directory, &independent).is_ok());
+    }
+}
+
+#[test]
 fn a_running_verification_is_visible_only_to_the_devices_own_person() {
     let f = Fixture::new();
     let directory = f.store.endpoint_directory().unwrap();
