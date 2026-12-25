@@ -105,6 +105,7 @@ impl SignedRole {
             slot.extend(previous.slot.iter().skip(1).cloned());
         }
         let active = Arc::new(Active {
+            installation: Arc::downgrade(owner),
             record: record.into(),
             slot: slot.into(),
             ready_sequence: Default::default(),

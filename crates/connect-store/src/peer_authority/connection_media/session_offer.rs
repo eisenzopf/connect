@@ -45,6 +45,7 @@ const READY: u8 = 1;
 const RETIRED: u8 = 2;
 
 pub(super) struct Active {
+    installation: Weak<InstallationOwnership>,
     pub(super) record: String,
     // This connection first, then each one the same person replaced with it.
     slot: Arc<[String]>,
@@ -196,6 +197,9 @@ impl Active {
         let mut view = self.view.clone();
         let role = self.presence.project(&mut view)?;
         view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)), Some(role));
+        // The signed profile isolates this port until a handoff gives it the
+        // call. From then on it is in a call like any other port.
+        view.handoff_preparation &= !self.seated()?;
         if self.phase.load(Ordering::Acquire) == READY {
             view.connection.state = "ready".into();
             view.connection.revision = view.connection.revision.max(1);
@@ -205,6 +209,18 @@ impl Active {
             }
         }
         Ok(view)
+    }
+
+    fn seated(&self) -> Result<bool> {
+        if !self.view.handoff_preparation {
+            return Ok(false);
+        }
+        let owner = self.installation.upgrade().ok_or_else(Error::forbidden)?;
+        crate::runtime_membership::topology::attempts::occupancy::seated(
+            &owner,
+            &self.view.connection.session_id,
+            &self.view.runtime_connection_id,
+        )
     }
 
     pub(super) fn facts(
@@ -459,6 +475,7 @@ impl Store {
         let view = prepared.view();
         let scopes = proof._scopes.read_scopes();
         let active = Arc::new(Active {
+            installation: Arc::downgrade(&proof._owner),
             record: signal.record_id(),
             slot: [view.connection.connection_id.clone()].into(),
             ready_sequence: Default::default(),

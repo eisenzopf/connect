@@ -25,8 +25,6 @@ mod sip_harness;
 mod telephone_membership;
 #[path = "telephone_after_move.rs"]
 mod telephone_after_move;
-#[path = "telephone_membership.rs"]
-mod telephone_membership;
 use replace_harness::*;
 use sip_harness::*;
 

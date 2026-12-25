@@ -209,19 +209,23 @@ impl RuntimeSessionMedia for SessionRuntime {
                     .is_some_and(|live| live.joined.get(pid) == Some(&epoch))
             })
     }
-    fn alone(&self, sid: &str) -> Option<(String, u64)> {
-        let directory = self.membership.get()?.delivery.directory(sid)?;
-        let slot = self
-            .resolve(&SessionKey {
-                tenant: directory.tenant.clone(),
-                session: SessionId::new(sid).ok()?,
+    fn connected_in_public(&self, sid: &str) -> Vec<(String, u64)> {
+        let people = || {
+            let directory = self.membership.get()?.delivery.directory(sid)?;
+            let slot = self
+                .resolve(&SessionKey {
+                    tenant: directory.tenant.clone(),
+                    session: SessionId::new(sid).ok()?,
+                })
+                .ok()?;
+            self.read(slot, |s| {
+                s.connected_in_public()
+                    .filter_map(|(person, epoch)| Some((person.as_str().to_owned(), epoch?)))
+                    .collect()
             })
-            .ok()?;
-        self.read(slot, |s| {
-            s.alone()
-                .map(|(person, epoch)| (person.as_str().to_owned(), epoch))
-        })
-        .ok()?
+            .ok()
+        };
+        people().unwrap_or_default()
     }
     fn status(&self, sid: &str) -> Option<RuntimeSessionStatus> {
         let delivery = &self.membership.get()?.delivery;
