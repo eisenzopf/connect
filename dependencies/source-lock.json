@@ -4340,6 +4340,12 @@
       "path": "patches/rvoip/connect-dtmf-source-lock-release.patch",
       "sha256": "e942705304bffa0f0d6b4b6b623c73df149ff87ad646eb37d5875c3bae030f02",
       "source": "Give the confirmed revision that signal writes check its own release-recording lock beside NativeFlow.state, whose packet path stays unchanged. A refused signal write waits for the refusing lock's own release or its deadline and never counts as a pass."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-peers-keep-expires.patch",
+      "sha256": "5537661cc441f57161509dc2f9348c965ffea214174650fc08b953b58b3bb7dc",
+      "source": "Pass on what the application's policy states about the ringing time of an INVITE when the call also carries a peer policy. The wrapper that carries the peer policy answered for it with nothing, so such calls lost their Expires header."
     }
   ]
 }
