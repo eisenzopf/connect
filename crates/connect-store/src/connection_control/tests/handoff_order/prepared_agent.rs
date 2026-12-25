@@ -9,6 +9,14 @@ use std::{collections::BTreeMap, time::Duration};
 /// Three people in one call, and an agent whose device waits for a handoff.
 async fn call_with_a_prepared_agent(
 ) -> (Fixture, Vec<crate::SessionOfferLease>, PeerAuthorityRequest) {
+    call_with_waiting_devices(&[2]).await
+}
+
+/// The same call. Each of `waiting` is on a device that waits for a handoff;
+/// the request returned is that of the third person.
+async fn call_with_waiting_devices(
+    waiting: &[usize],
+) -> (Fixture, Vec<crate::SessionOfferLease>, PeerAuthorityRequest) {
     let mut f = Fixture::new();
     for index in 0..4 {
         handoff_preparation::grant(&mut f, index);
@@ -22,10 +30,10 @@ async fn call_with_a_prepared_agent(
     let prepared = handoff_preparation::request(&f, 2);
     let mut offers = Vec::new();
     for index in 0..4 {
-        let request = if index == 2 {
-            prepared.clone()
-        } else {
-            f.native_request_for(index, 600, &format!("call-{index}"))
+        let request = match index {
+            2 => prepared.clone(),
+            other if waiting.contains(&other) => handoff_preparation::request(&f, other),
+            _ => f.native_request_for(index, 600, &format!("call-{index}")),
         };
         offers.push(f.signed_consultation_offer(index, &request).await);
     }
@@ -225,4 +233,34 @@ async fn only_the_confirmed_handoff_ends_the_isolation_of_a_prepared_device() {
         assert!(!hears(store, to, from) && !tones_pass(store, from, to));
     }
     assert!(!isolated(store, caller) && !isolated(store, bystander));
+}
+
+#[tokio::test]
+async fn a_colleague_whose_device_still_waits_stays_isolated_when_another_agent_gets_the_call() {
+    let (f, offers, _) = call_with_waiting_devices(&[2, 3]).await;
+    let store = &f.store;
+    let _watch = store.start_media_authorization_watcher().unwrap();
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let [first, caller, agent, colleague] = &people[..] else {
+        unreachable!()
+    };
+    let waits = |moment: &str| {
+        assert!(
+            isolated(store, colleague) && !speaks(store, colleague),
+            "{moment}"
+        );
+        for other in [first, caller, agent] {
+            for (from, to) in [(colleague, other), (other, colleague)] {
+                assert!(!hears(store, to, from), "{moment}: sound");
+                assert!(!tones_pass(store, from, to), "{moment}: key tones");
+            }
+        }
+    };
+    waits("both wait");
+    assert!(isolated(store, agent));
+    let sources = [first, caller, agent, colleague].map(Arc::clone);
+    let handoff = admit(&f, &sources, 0, "direct", |_| true);
+    complete(&f, &sources, &handoff, None, 1);
+    assert!(!isolated(store, agent) && hears(store, agent, caller));
+    waits("the other agent got the call");
 }
