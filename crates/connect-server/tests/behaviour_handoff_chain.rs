@@ -413,3 +413,70 @@ async fn an_agent_who_took_over_directly_can_ask_in_private_beside_an_observer()
 async fn an_agent_who_took_over_directly_can_ask_in_private() {
     private_part(Before::DirectLeave).await;
 }
+
+/// An agent gets the call directly on a device that waited for it. Renewing its
+/// login must work as on any other device, or the call ends with the first
+/// login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_who_took_over_directly_renews_their_login_and_keeps_the_call() {
+    const ANEW: u8 = 0x33;
+    let mut call = replace_support::call().await;
+    let floor = Floor::new(&mut call).await;
+    let mut second = floor.agent(&mut call, "second", 221).await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let caller = AtomicU8::new(BEFORE);
+    let agent = AtomicU8::new(AGENTS[1]);
+    let first = AtomicU8::new(AGENTS[0]);
+    let at_caller = listen(&call.retained);
+    let at_second = listen(&second.client);
+    let handle = tokio::select! {
+        handle = second.prepare(&call, "prepared-second") => handle,
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &first, epoch) => unreachable!(),
+    };
+    // Both sides change what they say, so only later sound counts.
+    macro_rules! both_hear {
+        ($from_caller:expr, $from_agent:expr, $when:literal) => {
+            caller.store($from_caller, Ordering::Release);
+            agent.store($from_agent, Ordering::Release);
+            heard_at_least(
+                &at_second,
+                $from_caller,
+                50,
+                SOON,
+                concat!("the agent ", $when),
+            )
+            .await;
+            heard_at_least(
+                &at_caller,
+                $from_agent,
+                50,
+                SOON,
+                concat!("the caller ", $when),
+            )
+            .await;
+        };
+    }
+    let leg = second.leg();
+    tokio::select! {
+        () = async {
+            floor.hand_off(&call, FIRST, &leg, OutgoingDisposition::Leave, "handoff").await;
+            both_hear!(BETWEEN, AGENTS[1], "after the handoff");
+        } => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &first, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent, epoch) => unreachable!(),
+    }
+    second.renew_login(&call).await.unwrap();
+    tokio::select! {
+        () = async {
+            both_hear!(AFTER, ANEW, "after the new login");
+        } => {}
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&second.client, handle, &agent, epoch) => unreachable!(),
+    }
+    let _ = second.client.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}

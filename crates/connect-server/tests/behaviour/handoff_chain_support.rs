@@ -46,6 +46,44 @@ impl Agent {
             policy,
         }
     }
+    /// Go on with a new login on the same connection. The old one ends.
+    pub(crate) async fn renew_login(&mut self, call: &Call) -> connect_client::Result<()> {
+        let store = &call.f.server.store;
+        let old = store.authenticate(&self.config.credential).unwrap();
+        let until = chrono::Utc::now().timestamp() + 600;
+        let next = store
+            .issue(&old.identity_id, old.scope.clone(), until)
+            .unwrap();
+        let (key, algorithm) = (&self.config.signing_key_id, &self.config.signing_algorithm);
+        let bound = store
+            .resolve_peer_signing_key(&old.credential_id, "tnt_default", key, algorithm)
+            .unwrap();
+        let admin = store.authenticate(&call.f.admin).unwrap();
+        let revision = store
+            .signing_key_revision_for_test(&admin.credential_id, key)
+            .unwrap();
+        store
+            .execute_provisioning(
+                &admin.credential_id,
+                ProvisioningCommand::SigningKey {
+                    operation_id: format!("{}-renews", self.participant),
+                    identity_id: old.identity_id.clone(),
+                    credential_id: next.id.clone(),
+                    device_id: self.config.device_id.clone(),
+                    key_id: key.clone(),
+                    algorithm: SigningAlgorithm::EdDSA,
+                    public_key: URL_SAFE_NO_PAD.encode(bound.public_key),
+                    not_before: bound.not_before,
+                    expires_at: bound.expires_at,
+                    expected_revision: Some(revision),
+                },
+            )
+            .unwrap();
+        self.client.refresh_credential(next.token.clone()).await?;
+        store.revoke(&admin, &old.credential_id).unwrap();
+        self.config.credential = next.token;
+        Ok(())
+    }
     /// Open an isolated audio connection that may later take the call.
     pub(crate) async fn prepare(&mut self, call: &Call, connection: &str) -> u16 {
         let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),
