@@ -269,6 +269,59 @@ async fn talks(peers: &mut [Peer], source: usize, receiver: usize, codecs: [u8; 
     .await;
 }
 
+/// Loud audio sent now by `source` reaches none of `receivers` in any codec.
+async fn unheard(peers: &mut [Peer], source: usize, receivers: &[usize]) {
+    let loud = |payload: &[u8]| {
+        payload
+            .iter()
+            .any(|b| *b & 0x7f != 0x7f && *b & 0x7f != 0x55)
+    };
+    let quiet = Duration::from_millis(40);
+    for &receiver in receivers {
+        let client = &mut peers[receiver].client;
+        while tokio::time::timeout(quiet, client.receive_native_media_datagram())
+            .await
+            .is_ok()
+        {}
+    }
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    for frame in 0..40u32 {
+        tick.tick().await;
+        let speaker = &mut peers[source];
+        speaker.sequence += 1;
+        let packet =
+            rvoip_uctp::substrate::pack_rtp_datagram(&rvoip_uctp::substrate::RtpDatagram {
+                flags: 0,
+                stream_local_id: speaker.handle,
+                seq: speaker.sequence,
+                rtp: rvoip_uctp::substrate::RtpMediaPayload {
+                    payload: [0x00u8, 0x80].repeat(80).into(),
+                    payload_type: 0,
+                    sequence_number: speaker.sequence as u16,
+                    timestamp: 900_000 + frame * 160,
+                    ssrc: 0x756e_6865,
+                },
+            })
+            .unwrap();
+        speaker.client.send_native_media_datagram(&packet).unwrap();
+    }
+    for &receiver in receivers {
+        let client = &mut peers[receiver].client;
+        while let Ok(packet) = tokio::time::timeout(
+            Duration::from_millis(200),
+            client.receive_native_media_datagram(),
+        )
+        .await
+        {
+            let packet = rvoip_uctp::substrate::unpack_rtp_datagram(&packet.unwrap()).unwrap();
+            assert!(
+                !loud(&packet.rtp.payload),
+                "receiver {receiver} hears {source}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn production_a_later_guest_and_the_others_hear_each_other_after_codec_changes() {
     codec_changes(true).await;
@@ -304,6 +357,8 @@ async fn codec_changes(chosen: bool) {
         change_codec(&f, &mut peers, &cid, PA, "codec-monitor").await;
         talks(&mut peers, RA, PA, [PCMU, PCMA], 41_100).await;
         talks(&mut peers, PA, RA, [PCMA, PCMU], 41_200).await;
+        // The change read its sources anew. It gave nobody the guest.
+        unheard(&mut peers, GUEST, &[RA, PA]).await;
         end_disjoint_private_fixture(f, peers, cid).await;
         return;
     }
