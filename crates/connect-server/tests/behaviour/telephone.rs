@@ -35,7 +35,6 @@ use tokio::time::Instant;
 
 const REPLACE_OPS: &[&str] = &["connection.replace", "operation.cancel", "connection.end"];
 const ELSEWHERE: &str = "elsewhere-device";
-const THIRD: &str = "replace-third";
 const TERMINAL: &[&str] = &[
     "completed",
     "failed",
@@ -77,38 +76,6 @@ async fn start_transfer(host: &Host, call: &Call, route: &PhoneRoute, id: &str) 
         command,
         reader,
     }
-}
-
-/// A call with a third person. They talk with the remote party on their own
-/// device; the device that moves to the phone is not subscribed to them.
-async fn three_person_call(host: &Host) -> (Call, Party, String) {
-    let identity = host
-        .server()
-        .store
-        .create_identity("behaviour-third")
-        .unwrap()
-        .id;
-    let mut call = negotiate_call_with(host, &[&identity]).await;
-    let (config, _) = host.device(&identity, "third", &["stream.subscribe"]);
-    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
-    let handle = join_audio(&mut client, &call.cid, "third-offer", THIRD, "third-voice").await;
-    wait_completed(host, &config.credential, &call.cid, "third-offer").await;
-    subscribe(
-        &mut client,
-        &call.cid,
-        THIRD,
-        "third-hears-remote",
-        1,
-        "remote-voice",
-    )
-    .await;
-    let mut third = Party::new(client, THIRD, handle, 0x7468_6901);
-    activate_call_with(&mut call, Some(&mut third)).await;
-    assert!(
-        hears(&mut call.remote, &mut third).await,
-        "remote→third before the transfer"
-    );
-    (call, third, config.credential)
 }
 
 /// An unrelated call of the remote party on the same host, with one device

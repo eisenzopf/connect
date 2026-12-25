@@ -48,6 +48,7 @@ pub const SESSION: &str = "native-session";
 pub const OLD: &str = "replace-old-device";
 /// The other party in the call; its connection is retained across the move.
 pub const REMOTE: &str = "replace-remote";
+pub const THIRD: &str = "replace-third";
 pub const TENANT: &str = "tnt_default";
 
 pub fn pcmu_capabilities() -> Value {
@@ -1018,6 +1019,38 @@ pub async fn negotiate_call_for(host: &Host, extras: &[&str], remote_may: &[&str
         remote: Party::new(remote, REMOTE, remote_handle, 0x7265_6d01),
         remote_config,
     }
+}
+
+/// A call with a third person. They talk with the remote party on their own
+/// device; the device that moves is not subscribed to them.
+pub async fn three_person_call(host: &Host) -> (Call, Party, String) {
+    let identity = host
+        .server()
+        .store
+        .create_identity("behaviour-third")
+        .unwrap()
+        .id;
+    let mut call = negotiate_call_with(host, &[&identity]).await;
+    let (config, _) = host.device(&identity, "third", &["stream.subscribe"]);
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let handle = join_audio(&mut client, &call.cid, "third-offer", THIRD, "third-voice").await;
+    wait_completed(host, &config.credential, &call.cid, "third-offer").await;
+    subscribe(
+        &mut client,
+        &call.cid,
+        THIRD,
+        "third-hears-remote",
+        1,
+        "remote-voice",
+    )
+    .await;
+    let mut third = Party::new(client, THIRD, handle, 0x7468_6901);
+    activate_call_with(&mut call, Some(&mut third)).await;
+    assert!(
+        hears(&mut call.remote, &mut third).await,
+        "remote→third before the transfer"
+    );
+    (call, third, config.credential)
 }
 
 pub async fn signed_session(call: &mut Call) -> connect_protocol::events::SessionSnapshot {

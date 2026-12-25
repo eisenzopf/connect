@@ -113,6 +113,13 @@ impl NativeMove {
         id == &self.candidate || self.incumbent(id).is_ok() || self.phone(id).is_some()
     }
 
+    /// Somebody whose own current subscription [`Self::hears`] may confirm.
+    /// In an ordinary call that is anyone still in it. The held remote of a
+    /// private consultation hears nobody here.
+    pub(super) fn hearing_member(&self, id: &ConnectionId) -> bool {
+        self.private.is_none() || self.native_media_member(id)
+    }
+
     /// The moved device or the person it is talking to.
     pub(super) fn incumbent(&self, id: &ConnectionId) -> ControlResult<&Arc<Connection>> {
         [&self.source, &self.retained]

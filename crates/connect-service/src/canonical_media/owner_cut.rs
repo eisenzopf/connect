@@ -205,7 +205,12 @@ impl NativeMove {
             attempt,
         )
         .await
-        .map_err(stopped)
+        .map_err(|stop| {
+            if let lock_release::Stop::Refused(error) = &stop {
+                super::owner_turn::cut_refused("planning", error);
+            }
+            stopped(stop)
+        })
     }
 
     pub(super) async fn wait_release(

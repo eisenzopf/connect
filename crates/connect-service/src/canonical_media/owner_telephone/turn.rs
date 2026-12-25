@@ -7,7 +7,7 @@ use super::{
 use crate::canonical_media::{
     owner_final_current::Current,
     owner_program::Pair,
-    owner_turn::{finish_post, Outcome, Publication},
+    owner_turn::{cut_refused, finish_post, Outcome, Publication},
     *,
 };
 use crate::session_runtime::replace::RecordedCut;
@@ -17,7 +17,7 @@ use connect_session_runtime::CutPlan;
 use rvoip_core::{
     orchestrator::participant_control::{
         FinalControlGrant, ManagedAttemptBinding, ManagedCutAttempt, ManagedCutPublished,
-        ParticipantReplacementScope, PreparedManagedCut, ReplacementPhase,
+        ParticipantControlError, ParticipantReplacementScope, PreparedManagedCut, ReplacementPhase,
     },
     staged_streams::metadata_release,
 };
@@ -48,6 +48,12 @@ fn resources(
         })
     })?;
     Ok((bank, pair))
+}
+fn refused_at(stage: &'static str) -> impl FnOnce(ParticipantControlError) -> Error {
+    move |error| {
+        cut_refused(stage, &error);
+        Error::forbidden()
+    }
 }
 impl Ready {
     pub(crate) async fn commit(
@@ -86,7 +92,6 @@ impl Ready {
             .await?;
         let facts = root
             .when_available(&cancel, || {
-                use rvoip_core::orchestrator::participant_control::ParticipantControlError;
                 let bound = Owners::capture(audio, issued, &plan)
                     .map_err(ParticipantControlError::Media)?;
                 audio
@@ -115,7 +120,7 @@ impl Ready {
             _=permit.stop.cancelled()=>return Err(Error::forbidden()),
             _=tokio::time::sleep_until(root.deadline)=>return Err(Error::forbidden()),
             _=permit.invalidated()=>return Err(Error::forbidden()),
-            result=runtime.core.prepare_staged_managed_cut(facts)=>result.map_err(|_|Error::forbidden())?,
+            result=runtime.core.prepare_staged_managed_cut(facts)=>result.map_err(refused_at("preparation"))?,
         };
         let mut staged = false;
         loop {
@@ -124,12 +129,13 @@ impl Ready {
                 _=permit.stop.cancelled()=>return Err(Error::forbidden()),
                 _=tokio::time::sleep_until(root.deadline)=>return Err(Error::forbidden()),
                 _=permit.invalidated()=>return Err(Error::forbidden()),
-                result=token.wait_for_current_warm_claim()=>result.map_err(|_|Error::forbidden())?,
+                result=token.wait_for_current_warm_claim()=>result.map_err(|error|refused_at("programme")(error.into()))?,
             }
             if !self.preparation.has_duplex_io() {
                 return Err(Error::forbidden());
             }
-            let bound = Owners::capture(audio, issued, &plan).map_err(|_| Error::forbidden())?;
+            let bound = Owners::capture(audio, issued, &plan)
+                .map_err(|error| refused_at("members")(error.into()))?;
             let (prepared, refused) =
                 metadata_release::recording(|| resources(&token, &bound, issued));
             let (bank, pair) = match prepared {
@@ -138,7 +144,7 @@ impl Ready {
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
-                Err(_) => return Err(Error::forbidden()),
+                Err(error) => return Err(refused_at("resources")(error.into())),
             };
             if !staged {
                 leg.programme_staged().map_err(|_| Error::forbidden())?;
@@ -189,10 +195,11 @@ impl Ready {
                 Ok(entered) => entered?,
                 Err(failure) => {
                     let retry = failure.is_busy();
+                    let error = failure.error();
                     drop(pair);
                     failure.finish();
                     if !retry {
-                        return Err(Error::forbidden());
+                        return Err(refused_at("route")(error.into()));
                     }
                     token = entering.take().ok_or_else(Error::forbidden)?;
                     root.wait_release(&cancel, refused).await?;
@@ -206,7 +213,10 @@ impl Ready {
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
-                ManagedCutAttempt::Refused { post, .. } => (Outcome::Unpublished, post),
+                ManagedCutAttempt::Refused { post, error } => {
+                    cut_refused("core", &error);
+                    (Outcome::Unpublished, post)
+                }
                 ManagedCutAttempt::EffectPossible { post, .. } => (Outcome::Uncertain, post),
                 ManagedCutAttempt::Published(ManagedCutPublished::Replacement {
                     outcome,
@@ -221,6 +231,7 @@ impl Ready {
                             .expected_receiver_revisions()
                             .get(&outcome.retained)
                             .copied(),
+                        others_before: Publication::others(&plan, &outcome, None),
                         observed: outcome,
                         sip_before: None,
                         private_before: None,

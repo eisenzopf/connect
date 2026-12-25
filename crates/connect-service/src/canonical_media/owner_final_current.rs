@@ -50,14 +50,14 @@ impl<'a> Current<'a> {
         let mut principals = BTreeMap::new();
         for id in resources.connections() {
             let principal = if id == &invocation.root.candidate {
-                &start.principal
+                start.principal.clone()
             } else if let Some(sip) = invocation.root.phone(id) {
-                &sip.phone.principal
+                sip.phone.principal.clone()
             } else {
-                &invocation.entry(id)?.principal
+                invocation.entry(id)?.principal.clone()
             };
             owners.insert(id.clone(), invocation.owner(id)?);
-            principals.insert(id.clone(), principal.clone());
+            principals.insert(id.clone(), principal);
         }
         let cancelled = invocation
             .root
@@ -125,6 +125,7 @@ impl<'a> Current<'a> {
                 (&invocation.root, start.target.presence_role == "observer")
             }
             Adapter::Telephone { invocation, route } => {
+                let now = chrono::Utc::now();
                 return attempt.record == self.attempt.record
                     && attempt.attempt_id == self.attempt.attempt_id
                     && attempt.effect_id == self.attempt.effect_id
@@ -132,6 +133,12 @@ impl<'a> Current<'a> {
                     && !self.cancelled.is_cancelled()
                     && route.is_current()
                     && invocation.current()
+                    // The phone line has its own route credential. Everybody
+                    // else answers with one that must not have expired.
+                    && self.principals.iter().all(|(id, principal)| {
+                        id == &invocation.bound.root.candidate
+                            || principal.expires_at.is_some_and(|expiry| now < expiry)
+                    });
             }
         };
         let now = chrono::Utc::now();
@@ -192,7 +199,7 @@ impl<'a> Current<'a> {
 
     fn media_member(&self, id: &ConnectionId) -> bool {
         match self.adapter {
-            Adapter::Native { invocation, .. } => invocation.root.native_media_member(id),
+            Adapter::Native { invocation, .. } => invocation.root.hearing_member(id),
             Adapter::Telephone { .. } => true,
         }
     }
