@@ -1,7 +1,10 @@
 //! Current purpose-bound handoff routes; no native effect or role commit.
 mod session_owner;
 use super::*;
-use crate::{NativeHandoffContext, NativeHandoffOrigin};
+use crate::{
+    runtime_membership::topology::attempts::occupancy::{self, Lookup},
+    NativeHandoffContext, NativeHandoffOrigin,
+};
 use connect_protocol::{provisioning::IdentityKind, transitions::OutgoingDisposition};
 pub use session_owner::{NativeSessionOwner, NativeSessionReservation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -282,7 +285,17 @@ impl NativeHandoffSelection {
             c,
             &ctx.session_id,
             source.runtime_connection_id(),
+            remote.connection_id(),
+            ctx.consultation_record_id.as_deref(),
         )?;
+        // Whoever only belonged to the audience being consumed hears nobody, not
+        // even others who were left behind in the same way.
+        let left_behind = self
+            .sources
+            .iter()
+            .map(|s| s.connection_id())
+            .filter(|id| !required_receivers.contains(id))
+            .collect::<BTreeSet<_>>();
         for s in &self.sources {
             let quarantine:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2)",params![s.connection_id(),ctx.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
             if quarantine || previous.contains(s.runtime_connection_id()) {
@@ -315,10 +328,11 @@ impl NativeHandoffSelection {
                     .sources
                     .iter()
                     .filter(|s| {
-                        views.contains_key(&(
-                            receiver.connection_id().into(),
-                            Some(s.connection_id().into()),
-                        ))
+                        !left_behind.contains(receiver.connection_id())
+                            && views.contains_key(&(
+                                receiver.connection_id().into(),
+                                Some(s.connection_id().into()),
+                            ))
                     })
                     .map(|s| s.runtime_connection_id())
                     .collect::<BTreeSet<_>>();
@@ -405,6 +419,26 @@ impl NativeHandoffSelection {
     }
 }
 
+/// Consultation records of one private restriction on this Connection, other
+/// than the consultation that the handoff itself ends.
+fn records(
+    c: &Connection,
+    statement: &str,
+    source: &NativeMediaOrigin,
+    context: &NativeHandoffContext,
+) -> Result<Vec<(String, bool)>> {
+    c.prepare_cached(statement)
+        .and_then(|mut query| {
+            query
+                .query_map(
+                    params![source.connection_id(), context.consultation_record_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?
+                .collect()
+        })
+        .map_err(|_| Error::storage())
+}
+
 fn resolve_in(
     store: &Store,
     c: &Connection,
@@ -469,37 +503,61 @@ fn resolve_in(
     if outgoing == incoming || outgoing == retained || incoming == retained {
         return Err(Error::forbidden());
     }
-    context.source_connection_id = Some(outgoing);
+    context.source_connection_id = Some(outgoing.clone());
     context.target_connection_id = Some(incoming.clone());
     let mut snapshots = BTreeMap::new();
     let mut actors = BTreeMap::new();
     let mut subscriptions = BTreeMap::new();
     let mut quarantined = BTreeSet::new();
+    let runtime = store.runtime_epoch();
+    // Private consultations that an earlier completed handoff ended while it
+    // kept this caller. They no longer hold the caller; any other one does.
+    let ended = match occupancy::ended_beside(c, runtime, &context.session_id, &retained)? {
+        Lookup::Mounted(ended) => ended,
+        Lookup::Historical => BTreeSet::new(),
+    };
     for source in &selection.sources {
         if source.session_id() != context.session_id
             || source.conversation_id() != context.conversation_id
         {
             return Err(Error::forbidden());
         }
+        let mut passed_on = false;
         if source.participant_id() == context.source_participant
             || source.connection_id() == incoming
             || source.connection_id() == retained
         {
             // A handoff may replace its own known private audience, never an
             // unrelated active/uncertain consultation or held remote route.
-            let foreign: bool = c
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM native_private_content_floors
-                 WHERE connection_id=?1 AND operation_record_id IS NOT ?2)",
-                    params![source.connection_id(), context.consultation_record_id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if foreign {
-                return Err(Error::forbidden());
+            // The invitation through which the outgoing speaker once joined is
+            // spent when a completed handoff ended it by giving them the call.
+            let floors = records(
+                c,
+                "SELECT operation_record_id,is_candidate FROM native_private_content_floors
+                 WHERE connection_id=?1 AND operation_record_id IS NOT ?2",
+                source,
+                &context,
+            )?;
+            for (floor, invited) in floors {
+                let spent = invited
+                    && source.connection_id() == outgoing
+                    && occupancy::admitted_from(
+                        c,
+                        runtime,
+                        &context.session_id,
+                        &floor,
+                        source.connection_id(),
+                    )?;
+                if !spent {
+                    return Err(Error::forbidden());
+                }
+                passed_on = true;
             }
-            let held_elsewhere: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN confirmed_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id IS NOT ?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![source.connection_id(),context.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if held_elsewhere {
+            let holds = records(c, "SELECT n.operation_record_id,0 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN confirmed_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id IS NOT ?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL)", source, &context)?;
+            if holds
+                .iter()
+                .any(|(hold, _)| source.connection_id() != retained || !ended.contains(hold))
+            {
                 return Err(Error::forbidden());
             }
         }
@@ -563,6 +621,12 @@ fn resolve_in(
         let (view, required, expiry) = if isolate {
             quarantined.insert(source.connection_id().to_owned());
             returns::closure_facts(store, c, source)?
+        } else if passed_on {
+            // This speaker's private offer is superseded by the handoff that
+            // gave them the call. No other handoff may be unfinished on it.
+            let own = attempt.map(|attempt| attempt.record_id());
+            handoff_lifetime::require_no_other(store, c, source, own)?;
+            returns::handoff_facts(store, c, source)?
         } else if let Some(attempt) = attempt {
             facts_for_handoff_cut(store, c, source, attempt)?
         } else {
@@ -648,6 +712,14 @@ fn resolve_in(
     Ok((context, views, AuthorityScope::merged(&scopes)?, expires_at))
 }
 impl Store {
+    /// Whether a private consultation took over the audience that this handoff
+    /// left, and has returned. Nothing of that audience is left to consume.
+    /// This is planning metadata and never a route or media grant.
+    pub fn native_handoff_audience_replaced(&self, handoff: &str, retained: &str) -> Result<bool> {
+        let c = self.try_connection()?;
+        crate::transitions::private_execution::floor::returned_after(&c, retained, handoff)
+    }
+
     /// Read a handoff's original scene from the cold control metadata pool.
     pub fn native_handoff_planning_read(
         &self,

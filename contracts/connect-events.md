@@ -20,6 +20,11 @@ read the snapshot or resync boundary, then drain strictly newer authorized
 and unrelated subjects can leave gaps. Never merge by observed time, use a pair
 of independent journal positions or disclose the number of private events.
 
+When a client asks for the current state just after an offer completed, the read
+waits until that Connection is listed. After two seconds it answers `authority-busy`
+instead, never a partial page. Retry the same read. It holds no authority while
+waiting. A Connection hidden from the reader never delays it.
+
 Persist the last processed cursor. Reauthenticate on reconnect and deduplicate
 redelivery by event ID. Seal cursors to the installation, identity, Conversation,
 membership epoch and operation and recipient ceilings. Require an authorized snapshot

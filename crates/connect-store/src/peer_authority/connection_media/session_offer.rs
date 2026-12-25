@@ -22,7 +22,7 @@ pub(crate) use held::{
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
-pub(super) use private_scope::{attach_private_keys, require_private_scope};
+pub(super) use private_scope::{attach_audience_keys, attach_private_keys, require_private_scope};
 mod selection;
 mod selector;
 mod signed;
@@ -379,6 +379,14 @@ impl SessionOfferLease {
         self.announced();
         self.active.phase_changed.notify(usize::MAX);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_elsewhere_for_test(&self, others: &[String]) {
+        let owner = self.origin.owner.upgrade().unwrap();
+        let cid = self.origin.conversation_id();
+        let offers = &owner.session_offers;
+        offers.settle_elsewhere_for_test(cid, others, &self.active);
     }
 
     fn announced(&self) {

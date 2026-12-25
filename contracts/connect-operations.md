@@ -356,11 +356,12 @@ that was answered. If the server dies after the answer, nothing hangs that call 
 
 ## Reservations of an unknown operation
 
-Two things may free a reservation earlier, while the operation stays `unknown`: the
+Three things may free a reservation earlier, while the operation stays `unknown`: the
 captured closure of the exact original leg, once the server has read a clear live
-topology; or a named person's custody release, when the server has itself checked the
-facts that make it safe. Only that confirmed closure or a custody release frees a
-reservation here. Neither changes the outcome, so waiters keep waiting.
+topology; a named person's custody release, when the server has itself checked the
+facts that make it safe; or the server's own release of an unanswered telephone dial,
+described below. Only one of these frees a reservation here. None of them changes the
+outcome, so waiters keep waiting.
 
 - A closure frees the claim of a consultation whose media switch was never submitted and
   that finished before its provider's end was known.
@@ -371,3 +372,13 @@ reservation here. Neither changes the outcome, so waiters keep waiting.
 - A release applies to one claim, which is a record and its generation. It never frees
   the claim of a movement that began later.
 - The custody release is not available for these reservations yet.
+- The server itself may end the custody of an `unknown` telephone dial of an ended runtime
+  when the journal records no answer, the ring limit its INVITE carried has passed with
+  twice the SIP transaction timeout, and the dial was made by this copy of the
+  installation. No answer to a dial is acknowledged before it is recorded. The server
+  records the release as its own decision, sends nothing and leaves the outcome `unknown`.
+  It frees the connection slot and the hold of that dial, and never the Session claim of a
+  submitted media switch. A dial with a recorded answer, without a recorded ring limit or
+  from another copy needs a named person. This holds for a telephone dial only. For a
+  consultation, handoff or return, a deadline or a restart is still no evidence.
+  This rule is off for a trunk until that trunk has been checked for it.

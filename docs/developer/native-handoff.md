@@ -123,9 +123,18 @@ adopt this native attempt or manufacture a result.
 `begin_native_handoff` consumes a prepared lease plus its fresh exact reader and
 atomically marks the single possibly submitted attempt. Duplicate begin, stale
 roles/revisions/generations, cancellation and changed target grants refuse before
-execution. An error after begin records uncertainty and keeps the reservation;
-it never authorizes another Core call. Restart fails an unsubmitted preparation,
-keeps a possibly submitted attempt unknown, and cannot borrow predecessor tokens.
+execution. An error after begin never authorizes another Core call. If Core was
+never entered or answered that it published nothing, and the prepared switch is
+gone, the handoff ends `failed` (or `cancelled` when that was requested) with
+`problem.code=native-handoff-not-applied`. Both people keep what they had and the
+next handoff may follow. Every other error records uncertainty and keeps the
+reservation. Restart fails an unsubmitted preparation, keeps a possibly submitted
+attempt unknown, and cannot borrow predecessor tokens.
+
+A published handoff that waits to be saved keeps the next Session revision, so
+`session.end` answers `conflict` until it is saved. That refusal asks the Store
+again. If the worker ends without a result, the revision is given back and the
+Session can be ended while the handoff stays unproven.
 
 The trusted native runtime may turn an actual paired Core media/participant
 observation into `NativeHandoffApplied`. Attribution must match the original
@@ -204,7 +213,8 @@ exact accepted owner command under a current named grant, with no worker, native
 custody or effect. It records an attributable `problem`, a failed intention and
 one operation event; replay changes nothing. It can report a changed target
 policy without pretending that policy remains executable. It cannot turn a
-prepared or possibly submitted attempt into a known failure. The coordinator
+prepared or submitted attempt into a known failure; only that attempt can prove
+that it changed nothing (`record_native_handoff_not_applied`). The coordinator
 distinguishes missing actual decoded audio (`not-ready`) from a definitive
 unsupported profile or policy refusal. Status and transition replies preserve
 the durable optional `problem` through the typed SDK and HTTP surface.
@@ -275,6 +285,21 @@ input then completes one native attempt. Stale topology requests are refused.
 Cancellation, stale topology, policy denial and uncertainty are not readiness retries. The complete Gate 6 qualification matrix remains in its assigned tasks. A model tool
 request, declared ready row or generic receipt cannot stand in for actual decoded
 duplex readiness, current policy or the actual role/media commit.
+
+### When a prepared handoff can no longer switch
+
+A Rust Session-owned handoff that is reserved but has not switched ends at once
+as failed with `forbidden`, and its unsent effect is cancelled, when one of these
+is lost: the connection of the current agent, the caller or the new device, or
+the requester's permission. The same happens when any member is removed from the
+Conversation, also one who has no part in the handoff, because the switch names
+the member revision it was planned for. Revoking only the credential of an
+uninvolved member leaves the handoff open.
+
+A cancelled handoff leaves its prepared device connected and muted, because a
+later handoff may use the same preparation. The server's test silence to that
+device can therefore continue after the cancel, for up to 30 seconds from its
+start or until the first packet is delivered.
 
 ### Recovering an original under a different model
 

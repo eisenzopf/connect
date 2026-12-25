@@ -13,8 +13,17 @@ fn rust_session_owner_successor_revocation_of_detached_initiator_fences_admissio
     assert!(successive(Challenge::RevokeInitiator).is_none());
 }
 
+/// The asking speaker's own Connection was once a private invitation. Only the
+/// handoff that gave them the call makes them public, so their return depends
+/// on it.
+#[test]
+fn rust_session_owner_successor_returns_to_the_caller_it_took_over() {
+    assert!(successive(Challenge::Return).is_none());
+}
+
 enum Challenge {
     Complete,
+    Return,
     RevokeInitiator,
     Restart,
     RestartUnpinned,
@@ -102,6 +111,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
             2,
             vec![
                 "session.consult",
+                "session.consult.return",
                 "session.observation",
                 "operation.cancel",
                 "operation.observe",
@@ -341,6 +351,15 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         .unwrap()
         .unwrap();
     assert!(f.store.try_native_connection_current(b).unwrap());
+    assert!(
+        !crate::transitions::private_execution::floor::returned_after(
+            &f.store.connection().unwrap(),
+            r.connection_id(),
+            &prior_record
+        )
+        .unwrap(),
+        "this private talk has not returned"
+    );
     observe();
     // Service promotes the confirmed reciprocal and unary private routes before
     // enrolling the next owner. Both members keep their exact physical origin.
@@ -394,6 +413,19 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     let held_sql = f.store.connection().unwrap();
     assert!(installed.iter().all(|route| route.admit().is_ok()));
     drop(held_sql);
+    if matches!(challenge, Challenge::Return) {
+        drop(installed);
+        returned(&f, origin.record_id(), [b, r, &d]);
+        assert!(
+            crate::transitions::private_execution::floor::returned_after(
+                &f.store.connection().unwrap(),
+                r.connection_id(),
+                &prior_record
+            )
+            .unwrap()
+        );
+        return None;
+    }
     if let Challenge::ReservedRetirement(started) = challenge {
         reserved_retirement(
             &f,
@@ -486,6 +518,9 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
                 .code,
             "forbidden"
         );
+        // This fixture has no conversation owner to publish the roster without
+        // the removed member. Its refusal ends the wait of those who remain.
+        f.store.refuse_awaited_rosters(&f.cid, None).unwrap();
         f.retire_offer(b);
         assert!(f.store.try_native_connection_current(b).is_err());
         assert_eq!(observe_until_settled().unwrap_err().code, "forbidden");
@@ -572,6 +607,93 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     None
 }
 
+/// Return the second talk. Its ports are the asking speaker, the caller and the
+/// newly invited colleague.
+fn returned(f: &Fixture, consultation: &str, ports: [&Arc<NativeMediaOrigin>; 3]) {
+    use super::super::consultation_returns;
+    let sources = ports.map(Arc::clone);
+    let [speaker, caller, invited] = &sources;
+    let command = TransitionCommand {
+        operation_id: "return-successor".into(),
+        conversation_id: f.cid.clone(),
+        session_id: "session".into(),
+        connection_id: Some(speaker.connection_id().into()),
+        expected_revision: f.runtime_session().session.topology_revision,
+        intent: TransitionIntent::ConsultReturn {
+            consultation_record_id: consultation.into(),
+            retained_connid: caller.connection_id().into(),
+        },
+        payload_extensions: Default::default(),
+    };
+    f.store
+        .admit_transition_command(&f.keys[2], command.clone())
+        .unwrap();
+    let origin = f
+        .store
+        .native_consultation_return_origin(&f.keys[2], command)
+        .unwrap();
+    let plan = consultation_returns::return_plan(f, &origin, &sources);
+    let read = f
+        .store
+        .try_native_return_read(&origin, &sources, &[])
+        .unwrap();
+    let lease = f
+        .store
+        .prepare_native_consultation_return(read, plan.clone())
+        .unwrap()
+        .unwrap();
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, held) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    let audio =
+        std::collections::BTreeSet::from([
+            crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+        ]);
+    let route = |target: &Arc<NativeMediaOrigin>, source: Option<&Arc<NativeMediaOrigin>>| {
+        crate::NativeEstablishedRouteRequest {
+            target: target.clone(),
+            footprint: crate::EstablishedRtpFootprint {
+                target: audio.clone(),
+                source: source.map(|_| audio.clone()),
+            },
+            source: source.cloned(),
+        }
+    };
+    for refused in [route(speaker, Some(invited)), route(invited, Some(caller))] {
+        assert!(f
+            .store
+            .stage_native_private_return_rtp(&held, vec![refused])
+            .is_err());
+    }
+    let routes = f
+        .store
+        .stage_native_private_return_rtp(
+            &held,
+            vec![
+                route(speaker, None),
+                route(speaker, Some(caller)),
+                route(caller, Some(speaker)),
+            ],
+        )
+        .expect("the handoff made the asking speaker public")
+        .into_iter()
+        .map(|permit| permit.into_binding(()))
+        .collect::<Vec<_>>();
+    drop(held);
+    let observed = consultation_returns::observation(&plan);
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    f.store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    assert!(routes.iter().all(|route| route.admit().is_ok()));
+}
+
 #[test]
 fn rust_session_owner_reserved_stale_candidate_settles_only_the_exact_unstarted_effect() {
     assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Prepared)).is_none());
@@ -607,33 +729,75 @@ fn rust_session_owner_reserved_stale_candidate_preserves_a_confirmed_original() 
     assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Confirmed)).is_none());
 }
 
+/// A handoff that is reserved on the Session's owner and has not started.
+pub(super) struct Reserved {
+    /// The current agent, the caller and the candidate.
+    pub(super) legs: [Arc<NativeMediaOrigin>; 3],
+    pub(super) command: TransitionCommand,
+    origin: crate::NativeHandoffOrigin,
+    plan: Value,
+    pub(super) lease: crate::NativeHandoffLease,
+    owner: Arc<crate::NativeSessionOwner>,
+}
+
+impl Reserved {
+    pub(super) fn new(
+        f: &Fixture,
+        consultation: &str,
+        chosen: &[Arc<NativeMediaOrigin>; 3],
+        requester: usize,
+        wait: &crate::AuthorityWait,
+    ) -> Self {
+        let owner = enroll(f, "session", consultation, chosen);
+        let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
+        let command = handoff_command(f, consultation, &legs);
+        admit_owned_handoff_by(f, &command, requester);
+        let origin = f
+            .store
+            .owned_native_handoff_origin(&f.keys[requester], command.clone(), wait)
+            .unwrap();
+        let disposition = connect_protocol::transitions::OutgoingDisposition::Observe;
+        let plan = super::super::handoff_custody::plan_with(
+            f,
+            &legs,
+            &origin,
+            disposition,
+            owner.receiver_revisions_for_test(),
+            false,
+        );
+        let authority = owner.planning_read(&f.store, &origin, &legs, wait).unwrap();
+        let lease = f
+            .store
+            .prepare_owned_native_handoff(authority, plan.clone(), &owner)
+            .unwrap()
+            .unwrap();
+        Self {
+            legs,
+            command,
+            origin,
+            plan,
+            lease,
+            owner,
+        }
+    }
+}
+
 fn reserved_retirement(
     f: &Fixture,
     consultation: &str,
     chosen: [Arc<NativeMediaOrigin>; 3],
     point: RetirementPoint,
 ) {
-    use connect_protocol::transitions::{
-        EffectState, OperationAction, OperationState, OutgoingDisposition,
-    };
-    let owner = enroll(f, "session", consultation, &chosen);
-    let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
-    let command = handoff_command(f, consultation, &legs);
-    admit_owned_handoff_by(f, &command, 2);
+    use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
-    let origin = f
-        .store
-        .owned_native_handoff_origin(&f.keys[2], command.clone(), &wait)
-        .unwrap();
-    let plan = super::super::handoff_custody::plan(f, &legs, &origin, OutgoingDisposition::Observe);
-    let authority = owner
-        .planning_read(&f.store, &origin, &legs, &wait)
-        .unwrap();
-    let lease = f
-        .store
-        .prepare_owned_native_handoff(authority, plan.clone(), &owner)
-        .unwrap()
-        .unwrap();
+    let Reserved {
+        legs,
+        command,
+        origin,
+        plan,
+        lease,
+        owner,
+    } = Reserved::new(f, consultation, &chosen, 2, &wait);
     let (_, _, effect) = lease.attempt_binding();
     assert!(
         !f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),

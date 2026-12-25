@@ -77,6 +77,10 @@ impl Store {
         if row.record.state.terminal() {
             return Ok(false);
         }
+        // It was already cancelled. Only its provider's end is still open.
+        if execution::provider_ending(&tx, self, &proof.record)? {
+            return Ok(false);
+        }
         if attempt != 0 || !matches!(state.as_str(), "prepared" | "cancelled") {
             return Err(Error::forbidden());
         }
@@ -109,6 +113,25 @@ impl Store {
         workers::invalidate(&tx, &proof.record)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(true)
+    }
+}
+
+impl Store {
+    /// The begin of this preparation gave no attempt back. If the journal has
+    /// that begin after all, the original still ends as unchanged, because
+    /// nobody could enter the media engine for it.
+    pub fn settle_unentered_native_consultation(
+        &self,
+        proof: &NativeConsultationPreparation,
+    ) -> Result<bool> {
+        self.settle_private_switch_never_entered(execution::NotApplied {
+            owner: &proof.owner,
+            runtime: &proof.runtime,
+            record: &proof.record,
+            attempt: &proof.attempt,
+            effect: &proof.effect,
+            digest: &proof.hash,
+        })
     }
 }
 

@@ -45,6 +45,8 @@ mod canonical_native;
 mod canonical_native_capabilities;
 mod canonical_native_data;
 mod canonical_native_dtmf;
+#[cfg(feature = "test-support")]
+pub use canonical_native_dtmf::gate::{ToneGate, ToneStop};
 mod canonical_native_lifecycle;
 mod canonical_native_quality;
 mod canonical_native_streams;
@@ -55,6 +57,7 @@ mod canonical_receipts;
 mod canonical_received_dtmf;
 mod canonical_receiver_video_release;
 mod canonical_reconciliation_delivery;
+mod canonical_recording;
 mod canonical_records;
 mod canonical_runtime;
 mod canonical_session_codecs;
@@ -85,6 +88,8 @@ pub(crate) mod orchestration_owner;
 mod session_runtime;
 #[cfg(feature = "test-support")]
 pub use canonical_media::registry_probe::RegistryProbe;
+#[cfg(feature = "test-support")]
+pub use canonical_media::switch_faults::{SwitchFault, SwitchFaults};
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
@@ -453,6 +458,20 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .busy_handoff_cuts
             .clone())
+    }
+    /// Stop every following tone here until the gate is released.
+    #[cfg(feature = "test-support")]
+    pub fn stop_tones_for_test(&self, stop: ToneStop) -> Result<Arc<ToneGate>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let gate = ToneGate::new(stop);
+        *runtime.tone_gate.lock().unwrap() = Some(gate.clone());
+        Ok(gate)
+    }
+    /// Faults inside the next consultation, return or handoff switch.
+    #[cfg(feature = "test-support")]
+    pub fn switch_faults_for_test(&self) -> Result<Arc<SwitchFaults>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.media.switch_faults.clone())
     }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]

@@ -1,6 +1,7 @@
 //! Actual committed native metadata, current read authority and restart cleanup.
 use super::super::canonical_native_connections::{
-    negotiate_media_payload, party_with_scope, ready_endpoint_with_capabilities, ControlReception,
+    negotiate_media_payload, party_with_scope, ready_endpoint_with_capabilities,
+    wait_native_operation, ControlReception,
 };
 use super::*;
 fn capabilities() -> Value {
@@ -113,6 +114,9 @@ async fn public_sdk_stream_metadata_tracks_controls_scoped_ids_authorization_and
         .unwrap();
         let mut owner = CanonicalClient::open(f.client.clone()).await.unwrap();
         negotiate_media_payload(&mut owner,room.id().as_str(),"metadata-offer","metadata-connection",json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":"metadata-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]},{"id":"metadata-video","kind":"video","direction":"recvonly","codec_preferences":["vp8"]}]})).await;
+        // The confirmation was only sent. The offer completes after it.
+        let (credential, cid) = (&f.client.credential, room.id().as_str());
+        wait_native_operation(&f, credential, cid, "metadata-offer").await;
         let connection = session.connection_by_id("metadata-connection".parse().unwrap());
         let audio = connection.stream_by_id("metadata-audio".parse().unwrap());
         let video = connection.stream_by_id("metadata-video".parse().unwrap());

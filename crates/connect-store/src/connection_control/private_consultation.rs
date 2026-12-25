@@ -217,7 +217,9 @@ impl Store {
                     Some(primary),
                     origin.request().intent.retained(),
                 )?;
-                if !previous.is_some_and(|p| p.parent == floor.record && floor.candidate) {
+                if !previous
+                    .is_some_and(|p| p.parent.as_ref() == Some(&floor.record) && floor.candidate)
+                {
                     return Err(conflict());
                 }
             }
@@ -598,7 +600,7 @@ pub(crate) fn audience_listed(c: &Connection, actor: &Actor, connection: &str) -
     Ok(audience_visible(c, actor, connection)? || links::handed_over(c, connection)?)
 }
 
-fn audience_visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+pub(crate) fn audience_visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
     let audience: Option<Vec<(String, String, u64)>> = if let Some(value) =
         crate::transitions::private_execution::links::audience(c, connection)?
     {

@@ -4,6 +4,9 @@ use super::*;
 use connect_client::canonical::CanonicalHttpClient;
 use connect_protocol::connection_control::OfferIntent;
 
+#[path = "telephone_two_receivers.rs"]
+mod two_receivers;
+
 const CONSULTED: &str = "consulted-device";
 const TONES: &[&str] = &["dtmf.send", "dtmf.receive"];
 
@@ -37,10 +40,15 @@ async fn call_with_consultant(host: &mut Host) -> (Call, Consulted) {
         .create_identity("behaviour-consulted")
         .unwrap()
         .id;
-    let mut call = negotiate_call_for(host, &[], TONES).await;
+    let sender_may = [TONES, &["operation.cancel"]].concat();
+    let mut call = negotiate_call_for(host, &[], &sender_may).await;
     activate_call(&mut call).await;
     let participant = join_without_media(host, &mut call, &identity).await;
-    let (config, endpoint) = host.device(&identity, "consulted", &["stream.subscribe"]);
+    let (config, endpoint) = host.device(
+        &identity,
+        "consulted",
+        &["stream.subscribe", "dtmf.receive", "connection.end"],
+    );
     let client = CanonicalClient::open(config.clone()).await.unwrap();
     let person = Consulted {
         participant,
@@ -454,6 +462,39 @@ async fn tones_reach_the_phone_after_the_call_moved_to_it() {
     m.finish().await;
 }
 
+/// The server recorded the tone but never learned that it did. It must say
+/// that the outcome is unknown, and not that it was only busy. The same
+/// operation never sends the tone, and a restarted server still has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later() {
+    let mut m = Moved::new().await;
+    let store = &m.host.server().store;
+    store.lose_next_signal_receipt_for_test().unwrap();
+    for attempt in ["first", "repeated"] {
+        let refused = tone(&m.host, &mut m.call, "tone-lost").await.unwrap_err();
+        observe(attempt, &refused);
+        assert!(refused.contains("storage-unavailable"), "{refused}");
+    }
+    no_tone(&m.route.phone, "unknown outcome").await;
+
+    m.host.restart().await;
+    let mut http = CanonicalHttpClient::open(m.host.http_config(&m.call.remote_config.credential))
+        .await
+        .unwrap();
+    let scope = CommandScope {
+        conversation_id: Some(m.call.cid.clone()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(REMOTE.into()),
+        ..Default::default()
+    };
+    let original = http.operation_get("tone-lost", scope).await.unwrap();
+    observe("after the restart", shown(&original));
+    assert!(shown(&original).contains("tone-lost"));
+    assert_ne!(state_of(&original), "completed");
+    no_tone(&m.route.phone, "restarted").await;
+    m.finish().await;
+}
+
 /// While the phone has been answered but the move is not confirmed, the
 /// owner's device is still their place in the call and gets the tone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -502,6 +543,9 @@ async fn no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call() {
 
 /// The owner leaves the conversation altogether.
 async fn remove_owner(host: &Host, call: &Call) {
+    removal_of_the_owner(host, call).await
+}
+fn removal_of_the_owner(host: &Host, call: &Call) -> impl std::future::Future<Output = ()> {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
     let server = host.server();
     let admin = server
@@ -521,22 +565,19 @@ async fn remove_owner(host: &Host, call: &Call) {
         .unwrap()
         .participant_id
         .clone();
-    server
-        .service
-        .execute_membership(
-            admin,
-            MembershipRequest {
-                operation_id: "remove-owner".into(),
-                conversation_id: call.cid.clone(),
-                expected_revision: before.revision,
-                change: MembershipAction::Remove {
-                    participant_id,
-                    reason: None,
-                },
-            },
-        )
-        .await
-        .unwrap();
+    let service = server.service.clone();
+    let request = MembershipRequest {
+        operation_id: "remove-owner".into(),
+        conversation_id: call.cid.clone(),
+        expected_revision: before.revision,
+        change: MembershipAction::Remove {
+            participant_id,
+            reason: None,
+        },
+    };
+    async move {
+        service.execute_membership(admin, request).await.unwrap();
+    }
 }
 
 /// A tone keyed on the phone arrives at the other person as `dtmf.received`.

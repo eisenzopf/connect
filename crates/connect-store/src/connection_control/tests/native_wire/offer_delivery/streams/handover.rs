@@ -129,7 +129,7 @@ fn device_change(f: &Fixture, private: &str) -> Arc<AtomicUsize> {
                         replaces: Some(source.connection_id.clone()),
                         ..source.clone()
                     },
-                    current_identity: Some(owner.clone()),
+                    current_identity: (read.load(Ordering::Acquire) == 1).then(|| owner.clone()),
                     claimed_candidate: false,
                 }]))
             },
@@ -175,6 +175,40 @@ impl Scene {
             assert_eq!(later, shown, "{name}: a later page disagrees");
             shown
         })
+    }
+
+    /// Whether this member sees that the private leg and its new device ended,
+    /// on the first page and on a later one.
+    fn sees_the_end(&self, member: usize) -> bool {
+        self.moved.store(2, Ordering::Release);
+        let items = all(&reader(&self.f), member);
+        self.moved.store(0, Ordering::Release);
+        let first = connections(&items)
+            .into_iter()
+            .filter(|c| [self.private.as_str(), MOVED].contains(&c.connection_id.as_str()))
+            .inspect(|c| assert_eq!(c.state, "retired"))
+            .count();
+        let actor = self.f.store.revalidate(&self.f.keys[member]).unwrap();
+        let source = connections(&all(&reader(&self.f), 2))
+            .into_iter()
+            .find(|c| c.connection_id == self.private)
+            .unwrap();
+        let ended = [(&*self.private, None), (MOVED, Some(self.private.clone()))];
+        let later = ended.map(|(name, replaces)| {
+            let state = ConnectionState {
+                connection_id: name.into(),
+                state: "retired".into(),
+                replaces,
+                ..source.clone()
+            };
+            let store = &self.f.store;
+            store
+                .snapshot_connection_visible_for_test(&actor, &self.f.cid, &state)
+                .unwrap()
+        });
+        assert_eq!(later, [first == 2; 2], "a later page disagrees");
+        assert!(first == 0 || first == 2, "{first}");
+        first == 2
     }
 
     fn private(&self, when: &str) {
@@ -386,6 +420,11 @@ async fn a_consulted_person_is_listed_for_the_customer_only_after_the_confirmed_
     for member in 0..3 {
         assert_eq!(scene.listed(member), [true; 2], "public to member {member}");
     }
+    // Being public now does not disclose that the private connection ended.
+    assert_eq!(
+        [0, 1, 2].map(|m| scene.sees_the_end(m)),
+        [true, false, true]
+    );
     // Being public now does not disclose what was recorded in private.
     assert_eq!(scene.mentions(1), 0);
 }

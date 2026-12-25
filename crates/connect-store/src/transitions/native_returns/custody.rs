@@ -69,6 +69,17 @@ impl NativeConsultationReturnApplied {
     }
 }
 impl NativeConsultationReturnLease {
+    fn proof(&self) -> execution::NotApplied<'_> {
+        let origin = &self.selection.origin;
+        execution::NotApplied {
+            owner: &origin.owner,
+            runtime: &origin.runtime,
+            record: &origin.record,
+            attempt: &self.attempt,
+            effect: &self.effect,
+            digest: &self.hash,
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
@@ -80,6 +91,9 @@ impl NativeConsultationReturnLease {
     }
 }
 impl NativeConsultationReturnAttempt {
+    pub(crate) fn proof(&self) -> execution::NotApplied<'_> {
+        self.lease.proof()
+    }
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at
     }
@@ -715,11 +729,13 @@ impl Store {
             &self.require_runtime_owner()?,
             lease.record_id(),
         )?;
+        let handed_out = execution::hand_out(&tx, lease.record_id())?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
+        handed_out.done()?;
         Ok(Some((
             NativeConsultationReturnAttempt { lease, reporter },
             read,
@@ -781,6 +797,23 @@ impl Store {
             return execution::commit(self, tx, Some(pending));
         }
         Err(Error::storage())
+    }
+    /// The media engine was never entered for this return, or refused it before
+    /// its first effect. The consultation stays private and connected, and
+    /// another return may follow.
+    pub fn record_native_consultation_return_not_applied(
+        &self,
+        attempt: &NativeConsultationReturnAttempt,
+    ) -> Result<()> {
+        self.record_private_switch_not_applied(attempt.proof())
+    }
+    /// The begin of this return gave no attempt back, so nobody could enter the
+    /// media engine for it. The consultation stays private and connected.
+    pub fn settle_unentered_native_consultation_return(
+        &self,
+        lease: &NativeConsultationReturnLease,
+    ) -> Result<bool> {
+        self.settle_private_switch_never_entered(lease.proof())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.

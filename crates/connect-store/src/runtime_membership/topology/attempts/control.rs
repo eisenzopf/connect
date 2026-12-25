@@ -47,7 +47,12 @@ pub(crate) struct Decision {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Change {
     Admit(Admission),
-    Settle { problem: Option<serde_json::Value> },
+    Settle {
+        problem: Option<serde_json::Value>,
+        /// The media engine proved that the submitted switch changed nothing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_applied: bool,
+    },
     Decision(Decision),
     Evidence(evidence::Observation),
 }
@@ -532,7 +537,19 @@ impl State {
                             released: false,
                         });
                     }
-                    Change::Settle { problem } => {
+                    Change::Settle {
+                        problem,
+                        not_applied,
+                    } => {
+                        // Only a submitted switch without a result can have
+                        // been proved to change nothing.
+                        if *not_applied
+                            && (private.is_some()
+                                || !attempt.is_some_and(|a| a.started && a.observed.is_none()))
+                        {
+                            return Err(Error::storage());
+                        }
+                        let started = started && !not_applied;
                         if base.progress.state.terminal()
                             || base.progress.state == OperationState::Unknown
                             || (started && problem.is_some())
@@ -1238,11 +1255,20 @@ pub(crate) fn settle(
     receipt: Option<Decision>,
 ) -> Result<Pending> {
     let wait = receipt.is_none() && private::awaits_provider(c, store, &row.record.record_id)?;
-    settle_as(store, c, row, problem, receipt, wait)
+    settle_as(store, c, row, problem, receipt, wait, false)
+}
+/// The submitted media switch is proved to have changed nothing.
+pub(crate) fn not_applied(
+    store: &Store,
+    c: &Connection,
+    row: &Saved,
+    problem: serde_json::Value,
+) -> Result<Pending> {
+    settle_as(store, c, row, Some(problem), None, false, true)
 }
 /// The provider's owner gave up without observing the provider's end.
 pub(crate) fn abandon(store: &Store, c: &Connection, row: &Saved) -> Result<Pending> {
-    settle_as(store, c, row, None, None, false)
+    settle_as(store, c, row, None, None, false, false)
 }
 fn settle_as(
     store: &Store,
@@ -1251,12 +1277,14 @@ fn settle_as(
     problem: Option<serde_json::Value>,
     receipt: Option<Decision>,
     wait: bool,
+    not_applied: bool,
 ) -> Result<Pending> {
     let id = &row.record.record_id;
     let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
     let mut p = base.progress.clone();
-    let started = get(c, id)?.is_some_and(|a| a.started)
-        || private::physical(c, id)?.is_some_and(|a| a.spent);
+    let started = !not_applied
+        && (get(c, id)?.is_some_and(|a| a.started)
+            || private::physical(c, id)?.is_some_and(|a| a.spent));
     p.previous = row.record.revision;
     p.state = if row.record.state.terminal() {
         if receipt.is_none() {
@@ -1278,7 +1306,11 @@ fn settle_as(
     };
     p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
     let (tenant, actor, room) = base.scope;
-    let change = receipt.map_or(Change::Settle { problem }, Change::Decision);
+    let settle = Change::Settle {
+        problem,
+        not_applied,
+    };
+    let change = receipt.map_or(settle, Change::Decision);
     stage(
         store,
         c,
@@ -1539,6 +1571,7 @@ mod tests {
             spent: true,
             reporting: false,
             provider_only: false,
+            unchanged: false,
         });
         assert!(state.prepare_step(&d, None, observed).is_err());
         d.progress.previous = 3;
@@ -1630,11 +1663,11 @@ mod tests {
                 cut
             };
             let members = |id: &str| {
-                let Lookup::Mounted(group) = occupancy::members(&c, runtime, "s", id).unwrap()
+                let Lookup::Mounted(last) = occupancy::last_audience(&c, runtime, "s", id).unwrap()
                 else {
                     panic!("unexpected historical audience")
                 };
-                group
+                last.map(|(_, group)| group).unwrap_or_default()
             };
             publish(&attempt);
             assert!(find(runtime, "s", "incumbent", None).is_none());
@@ -1722,8 +1755,29 @@ mod tests {
         let update = s.prepare(&d, Some(&attempt)).unwrap();
         assert!(!update.released && !update.abort_original);
         s.publish(update);
+        // A proof that nothing changed needs a submitted switch without a result.
+        d.progress.previous = 5;
+        d.progress.revision = 6;
+        d.progress.state = OperationState::Cancelled;
+        d.change = Change::Settle {
+            problem: None,
+            not_applied: true,
+        };
+        assert!(s.prepare(&d, Some(&attempt)).unwrap().released);
+        assert!(s.prepare(&d, None).is_err());
+        let mut other = attempt.clone();
+        other.started = false;
+        assert!(s.prepare(&d, Some(&other)).is_err());
+        other.started = true;
+        other.observed = Some("{}".into());
+        assert!(s.prepare(&d, Some(&other)).is_err());
+        d.progress.state = OperationState::Unknown;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
         // Once nobody can report it, the original finishes unknown. That is final.
-        d.change = Change::Settle { problem: None };
+        d.change = Change::Settle {
+            problem: None,
+            not_applied: false,
+        };
         d.progress.previous = 5;
         d.progress.revision = 6;
         d.progress.state = OperationState::Cancelled;

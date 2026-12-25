@@ -407,7 +407,8 @@ impl Runtime {
         let previous = if previous.is_some() {
             previous
         } else {
-            self.handoffs
+            let last = self
+                .handoffs
                 .lock()
                 .map_err(|_| Error::storage())?
                 .values()
@@ -418,7 +419,23 @@ impl Runtime {
                         ))
                 })
                 .max_by_key(|a| a.audience_revision)
-                .map(|a| a.handle.audience().clone())
+                .map(|a| {
+                    (
+                        a.receipt.record_id().to_owned(),
+                        a.handle.audience().clone(),
+                    )
+                });
+            // A private consultation that returned left no closed audience in
+            // place of the one that this handoff had issued.
+            match last {
+                Some((handoff, audience))
+                    if !store
+                        .native_handoff_audience_replaced(&handoff, remote.connection_id())? =>
+                {
+                    Some(audience)
+                }
+                _ => None,
+            }
         };
         let request = AudioHandoffRequest {
             operation_id: record.to_owned(),
@@ -764,7 +781,27 @@ impl Runtime {
             Ok(done) => done,
         };
         *stage = HandoffStage::Settlement;
+        let mut held_record = None;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
+            managed_final::Outcome::NotApplied { attempt, error } => {
+                if let Some(shadow) = &owner_shadow {
+                    shadow.settle(false);
+                }
+                let attempt = Arc::new(attempt);
+                tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Started Handoff attempt changed nothing");
+                let recorded = self
+                    .settle_not_applied_handoff(&result_capacity, attempt.clone())
+                    .await;
+                if let Err(refused) = recorded {
+                    // Without that record nobody else learns the proof.
+                    tracing::warn!(target:"connect_service::canonical_handoff",code=%refused.code,"Unchanged Handoff could not be recorded; it stays uncertain");
+                    result_capacity.remember_unknown(attempt.clone())?;
+                    return self
+                        .settle_uncertain_handoff(result_capacity, attempt)
+                        .await;
+                }
+                return Err(error);
+            }
             managed_final::Outcome::Uncertain { attempt, error } => {
                 if let Some(shadow) = &owner_shadow {
                     shadow.settle_uncertain();
@@ -805,7 +842,7 @@ impl Runtime {
                     } else {
                         shadow.settle(true);
                     }
-                    shadow.hold_for_record(record.as_str());
+                    held_record = Some(shadow.hold_for_record(record.as_str()));
                 }
                 (attempt, outcome, handle, observed, cleanup)
             }
@@ -816,7 +853,8 @@ impl Runtime {
             phase = "physical-published-pending-ledger",
             "Native handoff published; durable settlement follows"
         );
-        let held_record = record.clone();
+        #[cfg(feature = "test-support")]
+        self.media.switch_faults.answered();
         let p = outcome
             .media
             .participant_handoff
@@ -859,10 +897,10 @@ impl Runtime {
             )
             .await?;
         let settled = self.settle_handoff(receipt, result_capacity).await;
-        if let Some(shadow) = &owner_shadow {
-            shadow.release_record(&held_record, settled.is_ok());
-        }
         settled?;
+        if let Some(held) = held_record {
+            held.committed();
+        }
         if carry_failed {
             return Err(Error::new(
                 "native-confirmation-lost",
@@ -952,6 +990,26 @@ impl Runtime {
         Ok(())
     }
 
+    async fn settle_not_applied_handoff(
+        &self,
+        capacity: &crate::orchestration_owner::effects::HandoffReceipt,
+        attempt: Arc<connect_store::NativeHandoffAttempt>,
+    ) -> Result<()> {
+        capacity
+            .settle(
+                attempt.attempt_binding(),
+                self.keep_recording(attempt.attempt_binding().0, || {
+                    let attempt = attempt.clone();
+                    move |store| {
+                        pilot_scope("settle_not_applied", || {
+                            store.record_native_handoff_not_applied(&attempt)
+                        })
+                    }
+                }),
+            )
+            .await
+    }
+
     async fn settle_uncertain_handoff(
         &self,
         capacity: crate::orchestration_owner::effects::HandoffReceipt,
@@ -960,12 +1018,13 @@ impl Runtime {
         capacity
             .settle(
                 attempt.attempt_binding(),
-                retry_metadata(&self.media.store, &self.stop, || {
-                    let store = self.media.store.clone();
+                self.keep_recording(attempt.attempt_binding().0, || {
                     let attempt = attempt.clone();
-                    handoff_store_call("settle_uncertain", move || {
-                        store.record_native_handoff_uncertain(&attempt)
-                    })
+                    move |store| {
+                        pilot_scope("settle_uncertain", || {
+                            store.record_native_handoff_uncertain(&attempt)
+                        })
+                    }
                 }),
             )
             .await?;
@@ -992,12 +1051,9 @@ impl Runtime {
         &self,
         receipt: &Arc<connect_store::NativeHandoffApplied>,
     ) -> Result<()> {
-        retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
+        self.keep_recording(receipt.record_id(), || {
             let r = receipt.clone();
-            handoff_store_call("settle_applied", move || {
-                store.record_native_handoff_applied(&r)
-            })
+            move |store| pilot_scope("settle_applied", || store.record_native_handoff_applied(&r))
         })
         .await?;
         tracing::debug!(
@@ -1006,14 +1062,12 @@ impl Runtime {
             phase = "applied-recorded-pending-completion",
             "Recorded the native switch before projecting its roles"
         );
-        let complete = retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
-            let r = receipt.clone();
-            handoff_store_call("settle_completed", move || {
-                store.complete_native_handoff(&r)
+        let complete = self
+            .keep_recording(receipt.record_id(), || {
+                let r = receipt.clone();
+                move |store| pilot_scope("settle_completed", || store.complete_native_handoff(&r))
             })
-        })
-        .await?;
+            .await?;
         if complete.is_none() {
             return Err(Error::new(
                 "reconciliation-required",

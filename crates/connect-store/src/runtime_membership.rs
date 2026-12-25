@@ -65,6 +65,20 @@ struct Member {
     accepted: Option<Arc<serde_json::Value>>,
 }
 
+/// What the conversation's owner still does for a roster that it published.
+/// Only a finished activation starts this again. Any other publication keeps it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// It watches for the change that retires this generation.
+    Watching,
+    /// Provisioning retired this generation. Only the owner can answer until
+    /// it has published the next one.
+    Publishing,
+    /// It could not publish and has stopped watching. A retired generation is
+    /// final now, whatever else changes.
+    GaveUp,
+}
+
 struct Session {
     closing_hosts: std::sync::atomic::AtomicBool,
     codec_policy: Option<Arc<RuntimeCodecPolicy>>,
@@ -77,6 +91,7 @@ struct Session {
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,
+    owner: Owner,
     // Only for operation.get. A status reader cannot authorize a new move.
     status_reads: OnceLock<Generation>,
     controls: OnceLock<Generation>,
@@ -168,6 +183,8 @@ struct Installed {
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     refresh: Refresh,
+    /// A provisioning key changed, so the conversation owner publishes next.
+    awaits_owner: bool,
     movement: OnceLock<Box<writer::CommittedRoles>>,
     settled: OnceLock<Generation>,
 }
@@ -286,7 +303,12 @@ impl Index {
             return Ok(None);
         };
         if !observing && !session.generation.current() {
-            return Err(Error::forbidden());
+            // What the retired roster already refuses, a removed member
+            // included, is final. Anything else waits for the next roster.
+            return match read(session) {
+                Err(refused) if refused.code == "forbidden" => Err(refused),
+                _ => Err(session.retired()),
+            };
         }
         read(session).map(Some)
     }

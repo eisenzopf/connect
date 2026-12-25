@@ -63,6 +63,8 @@ pub(crate) mod sip_installed;
 pub(crate) mod source_binding_witness;
 mod sources;
 #[cfg(feature = "test-support")]
+pub mod switch_faults;
+#[cfg(feature = "test-support")]
 pub(crate) mod video_preparation_fixture;
 pub(crate) mod weak_identity;
 pub(crate) mod webrtc;
@@ -160,6 +162,8 @@ pub(crate) struct Policy {
     /// RT-6 shadow projection of registered attachments into the Session owner.
     pub(crate) session_owner:
         std::sync::OnceLock<crate::back_reference::BackRef<crate::session_runtime::SessionRuntime>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) switch_faults: Arc<switch_faults::SwitchFaults>,
     #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
@@ -854,6 +858,8 @@ impl Policy {
             commits: Default::default(),
             session_owner: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
+            switch_faults: Default::default(),
+            #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),
             #[cfg(feature = "test-support")]
             route_enrollment_observations: Default::default(),
@@ -1080,6 +1086,28 @@ impl Policy {
             Ok(true)
         ) {
             tracing::debug!(target:"connect_service::session_runtime","Stale public readiness projection refused");
+        }
+    }
+    /// The finished record names every Connection that carried audio, private
+    /// ones too. Called once their private audience was applied and recorded.
+    pub(crate) fn keep_private_lineage<'a>(&self, receivers: impl IntoIterator<Item = &'a String>) {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
+            return;
+        };
+        let Some(writer) = owner.membership.get() else {
+            return;
+        };
+        for id in receivers {
+            let Ok(entry) = self.entry(&ConnectionId::from_string(id.clone())) else {
+                continue;
+            };
+            if entry.original_view.private_consultation.is_some() {
+                writer.delivery.consulted(&entry.origin);
+            }
         }
     }
     fn project_detach(&self, connection: &Connection) {
@@ -1419,6 +1447,8 @@ impl MediaPolicy for Policy {
         {
             return Err(StreamControlError::Authority);
         }
+        #[cfg(feature = "test-support")]
+        self.switch_faults.inside()?;
         Ok(matches!(
             invocation.read,
             consultation::AudienceRead::Consult(..)
@@ -1426,6 +1456,8 @@ impl MediaPolicy for Policy {
     }
 
     fn needs_private_restore_rtp(&self, held: &(dyn Any + Send + Sync)) -> ControlResult<bool> {
+        #[cfg(feature = "test-support")]
+        self.switch_faults.inside()?;
         self.needs_restored_rtp(held)
     }
 

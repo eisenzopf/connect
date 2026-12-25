@@ -42,6 +42,9 @@ use canonical_listener_fixture::*;
 mod canonical_native_connections;
 #[path = "behaviour/private_support.rs"]
 mod private_support;
+#[cfg(feature = "test-support")]
+#[path = "behaviour/private_switch_faults.rs"]
+mod private_switch_faults;
 #[path = "behaviour/replace_support.rs"]
 #[allow(dead_code)]
 mod replace_support;

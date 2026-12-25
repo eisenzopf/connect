@@ -324,6 +324,88 @@ async fn production_private_dtmf_excludes_remote_and_same_participant_public_pee
         .await;
     }
 }
+/// The Session's revision, once the change before it has let go of the Store.
+async fn settled_revision(f: &Fixture, cid: &str) -> u64 {
+    let store = &f.server.store;
+    let key = store.authenticate(&f.client.credential).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match store.session_view(&key.credential_id, cid, "native-session") {
+            Ok(session) => return session.topology_revision,
+            Err(error) if matches!(error.code.as_str(), "authority-busy" | "forbidden") => {
+                assert!(tokio::time::Instant::now() < deadline, "{error}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+/// Someone who is in the call while two others talk in private, without a
+/// connection of their own.
+async fn joined_as_observer(
+    f: &Fixture,
+    host: &mut CanonicalClient,
+    cid: &str,
+) -> (CanonicalClient, String) {
+    let identity = f.server.durable_identity("record-observer").await.id;
+    let room = host
+        .list_conversations(Default::default())
+        .await
+        .unwrap()
+        .conversations
+        .into_iter()
+        .find(|room| room.id == cid)
+        .unwrap();
+    let added = host
+        .participant_change(
+            cid,
+            "record-observer-member",
+            Some(room.revision),
+            payload(
+                "conversation.participant.add",
+                json!({"identity_id":identity,"kind":"human","role":"observer"}),
+            ),
+        )
+        .await
+        .unwrap();
+    let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
+    else {
+        panic!()
+    };
+    let capabilities = json!({"audio":["g.711-mu","g.711-a"]});
+    let request = |operation: &str, revision, action| Request {
+        operation_id: operation.into(),
+        conversation_id: cid.into(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: Some(revision),
+        action,
+    };
+    host.session_command(request(
+        "invite-record-observer",
+        settled_revision(f, cid).await,
+        Action::Invite {
+            participants: vec![participant.participant_id],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: capabilities.clone(),
+        },
+    ))
+    .await
+    .unwrap();
+    let config = party_with_capabilities(f, &identity, 103, true, vec!["audio".into()]);
+    let key = config.credential.clone();
+    let mut client = CanonicalClient::open(config).await.unwrap();
+    client
+        .session_command(request(
+            "accept-record-observer",
+            settled_revision(f, cid).await,
+            Action::Accept { capabilities },
+        ))
+        .await
+        .unwrap();
+    (client, key)
+}
 async fn private_candidate_case_with_auxiliary_checks(
     apply: bool,
     lose_remote: bool,
@@ -791,6 +873,12 @@ async fn private_candidate_case_with_auxiliary_checks(
         assert_audio_reaches_other_participant(&mut probes, th, &[public_handle], 82000).await;
         probes.swap(1, 3);
         probes.swap(0, 1);
+        if verify_records || verify_links {
+            // The record names a public connection once it was used both ways.
+            probes.swap(0, 3);
+            assert_audio_reaches_other_participant(&mut probes, public_handle, &[th], 81000).await;
+            probes.swap(0, 3);
+        }
         if recording_outage {
             let c = rusqlite::Connection::open(&f.config.database).unwrap();
             let quoted: String = c
@@ -1069,6 +1157,11 @@ async fn private_candidate_case_with_auxiliary_checks(
             assert_audio_reaches_other_participant(&mut probes, th, &[sh], 89000).await;
             probes.swap(0, 1);
         }
+        let observer = if verify_records {
+            Some(joined_as_observer(&f, &mut probes[1], &cid).await)
+        } else {
+            None
+        };
         probes[1]
             .session_command(Request {
                 operation_id: "end-private-audience-session".into(),
@@ -1097,7 +1190,8 @@ async fn private_candidate_case_with_auxiliary_checks(
         if let Some(probe) = sdk_probe {
             probe.close().await;
         }
-        let replay = if verify_records {
+        let replay = if let Some((client, key)) = observer {
+            client.shutdown().await.unwrap();
             Some(
                 record_erasure::verify(
                     &f,
@@ -1106,6 +1200,7 @@ async fn private_candidate_case_with_auxiliary_checks(
                     &participant.participant_id,
                     &private_config.credential,
                     &remote_snapshot_key,
+                    &key,
                 )
                 .await,
             )

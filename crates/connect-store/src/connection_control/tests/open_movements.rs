@@ -137,6 +137,95 @@ fn a_finished_unknown_handoff_takes_no_later_result() {
 }
 
 #[test]
+fn a_handoff_that_changed_nothing_fails_and_gives_the_session_back() {
+    for cancelled in [false, true] {
+        let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
+        let operation = origin.request().operation_id.clone();
+        let next = |name: &str| {
+            let mut command = handoff_reads::command(&f, &sources, OutgoingDisposition::Observe, 3);
+            command.operation_id = name.into();
+            f.store.admit_transition_command(&f.keys[0], command)
+        };
+        let audible = || {
+            let pair = |to: usize, from: usize| {
+                f.store
+                    .try_native_media_read(&sources[to], Some(&sources[from]))
+                    .is_ok()
+            };
+            [pair(0, 1), pair(1, 0), pair(1, 2), pair(2, 1)]
+        };
+        let before = audible();
+        assert!(before[0] && before[1]);
+        let lease = handoff_custody::prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+        // Nothing was submitted yet, so nothing can be proved about a switch.
+        let plan = lease.plan().unwrap();
+        let attempt = handoff_custody::begin(&f, lease);
+        assert!(!audible()[0], "a submitted switch suspends the old pair");
+        if cancelled {
+            cancel(&f, &f.admin, &operation);
+        }
+        assert_eq!(next("too-early").unwrap_err().code, "conflict");
+
+        f.store.record_native_handoff_not_applied(&attempt).unwrap();
+        let done = get(&f, &f.admin, &operation);
+        let expected = if cancelled {
+            OperationState::Cancelled
+        } else {
+            OperationState::Failed
+        };
+        assert_eq!(done.state, expected);
+        assert_eq!(done.effects[0].state, EffectState::Failed);
+        assert_eq!(
+            done.problem.as_ref().unwrap()["code"],
+            "native-handoff-not-applied"
+        );
+        // Everybody hears whom they heard before.
+        assert_eq!(audible(), before);
+        // A repeated report writes nothing, and a late result is refused.
+        let written = f.count("durable_journal_facts");
+        f.store.record_native_handoff_not_applied(&attempt).unwrap();
+        assert!(f.store.record_native_handoff_uncertain(&attempt).is_err());
+        let observed = handoff_custody::observation(&sources, &origin, &plan);
+        let media = unchanged_media(&observed);
+        let receipt = attempt.applied(observed, media).unwrap();
+        assert!(f.store.record_native_handoff_applied(&receipt).is_err());
+        assert_eq!(f.count("durable_journal_facts"), written);
+        // The next handoff may follow at once.
+        next("after-it-failed").unwrap();
+
+        let admin = f.admin.clone();
+        let later = f.restart();
+        let action = OperationAction::Get {
+            operation_id: operation,
+        };
+        let read = later
+            .store
+            .execute_operation_action(&admin, action)
+            .unwrap();
+        assert_eq!(
+            (read.state, &read.effects),
+            (expected, &done.effects),
+            "the journal replays the same end"
+        );
+    }
+}
+
+#[test]
+fn a_final_unknown_is_not_changed_by_a_proof_that_comes_too_late() {
+    let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
+    let operation = origin.request().operation_id.clone();
+    let lease = handoff_custody::prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let attempt = handoff_custody::begin(&f, lease);
+    f.store.record_native_handoff_uncertain(&attempt).unwrap();
+    f.store.record_native_handoff_not_applied(&attempt).unwrap();
+    assert!(finished_unknown(&f, origin.record_id()));
+    assert_eq!(
+        get(&f, &f.admin, &operation).effects[0].state,
+        EffectState::Unknown
+    );
+}
+
+#[test]
 fn a_restart_finishes_a_cancelled_handoff_as_unknown() {
     let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
     let operation = origin.request().operation_id.clone();
@@ -306,4 +395,149 @@ fn an_uncertain_cancelled_return_finishes_unknown_and_keeps_the_private_audience
         .store
         .try_native_media_read(&sources[1], Some(&sources[0]))
         .is_err());
+}
+
+#[test]
+fn a_refused_return_leaves_the_consultation_private_and_another_may_follow() {
+    for cancelled in [false, true] {
+        let (f, command, key, _, sources) = consultation_returns::fixture_full();
+        let private = || {
+            let hears = |to: usize, from: usize| {
+                f.store
+                    .try_native_media_read(&sources[to], Some(&sources[from]))
+                    .is_ok()
+            };
+            [hears(0, 3), hears(3, 0), hears(1, 0), hears(0, 1)]
+        };
+        let before = private();
+        assert_eq!(before, [true, true, false, false]);
+        let consultation = get(&f, &f.keys[0], "native-consultation");
+        let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
+        let begun = |lease: crate::NativeConsultationReturnLease| {
+            let read = f
+                .store
+                .native_consultation_return_attempt_read(&lease)
+                .unwrap();
+            f.store
+                .begin_native_consultation_return(lease, read)
+                .unwrap()
+                .0
+        };
+        let plan = lease.plan().unwrap();
+        let attempt = begun(lease);
+        if cancelled {
+            cancel(&f, &key, &command.operation_id);
+        }
+        f.store
+            .record_native_consultation_return_not_applied(&attempt)
+            .unwrap();
+        let done = get(&f, &key, &command.operation_id);
+        assert_eq!(
+            done.state,
+            if cancelled {
+                OperationState::Cancelled
+            } else {
+                OperationState::Failed
+            }
+        );
+        assert_eq!(done.effects[0].state, EffectState::Failed);
+        assert_eq!(private(), before);
+        assert_eq!(get(&f, &f.keys[0], "native-consultation"), consultation);
+
+        // The late result of the refused return is not the next one's.
+        let seen = consultation_returns::observation(&plan);
+        let late = attempt
+            .applied(seen.clone(), unchanged_media(&seen))
+            .unwrap();
+        let mut again = command.clone();
+        again.operation_id = "return-again".into();
+        let (lease, _) = consultation_returns::prepared(&f, again, &key, &sources);
+        let plan = lease.plan().unwrap();
+        let attempt = begun(lease);
+        assert!(f
+            .store
+            .record_native_consultation_return_applied(&late)
+            .is_err());
+        let seen = consultation_returns::observation(&plan);
+        let receipt = attempt
+            .applied(seen.clone(), unchanged_media(&seen))
+            .unwrap();
+        f.store
+            .record_native_consultation_return_applied(&receipt)
+            .unwrap();
+        assert_eq!(
+            get(&f, &key, "return-again").effects[0].state,
+            EffectState::Confirmed
+        );
+    }
+}
+
+fn begin_return(
+    f: &Fixture,
+    lease: &std::sync::Arc<crate::NativeConsultationReturnLease>,
+) -> Result<crate::NativeConsultationReturnAttempt> {
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(lease)
+        .unwrap();
+    let begun = f.store.try_begin_native_consultation_return_with_wait(
+        lease.clone(),
+        read,
+        lease.expires_at(),
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(5)),
+    )?;
+    Ok(begun.unwrap().0)
+}
+
+#[test]
+fn a_return_whose_attempt_was_handed_out_is_never_called_unentered() {
+    let (f, command, key, _, sources) = consultation_returns::fixture_full();
+    let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
+    let lease = std::sync::Arc::new(lease);
+    let attempt = begin_return(&f, &lease).unwrap();
+    let refused = || {
+        let settled = f.store.settle_unentered_native_consultation_return(&lease);
+        assert_eq!(settled.unwrap_err().code, "forbidden");
+        let open = get(&f, &key, &command.operation_id);
+        assert_eq!(open.state, OperationState::Preparing);
+    };
+    refused();
+    drop(attempt);
+    refused();
+}
+
+#[test]
+fn a_return_that_was_never_entered_fails_at_once() {
+    for saved in [false, true] {
+        let (f, command, key, _, sources) = consultation_returns::fixture_full();
+        let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
+        let lease = std::sync::Arc::new(lease);
+        if saved {
+            // The begin was saved and its caller got an error instead.
+            crate::transitions::private_execution::LOSE_ANSWER.set(true);
+            assert!(begin_return(&f, &lease).is_err());
+        }
+        assert!(f
+            .store
+            .settle_unentered_native_consultation_return(&lease)
+            .unwrap());
+        let done = get(&f, &key, &command.operation_id);
+        assert_eq!(done.state, OperationState::Failed);
+        assert_eq!(
+            done.problem.unwrap()["code"],
+            if saved {
+                "native-consultation-return-not-applied"
+            } else {
+                "native-consultation-return-preflight-stopped"
+            }
+        );
+        // Still private, and the next return is accepted.
+        assert!(f
+            .store
+            .try_native_media_read(&sources[0], Some(&sources[1]))
+            .is_err());
+        let mut again = command.clone();
+        again.operation_id = "return-again".into();
+        consultation_returns::prepared(&f, again, &key, &sources);
+    }
 }

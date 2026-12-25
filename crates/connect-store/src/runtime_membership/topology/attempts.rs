@@ -135,6 +135,27 @@ struct Attempt {
     events: Vec<String>,
 }
 
+/// Everyone this handoff leaves out of its audience. No new grant lets them
+/// hear anyone in it. A grant from before must end with this same commit, or
+/// it comes back to life when a later private consultation returns.
+fn outside(binding: &Binding) -> Result<Vec<String>> {
+    let plan: serde_json::Value = serde_json::from_str(&binding.plan).map_err(err)?;
+    let slots: Vec<serde_json::Value> = serde_json::from_str(&binding.selection).map_err(err)?;
+    let audience = plan["private_connections"]
+        .as_array()
+        .ok_or_else(Error::storage)?;
+    slots
+        .iter()
+        .filter(|slot| !audience.contains(&slot["runtime_connection_id"]))
+        .map(|slot| {
+            slot["connection_id"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(Error::storage)
+        })
+        .collect()
+}
+
 impl Evidence {
     fn seal(&self, signer: &Seal) -> Result<[u8; 32]> {
         let mut mac = signer.clone();
@@ -535,6 +556,9 @@ pub(crate) fn project(
         EffectState::Prepared
     } else if record.state == OperationState::Unknown {
         EffectState::Unknown
+    } else if record.state.terminal() {
+        // Submitted, and proved to have changed nothing.
+        EffectState::Failed
     } else {
         EffectState::Submitting
     };
@@ -696,6 +720,7 @@ pub(super) fn install(db: &Connection) -> Result<()> {
                      WHEN connect_handoff_field_v1(record_id,'started')=0 THEN
                           CASE WHEN state IN ('failed','cancelled') THEN 'cancelled' ELSE 'prepared' END
                      WHEN state='unknown' THEN 'unknown'
+                     WHEN state IN ('failed','cancelled') THEN 'failed'
                      ELSE 'submitting' END,
                 connect_handoff_field_v1(record_id,'started'),
                 connect_handoff_field_v1(record_id,'started'),NULL,NULL
@@ -806,6 +831,13 @@ pub(crate) fn stage(
             matches!(&env.data.step, Step::Reserve(_)),
             consultation.as_deref(),
         )?;
+    }
+    if matches!(&env.data.step, Step::Applied { .. }) {
+        for bystander in outside(&next.binding)? {
+            store
+                .authority_writer_boundary
+                .stage_outside_audience(&bystander)?;
+        }
     }
     store
         .authority_writer_boundary

@@ -165,7 +165,7 @@ pub(crate) fn issued_return(c: &Connection, id: &str) -> Result<Option<IssuedRet
         || original.runtime != a.runtime
         || issued != a.runtime
         || leg.audience != target.audience
-        || (a.started && state.returning.get(&target.source) != Some(&a.origin.id))
+        || (a.submitted() && state.returning.get(&target.source) != Some(&a.origin.id))
     {
         return Err(Error::forbidden());
     }
@@ -176,7 +176,7 @@ pub(crate) fn issued_return(c: &Connection, id: &str) -> Result<Option<IssuedRet
         runtime: a.runtime.clone(),
         digest: a.origin.hash.clone(),
         plan: a.plan.clone(),
-        started: a.started,
+        started: a.submitted(),
         applied: a.applied.clone(),
     }))
 }
@@ -243,14 +243,22 @@ pub(crate) struct Physical {
     pub(crate) reporting: bool,
     /// No media switch was submitted, and the captured provider still exists.
     pub(crate) provider_only: bool,
+    /// The submitted media switch is proved to have changed nothing.
+    pub(crate) unchanged: bool,
 }
 impl Attempt {
+    /// A switch that is proved to have changed nothing counts as never made.
+    /// The attempt itself is used up and cannot begin again.
+    pub(super) fn submitted(&self) -> bool {
+        self.started && !self.unchanged
+    }
     fn physical(&self) -> Physical {
         Physical {
             steps: self.events.len() as u64,
-            spent: self.started || self.uncertain,
-            reporting: self.started && !self.uncertain && self.failure.is_none(),
+            spent: self.submitted() || self.uncertain,
+            reporting: self.submitted() && !self.uncertain && self.failure.is_none(),
             provider_only: false,
+            unchanged: self.unchanged,
         }
     }
 }
@@ -315,6 +323,41 @@ fn find(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {
         .or_else(|| s.records.get(id))
         .cloned())
 }
+/// The begin of this original is about to give its caller the attempt.
+pub(crate) struct HandOut(Arc<AtomicBool>);
+impl HandOut {
+    /// Call after the commit and before the attempt leaves the Store.
+    pub(crate) fn done(self) -> Result<()> {
+        #[cfg(test)]
+        if LOSE_ANSWER.take() {
+            return Err(Error::storage());
+        }
+        self.0.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+pub(crate) fn hand_out(c: &Connection, id: &str) -> Result<HandOut> {
+    let attempt = find(c, id)?.ok_or_else(Error::storage)?;
+    Ok(HandOut(attempt.handed_out.clone()))
+}
+#[cfg(test)]
+thread_local! {
+    /// The next begin on this thread is saved, and its caller gets an error.
+    pub(crate) static LOSE_ANSWER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// The issued attempt that this proof names, and no other.
+pub(super) fn exact(c: &Connection, proof: &unchanged::Proof<'_>) -> Result<Arc<Attempt>> {
+    find(c, proof.record)?
+        .filter(|a| {
+            a.runtime == proof.runtime
+                && a.plan.as_ref().is_some_and(|p| {
+                    p.attempt == proof.attempt
+                        && p.effect == proof.effect
+                        && p.digest == proof.digest
+                })
+        })
+        .ok_or_else(Error::forbidden)
+}
 pub(crate) fn physical(c: &Connection, id: &str) -> Result<Option<Physical>> {
     Ok(combine(
         find(c, id)?.map(|a| a.physical()),
@@ -345,6 +388,7 @@ fn combine(
             spent: true,
             reporting: false,
             provider_only: false,
+            unchanged: attempt.is_some_and(|a| a.unchanged),
             steps: attempt.map_or(0, |a| a.steps),
         })
     } else {
@@ -356,6 +400,7 @@ fn combine(
         spent: false,
         reporting: false,
         provider_only: false,
+        unchanged: false,
     });
     p.provider_only = !p.spent && v.closing();
     p.reporting |= p.provider_only;
@@ -423,7 +468,7 @@ pub(crate) fn hydrate(
                 });
             } else {
                 record.state = OperationState::Preparing;
-                if a.started || !ending {
+                if a.submitted() || !(ending || a.unchanged) {
                     row.worker = Some(p.attempt.clone());
                     row.lease_until = Some(p.until);
                     row.runtime = Some(p.worker.clone());
@@ -439,6 +484,8 @@ pub(crate) fn hydrate(
             EffectState::Cancelled
         } else if !a.started {
             EffectState::Prepared
+        } else if a.unchanged {
+            EffectState::Failed
         } else if record.state == OperationState::Unknown {
             EffectState::Unknown
         } else {
@@ -479,7 +526,11 @@ pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>
             // A cancelled original takes only the report of what it started.
             OperationState::Preparing => matches!(
                 &e.change,
-                Change::Applied(_) | Change::Failure(_) | Change::Decoded | Change::Uncertain
+                Change::Applied(_)
+                    | Change::NotApplied
+                    | Change::Failure(_)
+                    | Change::Decoded
+                    | Change::Uncertain
             ),
             OperationState::Unknown => matches!(
                 &e.change,
@@ -593,9 +644,28 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
                 )?;
             }
         }
+        Change::NotApplied => {
+            grant.event_definitely_not_applied =
+                previous.is_some_and(|a| a.submitted() && a.applied.is_none());
+            // The Store discards the consultant's leg when this original ends.
+            let (state, event, effect) = if e.origin.restore {
+                (
+                    Floor::Restoring,
+                    Event::ReturnRefused,
+                    "journal.settleOriginal",
+                )
+            } else {
+                (
+                    Floor::Publishing,
+                    Event::ConsultRefused,
+                    "adapter.discardCandidate",
+                )
+            };
+            select(state, event, grant, &[effect])?;
+        }
         Change::Applied(v) => {
             grant.event_applied_witness = previous
-                .is_some_and(|a| a.started && a.applied.is_none() && a.origin == e.origin)
+                .is_some_and(|a| a.submitted() && a.applied.is_none() && a.origin == e.origin)
                 && json(v)?.is_object();
             if e.origin.restore {
                 select(

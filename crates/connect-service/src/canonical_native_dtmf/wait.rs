@@ -3,6 +3,11 @@
 //! Neither a timer nor a new Store commit is evidence that an IO may be retried.
 use connect_protocol::Result;
 use connect_store::NativeRecoveryWait;
+use rvoip_core::{
+    dtmf::DtmfWriteError,
+    orchestrator::participant_control::ParticipantControlError,
+    staged_streams::{metadata_release, StreamControlError},
+};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -57,6 +62,48 @@ pub(crate) async fn record<T>(
         {
             return result;
         }
+    }
+}
+
+/// Only look up metadata for the already sealed observation. Core reports
+/// both lost readiness and a contended try-lock as NotReady. Only the
+/// latter records the exact release event that permits another lookup.
+/// The physical route, attempt append and write are outside this loop.
+pub(crate) async fn metadata<T>(
+    stop: &CancellationToken,
+    physical: &CancellationToken,
+    deadline: Instant,
+    mut lookup: impl FnMut() -> std::result::Result<T, DtmfWriteError>,
+) -> std::result::Result<T, DtmfWriteError> {
+    loop {
+        if stop.is_cancelled() || physical.is_cancelled() {
+            return Err(DtmfWriteError::Refused);
+        }
+        if Instant::now() >= deadline {
+            return Err(DtmfWriteError::DeadlineBeforeWrite);
+        }
+        let (result, refused) = metadata_release::recording(&mut lookup);
+        if !matches!(result, Err(DtmfWriteError::NotReady)) || refused.is_empty() {
+            return result;
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = physical.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = tokio::time::sleep_until(deadline) => return Err(DtmfWriteError::DeadlineBeforeWrite),
+            _ = refused.released() => {}
+        }
+    }
+}
+
+/// Core reports a contended try-lock on the audience as not ready. Any
+/// other refusal is final.
+pub(crate) fn audience_refused(error: ParticipantControlError) -> DtmfWriteError {
+    match error {
+        ParticipantControlError::Media(
+            StreamControlError::NotReady | StreamControlError::MetadataBusy,
+        ) => DtmfWriteError::NotReady,
+        _ => DtmfWriteError::Refused,
     }
 }
 

@@ -97,6 +97,7 @@ impl RuntimeRoster {
         }
         Ok(Session {
             closing_hosts: Default::default(),
+            owner: Owner::Watching,
             codec_policy: self.codec_policy.map(Arc::new),
             counterpart: self.counterpart_identity,
             id: self.session.id.as_str().into(),
@@ -123,8 +124,32 @@ impl RuntimeRoster {
 }
 
 impl Store {
-    /// Called on the durable receipt lane. No SQL, blocking IO or host callback.
+    /// A complete roster of an owner that watches it, for a Store without the
+    /// Session owner. The Session owner names the directory it built from.
     pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {
+        self.install_runtime_roster(roster, None)
+    }
+
+    /// Called on the durable receipt lane. No SQL, blocking IO or host callback.
+    ///
+    /// A save that began before a membership change still publishes its result,
+    /// with the members it knew. It updates the Session but grants nothing in
+    /// place of a retired roster. Whether somebody will publish the next one
+    /// follows from a finished activation of this directory, otherwise from the
+    /// roster it replaces. The revision cannot tell: not every change raises it.
+    pub fn publish_provisioned_roster(
+        &self,
+        roster: RuntimeRoster,
+        directory: &crate::RuntimeSessionDirectory,
+    ) -> Result<()> {
+        self.install_runtime_roster(roster, Some(directory))
+    }
+
+    fn install_runtime_roster(
+        &self,
+        roster: RuntimeRoster,
+        directory: Option<&crate::RuntimeSessionDirectory>,
+    ) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
         let mut terminal = terminal_records::Pending::capture(&roster, index)?;
@@ -140,8 +165,11 @@ impl Store {
         let id = next.id.clone();
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        let mut moving = false;
+        let mut waiting = false;
         if let Some(ticket) = entries.suspended.get(id.as_ref()) {
             ticket.project_roles(&mut next)?;
+            moving = ticket.movement.get().is_some();
         }
         if next.original.len() > index.limits.participants
             || (entries.sessions.len() as u64 >= index.limits.sessions
@@ -167,11 +195,34 @@ impl Store {
                 terminal = None;
             }
             for (pid, m) in &mut next.original {
+                // A removal is final for its epoch, whatever the publisher knew.
+                m.active &= old
+                    .original
+                    .get(pid)
+                    .is_none_or(|v| v.active || v.identity != m.identity || v.epoch != m.epoch);
                 if let Some(prior) = old.original.get(pid).filter(|v| {
                     v.identity == m.identity && v.epoch == m.epoch && m.present_role.is_some()
                 }) {
                     m.enrolled = prior.enrolled;
                 }
+            }
+        }
+        if let Some(directory) = directory {
+            let old = entries.sessions.get(id.as_ref());
+            let current = directory.current();
+            // A movement publishes from the directory that its own commit
+            // retires, and settles that itself.
+            waiting = !moving && !current && old.is_none_or(|old| !old.generation.current());
+            let answered = (current && directory.watched())
+                || old.map_or_else(|| directory.watched(), |old| old.owner != Owner::GaveUp);
+            next.owner = match (answered, old) {
+                (false, _) => Owner::GaveUp,
+                (true, Some(old)) if waiting => old.owner,
+                (true, None) if waiting => Owner::Publishing,
+                (true, _) => Owner::Watching,
+            };
+            if waiting {
+                retired.invalidate(&next.generation);
             }
         }
         // Retiring a main does not elect an existing parallel Session. Only
@@ -198,19 +249,17 @@ impl Store {
                 Arc::make_mut(&mut prior.view).session.is_main = false;
             }
         }
-        let defer_resume = if let Some(change) = entries
+        let moved = entries
             .suspended
             .get(id.as_ref())
-            .and_then(|ticket| ticket.movement.get())
-        {
+            .and_then(|ticket| ticket.movement.get());
+        if let Some(change) = moved {
             change
                 .published
                 .set(next.generation.clone())
                 .map_err(|_| Error::storage())?;
-            true
-        } else {
-            false
-        };
+        }
+        let defer_resume = waiting || moving;
         entries.bindings.reconcile(&next);
         let previous = entries.remove(&id, &mut retired);
         // SessionProjection::is_open concerns the Conversation fence.
@@ -222,7 +271,7 @@ impl Store {
         let result = entries.install(next, &index.limits);
         if let Some(prior) = previous {
             let current = entries.sessions.get(id.as_ref());
-            prior.transfer_controls(current, Refresh::Membership, &mut retired);
+            prior.transfer_controls(current, &mut retired);
             prior.transfer_presence(current, defer_resume, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
@@ -251,6 +300,65 @@ impl Store {
         }
         if wake {
             owner.store_changed(&[crate::StoreChange::RecordWork], false, &[]);
+        }
+        Ok(())
+    }
+
+    /// The finished activation of this directory watches it from here on, and
+    /// answers for every roster of the conversation once it is retired.
+    pub fn watch_runtime_rosters(&self, directory: &crate::RuntimeSessionDirectory) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let _settled = crate::wake::Released(self.authority.release_signal().clone());
+        let room = Key::new("conversation", &directory.conversation, None);
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        let entries = &mut *entries;
+        directory.set_watched(true);
+        for id in entries.dependents.get(&room).into_iter().flatten() {
+            let suspended = entries.suspended.contains_key(id.as_ref());
+            let Some(session) = entries.sessions.get_mut(id) else {
+                continue;
+            };
+            if session.owner != Owner::GaveUp {
+                continue;
+            }
+            if session.generation.current() || suspended {
+                session.owner = Owner::Watching;
+            } else if !directory.current() {
+                // Retired since it was published, together with the directory.
+                session.owner = Owner::Publishing;
+            }
+        }
+        Ok(())
+    }
+
+    /// The owner that watched this directory could not publish the next one.
+    /// Saves that still name it start no new wait either.
+    pub fn abandon_runtime_rosters(
+        &self,
+        directory: &crate::RuntimeSessionDirectory,
+    ) -> Result<()> {
+        directory.set_watched(false);
+        self.refuse_awaited_rosters(&directory.conversation, None)
+    }
+
+    /// The owner cannot publish the rosters that a provisioning change retired.
+    /// Their readers must learn that this is final instead of waiting for it.
+    /// That holds for later changes too, because nobody watches for them any
+    /// more. Only a later finished activation starts that again.
+    pub fn refuse_awaited_rosters(&self, cid: &str, only: Option<&str>) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let _settled = crate::wake::Released(self.authority.release_signal().clone());
+        let room = Key::new("conversation", cid, None);
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        let entries = &mut *entries;
+        for id in entries.dependents.get(&room).into_iter().flatten() {
+            if only.is_none_or(|sid| sid == id.as_ref()) {
+                if let Some(session) = entries.sessions.get_mut(id) {
+                    session.owner = Owner::GaveUp;
+                }
+            }
         }
         Ok(())
     }
