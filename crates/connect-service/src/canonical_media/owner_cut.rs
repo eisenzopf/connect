@@ -106,7 +106,7 @@ impl NativeMove {
         let captured = self.edges.others();
         if issued.attempt.original != self.original
             || !captured.match_plan(moved.iter())
-            || !captured.current()
+            || (others && !captured.current())
             || !issued
                 .remove
                 .iter()

@@ -138,6 +138,7 @@ fn resources(
         let heard = issued.add_receivers.iter().map(|e| (new.clone(), name(&e.source)));
         let hearing = issued.switch_sources.iter().map(|e| (name(&e.receiver), new.clone()));
         if heard.chain(hearing).collect::<BTreeSet<_>>() != requirements.replacement_audio_edges {
+            tracing::warn!(stage = "carried-edges", "Replacement cut refused");
             return Err(StreamControlError::Authority);
         }
     }
@@ -211,6 +212,7 @@ impl Prepared {
             // Held until this turn ends, so nobody can lose a right between
             // the proof and the switch.
             let proofs = root.prove_others(&runtime, successor, &cancel).await?;
+
             let (selected, refused) =
                 metadata_release::recording(|| resources(&token, &held, issued, successor));
             let (bank, pair) = match selected {

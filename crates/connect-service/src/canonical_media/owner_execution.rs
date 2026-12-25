@@ -87,6 +87,7 @@ impl Completion {
     ) {
         let owner = self.owner.owner();
         if !self.root.plan_again(owner, &self.plan) {
+            tracing::warn!(stage = "plan-again", "The Session no longer holds this cut");
             return;
         }
         // The attempt is closed as not made. A selection reaches the Session
@@ -272,7 +273,7 @@ impl Completion {
                             biased;
                             answer = confirmed => if !matches!(answer, Ok(false)) {
                                 if matches!(answer, Ok(true)) {
-                                    root.enroll_others(&runtime);
+                                    root.hand_over_others(&runtime).await;
                                 }
                                 return;
                             },

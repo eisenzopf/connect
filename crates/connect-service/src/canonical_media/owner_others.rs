@@ -34,9 +34,16 @@ pub(super) struct Others {
     /// These are exactly the directions of the issued plan. Before that they
     /// only name whom the preparation may ask about.
     settled: bool,
+    /// The result of the move is saved. From then on the ordinary routes
+    /// answer for these people, with every check an ordinary route makes.
+    saved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Others {
+    pub(super) fn saved(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.saved.clone()
+    }
+
     pub(super) fn capture(s: &Session, old: &Attachment, retained: &Attachment) -> Self {
         let edges = touching(s, old, retained)
             .filter_map(|edge| {
@@ -184,6 +191,8 @@ impl NativeMove {
         let mut selected = BTreeSet::new();
         let mut live = BTreeSet::new();
         let mut further = false;
+        // What Core decided about, named as the Session still names it.
+        let mut answered = BTreeSet::new();
         for edge in plan.media().selected_audio() {
             let pair = (edge.receiver.clone(), edge.source.clone());
             let (to, from) = (attachment(&edge.receiver)?, attachment(&edge.source)?);
@@ -197,10 +206,22 @@ impl NativeMove {
                 further = true;
                 if edge.live {
                     let was = |id: &Attachment| if id == &new { old.clone() } else { id.clone() };
-                    match self.standing(runtime, owner, other, was(&from), was(&to), &from, &to)? {
+                    answered.insert((was(&from), was(&to)));
+                    let standing = self
+                        .standing(runtime, owner, other, was(&from), was(&to), &from, &to)
+                        .inspect_err(|_| {
+                            tracing::warn!(stage = "carried-standing", "Replacement cut refused")
+                        })?;
+                    match standing {
                         Standing::Carried(edge) => next.edges.push(edge),
-                        Standing::Lost => continue,
-                        Standing::Behind(entry) => return Ok(Err(Stale::Behind(entry))),
+                        Standing::Lost => {
+                            tracing::debug!(stage = "carried-lost", "Left one person's audio out of a move");
+                            continue;
+                        }
+                        Standing::Behind(entry) => {
+                            tracing::debug!(stage = "carried-behind", "Replacement cut waits for a selection");
+                            return Ok(Err(Stale::Behind(entry)));
+                        }
                     }
                 } else {
                     next.choices.insert((from.clone(), to.clone()));
@@ -217,10 +238,35 @@ impl NativeMove {
                 });
             }
         }
-        // An ordinary pair takes the plan as it was issued.
-        let unselected = owner
-            .read(self.slot, |s| touching(s, &old, &retained).next().is_some())
+        // The Session holds a subscription that Core did not select for the
+        // new device. Only that person's own loss explains it.
+        let held: Vec<Edge> = owner
+            .read(self.slot, |s| touching(s, &old, &retained).cloned().collect())
             .map_err(|_| Error::forbidden())?;
+        let unselected = !held.is_empty();
+        for edge in held {
+            if answered.contains(&(edge.source.clone(), edge.receiver.clone())) {
+                continue;
+            }
+            let other = if edge.source == old {
+                &edge.receiver
+            } else {
+                &edge.source
+            };
+            let other = ConnectionId::from_string(other.as_str());
+            match self.unselected(runtime, owner, &other, edge.source == old) {
+                Ok(None) => {}
+                Ok(Some(entry)) => {
+                    tracing::debug!(stage = "unselected-behind", "Replacement cut waits for a selection");
+                    return Ok(Err(Stale::Behind(entry)));
+                }
+                Err(error) => {
+                    tracing::warn!(stage = "unselected", "Replacement cut refused");
+                    return Err(error);
+                }
+            }
+        }
+        // An ordinary pair takes the plan as it was issued.
         if !further && !unselected {
             self.edges.set_others(next);
             return Ok(Ok((plan, issued.clone())));
@@ -329,6 +375,52 @@ impl NativeMove {
         }
     }
 
+    /// Nothing, if this person lost their part themselves. The person, if
+    /// their newest selection has not reached the Session. Otherwise nobody
+    /// can say why the two differ, and the move is refused.
+    fn unselected(
+        &self,
+        runtime: &Runtime,
+        owner: &SessionRuntime,
+        other: &ConnectionId,
+        hears: bool,
+    ) -> Result<Option<Arc<Connection>>> {
+        let Ok(entry) = runtime.media.entry(other) else {
+            return Ok(None);
+        };
+        let id = attachment(other)?;
+        let allowed = owner
+            .read(self.slot, |s| {
+                s.attachment(&id).is_some_and(|a| {
+                    matches!(a.state, AttachmentState::Active)
+                        && s.permit_of(&a.participant).is_some_and(|permit| {
+                            permit.epoch == a.membership_epoch
+                                && if hears {
+                                    permit.may_receive
+                                } else {
+                                    permit.may_send
+                                }
+                        })
+                })
+            })
+            .map_err(|_| Error::forbidden())?;
+        if !allowed {
+            return Ok(None);
+        }
+        if !entry.has_ordinary_established_rtp() || !self.source.has_ordinary_established_rtp() {
+            return Err(Error::forbidden());
+        }
+        let session = SessionId::from_string(entry.origin.session_id());
+        let clock = runtime
+            .core
+            .staged_media_selection_clock(&session)
+            .map_err(|_| Error::forbidden())?;
+        if entry.enrollment.completed(clock.generation()) {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(entry))
+    }
+
     fn revisions(&self, plan: &ManagedAudioDeviceReplacementPlan) -> BTreeMap<ConnectionId, u64> {
         plan.media()
             .audience()
@@ -351,6 +443,7 @@ impl NativeMove {
         if !self.moves_others() || !used.settled {
             return false;
         }
+        tracing::debug!(stage = "others-changed", "Checking whether a refused cut may be planned again");
         let (Some(owner), Some(preparation), Ok([old, retained, _])) = (
             runtime.session_owner.get(),
             self.prepared.get(),
@@ -401,6 +494,7 @@ impl NativeMove {
             {
                 return true;
             }
+            tracing::debug!(stage = "catch-up", code = ?result.as_ref().err().map(|e| &e.code), "A selection has not reached the Session");
             if lock_release::released(refused, &[&self.cancel], Some(self.deadline))
                 .await
                 .is_err()
@@ -427,9 +521,10 @@ impl NativeMove {
             } else {
                 edge.from.as_str()
             });
-            let entry = self
-                .member(runtime, &other)
-                .map_err(|_| Error::forbidden())?;
+            let entry = self.member(runtime, &other).map_err(|_| {
+                tracing::warn!(stage = "carried-member", "Replacement cut refused");
+                Error::forbidden()
+            })?;
             let (target, source) = if speaks {
                 (&entry.origin, &successor.origin)
             } else {
@@ -475,20 +570,48 @@ impl NativeMove {
     }
 
     /// The result is saved, so the ordinary routes can now serve the people
-    /// who came along. Ask for them at once.
-    pub(super) fn enroll_others(&self, runtime: &Runtime) {
-        for edge in self.edges.others().iter() {
-            for id in [&edge.from, &edge.to] {
+    /// who came along. Register them first, so that nobody's sound stops
+    /// between the two, and then end the leases of the switch. They end in
+    /// any case: an ordinary route makes checks that such a lease does not.
+    pub(super) async fn hand_over_others(&self, runtime: &Runtime) {
+        let others = self.edges.others();
+        let mut people = BTreeSet::new();
+        for edge in others.iter() {
+            people.extend([&edge.from, &edge.to].map(|id| id.as_str().to_owned()));
+        }
+        if !people.is_empty() {
+            people.insert(self.candidate.as_str().to_owned());
+        }
+        // A pass can be refused once for each lock that somebody else holds.
+        for _ in 0..16 {
+            let mut busy = None;
+            for id in &people {
                 let id = ConnectionId::from_string(id.as_str());
-                if let Ok(entry) = runtime.media.entry(&id) {
-                    runtime.enroll_selected_media_routes(
-                        &SessionId::from_string(entry.origin.session_id()),
-                        &id,
-                        &entry.enrollment,
-                    );
+                let Ok(entry) = runtime.media.entry(&id) else {
+                    continue;
+                };
+                let session = SessionId::from_string(entry.origin.session_id());
+                let (result, refused) = metadata_release::recording(|| {
+                    runtime.try_enroll_selected_media_routes(&session, &id, &entry.enrollment)
+                });
+                if result.is_err_and(|error| error.code == "authority-busy") {
+                    busy = Some(refused);
+                    break;
                 }
             }
+            let Some(refused) = busy else {
+                break;
+            };
+            if lock_release::released(refused, &[&runtime.stop], None)
+                .await
+                .is_err()
+            {
+                break;
+            }
         }
+        others
+            .saved
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Close the issued attempt as not made and let the Session decide again.
@@ -515,6 +638,7 @@ impl NativeMove {
     }
 
     pub(super) fn reconsider(&self, owner: &SessionRuntime) {
+        tracing::debug!(stage = "plan-again", "A changed call asks the Session for another cut");
         let original = self.original.clone();
         let _ = owner.turn(self.slot, |_| ((), vec![Effect::Runnable { original }]));
     }

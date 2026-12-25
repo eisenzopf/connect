@@ -61,6 +61,8 @@ struct Carried {
     source: MediaOwner,
     edge: SelectedRtpEdge,
     epoch: Arc<Direction>,
+    /// Set when the move is saved. This lease covers only the time before.
+    saved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Carried {
@@ -83,6 +85,7 @@ impl Carried {
             && scope.conversation == self.receiver.member.conversation()
             && scope.session == self.receiver.presence.session()
             && same_credential(scope.principal, &self.principal)
+            && !self.saved.load(Ordering::Acquire)
             && self.epoch.current()
     }
 }

@@ -393,3 +393,105 @@ fn only_a_listening_role_is_reported_as_one() {
         })
         .unwrap();
 }
+
+/// Carol and Alice's laptop also hear each other. The move may take Carol
+/// along, or leave one of her directions behind because she lost it.
+fn cut_with_carol(runtime: &Runtime, slot: SlotRef) -> CutPlan {
+    runtime
+        .turn(slot, 0, |s| {
+            s.admit_attachment(c("carol"), p("carol")).unwrap();
+            s.subscribe(e("laptop", "carol")).unwrap();
+            s.subscribe(e("carol", "laptop")).unwrap();
+            let mut request = replace(None);
+            request.expected_revision = s.topology_revision();
+            request.successor_may_receive = [c("bob"), c("carol")].into();
+            let AdmitOutcome::Accepted(effects) = s.admit(request).unwrap() else {
+                panic!("accepted")
+            };
+            let generation = effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::Prepare { generation, .. } => Some(*generation),
+                    _ => None,
+                })
+                .unwrap();
+            let audio = TrackKey {
+                track: t("audio"),
+                direction: Direction::Receive,
+            };
+            s.observe_ready(&o("r1"), &audio, generation);
+            s.begin_cut(&o("r1"), 10).unwrap()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_narrowed_cut_moves_exactly_the_carried_directions() {
+    let (runtime, slot, view) = session();
+    let issued = cut_with_carol(&runtime, slot);
+    assert_eq!(issued.switch_sources.len(), 2, "{issued:?}");
+    assert_eq!(issued.add_receivers.len(), 2, "{issued:?}");
+    // Carol lost her right to speak to Alice. She still hears her.
+    let carried = [e("phone", "bob"), e("bob", "phone"), e("phone", "carol")];
+    let plan = runtime
+        .turn(slot, 11, |s| {
+            let plan = s.narrow_cut(&issued, &carried.clone().into()).unwrap();
+            assert!(s.owns_cut(&plan));
+            assert!(!s.owns_cut(&issued), "one plan for one attempt");
+            plan
+        })
+        .unwrap();
+    assert_eq!(plan.attempt, issued.attempt);
+    assert_eq!(plan.add_receivers, [e("bob", "phone")]);
+    // The table that the switch publishes is already the smaller one.
+    let pending = view.pending(&plan.attempt).unwrap();
+    assert!(pending.admits(&c("phone"), &c("carol"), &t("audio")));
+    assert!(!pending.admits(&c("carol"), &c("phone"), &t("audio")));
+    assert!(!pending.admits(&c("carol"), &c("laptop"), &t("audio")));
+    assert!(plan.remove.contains(&e("carol", "laptop")), "{plan:?}");
+    runtime
+        .turn(slot, 12, |s| {
+            s.complete_cut(&plan.attempt, CutOutcome::Published, 12)
+                .unwrap();
+            let mut now: Vec<_> = s.edges().cloned().collect();
+            let mut expected = carried.to_vec();
+            now.sort();
+            expected.sort();
+            assert_eq!(now, expected, "nothing more and nothing of the old device");
+        })
+        .unwrap();
+    assert!(admits(&view, "phone", "carol"));
+    assert!(!admits(&view, "carol", "phone"));
+    assert!(!admits(&view, "carol", "laptop"));
+}
+
+#[test]
+fn a_cut_is_narrowed_only_to_what_the_session_issued() {
+    let (runtime, slot, _) = session();
+    let issued = cut_with_carol(&runtime, slot);
+    let pair = [e("phone", "bob"), e("bob", "phone")];
+    runtime
+        .turn(slot, 11, |s| {
+            // Core may not add somebody, or a direction, that was never issued.
+            for extra in [e("phone", "dave"), e("dave", "phone"), e("carol", "bob")] {
+                let mut wanted: std::collections::BTreeSet<_> = pair.clone().into();
+                wanted.insert(extra);
+                assert_eq!(s.narrow_cut(&issued, &wanted), None);
+            }
+            // The old device's own name is not a direction of the new one.
+            let mut old = std::collections::BTreeSet::from(pair.clone());
+            old.insert(e("laptop", "carol"));
+            assert_eq!(s.narrow_cut(&issued, &old), None);
+            assert!(s.owns_cut(&issued), "a refusal changes nothing");
+            let narrowed = s.narrow_cut(&issued, &pair.clone().into()).unwrap();
+            // The plan that was replaced is no longer the Session's.
+            assert_eq!(s.narrow_cut(&issued, &pair.clone().into()), None);
+            s.complete_cut(&narrowed.attempt, CutOutcome::Unpublished, 11)
+                .unwrap();
+            assert_eq!(s.narrow_cut(&narrowed, &pair.clone().into()), None);
+            // Nothing was cut, so Carol and the old device still have each other.
+            assert!(s.edges().any(|edge| edge == &e("carol", "laptop")));
+            assert!(s.edges().any(|edge| edge == &e("laptop", "carol")));
+        })
+        .unwrap();
+}

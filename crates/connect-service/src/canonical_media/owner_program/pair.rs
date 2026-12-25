@@ -134,6 +134,7 @@ impl Pair {
             };
         };
         let view = root.retained.owner_view.get().ok_or_else(denied)?;
+        let saved = root.edges.others().saved();
         edges
             .iter()
             .map(|edge| {
@@ -188,6 +189,7 @@ impl Pair {
                     source,
                     edge: edge.clone(),
                     epoch,
+                    saved: saved.clone(),
                 }))
             })
             .collect()

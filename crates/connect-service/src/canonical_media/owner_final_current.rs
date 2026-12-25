@@ -163,7 +163,7 @@ impl<'a> Current<'a> {
             && root.membership.current()
             && !root.endpoint.withdrawn()
             && root.edges.remote_current()
-            && root.edges.others().current()
+            && (!root.moves_others() || root.edges.others().current())
             && self.proofs.iter().all(NativeMediaRead::current)
             && (if observer { !root.publishes_video() } else { root.edges.local_current() })
             && root.video_selected()
