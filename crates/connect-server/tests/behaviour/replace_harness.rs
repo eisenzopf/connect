@@ -54,6 +54,14 @@ pub const TENANT: &str = "tnt_default";
 pub fn pcmu_capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
 }
+/// A device that can do both G.711 codecs and so can change between them.
+pub fn g711_capabilities() -> Value {
+    let mut both = pcmu_capabilities();
+    let mut pcma = both["audio_codecs"][0].clone();
+    pcma["name"] = json!("pcma");
+    both["audio_codecs"].as_array_mut().unwrap().push(pcma);
+    both
+}
 fn signing(path: &Path, algorithm: &str) -> Vec<u8> {
     let pair = rcgen::KeyPair::generate_for(if algorithm == "ES256" {
         &rcgen::PKCS_ECDSA_P256_SHA256
@@ -592,6 +600,19 @@ pub async fn join_audio_in(
     connection: &str,
     stream: &str,
 ) -> u16 {
+    let can = pcmu_capabilities();
+    join_audio_with(client, (cid, session), operation, connection, stream, &can).await
+}
+
+/// [`join_audio_in`] from a device that can do `capabilities`.
+pub async fn join_audio_with(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    stream: &str,
+    capabilities: &Value,
+) -> u16 {
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some(session.into()),
@@ -599,7 +620,7 @@ pub async fn join_audio_in(
         operation_id: Some(operation.into()),
         expected_revision: Some(0),
     };
-    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    let offer = json!({"substrate":"quic","capabilities":capabilities,"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
     let request = client
         .send_value("connection.offer", offer, scope.clone())
         .await
@@ -622,7 +643,7 @@ pub async fn join_audio_in(
     client
         .answer_connection_offer(
             &callback,
-            serde_json::from_value(mirrored_answer(&callback, &pcmu_capabilities())).unwrap(),
+            serde_json::from_value(mirrored_answer(&callback, capabilities)).unwrap(),
             &scope,
         )
         .await
@@ -895,6 +916,16 @@ pub async fn negotiate_call_with(host: &Host, extras: &[&str]) -> Call {
 
 /// The same call; the remote party's device may also do `remote_may`.
 pub async fn negotiate_call_for(host: &Host, extras: &[&str], remote_may: &[&str]) -> Call {
+    negotiate_call_in(host, extras, remote_may, &["g.711-mu"]).await
+}
+
+/// The same call in a Session that allows the audio codecs `audio`.
+pub async fn negotiate_call_in(
+    host: &Host,
+    extras: &[&str],
+    remote_may: &[&str],
+    audio: &[&str],
+) -> Call {
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let (remote_config, _) = host.device(
         &host.peer.identity_id,
@@ -936,7 +967,7 @@ pub async fn negotiate_call_for(host: &Host, extras: &[&str], remote_may: &[&str
         .collect::<Vec<_>>();
     invited.sort();
     assert_eq!(invited.len(), people.len());
-    let media = json!({"audio":["g.711-mu"]});
+    let media = json!({"audio":audio});
     old.session_command(Request {
         operation_id: "replace-invite".into(),
         conversation_id: room.id.clone(),
@@ -1024,16 +1055,38 @@ pub async fn negotiate_call_for(host: &Host, extras: &[&str], remote_may: &[&str
 /// A call with a third person. They talk with the remote party on their own
 /// device; the device that moves is not subscribed to them.
 pub async fn three_person_call(host: &Host) -> (Call, Party, String) {
+    three_person_call_in(host, &["g.711-mu"], &pcmu_capabilities()).await
+}
+
+/// The same call in a Session that allows the audio codecs `audio`, where the
+/// third person's device can do `third_can`. Everybody still starts in PCMU.
+pub async fn three_person_call_in(
+    host: &Host,
+    audio: &[&str],
+    third_can: &Value,
+) -> (Call, Party, String) {
     let identity = host
         .server()
         .store
         .create_identity("behaviour-third")
         .unwrap()
         .id;
-    let mut call = negotiate_call_with(host, &[&identity]).await;
-    let (config, _) = host.device(&identity, "third", &["stream.subscribe"]);
+    let mut call = negotiate_call_in(host, &[&identity], &[], audio).await;
+    let (config, _) = host.device(
+        &identity,
+        "third",
+        &["stream.subscribe", "stream.unsubscribe"],
+    );
     let mut client = CanonicalClient::open(config.clone()).await.unwrap();
-    let handle = join_audio(&mut client, &call.cid, "third-offer", THIRD, "third-voice").await;
+    let handle = join_audio_with(
+        &mut client,
+        (&call.cid, SESSION),
+        "third-offer",
+        THIRD,
+        "third-voice",
+        third_can,
+    )
+    .await;
     wait_completed(host, &config.credential, &call.cid, "third-offer").await;
     subscribe(
         &mut client,
@@ -1933,6 +1986,32 @@ pub async fn hears(speaker: &mut Party, listener: &mut Party) -> bool {
     };
     let (watch, _) = tokio::join!(watch_audio(speaker, listener, stop, None), stopper);
     watch.heard >= 5
+}
+
+/// [`hears`] for a listener who has changed to PCMA on the stream `handle`.
+pub async fn hears_pcma(speaker: &mut Party, listener: &mut Party, handle: u16) -> bool {
+    let mut heard = 0;
+    let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
+    let until = tokio::time::sleep(Duration::from_millis(1200));
+    tokio::pin!(until);
+    loop {
+        tokio::select! {
+            _ = &mut until => return heard >= 5,
+            _ = tick.tick() => { let _ = speaker.speak(); }
+            bytes = listener.client.receive_native_media_datagram() => {
+                let Ok(ObservedNativeMediaDatagram::Rtp(packet)) =
+                    observe_native_media_datagram(&bytes.unwrap())
+                else {
+                    continue;
+                };
+                let stream = packet.stream_local_id;
+                let rtp = packet.rtp.into_packet();
+                // A-law silence is 0xd5 or 0x55.
+                let loud = rtp.payload.iter().any(|v| *v != 0xd5 && *v != 0x55);
+                heard += usize::from(stream == handle && rtp.header.payload_type == 8 && loud);
+            }
+        }
+    }
 }
 
 /// Drain queued media on a listener so a later probe only sees fresh packets.

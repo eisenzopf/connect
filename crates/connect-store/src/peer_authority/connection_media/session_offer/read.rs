@@ -601,6 +601,7 @@ impl SessionLifetime {
             if let Ok(mut control) = active.control.lock() {
                 if control.ice.as_deref() == Some(record) {
                     control.ice = None;
+                    active.settle(&mut control);
                 }
             }
         }

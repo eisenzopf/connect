@@ -43,9 +43,7 @@ pub(super) fn observe_other(runtime: &Runtime, id: &ConnectionId, publication: &
             .ok_or_else(Error::forbidden)?;
         if entry.origin.session_offer_live().is_some() {
             let gates = crate::canonical_runtime::changed_gates(commit, id)?;
-            entry
-                .origin
-                .observe_replacement_receiver(before, after, &gates)?;
+            entry.origin.observe_other_move(before, after, gates)?;
         }
         Ok(())
     };

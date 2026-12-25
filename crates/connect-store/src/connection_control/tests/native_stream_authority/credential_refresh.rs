@@ -757,4 +757,5 @@ fn credential_refresh_signal_only_epoch_does_not_need_or_restore_media_permissio
     assert!(f.store.try_native_connection_current(&renewed).is_err());
 }
 
+mod other_moves;
 mod session_codecs;

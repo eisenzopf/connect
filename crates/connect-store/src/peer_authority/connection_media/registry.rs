@@ -227,6 +227,26 @@ impl Registry {
             .ok_or_else(Error::forbidden)
     }
 
+    /// Act on the origin registered now. No renewal can replace it meanwhile.
+    pub(super) fn with_current<T>(
+        &self,
+        sid: &str,
+        id: &str,
+        act: impl FnOnce(&Arc<NativeMediaOrigin>) -> Result<T>,
+    ) -> Result<T> {
+        let lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        let origin = lane
+            .get(sid)
+            .and_then(|s| s.members.get(id))
+            .and_then(|member| member.origin.upgrade())
+            .ok_or_else(Error::forbidden)?;
+        let result = act(&origin);
+        // Its last owner may retire it, which needs this lane.
+        drop(lane);
+        drop(origin);
+        result
+    }
+
     /// A missing weak origin is not a retirement. Only remove() of the
     /// exact published lease can release the physical part of this slot.
     pub(super) fn private_slot(&self, sid: &str, record: &str) -> Result<Option<PrivateSlot>> {

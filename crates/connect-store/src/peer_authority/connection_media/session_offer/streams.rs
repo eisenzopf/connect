@@ -226,6 +226,11 @@ impl Ledger {
         Some(())
     }
 
+    #[cfg(test)]
+    pub(super) fn describes(&self, revision: u64) -> bool {
+        self.available && self.revision == revision && !self.records.is_empty()
+    }
+
     /// Nothing, unless every record describes exactly this revision.
     pub(super) fn current(&self, revision: u64, parent: &ConnectionState) -> Vec<StreamState> {
         if !self.available || self.revision != revision {
