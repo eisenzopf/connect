@@ -62,6 +62,27 @@ fn sources(
     request: &crate::PeerAuthorityRequest,
     receiver: &crate::SessionOfferLease,
 ) -> Vec<String> {
+    chosen(f, request, receiver, &[0, 2])
+}
+
+/// Whom of `wanted` a new subscription of `receiver` gets.
+fn chosen(
+    f: &Fixture,
+    request: &crate::PeerAuthorityRequest,
+    receiver: &crate::SessionOfferLease,
+    wanted: &[usize],
+) -> Vec<String> {
+    let found = devices(f, request, receiver, wanted);
+    found.into_iter().map(|(member, _)| member).collect()
+}
+
+/// The same, with the connection of each source.
+fn devices(
+    f: &Fixture,
+    request: &crate::PeerAuthorityRequest,
+    receiver: &crate::SessionOfferLease,
+    wanted: &[usize],
+) -> Vec<(String, String)> {
     let mut command = request.clone();
     command.command = crate::PeerCommand::NativeStream(Intent {
         command: Command::Subscribe,
@@ -71,10 +92,10 @@ fn sources(
         connection_id: receiver.origin().connection_id().into(),
         by_participant: None,
         expected_revision: Some(5),
-        payload: json!({"subscriptions":[
-            {"from_participant":f.pids[0],"kinds":["audio"]},
-            {"from_participant":f.pids[2],"kinds":["audio"]},
-        ]}),
+        payload: json!({"subscriptions":wanted
+            .iter()
+            .map(|&i| json!({"from_participant":f.pids[i],"kinds":["audio"]}))
+            .collect::<Vec<_>>()}),
     });
     let proof = admit(f, &command);
     let plan = f.store.prepare_session_control(&proof).unwrap();
@@ -83,7 +104,12 @@ fn sources(
     let (_, reads) = plan.selection_reads(&f.store, &proof, None).unwrap();
     reads
         .iter()
-        .map(|(origin, _)| origin.participant_id().to_owned())
+        .map(|(origin, _)| {
+            (
+                origin.participant_id().to_owned(),
+                origin.connection_id().to_owned(),
+            )
+        })
         .collect()
 }
 
@@ -148,6 +174,25 @@ async fn fresh_subscriber_does_not_inherit_prior_facts_or_a_restricted_source() 
     let before = sources(&f, &signed[1].1, &late);
     assert!(before.contains(&f.pids[0]) && before.contains(&f.pids[3]));
     assert!(!before.contains(&f.pids[2]));
+    // Their offers were made before the invitation and don't name the late
+    // member, whose own offer names them. Both ways are open, and no way
+    // leads to or from the member whose credential doesn't reach the other.
+    for (i, earlier) in [(0, &host), (3, &peer)] {
+        assert!(chosen(&f, &signed[i].1, earlier, &[1]).contains(&f.pids[1]));
+    }
+    assert!(!chosen(&f, &signed[2].1, &restricted, &[0]).contains(&f.pids[1]));
+    // A second device of somebody else, offered now, does name the late
+    // member, as the member they are at this time.
+    let mut second = signed.clone();
+    second[3].1 = f.enrolled_request(3, "second-device");
+    let crate::PeerCommand::NativeConnectionOffer(wire) = &mut second[3].1.command else {
+        panic!("missing second offer")
+    };
+    wire.session_id = ROOM.into();
+    let knowing = ready(&f, &db, &second, 3, 4).await;
+    let knowing = knowing.origin().connection_id().to_owned();
+    let heard = devices(&f, &signed[1].1, &late, &[3]);
+    assert!(heard.iter().any(|(_, device)| device == &knowing));
     let late_actor = f.store.revalidate(&f.keys[1]).unwrap();
     let member = f
         .store
@@ -202,5 +247,11 @@ async fn fresh_subscriber_does_not_inherit_prior_facts_or_a_restricted_source() 
     let after = sources(&f, &signed[1].1, &next);
     assert!(after.contains(&f.pids[0]) && !after.contains(&f.pids[2]));
     assert!(!after.contains(&f.pids[1]));
+    // Leaving the Session and coming back keeps the membership and its
+    // epoch, so both kinds of offer still reach them: the one that names
+    // them and the ones made before they were invited.
+    let heard = devices(&f, &signed[1].1, &next, &[3]);
+    assert_eq!(heard.iter().filter(|(m, _)| m == &f.pids[3]).count(), 2);
+    assert!(heard.iter().any(|(_, device)| device == &knowing));
     assert!(host.current() && restricted.current() && old_route.admit().is_ok());
 }

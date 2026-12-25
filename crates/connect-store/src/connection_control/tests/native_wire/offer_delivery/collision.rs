@@ -17,7 +17,10 @@ pub(super) async fn confirm(
             tx.settle_effect(effect, d::Settlement::Confirmed, None)?;
             let result = br#"{"streams":["audio"],"participant_revision":2,"stream_revision":5}"#;
             let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(result)))?;
-            tx.append_transition_journal(&audience.connection_events(&ids, &row, None).unwrap())?;
+            tx.record_device_registration(&row, 1)?;
+            let mut events = vec![issuer::settled(&ids, &row, "completed")];
+            events.extend(audience.connection_events(&ids, &row, None).unwrap());
+            tx.append_transition_journal(&events)?;
             Ok((row, journal))
         })
         .await

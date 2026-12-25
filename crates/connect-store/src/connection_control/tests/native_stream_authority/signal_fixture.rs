@@ -660,6 +660,25 @@ impl Owner {
                 }));
                 Some(capabilities)
             }
+            // Somebody more is invited into the Session that already runs.
+            Action::Invite { participants, .. } if self.invitation.is_some() => {
+                let invited = participants
+                    .iter()
+                    .map(|pid| proof.resolve(pid).map(|row| self.grant(&row.member)))
+                    .collect::<Result<Vec<_>>>()?;
+                let answer = self
+                    .roster
+                    .invite(
+                        &mut self.routes,
+                        &original,
+                        &membership::Actor::member(grant.identity),
+                        request.expected_revision,
+                        invited,
+                    )
+                    .map_err(|_| Error::forbidden())?;
+                unobserved(&answer)?;
+                None
+            }
             Action::Accept { capabilities } => {
                 if let Some(Action::Invite {
                     medium,

@@ -78,27 +78,61 @@ pub(super) async fn dispatch_to(
             initiator_identity: plan.view().session.actor.identity_id.clone(),
         })),
     };
-    let operation = wire.operation_id.clone();
     let journal = plan.view().session.conversation_k;
     let until = proof.expires_at() * 1000;
-    let (handle, effect) = db
-        .write(move |tx| {
-            let d::Accept::New(handle) = tx.accept_with_source(
+    let recipients = audience.journal_recipients().unwrap();
+    let (view, wire, names) = (
+        plan.view().clone(),
+        wire.clone(),
+        plan.recipients().to_vec(),
+    );
+    let request_digest: [u8; 32] = hex::decode(plan.digest().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let ids = db.ids().clone();
+    let unit = f.store.runtime_journal_unit().unwrap();
+    let handle = db
+        .write_retained(move |tx| {
+            let d::Accept::New(handle) = tx.accept_device_with_source(
                 d::AcceptIntent {
                     owner,
-                    operation_id: operation.as_bytes(),
+                    operation_id: wire.operation_id.as_bytes(),
                     command: d::Command::ConnectionOffer,
                     digest: &digest,
                     session: None,
-                    terminal_reserve: Some(5),
+                    terminal_reserve: Some(1 + names.len() as u16),
                     expires_at: Some(until),
                     journal: Some(journal),
                 },
-                Some(&source),
+                &source,
+                d::device_ledger::Scope {
+                    target: Some((&view.connection.endpoint_id, &view.device_id)),
+                    request_digest: &request_digest,
+                    subjects: &names,
+                    recipients: Some(&recipients),
+                },
             )?
             else {
                 panic!()
             };
+            let mut body = owner_body(
+                &ids,
+                handle.op(),
+                handle.revision(),
+                &source,
+                &wire.operation_id,
+            );
+            body["state"] = "accepted".into();
+            body["offer_subjects"] = serde_json::json!(names);
+            tx.append_transition_journal(&[owner_event(&source, handle.revision(), true, &body)])?;
+            Ok(handle)
+        })
+        .await
+        .unwrap()
+        .value;
+    let (handle, effect) = db
+        .write_retained(move |tx| {
             tx.begin_effect_kept(
                 &handle,
                 d::EffectIntent {
@@ -110,12 +144,64 @@ pub(super) async fn dispatch_to(
         .await
         .unwrap()
         .value;
+    drop(unit);
     let dispatch = db.claim_offer(&handle, effect).unwrap();
     let lease = f
         .store
         .session_offer_lease(&plan, &proof, dispatch)
         .unwrap();
     (db, audience, Arc::new(handle), effect, lease)
+}
+
+fn owner_body(
+    ids: &d::IdCodec,
+    op: d::OpKey,
+    accepted: u64,
+    source: &d::OperationSource,
+    operation: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "record_id":ids.encode(op),"operation_id":operation,
+        "session_id":source.session_id,"connection_id":source.connection_id,
+        "command_type":"connection.offer","accepted_revision":accepted,
+    })
+}
+
+fn owner_event(
+    source: &d::OperationSource,
+    revision: u64,
+    accepted: bool,
+    body: &serde_json::Value,
+) -> crate::RuntimeJournalEntry {
+    let actor = source.offer().unwrap();
+    crate::RuntimeJournalEntry::operation(
+        format!("rt-{}-{revision}-0", body["record_id"].as_str().unwrap()),
+        actor.initiator_identity.clone(),
+        source.conversation_id.clone(),
+        if accepted {
+            "operation_accepted"
+        } else {
+            "operation_updated"
+        }
+        .into(),
+        body.to_string(),
+        revision,
+        Some((actor.actor_participant_id.clone(), actor.actor_epoch)),
+    )
+}
+
+/// The owner's own event of a settled offer, as the service writes it before
+/// the connection events of the same commit.
+pub(super) fn settled(
+    ids: &d::IdCodec,
+    row: &d::OperationRecord,
+    state: &str,
+) -> crate::RuntimeJournalEntry {
+    let source = row.source.as_deref().unwrap();
+    let operation = std::str::from_utf8(&row.operation_id).unwrap();
+    let mut body = owner_body(ids, row.op, row.accepted_revision, source, operation);
+    body["state"] = state.into();
+    owner_event(source, row.revision, false, &body)
 }
 
 pub(super) fn writer(f: &Fixture) -> Arc<d::Durable> {
