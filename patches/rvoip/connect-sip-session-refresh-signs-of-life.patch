@@ -135,7 +135,7 @@ index ccc8fcc..b87f3b8 100644
                      session.session_refresh_unanswered = false;
                      session.session_refresh_stalls = 0;
 diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-index a39999f..8d1ffc7 100644
+index a39999f..db08d2b 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
 @@ -48,6 +48,9 @@ pub(crate) const SESSION_REFRESH_STALL: std::time::Duration = std::time::Duratio
@@ -325,20 +325,29 @@ index a39999f..8d1ffc7 100644
  
          assert!(SessionRefreshStateInput::Expired {
              timer_generation: 7
-@@ -4343,6 +4360,13 @@ mod tests {
+@@ -4343,12 +4360,19 @@ mod tests {
          }
          .validate(&session)
          .is_ok());
+-        assert!(SessionRefreshStateInput::ReinviteDue {
++        let due = SessionRefreshStateInput::ReinviteDue {
+             timer_generation: 7,
+             stalled: false,
++        };
++        assert!(due.validate(&session).is_err());
 +        session.session_refresh_deadline = Some(now);
 +        SessionRefreshStateInput::PeerExpired {
 +            timer_generation: 7,
-+        }
+         }
+-        .validate(&session)
+-        .is_err());
 +        .apply(&mut session);
 +        assert!(session.session_refresh_local_refresher);
 +        assert_eq!(session.session_refresh_deadline, None);
-         assert!(SessionRefreshStateInput::ReinviteDue {
-             timer_generation: 7,
-             stalled: false,
++        assert!(due.validate(&session).is_ok(), "we refresh from now on");
+     }
+ 
+     async fn input_admission_coordinator(
 @@ -4597,10 +4621,14 @@ mod tests {
              .iter()
              .any(|end| event == EventType::MediaEvent(end.to_string()))

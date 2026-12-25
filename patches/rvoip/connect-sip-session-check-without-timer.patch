@@ -192,7 +192,7 @@ index b87f3b8..0ee6cb9 100644
                      session.session_refresh_unanswered = false;
                      session.session_refresh_stalls = 0;
 diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
-index 8d1ffc7..1eefe1d 100644
+index db08d2b..60f9ff0 100644
 --- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
 +++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
 @@ -816,8 +816,12 @@ impl SessionRefreshStateInput {
