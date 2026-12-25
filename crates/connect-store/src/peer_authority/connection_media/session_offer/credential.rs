@@ -299,6 +299,7 @@ impl NativeMediaOrigin {
             control: std::sync::Mutex::new(control.clone()),
             streams: old.streams.clone(),
             audience: old.audience.clone(),
+            joined: old.joined,
             topology_floor: old.topology_floor.clone(),
             first_flow: old.first_flow.clone(),
         });
