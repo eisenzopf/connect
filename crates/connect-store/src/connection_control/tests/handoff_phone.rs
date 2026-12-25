@@ -2,9 +2,9 @@
 //! only; no SIP packet and no switch is claimed.
 use super::*;
 use crate::{
-    NativeHandoffAdmission, NativeHandoffAttempt, NativeHandoffLease, NativeHandoffOrigin,
-    NativeHandoffRead, NativeMediaOrigin, SipAudienceOrigin, SipCutPeer, SipCutPermit,
-    SipHandoffRequest,
+    NativeHandoffAdmission, NativeHandoffApplied, NativeHandoffAttempt, NativeHandoffLease,
+    NativeHandoffOrigin, NativeHandoffRead, NativeMediaOrigin, SipAudienceOrigin, SipCutPeer,
+    SipCutPermit, SipHandoffRequest,
 };
 use connect_protocol::transitions::{OperationState, OutgoingDisposition, TransitionIntent};
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use std::sync::Arc;
 const GIVES: usize = 0;
 const PHONE: usize = 1;
 const TAKES: usize = 2;
+const COLLEAGUE: usize = 3;
 
 /// An agent, a caller on a phone and the AI that takes the call. Person 3
 /// accepted the call too and has no connection.
@@ -22,6 +23,12 @@ struct Call {
     phone: Arc<crate::InitialTelephoneMediaOrigin>,
     /// The credential of the route the phone was called on.
     route: String,
+    /// Whose credential asks for the next handoff.
+    giver: usize,
+    /// Those a finished handoff left out of the next one, oldest first.
+    former: Vec<Arc<NativeMediaOrigin>>,
+    /// Connected, and no party to the first handoff.
+    beside: Option<Arc<NativeMediaOrigin>>,
 }
 
 fn endpoint(
@@ -130,6 +137,9 @@ fn call() -> Call {
         takes,
         phone,
         route,
+        giver: GIVES,
+        former: Vec::new(),
+        beside: None,
     }
 }
 
@@ -138,7 +148,10 @@ impl Call {
         vec![SipAudienceOrigin::Initial(self.phone.clone())]
     }
     fn devices(&self) -> Vec<Arc<NativeMediaOrigin>> {
-        vec![self.gives.clone(), self.takes.clone()]
+        let mut all = self.former.clone();
+        all.extend([self.gives.clone(), self.takes.clone()]);
+        all.extend(self.beside.clone());
+        all
     }
     fn handoff(&self, disposition: OutgoingDisposition) -> NativeHandoffOrigin {
         self.handoff_of(self.phone.connection_id(), disposition)
@@ -151,6 +164,7 @@ impl Call {
             disposition,
             revision,
         );
+        command.operation_id = format!("handoff-{}", self.former.len());
         let TransitionIntent::Handoff {
             retained_connid, ..
         } = &mut command.intent
@@ -160,11 +174,11 @@ impl Call {
         *retained_connid = kept.into();
         self.f
             .store
-            .admit_transition_command(&self.f.keys[GIVES], command.clone())
+            .admit_transition_command(&self.f.keys[self.giver], command.clone())
             .unwrap();
         self.f
             .store
-            .native_handoff_origin(&self.f.keys[GIVES], command)
+            .native_handoff_origin(&self.f.keys[self.giver], command)
             .unwrap()
     }
     fn read(&self, origin: &NativeHandoffOrigin) -> Result<NativeHandoffRead> {
@@ -188,13 +202,21 @@ impl Call {
             group.insert(old);
             outgoing = vec![remote, new];
         }
-        json!({"operation_id":origin.record_id(),"audience_revision":0,
-            "private_connections":group,
-            "receivers":{old:outgoing,remote:[new],new:[remote]},
-            "activate_muted":null,
-            "expected_receiver_revisions":{old:1,remote:1,new:1},
+        let made = self.former.len() as u64;
+        let mut receivers = json!({old:outgoing,remote:[new],new:[remote]});
+        let mut revisions = json!({remote:1 + made});
+        for former in &self.former {
+            let former = former.runtime_connection_id();
+            receivers[former] = json!([]);
+        }
+        for device in self.devices() {
+            revisions[device.runtime_connection_id()] = json!(1 + made);
+        }
+        json!({"operation_id":origin.record_id(),"audience_revision":made,
+            "private_connections":group,"receivers":receivers,"activate_muted":null,
+            "expected_receiver_revisions":revisions,
             "handoff":{"outgoing":old,"incoming":new,"retained":remote,
-                "participant_revision":1,"incoming_role":self.role(GIVES),
+                "participant_revision":1 + made,"incoming_role":self.role(self.giver),
                 "disposition":disposition}})
     }
     fn role(&self, actor: usize) -> String {
@@ -222,6 +244,49 @@ impl Call {
     fn begin(&self, lease: NativeHandoffLease) -> (NativeHandoffAttempt, NativeHandoffRead) {
         let read = self.f.store.native_handoff_attempt_read(&lease).unwrap();
         self.f.store.begin_native_handoff(lease, read).unwrap()
+    }
+    /// Core made the switch and the Store has saved that, but not yet its result.
+    fn switched(
+        &self,
+        origin: &NativeHandoffOrigin,
+        attempt: NativeHandoffAttempt,
+        disposition: OutgoingDisposition,
+    ) -> NativeHandoffApplied {
+        let [old, remote, new] = self.ids();
+        let leaves = disposition == OutgoingDisposition::Leave;
+        let next = 2 + self.former.len() as u64;
+        let mut revisions = json!({remote:next});
+        for device in self.devices() {
+            revisions[device.runtime_connection_id()] = json!(next);
+        }
+        let observed = json!({"operation_id":origin.record_id(),"audience_revision":next - 1,
+            "receiver_revisions":revisions,"restored":false,
+            "departed_connections":[],"participant_replacement":null,
+            "participant_handoff":{"session":"session","operation_id":origin.record_id(),
+                "correlation_id":origin.record_id(),"revision":next,
+                "outgoing":self.gives.participant_id(),"outgoing_epoch":self.gives.membership_epoch(),
+                "incoming":self.takes.participant_id(),"incoming_epoch":self.takes.membership_epoch(),
+                "outgoing_role":if leaves {Value::Null} else {json!("observer")},
+                "incoming_role":self.role(self.giver),"retained":remote,"admitted":new,
+                "retired":if leaves {json!([old])} else {json!([])}}});
+        let metadata =
+            crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+        let receipt = attempt.applied(observed, metadata).unwrap();
+        self.f
+            .store
+            .record_native_handoff_applied(&receipt)
+            .unwrap();
+        receipt
+    }
+    /// A whole handoff in which the former agent stays to listen.
+    fn hand_on(&self) {
+        let disposition = OutgoingDisposition::Observe;
+        let origin = self.handoff(disposition);
+        let (attempt, read) = self.begin(self.prepare(&origin, disposition));
+        drop(read);
+        let receipt = self.switched(&origin, attempt, disposition);
+        let done = self.f.store.complete_native_handoff(&receipt).unwrap();
+        assert_eq!(done.unwrap().state, OperationState::Completed);
     }
     fn route(&self, device: usize, phone_receives: bool) -> SipHandoffRequest {
         let native = if device == GIVES {
@@ -509,26 +574,7 @@ fn phone_handoff_completes_from_its_own_record() {
         let [old, remote, new] = call.ids();
         let leaves = disposition == OutgoingDisposition::Leave;
         assert_eq!(call.readers(new), None, "nobody was handed over yet");
-        let observed = json!({"operation_id":origin.record_id(),"audience_revision":1,
-            "receiver_revisions":{old:2,remote:2,new:2},"restored":false,
-            "departed_connections":[],"participant_replacement":null,
-            "participant_handoff":{"session":"session","operation_id":origin.record_id(),
-                "correlation_id":origin.record_id(),"revision":2,
-                "outgoing":call.gives.participant_id(),"outgoing_epoch":call.gives.membership_epoch(),
-                "incoming":call.takes.participant_id(),"incoming_epoch":call.takes.membership_epoch(),
-                "outgoing_role":if leaves {Value::Null} else {json!("observer")},
-                "incoming_role":call.role(GIVES),"retained":remote,"admitted":new,
-                "retired":if leaves {json!([old])} else {json!([])}}});
-        let receipt = attempt
-            .applied(
-                observed.clone(),
-                crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed),
-            )
-            .unwrap();
-        call.f
-            .store
-            .record_native_handoff_applied(&receipt)
-            .unwrap();
+        let receipt = call.switched(&origin, attempt, disposition);
         let done = call
             .f
             .store
@@ -566,5 +612,54 @@ fn phone_handoff_completes_from_its_own_record() {
         if !leaves {
             assert_eq!(call.keys(&call.gives), [true, false]);
         }
+    }
+}
+
+#[test]
+fn only_the_last_handoff_says_who_gets_the_keys_of_the_phone() {
+    let mut call = call();
+    call.beside = Some(consultation_reads::ready(&call.f, COLLEAGUE));
+    call.hand_on();
+    assert_eq!(call.keys(&call.gives), [true, false], "listens");
+    assert_eq!(call.keys(&call.takes), [true, true], "the new agent");
+    // The new agent passes the call on, and stays to listen as well.
+    call.former.push(call.gives.clone());
+    call.gives = std::mem::replace(&mut call.takes, call.beside.take().unwrap());
+    call.giver = TAKES;
+    call.hand_on();
+    assert_eq!(call.keys(&call.former[0]), [false, false], "left out");
+    assert_eq!(call.keys(&call.gives), [true, false], "listens now");
+    assert_eq!(call.keys(&call.takes), [true, true], "the colleague");
+}
+
+#[test]
+fn a_switch_that_was_made_finishes_whatever_ends_right_after_it() {
+    for change in ["new-login", "new-gone", "former-gone", "number", "route"] {
+        let call = call();
+        let disposition = OutgoingDisposition::Observe;
+        let origin = call.handoff(disposition);
+        let (attempt, read) = call.begin(call.prepare(&origin, disposition));
+        drop(read);
+        let receipt = call.switched(&origin, attempt, disposition);
+        match change {
+            "new-login" => call.revoke(&call.f.keys[TAKES]),
+            "new-gone" => {
+                call.revoke(&call.f.keys[TAKES]);
+                call.f.retire_offer(&call.takes);
+            }
+            "former-gone" => {
+                call.revoke(&call.f.keys[GIVES]);
+                call.f.retire_offer(&call.gives);
+            }
+            "number" => call.revoke(&call.f.keys[PHONE]),
+            "route" => call.revoke(&call.route),
+            _ => unreachable!(),
+        }
+        let done = call.f.store.complete_native_handoff(&receipt).unwrap();
+        assert_eq!(
+            done.map(|done| done.state),
+            Some(OperationState::Completed),
+            "{change}"
+        );
     }
 }

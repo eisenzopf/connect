@@ -149,17 +149,17 @@ separate pending result. Conversation membership and historical access remain
 intact. Result IDs, role/default events, Session topology and completion are
 recorded once. Replays emit no additional events. Capacity failure rolls back the
 role/result/event transaction and allows the same captured fact to be retried.
-Newer topology, Conversation revision, membership epochs, physical loss or changed
-selected generations remain untouched; completion returns pending rather than
+Newer topology, Conversation revision, membership epochs or changed selected
+generations remain untouched; completion returns pending rather than
 overwriting them. A late cancel after captured application requires reconciliation
 and cannot report cancellation before commit.
 
-Native leave cleanup may be observed before role projection. Its exact original
-native lifetime, completed offer and confirmed effect can identify the retired
-outgoing tombstone after the normal one-generation advance and live-field clear.
-That captured leave fact may complete without reviving the port. A missing
-retirement marker, later generation, different runtime, lost observer or unhealthy
-incoming/retained peer remains pending. Immutable offer, endpoint and native
+A selected port can end before role projection: the outgoing one by leaving, any
+one by a revocation or a lost connection. Its exact original native lifetime,
+completed offer and confirmed effect identify the retired tombstone after the
+normal one-generation advance and live-field clear. The confirmed switch completes
+without reviving that port. A missing retirement marker, later generation or
+different runtime remains pending. Immutable offer, endpoint and native
 origin bindings cannot be reassigned to make another port inherit this fact.
 
 This is fresh schema 55. Existing incompatible local state needs the documented
@@ -290,8 +290,10 @@ same switch as everyone else's.
   most one side.
 - **Hang-ups and lost permission.** Before the switch the handoff ends as failed,
   and nothing changes for the others. After it, the sound stops in both
-  directions. If the new agent loses permission before the result is written, the
-  effect is `confirmed` and the operation stays `preparing`, as described above.
+  directions. If the new agent loses permission or
+  their connection right after the switch, the sound stops at once and the
+  operation still finishes as `completed`: the switch was made. A device that
+  ended can't undo it either, whichever side of the handoff it was on.
 
 These are refused:
 
