@@ -139,8 +139,10 @@ exist:
 - The missing permission was made the same way and is now a credential issued
   without the transition rights.
 - `operation.reconcile` with `record_transition_evidence`, and
-  `claim_transition`, are not exercised any more: the Store refuses both for
-  operations the Session owns (`forbidden`), since no worker claims them.
+  `claim_transition`, are not exercised any more: on a real call the Store
+  answers both `forbidden`, for the owner and for the administrator.
+  `record_transition_evidence` refuses every native consultation, return,
+  handoff and device move by its kind.
 - Row counts of `operations`, `operation_effects`, `journal` and `connections`
   became the checks named in the table. That a refusal appends nothing to the
   journal is no longer shown here.
