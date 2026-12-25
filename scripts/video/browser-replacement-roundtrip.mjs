@@ -87,7 +87,8 @@ try{
   const renderTimes=new Map(),audioFailures=[],refusedAudio=[];
   // Every block in which the expected tone was not plain, with the strength of
   // all four tones. A run of another clean, strong tone here would be a leak.
-  const lostAudio={blocks:0,samples:0,longest_samples:0};let omittedRefusedAudio=0;
+  const LOST_AUDIO_LIMIT_SAMPLES=9600;
+  const lostAudio={blocks:0,samples:0,longest_samples:0,silent_samples:0};let omittedRefusedAudio=0;
   globalThis.connectRtcAudioFacts=true;
   const audio=new AudioContext({sampleRate:48000});await audio.resume();
   let observer,functionalFailure,cleanupFailures=[],measuring=false;
@@ -224,7 +225,11 @@ try{
      const loud=identity.rms>.03,broken=loud&&!identity.identified?toneBreak(samples,expected[i]):null;
      pcmLedger.push({owner:id,clock,timestamp,at,identity,usable:loud&&(identity.identified||broken.only_expected_tone)});
      const p=progress.get(id);p.audio=pcmLedger.availableSamples(id)/960;
-     if(!loud)return identity.source_identified;
+     if(!loud){
+      // Silence before a receiver's first sound is its start, not a loss.
+      if(measuring&&p.lastAudio!==null)lostAudio.silent_samples+=960;
+      return identity.source_identified;
+     }
      if(broken){
       const other=sourceHz.findIndex((_,tone)=>tone!==expected[i]&&pcmIdentity(samples,tone).identified);
       const verdict=broken.only_expected_tone?'lost-audio':other>=0?'wrong-source':'unexplained-audio';
@@ -382,6 +387,11 @@ try{
    }
    check(moves.length===4&&moves.filter(value=>value.generation===3).length===2,'two genuine original-Device returns');
    check(observationFailures.length===0,`no wrong source or malformed actual decoded output: ${observationFailures.join(', ')} details=${JSON.stringify(audioFailures)}`);
+   // All receivers and all four moves together may lose a fifth of a second:
+   // the gaps inside the expected tone plus the silence between two sounds.
+   // Quiet runs lost at most 480 samples; a starved machine lost over 27,000.
+   const lostTotal=lostAudio.samples+lostAudio.silent_samples;
+   check(lostTotal<=LOST_AUDIO_LIMIT_SAMPLES,`no more than ${LOST_AUDIO_LIMIT_SAMPLES} lost audio samples: ${JSON.stringify(lostAudio)}`);
    const report={operation_id:spec.operationId,moves,lost_audio:lostAudio,refused_audio:refusedAudio.slice(0,32),original_connections:oldViews.map(value=>value.id),current:current.map(value=>value.connection.id),
     wss_epochs:epochs,original_device_id:spec.actors[0].device.id,target_device_id:spec.actors[2].device.id,
     active_receivers:current.map(value=>({id:value.connection.id,...progress.get(value.connection.id),lastPixels:undefined}))};
