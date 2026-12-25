@@ -359,3 +359,5 @@ No row changes. `graceInTime` in `ORCH-END/resume-public-flow` and
 applies to that device. This is the reconnect deadline, or the expiry of the
 device's own offer if that offer was admitted before the reconnect deadline.
 `ORCH-END/grace-expiry` waits for the same offer through `remainingSessionEmpty`.
+The text of the guard `graceInTime` in the chart still names only the reconnect
+deadline and is out of date. The next release that changes a row corrects it.
