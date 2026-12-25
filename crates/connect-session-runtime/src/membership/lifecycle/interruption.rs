@@ -43,7 +43,8 @@ impl SessionMembership {
             event_custody_matches_fact_custody: true,
             ..Default::default()
         };
-        if grace(self.chart_engagement(), Event::Shutdown, &inputs) != Ok(GraceChange::FenceAndJoin)
+        if grace(self.chart_engagement(), Event::HandoffSwitchLost, &inputs)
+            != Ok(GraceChange::FenceAndJoin)
         {
             return Err(Refusal::WrongState);
         }
