@@ -283,3 +283,40 @@ fn a_phone_on_hold_exchanges_no_tones_with_a_private_pair() {
         "after the talk"
     );
 }
+
+/// A handoff that keeps a moved phone decides about its keys as about its
+/// sound. The former agent who stays to listen gets them and sends none.
+#[test]
+fn a_listener_after_a_handoff_gets_the_keys_of_a_moved_phone_and_sends_none() {
+    use crate::connection_control::tests::{consultation_reads, handoff_phone};
+    let (gives, caller, takes) = (0, 1, 2);
+    let call = handoff_phone::call();
+    for member in [gives, takes] {
+        let key = &call.f.keys[member];
+        let mut allowed = call.f.store.revalidate(key).unwrap().scope.operations;
+        allowed.extend(["dtmf.send".into(), "dtmf.receive".into()]);
+        call.f.set_operations(key, &allowed);
+    }
+    call.hand_over();
+    // The person whose phone it is also has a device, which the line's own
+    // membership names.
+    let device = consultation_reads::ready(&call.f, caller);
+    let sources = vec![call.gives.clone(), device, call.takes.clone()];
+    let endpoint = call.phone.source().endpoint_id.clone();
+    let scope = Arc::new(acquire_for(&call.f, [caller, takes], &sources, &endpoint));
+    let kept = call.phone.connection_id().to_owned();
+    let p = Phone {
+        member: caller,
+        route: call.route.clone(),
+        f: call.f,
+        scope,
+        sources,
+        endpoint,
+    };
+    let mut facts = p.facts();
+    facts.connection_id = kept;
+    let phone = p.install(facts).unwrap();
+    // To the phone, and from it.
+    assert_eq!(exchange(&p, &phone, &p.sources[gives]), [false, true]);
+    assert_eq!(exchange(&p, &phone, &p.sources[takes]), [true, true]);
+}

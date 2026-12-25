@@ -15,13 +15,13 @@ const TAKES: usize = 2;
 
 /// An agent, a caller on a phone and the person who takes the call. Person 3
 /// accepted the call too and has no connection.
-struct Call {
-    f: Fixture,
-    gives: Arc<NativeMediaOrigin>,
-    takes: Arc<NativeMediaOrigin>,
-    phone: Arc<crate::InitialTelephoneMediaOrigin>,
+pub(super) struct Call {
+    pub(super) f: Fixture,
+    pub(super) gives: Arc<NativeMediaOrigin>,
+    pub(super) takes: Arc<NativeMediaOrigin>,
+    pub(super) phone: Arc<crate::InitialTelephoneMediaOrigin>,
     /// The credential of the route the phone was called on.
-    route: String,
+    pub(super) route: String,
 }
 
 fn endpoint(f: &Fixture, actor: usize, name: &str, address: &str) -> String {
@@ -52,7 +52,7 @@ fn endpoint(f: &Fixture, actor: usize, name: &str, address: &str) -> String {
     endpoint_id
 }
 
-fn call() -> Call {
+pub(super) fn call() -> Call {
     let dir = tempfile::tempdir().unwrap();
     let store =
         Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
@@ -250,6 +250,48 @@ impl Call {
             .unwrap();
         let c = store.connection_with_authority(&writer).unwrap();
         crate::identity::direct::Directory::restrict_for_test(&c, credential, false);
+    }
+    /// The switch as Core reports it, saved and completed.
+    fn complete(
+        &self,
+        origin: &NativeHandoffOrigin,
+        attempt: NativeHandoffAttempt,
+        plan: &Value,
+        [old, new]: [&Arc<NativeMediaOrigin>; 2],
+    ) {
+        let revisions = plan["expected_receiver_revisions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, r)| (id.clone(), json!(r.as_u64().unwrap() + 1)))
+            .collect::<serde_json::Map<_, _>>();
+        let handoff = &plan["handoff"];
+        let observed = json!({"operation_id":origin.record_id(),
+            "audience_revision":plan["audience_revision"].as_u64().unwrap() + 1,
+            "receiver_revisions":revisions,"restored":false,
+            "departed_connections":[],"participant_replacement":null,
+            "participant_handoff":{"session":"session","operation_id":origin.record_id(),
+                "correlation_id":origin.record_id(),
+                "revision":handoff["participant_revision"].as_u64().unwrap() + 1,
+                "outgoing":old.participant_id(),"outgoing_epoch":old.membership_epoch(),
+                "incoming":new.participant_id(),"incoming_epoch":new.membership_epoch(),
+                "outgoing_role":"observer","incoming_role":handoff["incoming_role"],
+                "retained":self.phone.runtime_connection_id(),
+                "admitted":new.runtime_connection_id(),"retired":[]}});
+        let metadata =
+            crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+        let receipt = attempt.applied(observed, metadata).unwrap();
+        let store = &self.f.store;
+        store.record_native_handoff_applied(&receipt).unwrap();
+        store.complete_native_handoff(&receipt).unwrap().unwrap();
+    }
+    /// The first handoff, whose former agent stays to listen.
+    pub(super) fn hand_over(&self) {
+        let origin = self.handoff(OutgoingDisposition::Observe);
+        let plan = self.plan(&origin, OutgoingDisposition::Observe);
+        let (attempt, read) = self.begin(self.prepare(&origin, OutgoingDisposition::Observe));
+        drop(read);
+        self.complete(&origin, attempt, &plan, [&self.gives, &self.takes]);
     }
     fn allow(&self, actor: usize, without: &str) {
         let key = &self.f.keys[actor];
@@ -498,4 +540,76 @@ fn phone_handoff_completes_from_its_own_record() {
                 .into()
         );
     }
+}
+
+/// Whoever the next handoff leaves out loses the sound of the phone at once,
+/// although their own rights are unchanged and nobody asks the database.
+#[test]
+fn a_later_handoff_ends_the_phone_route_of_the_listener_it_leaves_out() {
+    let call = call();
+    let _watcher = call.f.store.start_media_authorization_watcher().unwrap();
+    let origin = call.handoff(OutgoingDisposition::Observe);
+    let plan = call.plan(&origin, OutgoingDisposition::Observe);
+    let lease = call.prepare(&origin, OutgoingDisposition::Observe);
+    let (attempt, read) = call.begin(lease);
+    let admission = attempt.admission();
+    let listens = call
+        .stage(&admission, &read, GIVES, false)
+        .unwrap()
+        .into_binding(());
+    let packet = listens.packet_epoch();
+    drop(read);
+    call.complete(&origin, attempt, &plan, [&call.gives, &call.takes]);
+    assert!(
+        listens.admit().is_ok() && packet.current(),
+        "the former agent stays to listen"
+    );
+
+    // The second agent hands the caller to a third one.
+    let store = &call.f.store;
+    let third = consultation_reads::ready(&call.f, 3);
+    let revision = call.f.runtime_session().session.topology_revision;
+    let mut command = handoff_reads::command(
+        &call.f,
+        &[call.takes.clone(), call.takes.clone(), third.clone()],
+        OutgoingDisposition::Observe,
+        revision,
+    );
+    command.operation_id = "passes-on".into();
+    let TransitionIntent::Handoff {
+        retained_connid, ..
+    } = &mut command.intent
+    else {
+        unreachable!()
+    };
+    *retained_connid = call.phone.connection_id().into();
+    let key = &call.f.keys[TAKES];
+    store
+        .admit_transition_command(key, command.clone())
+        .unwrap();
+    let onward = store.native_handoff_origin(key, command).unwrap();
+    let [first, remote, old] = call.ids();
+    let new = third.runtime_connection_id();
+    let group = std::collections::BTreeSet::from([old, remote, new]);
+    let plan = json!({"operation_id":onward.record_id(),"audience_revision":1,
+        "private_connections":group,
+        "receivers":{first:[],old:[remote,new],remote:[new],new:[remote]},
+        "activate_muted":null,
+        "expected_receiver_revisions":{first:2,old:2,remote:2,new:1},
+        "handoff":{"outgoing":old,"incoming":new,"retained":remote,
+            "participant_revision":2,"incoming_role":call.role(TAKES),
+            "disposition":"observe"}});
+    let devices = [call.devices(), vec![third.clone()]].concat();
+    let read = store
+        .try_handoff_read_with_phones_for_test(&onward, &devices, &call.phones())
+        .unwrap();
+    let lease = store
+        .prepare_native_handoff(read, plan.clone())
+        .unwrap()
+        .unwrap();
+    let (attempt, read) = call.begin(lease);
+    drop(read);
+    call.complete(&onward, attempt, &plan, [&call.takes, &third]);
+    assert!(!packet.current(), "a packet still reached the first agent");
+    assert!(listens.admit().is_err(), "the old route was admitted again");
 }
