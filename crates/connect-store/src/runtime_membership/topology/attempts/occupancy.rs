@@ -258,7 +258,14 @@ pub(crate) fn seated(owner: &InstallationOwnership, session: &str, port: &str) -
         .sessions
         .get(owner.runtime_epoch())
         .and_then(|sessions| sessions.get(session))
-        .is_some_and(|group| !group.historical && group.seated.contains(port)))
+        .is_some_and(|group| group.seats(port)))
+}
+
+impl Session {
+    /// A call with handoffs from before this ledger cannot tell who has it now.
+    fn seats(&self, port: &str) -> bool {
+        !self.historical && self.seated.contains(port)
+    }
 }
 
 /// Whether the last completed handoff that seated `participant` on this line of
@@ -626,7 +633,9 @@ mod tests {
         assert!(!s.consumed.contains("other"));
         assert_eq!(s.seated, ["new".to_owned()].into());
         assert!(!s.historical);
+        assert!(s.seats("new") && !s.seats("shared"));
         s.publish("legacy", Publication::Historical);
         assert!(s.historical);
+        assert!(!s.seats("new"), "older handoffs are not in this ledger");
     }
 }
