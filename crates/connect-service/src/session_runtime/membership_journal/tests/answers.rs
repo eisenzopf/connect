@@ -85,9 +85,10 @@ impl Call {
     fn state(&self, phone: usize) -> Option<PresenceState> {
         let writer = self.runtime().membership_writer().unwrap();
         let key = SessionKey {
-            tenant: TenantId::new("tnt_default").unwrap(),
+            tenant: TenantId::new(self.world.store.installation_id().unwrap()).unwrap(),
             session: SessionId::new("call").unwrap(),
         };
+        // An ended Session has no owner any more.
         let slot = writer.runtime.resolve(&key).ok()?;
         let phone = ParticipantId::new(&self.phones[phone].participant).unwrap();
         writer
@@ -181,16 +182,43 @@ async fn two_phones_that_answer_at_the_same_moment_both_stay() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_answer_to_a_cancelled_invitation_is_refused_also_after_a_new_one() {
+async fn an_answer_to_a_cancelled_invitation_is_refused() {
+    // The owner withdraws the invitation before either phone answers.
+    let call = Call::ring().await;
+    let rang = call.revision();
+    call.owner("cancel", Some(rang), cancel()).await;
+    call.refused(0, rang).await;
+    call.refused(1, rang).await;
+    call.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_answer_cannot_accept_a_new_invitation() {
     let call = Call::ring().await;
     let rang = call.revision();
     call.answer(0, rang).await.unwrap();
-    call.owner("cancel", Some(call.revision()), cancel()).await;
+    // The second phone declines and is then invited again.
+    let mut decline = req(
+        "decline",
+        Some(call.revision()),
+        Action::Reject {
+            reason_code: 486,
+            reason: "busy".into(),
+        },
+    );
+    decline.conversation_id = call.room.clone();
+    call.service
+        .execute(
+            call.phones[1].key.clone(),
+            Operation::SessionControl { request: decline },
+        )
+        .await
+        .unwrap();
     call.refused(1, rang).await;
-    // The old answer cannot accept the new invitation. Its own answer can.
     let phone = call.phones[1].participant.clone();
     call.owner("again", Some(call.revision()), invite(&[&phone]))
         .await;
+    // The answer to the first invitation saw a revision before the new one.
     call.refused(1, rang).await;
     call.answer_as(1, "answer-again", call.revision())
         .await
@@ -244,7 +272,7 @@ async fn an_answer_without_a_current_right_is_refused() {
     let rang = call.revision();
     call.answer(0, rang).await.unwrap();
     let store = call.world.store.clone();
-    let owner = store.authenticate(&call.world.key).unwrap();
+    let owner = store.revalidate(&call.world.key).unwrap();
     store.revoke(&owner, &call.phones[1].key).unwrap();
     call.answer(1, rang).await.unwrap_err();
     let expires = chrono::Utc::now().timestamp() + 1;
