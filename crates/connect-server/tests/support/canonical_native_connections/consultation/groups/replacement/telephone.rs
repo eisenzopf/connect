@@ -1087,7 +1087,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 media_port_end: 20063,
                 outbound: None,
                 initial: vec![],
-                unanswered_check: false,
+                unanswered_check: Vec::new(),
                 routes: vec![
                     connect_server::canonical_telephone::CanonicalTelephoneRoute {
                         credential_id: route.credential_id,

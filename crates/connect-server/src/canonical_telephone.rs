@@ -35,10 +35,11 @@ pub struct CanonicalTelephoneConfig {
     pub routes: Vec<CanonicalTelephoneRoute>,
     #[serde(default)]
     pub initial: Vec<InitialTelephonePolicy>,
-    /// Check of a trunk before `release_unanswered` is switched on for it: this
-    /// server neither records nor acknowledges the answer of an initial call.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unanswered_check: bool,
+    /// The check of a trunk before `release_unanswered` is switched on for it.
+    /// Each entry is the `route_reference` of entries in `initial`. This server
+    /// neither records nor acknowledges the answer of a call it dials there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered_check: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +114,20 @@ impl CanonicalTelephoneConfig {
             anyhow::ensure!(
                 targets.insert(&policy.endpoint_id),
                 "Duplicate initial telephone Endpoint"
+            );
+        }
+        let mut checked = BTreeSet::new();
+        for trunk in &self.unanswered_check {
+            let mut entries = self.initial.iter().filter(|p| &p.route_reference == trunk);
+            anyhow::ensure!(
+                checked.insert(trunk) && entries.clone().next().is_some(),
+                "A telephone check names no initial trunk, or one twice"
+            );
+            // The check comes first. A trunk under it can't be answered, and
+            // its dials would record that their unanswered calls may be freed.
+            anyhow::ensure!(
+                entries.all(|p| !p.release_unanswered),
+                "A trunk under the telephone check cannot release unanswered calls"
             );
         }
         let mut references = BTreeSet::new();
@@ -252,8 +267,18 @@ impl TelephoneTransport {
                 )
                 .context("Cannot install canonical telephone routes")?;
         }
-        if config.unanswered_check {
-            tracing::warn!("Telephone check: no outgoing call of this server can be answered");
+        if !config.unanswered_check.is_empty() {
+            tracing::warn!(
+                trunks = config.unanswered_check.len(),
+                "Telephone check: no call dialled on these trunks can be answered"
+            );
+            // Shown to whoever reads the status. The other trunks work, so
+            // the server stays ready.
+            service.readiness.set(
+                "telephone-trunk-check",
+                connect_protocol::ReadinessState::Ready,
+                "check-on-dialled-calls-unanswerable",
+            );
         }
         if !config.initial.is_empty() {
             service
@@ -265,7 +290,7 @@ impl TelephoneTransport {
                         .map(|policy| InitialTelephoneRoute {
                             policy: policy.clone(),
                             originate: SipOriginateContext::default(),
-                            withhold_ack: config.unanswered_check,
+                            withhold_ack: config.unanswered_check.contains(&policy.route_reference),
                         })
                         .collect(),
                 )
@@ -325,7 +350,7 @@ mod tests {
             media_port_end: 20063,
             outbound: None,
             initial: Vec::new(),
-            unanswered_check: false,
+            unanswered_check: Vec::new(),
             routes: vec![CanonicalTelephoneRoute {
                 credential_id: "credential_fixture".into(),
                 policy: TelephoneReplacementPolicy {
@@ -376,6 +401,45 @@ mod tests {
         assert_eq!(listener.local_uri, "sip:connect@127.0.0.1:5060");
         assert!(listener.sip_advertised_addr.is_none());
         assert!(listener.media_public_addr.is_none());
+    }
+    #[test]
+    fn a_telephone_check_names_trunks_that_do_not_release() {
+        let trunk = |endpoint: &str, route: &str, release| connect_store::InitialTelephonePolicy {
+            endpoint_id: endpoint.into(),
+            endpoint_credential_id: "credential_phone".into(),
+            route_credential_id: "credential_route".into(),
+            route_reference: route.into(),
+            sip_authority: "127.0.0.1:5099".into(),
+            timeout_seconds: 30,
+            release_unanswered: release,
+        };
+        let valid = |initial: Vec<_>, checked: &[&str]| {
+            let mut config = config();
+            config.initial = initial;
+            config.unanswered_check = checked.iter().map(|t| t.to_string()).collect();
+            config.validate(NativeNetworkProfile::Remote, 8).is_ok()
+        };
+        let both = || {
+            vec![
+                trunk("endpoint_a", "trunk_a", false),
+                trunk("endpoint_b", "trunk_a", false),
+                trunk("endpoint_c", "trunk_b", true),
+            ]
+        };
+        assert!(valid(both(), &[]));
+        // Only the named trunk is checked, with all of its entries.
+        assert!(valid(both(), &["trunk_a"]));
+        assert!(!valid(both(), &["trunk_a", "trunk_a"]));
+        assert!(!valid(both(), &["trunk_c"]));
+        // A trunk that releases was checked before. Its dials say so.
+        assert!(!valid(both(), &["trunk_b"]));
+        assert!(!valid(
+            vec![
+                trunk("endpoint_a", "trunk_a", false),
+                trunk("endpoint_b", "trunk_a", true),
+            ],
+            &["trunk_a"]
+        ));
     }
     #[test]
     fn media_range_requires_a_complete_adjacent_rtp_rtcp_pair() {

@@ -154,8 +154,16 @@ async fn production_the_trunk_check_records_and_acknowledges_no_answer() {
         key_revision,
     } = f;
     server.shutdown().await.unwrap();
-    config.telephone.as_mut().unwrap().unanswered_check = true;
+    // Per trunk: the route reference of the entry that this call uses.
+    config.telephone.as_mut().unwrap().unanswered_check = vec!["config_initial_callback".into()];
     let server = RunningCanonicalServer::start(config.clone()).await.unwrap();
+    // An operator reads it in the server's status. The other trunks work, so
+    // the check itself never makes the server unready.
+    assert!(server.service.readiness.snapshot().components.iter().any(|c| {
+        c.component == "telephone-trunk-check"
+            && c.state == connect_protocol::ReadinessState::Ready
+            && c.reason == "check-on-dialled-calls-unanswerable"
+    }));
     client.endpoint = server.address;
     let f = Fixture {
         temp,
