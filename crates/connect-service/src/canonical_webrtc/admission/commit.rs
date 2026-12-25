@@ -15,7 +15,14 @@ impl Ready {
         match (lease, transport) {
             (OfferAttempt::Session(operation), Some(offer)) => {
                 invocation.check(&self.runtime.media).map_err(denied)?;
-                let codecs = self.bindings()?;
+                // Somebody else joining holds the Session at this moment. Read
+                // again when they let go of it; a refusal for that would end this
+                // person's connection.
+                let codecs =
+                    crate::canonical_webrtc::recovery::metadata(invocation.deadline, || {
+                        self.bindings()
+                    })
+                    .await?;
                 offer.ready(&self.runtime, &self.controller, &self.expected)?;
                 invocation.check(&self.runtime.media).map_err(denied)?;
                 operation
