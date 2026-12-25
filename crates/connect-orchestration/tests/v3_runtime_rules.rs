@@ -17,7 +17,7 @@ const SUPERSEDED: &str = include_str!("../../../orchestration/superseded-v2-rows
 const V2: &str = include_str!("../../../orchestration/history/v2.yaml");
 /// Reviewed digest of the superseded-row list. Adding, removing or editing a
 /// row changes it, so the list cannot grow without a reviewed test change.
-const SUPERSEDED_SHA256: &str = "8d29c58fdb7ade85d199744993865f48cc9c37caa86c75a1b3fd9c3cfcc81758";
+const SUPERSEDED_SHA256: &str = "ca009166376750ce285af23aaac598454d392319fe49e0f45535e6acd2f4ab32";
 
 fn chart() -> Json {
     serde_json::from_str(ACTIVE).unwrap()

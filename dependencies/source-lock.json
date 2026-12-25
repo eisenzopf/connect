@@ -4304,6 +4304,18 @@
       "path": "patches/rvoip/connect-simultaneous-admission.patch",
       "sha256": "ebf87c9018d726c8c768a90156242e86a365e8164bfe227399bd730e84b27928",
       "source": "Admit a person whose media is already prepared although somebody else joined, left or changed role meanwhile. Every check of the first preparation runs again at the current revision, and a change of the person's own place still refuses. Before, the refusal ended their connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-detach-session-connection.patch",
+      "sha256": "cf75f6f48710543ec35b99cbba5fcbac73bcdc1fe3e5cac95fa368ef315a2d69",
+      "source": "Let the application take one connection out of its Session's audio at once, before the adapter has closed it. An unreachable phone needs seconds to confirm its BYE, and no plan over the remaining connections may wait for that. The application still ends the connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-next-route.patch",
+      "sha256": "40beb8782ac95fab50a03f00c17363d1b5cdde19aa5712d335e4b529a8ef0992",
+      "source": "Let the application wait for the next live route of one Identity. A notice that found nobody connected is then sent when a client is back, without asking on a timer."
     }
   ]
 }

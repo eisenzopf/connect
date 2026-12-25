@@ -8,8 +8,8 @@
   "max_writes_per_append": 2,
   "refs": [
     "contracts/connect-operations.md:74",
-    "contracts/connect-operations.md:108",
-    "contracts/connect-events.md:11",
+    "contracts/connect-operations.md:129",
+    "contracts/connect-events.md:14",
     "crates/connect-durable/migrations/013_session_journal.sql:4",
     "crates/connect-durable/migrations/013_session_journal.sql:40",
     "crates/connect-durable/src/session_journal.rs:665",
@@ -25,10 +25,10 @@
         "offer"
       ],
       "refs": [
-        "contracts/connect-events.md:11",
-        "orchestration/connect.yaml:3696",
-        "orchestration/connect.yaml:3770",
-        "orchestration/connect.yaml:8505",
+        "contracts/connect-events.md:14",
+        "orchestration/connect.yaml:3922",
+        "orchestration/connect.yaml:3996",
+        "orchestration/connect.yaml:8731",
         "crates/connect-session-runtime/src/membership/lifecycle/state.rs:64"
       ],
       "variants": [
@@ -67,9 +67,9 @@
         "offer"
       ],
       "refs": [
-        "contracts/connect-events.md:28",
-        "contracts/connect-events.md:39",
-        "orchestration/connect.yaml:8532"
+        "contracts/connect-events.md:51",
+        "contracts/connect-events.md:62",
+        "orchestration/connect.yaml:8758"
       ],
       "variants": [
         {
@@ -108,7 +108,7 @@
         "end"
       ],
       "refs": [
-        "orchestration/connect.yaml:5890",
+        "orchestration/connect.yaml:6116",
         "contracts/native-codec-profile.md:31",
         "contracts/connect-operations.md:74",
         "contracts/openapi-canonical-http.json:331",
@@ -116,8 +116,8 @@
         "contracts/native-codec-profile.md:74",
         "contracts/native-codec-profile.md:81",
         "contracts/sdk-gate-6-api.json:566",
-        "orchestration/connect.yaml:5983",
-        "orchestration/connect.yaml:6014",
+        "orchestration/connect.yaml:6209",
+        "orchestration/connect.yaml:6240",
         "crates/connect-service/src/session_runtime/membership_journal.rs:843",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:181",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:68",
@@ -164,8 +164,8 @@
         "admin"
       ],
       "refs": [
-        "orchestration/connect.yaml:5374",
-        "orchestration/connect.yaml:5555",
+        "orchestration/connect.yaml:5600",
+        "orchestration/connect.yaml:5781",
         "contracts/connect-records.md:3",
         "crates/connect-service/src/session_runtime/membership_journal.rs:936"
       ],
@@ -229,9 +229,9 @@
       ],
       "refs": [
         "contracts/connect-operations.md:74",
-        "orchestration/connect.yaml:2828",
-        "orchestration/connect.yaml:8858",
-        "orchestration/connect.yaml:8891",
+        "orchestration/connect.yaml:3054",
+        "orchestration/connect.yaml:9084",
+        "orchestration/connect.yaml:9117",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260"
       ],
       "variants": [
@@ -287,8 +287,8 @@
       "refs": [
         "contracts/connect-operations.md:18",
         "contracts/native-control-profile.md:50",
-        "orchestration/connect.yaml:4941",
-        "orchestration/connect.yaml:5239"
+        "orchestration/connect.yaml:5167",
+        "orchestration/connect.yaml:5465"
       ],
       "variants": [
         {
@@ -357,7 +357,7 @@
         "contracts/webrtc-ice-restart.md:119",
         "contracts/webrtc-ice-restart.md:127",
         "contracts/webrtc-ice-restart.md:132",
-        "orchestration/connect.yaml:5264"
+        "orchestration/connect.yaml:5490"
       ],
       "variants": [
         {
@@ -429,8 +429,8 @@
       "refs": [
         "contracts/atomic-media-subscriptions.md:22",
         "contracts/connect-operations.md:6",
-        "orchestration/connect.yaml:4941",
-        "orchestration/connect.yaml:9259"
+        "orchestration/connect.yaml:5167",
+        "orchestration/connect.yaml:9485"
       ],
       "variants": [
         {
@@ -518,18 +518,18 @@
         "contracts/connect-operations.md:24",
         "contracts/device-replacement.md:212",
         "contracts/device-replacement.md:225",
-        "contracts/device-replacement.md:298",
-        "contracts/device-replacement.md:336",
-        "contracts/device-replacement.md:460",
-        "contracts/device-replacement.md:507",
-        "contracts/device-replacement.md:535",
-        "contracts/device-replacement.md:820",
-        "contracts/device-replacement.md:881",
-        "contracts/device-replacement.md:914",
-        "orchestration/connect.yaml:4250",
+        "contracts/device-replacement.md:304",
+        "contracts/device-replacement.md:342",
+        "contracts/device-replacement.md:466",
+        "contracts/device-replacement.md:513",
+        "contracts/device-replacement.md:541",
+        "contracts/device-replacement.md:852",
+        "contracts/device-replacement.md:913",
+        "contracts/device-replacement.md:946",
+        "orchestration/connect.yaml:4476",
         "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
         "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:981",
-        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1583",
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1557",
         "crates/connect-durable/src/operations.rs:101",
         "crates/connect-durable/src/movement_ledger/write.rs:63",
         "crates/connect-durable/src/movement_ledger/write.rs:179",
@@ -539,7 +539,7 @@
         "crates/connect-service/src/canonical_media/owner_setup.rs:14",
         "crates/connect-service/src/canonical_media/owner_setup.rs:31",
         "crates/connect-service/src/session_runtime/durable_admission.rs:49",
-        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:418",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:421",
         "crates/connect-service/src/session_runtime/membership_journal/replacement.rs:115"
       ],
       "variants": [
@@ -826,14 +826,14 @@
         "handoff"
       ],
       "refs": [
-        "orchestration/connect.yaml:2834",
-        "orchestration/connect.yaml:7781",
-        "orchestration/connect.yaml:7809",
-        "orchestration/connect.yaml:4778",
-        "contracts/connect-transitions.md:193",
-        "contracts/connect-transitions.md:215",
-        "contracts/connect-transitions.md:153",
-        "contracts/connect-transitions.md:263",
+        "orchestration/connect.yaml:3060",
+        "orchestration/connect.yaml:8007",
+        "orchestration/connect.yaml:8035",
+        "orchestration/connect.yaml:5004",
+        "contracts/connect-transitions.md:196",
+        "contracts/connect-transitions.md:218",
+        "contracts/connect-transitions.md:156",
+        "contracts/connect-transitions.md:266",
         "crates/connect-store/src/transitions/consultation_source/join.rs:362",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:10",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:39",
@@ -896,8 +896,8 @@
         "contracts/connect-transitions.md:56",
         "contracts/connection-handoff.md:71",
         "contracts/connection-handoff.md:85",
-        "orchestration/connect.yaml:4288",
-        "orchestration/connect.yaml:4420",
+        "orchestration/connect.yaml:4514",
+        "orchestration/connect.yaml:4646",
         "contracts/connect-operations.md:50"
       ],
       "variants": [
@@ -945,9 +945,9 @@
         "end"
       ],
       "refs": [
-        "orchestration/connect.yaml:2888",
-        "orchestration/connect.yaml:2938",
-        "orchestration/connect.yaml:3011"
+        "orchestration/connect.yaml:3114",
+        "orchestration/connect.yaml:3164",
+        "orchestration/connect.yaml:3237"
       ],
       "variants": [
         {
@@ -999,9 +999,9 @@
       ],
       "refs": [
         "contracts/connect-audiences.md:9",
-        "contracts/connect-events.md:98",
-        "orchestration/connect.yaml:3126",
-        "orchestration/connect.yaml:8584"
+        "contracts/connect-events.md:126",
+        "orchestration/connect.yaml:3352",
+        "orchestration/connect.yaml:8810"
       ],
       "variants": [
         {
@@ -1039,10 +1039,10 @@
         "external"
       ],
       "refs": [
-        "contracts/connect-operations.md:133",
-        "contracts/connect-events.md:11",
-        "orchestration/connect.yaml:3178",
-        "orchestration/connect.yaml:3223"
+        "contracts/connect-operations.md:154",
+        "contracts/connect-events.md:14",
+        "orchestration/connect.yaml:3404",
+        "orchestration/connect.yaml:3449"
       ],
       "variants": [
         {
@@ -1068,8 +1068,8 @@
       ],
       "refs": [
         "contracts/connect-uctp.md:199",
-        "orchestration/connect.yaml:3232",
-        "orchestration/connect.yaml:3275"
+        "orchestration/connect.yaml:3458",
+        "orchestration/connect.yaml:3501"
       ],
       "variants": [
         {
@@ -1114,9 +1114,9 @@
         "admin"
       ],
       "refs": [
-        "orchestration/connect.yaml:3364",
-        "orchestration/connect.yaml:3525",
-        "orchestration/connect.yaml:3554",
+        "orchestration/connect.yaml:3590",
+        "orchestration/connect.yaml:3751",
+        "orchestration/connect.yaml:3780",
         "contracts/connect-records.md:28"
       ],
       "variants": [
@@ -1154,8 +1154,8 @@
         "file"
       ],
       "refs": [
-        "orchestration/connect.yaml:3415",
-        "orchestration/connect.yaml:3471",
+        "orchestration/connect.yaml:3641",
+        "orchestration/connect.yaml:3697",
         "contracts/connect-control-v1.md:93",
         "contracts/openapi-attachments.json:244"
       ],
@@ -1191,8 +1191,8 @@
       "refs": [
         "contracts/connect-operations.md:101",
         "contracts/connect-uctp.md:157",
-        "orchestration/connect.yaml:5636",
-        "orchestration/connect.yaml:5662"
+        "orchestration/connect.yaml:5862",
+        "orchestration/connect.yaml:5888"
       ],
       "variants": [
         {
@@ -1237,8 +1237,8 @@
       "refs": [
         "contracts/native-signals-profile.md:41",
         "contracts/native-signals-profile.md:233",
-        "orchestration/connect.yaml:5809",
-        "orchestration/connect.yaml:5863",
+        "orchestration/connect.yaml:6035",
+        "orchestration/connect.yaml:6089",
         "contracts/native-signals-profile.md:475",
         "contracts/native-signals-profile.md:500",
         "crates/connect-store/src/session_signal.rs:347",
@@ -1298,8 +1298,8 @@
       ],
       "refs": [
         "contracts/connect-operations.md:14",
-        "contracts/connect-events.md:13",
-        "contracts/connect-audiences.md:31"
+        "contracts/connect-events.md:16",
+        "contracts/connect-audiences.md:41"
       ],
       "variants": [
         {
@@ -1319,8 +1319,8 @@
       ],
       "refs": [
         "contracts/connect-events.md:7",
-        "contracts/connect-events.md:20",
-        "contracts/connect-events.md:71"
+        "contracts/connect-events.md:23",
+        "contracts/connect-events.md:94"
       ],
       "variants": [
         {
@@ -1340,9 +1340,9 @@
         "receipt"
       ],
       "refs": [
-        "contracts/connect-operations.md:144",
+        "contracts/connect-operations.md:165",
         "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
-        "orchestration/connect.yaml:8638"
+        "orchestration/connect.yaml:8864"
       ],
       "variants": [
         {
@@ -1363,7 +1363,7 @@
       "refs": [
         "contracts/connect-audiences.md:9",
         "contracts/connect-operations.md:74",
-        "orchestration/connect.yaml:8612"
+        "orchestration/connect.yaml:8838"
       ],
       "variants": [
         {
@@ -1423,11 +1423,11 @@
       ],
       "refs": [
         "contracts/connect-operations.md:74",
-        "contracts/connect-operations.md:108",
+        "contracts/connect-operations.md:129",
         "contracts/connectors/profile-v2.md:65",
-        "contracts/connect-transitions.md:215",
-        "contracts/connect-transitions.md:228",
-        "contracts/device-replacement.md:820"
+        "contracts/connect-transitions.md:218",
+        "contracts/connect-transitions.md:231",
+        "contracts/device-replacement.md:852"
       ],
       "variants": [
         {
@@ -1589,10 +1589,10 @@
         "external"
       ],
       "refs": [
-        "orchestration/connect.yaml:7047",
-        "orchestration/connect.yaml:7103",
-        "orchestration/connect.yaml:7134",
-        "orchestration/connect.yaml:7161",
+        "orchestration/connect.yaml:7273",
+        "orchestration/connect.yaml:7329",
+        "orchestration/connect.yaml:7360",
+        "orchestration/connect.yaml:7387",
         "contracts/connect-operations.md:101"
       ],
       "variants": [

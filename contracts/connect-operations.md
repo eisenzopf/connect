@@ -203,8 +203,10 @@ It settles nothing: the consult operation keeps its state and revision, and no w
 wakes. Show it to the person at once, because the remote may hear their next word.
 Only the agent's own identity gets it, and only with `session.consult` or a permission
 to read the Session. Nobody else learns of the private consultation. It may arrive
-again when the remote has come or gone since. A client that did not get it learns the
-same from the Session's streams and from the consult operation.
+again when the remote has come or gone since. Nothing orders its arrival against the
+restored audio. If no client of the agent was connected, the first one that comes back
+gets it. A client that did not get it learns the same from the Session's streams and from
+the consult operation.
 
 **A refused journal write.** The server keeps the original and its selected
 result when the installation writer refuses to record a settled offer or end.

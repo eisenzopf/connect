@@ -31,8 +31,8 @@ pub(crate) struct AppliedAudience {
     pub receipt: Arc<connect_store::NativeConsultationApplied>,
     /// The server gave this call back itself. Only its record may be missing.
     ended: Option<Arc<connect_store::ConsultationEndApplied>>,
-    /// The agent was told that the call returns, and whether the remote is there.
-    told: Option<bool>,
+    /// The notice to the agent that the call returns.
+    told: Option<returning::Told>,
     confirmation_carried: bool,
     source_expires_at: i64,
     session_owner: Option<Arc<session_owner::Enrollment>>,
@@ -589,10 +589,16 @@ impl Runtime {
                 return Err(error);
             }
         };
-        self.consultation_audiences
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
+        {
+            let mut audiences = self
+                .consultation_audiences
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let agent = origin.request().connection_id.as_deref();
+            for earlier in audiences.values_mut() {
+                earlier.told.take_if(|told| told.concerns(agent));
+            }
+            audiences.insert(
                 origin.record_id().into(),
                 AppliedAudience {
                     session: sid.as_str().into(),
@@ -607,6 +613,7 @@ impl Runtime {
                     confirmation_carried: false,
                 },
             );
+        }
         // Core has switched. A failed record cannot undo that. The Session may
         // answer at once that somebody was lost, so what a restore needs is
         // kept first.

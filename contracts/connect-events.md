@@ -31,6 +31,26 @@ membership epoch and operation and recipient ceilings. Require an authorized sna
 resync on a changed ceiling, unknown order, position below the retained floor or beyond
 the restored high watermark. Use fresh request IDs and current grants on every replay.
 
+## Who is alone
+
+In a snapshot, the `session_participant` item of a Participant carries `alone: true`
+while nobody else is connected to that Session in public. Otherwise the field is
+absent, which means the same as `false`. It clears when somebody joins.
+
+- The live Session answers for every snapshot. The value is never stored, counted or
+  sent as an event. The journal facts `session_participant_joined` and
+  `session_participant_left` tell a client when to read again.
+- Only a reader who may see that Participant's item can see the field.
+- It counts public connections and nothing else. A private consultation changes
+  nothing: a customer on hold is not alone, and an agent whose customer has hung up is
+  shown as alone while they still talk to a consultant. The field can't tell anybody
+  that a private talk is going on.
+
+This breaks clients built before December 24, 2026. The item's fields are a closed set,
+so an older Rust, TypeScript or Python SDK refuses a snapshot that carries it. Snapshot
+readers over HTTP have no negotiation that could hide it from them. Connect is
+pre-alpha, so the SDKs change together with the server.
+
 ## Session start
 
 Initial activation requires a current ready public Connection for every accepted

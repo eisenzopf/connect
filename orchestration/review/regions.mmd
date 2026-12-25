@@ -1,4 +1,4 @@
-%% Model SHA-256 d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722
+%% Model SHA-256 d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -123,6 +123,8 @@ flowchart TD
     r3s2 -->|"ORCH-REPLACE/preparation-refused"| r3s0
     r3s2 -->|"ORCH-REPLACE/preparation-withdrawn"| r3s0
     r3s2 -->|"ORCH-REPLACE/preparation-expired"| r3s0
+    r3s0 -->|"ORCH-HANDOFF/begin-linked-heard"| r3s1
+    r3s0 -->|"ORCH-HANDOFF/begin-linked-ephemeral-heard"| r3s2
   end
   subgraph r4["Connection.transport"]
     start4((Start))
@@ -350,6 +352,7 @@ flowchart TD
     r10s1 -->|"ORCH-REPLACE/preparation-refused"| r10s0
     r10s1 -->|"ORCH-REPLACE/preparation-withdrawn"| r10s0
     r10s1 -->|"ORCH-REPLACE/preparation-expired"| r10s0
+    r10s0 -->|"ORCH-HANDOFF/begin-linked-ephemeral-heard"| r10s1
   end
   subgraph r11["Participant.appearance"]
     start11((Start))
@@ -497,6 +500,8 @@ flowchart TD
     r16s4 -->|"ORCH-RETURN/restored-with-agent-consultant-gone"| r16s0
     r16s4 -->|"ORCH-RETURN/restored-remote-alone"| r16s0
     r16s4 -->|"ORCH-RETURN/restored-remote-alone-consultant-gone"| r16s0
+    r16s3 -->|"ORCH-HANDOFF/begin-linked-heard"| r16s7
+    r16s3 -->|"ORCH-HANDOFF/begin-linked-ephemeral-heard"| r16s7
   end
   subgraph r17["Session.engagement"]
     start17((Start))
@@ -537,6 +542,10 @@ flowchart TD
     r17s2 -->|"ORCH-CONSULT/hold-end-failed"| r17s5
     r17s3 -->|"ORCH-CONSULT/hold-end-failed"| r17s5
     r17s4 -->|"ORCH-CONSULT/hold-end-failed"| r17s5
+    r17s1 -->|"ORCH-HANDOFF/switch-lost"| r17s5
+    r17s2 -->|"ORCH-HANDOFF/switch-lost"| r17s5
+    r17s3 -->|"ORCH-HANDOFF/switch-lost"| r17s5
+    r17s4 -->|"ORCH-HANDOFF/switch-lost"| r17s5
   end
   subgraph r18["Session.permit"]
     start18((Start))

@@ -21,6 +21,8 @@ const RECONCILIATION_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-reconciliation.yaml");
 const BEFORE_PARTY_GONE_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-party-gone.yaml");
+const BEFORE_HEARD_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-handoff-heard.yaml");
 const BEFORE_CONTACT_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-contact-pairing.yaml");
 const BEFORE_ABORT_APPLIED_V3: &[u8] =
@@ -195,6 +197,7 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let contact_base = sha(BEFORE_CONTACT_V3);
     let abort_base = sha(BEFORE_ABORT_APPLIED_V3);
     let party_gone_base = sha(BEFORE_PARTY_GONE_V3);
+    let heard_base = sha(BEFORE_HEARD_V3);
     assert_ne!(prior, three);
     assert_ne!(original_three, three);
     assert_ne!(one, two);
@@ -221,6 +224,7 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             (3, contact_base.as_str()),
             (3, abort_base.as_str()),
             (3, party_gone_base.as_str()),
+            (3, heard_base.as_str()),
         ]
     );
     assert!(supports_native_handoff_recovery(1, &one));
@@ -249,7 +253,12 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             assert!(catalog.predecessors(3, &abort_base).is_err());
             let before_party_gone: Value = serde_json::from_slice(BEFORE_PARTY_GONE_V3).unwrap();
             assert_superset(&before_abort, &before_party_gone, &BTreeSet::new());
-            assert_superset(&before_party_gone, &active, &BTreeSet::new());
+            let before_heard: Value = serde_json::from_slice(BEFORE_HEARD_V3).unwrap();
+            assert_superset(&before_party_gone, &before_heard, &BTreeSet::new());
+            assert_superset(&before_heard, &active, &BTreeSet::new());
+            assert!(supports_native_handoff_recovery(3, &heard_base));
+            assert!(!supports_native_handoff_recovery(2, &heard_base));
+            assert!(catalog.predecessors(3, &heard_base).is_err());
             assert!(supports_native_handoff_recovery(3, &party_gone_base));
             assert!(!supports_native_handoff_recovery(2, &party_gone_base));
             assert!(catalog.predecessors(3, &party_gone_base).is_err());

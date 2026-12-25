@@ -1817,7 +1817,32 @@
     "ORCH-OPERATION/contact-miss-5",
     "ORCH-OPERATION/contact-verify",
     "ORCH-OPERATION/contact-expire",
-    "ORCH-OPERATION/contact-revoke"
+    "ORCH-OPERATION/contact-revoke",
+    "ORCH-OPERATION/abort-applied",
+    "ORCH-CONSULT/reservation-refused",
+    "ORCH-CONSULT/anyone-gone-reserving",
+    "ORCH-CONSULT/anyone-gone-preparing",
+    "ORCH-CONSULT/applied-parties-present",
+    "ORCH-CONSULT/applied-party-gone",
+    "ORCH-CONSULT/party-gone",
+    "ORCH-CONSULT/handoff-unpublished-parties-present",
+    "ORCH-CONSULT/handoff-unpublished-party-gone",
+    "ORCH-CONSULT/remote-fenced-closing",
+    "ORCH-CONSULT/candidate-isolated",
+    "ORCH-CONSULT/hold-ended",
+    "ORCH-CONSULT/hold-ended-remote-alone",
+    "ORCH-CONSULT/isolation-failed",
+    "ORCH-CONSULT/hold-end-failed",
+    "ORCH-CONSULT/move-settled-remote-alone",
+    "ORCH-RETURN/refused-parties-present",
+    "ORCH-RETURN/refused-party-gone",
+    "ORCH-RETURN/restored-with-agent",
+    "ORCH-RETURN/restored-with-agent-consultant-gone",
+    "ORCH-RETURN/restored-remote-alone",
+    "ORCH-RETURN/restored-remote-alone-consultant-gone",
+    "ORCH-HANDOFF/begin-linked-heard",
+    "ORCH-HANDOFF/begin-linked-ephemeral-heard",
+    "ORCH-HANDOFF/switch-lost"
   ],
   "RUST": [
     "Rust/RequestOptions.new",
@@ -2972,7 +2997,8 @@
     "Citation/contracts/connect-events.md:39",
     "Citation/contracts/connect-events.md:98",
     "Citation/contracts/connect-events.md:103",
-    "Section/connect-events.md/131"
+    "Section/connect-events.md/131",
+    "Section/connect-events.md/29"
   ],
   "C007": [
     "CSEC-connect-media-v2-000",
@@ -3002,7 +3028,9 @@
     "Section/connect-operations.md/144",
     "Section/connect-operations.md/166",
     "Citation/contracts/connect-operations.md:70",
-    "Citation/contracts/connect-operations.md:133"
+    "Citation/contracts/connect-operations.md:133",
+    "Section/connect-operations.md/343",
+    "Section/connect-operations.md/363"
   ],
   "C010": [
     "CSEC-connect-records-000",
@@ -3036,7 +3064,8 @@
     "Citation/contracts/connect-transitions.md:128",
     "Citation/contracts/connect-transitions.md:130",
     "Section/connect-transitions.md/338",
-    "Citation/contracts/connect-transitions.md:338"
+    "Citation/contracts/connect-transitions.md:338",
+    "Section/connect-transitions.md/361"
   ],
   "C014": [
     "CSEC-connect-uctp-000",
@@ -3065,7 +3094,9 @@
     "CSEC-connection-handoff-004",
     "Citation/contracts/connection-handoff.md:12",
     "Citation/contracts/connection-handoff.md:63",
-    "Citation/contracts/connection-handoff.md:71"
+    "Citation/contracts/connection-handoff.md:71",
+    "Section/connection-handoff.md/107",
+    "Citation/contracts/connection-handoff.md:107"
   ],
   "C016": [
     "CSEC-connectors-contribution-kit-v2-000"
@@ -6677,7 +6708,8 @@
     "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/code/enum/13",
     "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/category/enum/9",
     "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/category/enum/10",
-    "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/category/enum/11"
+    "Field/openapi-application-http/components/schemas/AdmissionProblem/properties/category/enum/11",
+    "Field/openapi-application-http/components/schemas/Output_SessionAppearance/properties/alone"
   ],
   "C125": [
     "API/openapi-attachments/attachmentsAndReceiptsControl",
@@ -8831,7 +8863,8 @@
     "Field/openapi-events/components/schemas/Response/properties/result/oneOf/0",
     "Field/openapi-events/components/schemas/Response/properties/result/oneOf/1",
     "Field/openapi-events/components/schemas/Response/properties/result/oneOf/0/properties/Ok",
-    "Field/openapi-events/components/schemas/Response/properties/result/oneOf/1/properties/Err"
+    "Field/openapi-events/components/schemas/Response/properties/result/oneOf/1/properties/Err",
+    "Field/openapi-events/components/schemas/Appearance/properties/alone"
   ],
   "C131": [
     "API/openapi-incoming-contacts/incomingContactCommand",
@@ -10106,7 +10139,9 @@
     "CSEC-private-consultation-002",
     "CSEC-private-consultation-003",
     "CSEC-private-consultation-004",
-    "CSEC-private-consultation-005"
+    "CSEC-private-consultation-005",
+    "Section/private-consultation.md/103",
+    "Section/private-consultation.md/180"
   ],
   "C142": [
     "Item/schemas/enrollment-1.schema/$schema",
@@ -11811,7 +11846,29 @@
     "events/contact.present.match",
     "events/contact.present.miss",
     "events/contact.present.expired",
-    "events/contact.revoke"
+    "events/contact.revoke",
+    "events/consult.reserve-refused",
+    "events/consult.party-gone:before-switch",
+    "events/consult.applied:parties-present",
+    "events/consult.applied:party-gone",
+    "events/consult.party-gone",
+    "events/consult.handoff-unpublished:parties-present",
+    "events/consult.handoff-unpublished:party-gone",
+    "events/consult.candidate-isolated",
+    "events/consult.hold-ended",
+    "events/consult.hold-ended:remote-alone",
+    "events/consult.candidate-isolation-failed",
+    "events/consult.hold-end-failed",
+    "events/consult.move-settled:remote-alone",
+    "events/return.refused:parties-present",
+    "events/return.refused:party-gone",
+    "events/return.applied:with-agent",
+    "events/return.applied:with-agent-consultant-gone",
+    "events/return.applied:remote-alone",
+    "events/return.applied:remote-alone-consultant-gone",
+    "events/session.handoff:linked-heard",
+    "events/session.handoff:linked-ephemeral-heard",
+    "events/handoff.switch-lost"
   ],
   "GRD": [
     "guards/currentAuthority",
@@ -11886,7 +11943,16 @@
     "guards/pairingMiss",
     "guards/pairingLive",
     "guards/pairingExpired",
-    "guards/pairingWindow"
+    "guards/pairingWindow",
+    "guards/partyGone",
+    "guards/partiesPresent",
+    "guards/anyoneGone",
+    "guards/consultantGone",
+    "guards/consultantPresent",
+    "guards/remoteAlone",
+    "guards/notRemoteAlone",
+    "guards/holdEndedHere",
+    "guards/privateAudioHeard"
   ],
   "EFF": [
     "effects/journal.create",
@@ -12063,7 +12129,16 @@
     "facts/pairingMatch",
     "facts/pairingMiss",
     "facts/pairingDeadline",
-    "facts/pairingLatestDeadline"
+    "facts/pairingLatestDeadline",
+    "facts/partyGone",
+    "facts/partiesPresent",
+    "facts/anyoneGone",
+    "facts/consultantGone",
+    "facts/consultantPresent",
+    "facts/remoteAlone",
+    "facts/notRemoteAlone",
+    "facts/holdEndedHere",
+    "facts/privateAudioHeard"
   ],
   "TYPE": [
     "types/token",
@@ -13788,7 +13863,8 @@
     "crates/connect-service/src/canonical_capability_delivery.rs#Runtime::publish_capability",
     "crates/connect-service/src/canonical_capability_delivery.rs#Policy::acquire_body",
     "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs#Subject<'a>::resident_grant",
-    "crates/connect-orchestration/src/typed/signal.rs#select"
+    "crates/connect-orchestration/src/typed/signal.rs#select",
+    "crates/connect-service/src/session_runtime/offer_journal/delivery.rs#Open::retire_with"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

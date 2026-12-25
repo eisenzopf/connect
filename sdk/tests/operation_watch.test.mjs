@@ -43,6 +43,13 @@ test('replies, journal hints and full records are left to their owners',()=>{
  for(const frame of [notice('move',{in_reply_to:'r'}),notice('move',{},{journal_hint:true}),notice('move',{},{record_id:'record'}),{...notice('move'),type:'session.ended'}])assert.equal(all.accept(frame),false);
  assert.equal(all.accept(notice('nobody-waits')),true);
 });
+test('a returning consultation keeps its news and wakes no waiter of the consult operation',()=>{
+ const all=new OperationWatches(),watch=all.watch('consult');
+ const consultation={state:'returning',connection_id:'agent-browser',remote_continuing:true};
+ assert.equal(all.accept(notice('consult',{},{record_id:'record',state:'completed',consultation})),false);
+ assert.equal(watch.take(),false);
+ watch.close();
+});
 test('a crossed or malformed progress hint cannot release an operation waiter',()=>{
  const all=new OperationWatches(),watch=all.watch('move');
  for(const fields of [{operation_id:'foreign'},{revision:0.5},{revision:-1},{revision:'1'},{state:null},{extra:'unknown'}]){

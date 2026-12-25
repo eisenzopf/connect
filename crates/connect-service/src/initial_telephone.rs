@@ -562,6 +562,18 @@ impl Runner {
                 ready,
             )
             .await;
+        // A phone that no longer answers takes its time to confirm the BYE.
+        // Whoever stays in the call waits for none of that: the phone is refused
+        // every packet, leaves the call's audio and is reported gone first.
+        leg.cancel.cancel();
+        let source = leg.signal.origin().source();
+        let session = SessionId::from_string(source.session_id.clone());
+        runtime
+            .core
+            .detach_session_connection(&session, &leg.connection());
+        if let Err(error) = runtime.consultation_call_ended(source, &leg.connection()) {
+            tracing::warn!(target:"connect_service::initial_telephone",code=%error.code,"The Session was not told that a telephone call has ended");
+        }
         let cleanup = self.adapter.end(leg.connection(), EndReason::Normal).await;
         let _ = runtime
             .core
@@ -577,11 +589,6 @@ impl Runner {
         })
         .await;
         runtime.media.remove_initial_telephone(&leg);
-        if let Err(error) =
-            runtime.consultation_call_ended(leg.signal.origin().source(), &leg.connection())
-        {
-            tracing::warn!(target:"connect_service::initial_telephone",code=%error.code,"The Session was not told that a telephone call has ended");
-        }
         if cleanup.is_err() && !observer.confirmed_local_absence() {
             return Err(Error::new(
                 "reconciliation-required",

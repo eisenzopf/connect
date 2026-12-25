@@ -2546,6 +2546,10 @@
               "left",
               "removed"
             ]
+          },
+          "alone": {
+            "type": "boolean",
+            "description": "True while this Participant is the only one connected to the Session in public, and absent otherwise. A private consultation never changes it. Read from the live Session for this snapshot; it is never an event or a stored fact."
           }
         },
         "required": [

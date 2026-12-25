@@ -133,6 +133,11 @@ pub(super) async fn exercise(
         .await;
         return;
     }
+    if ending == Ending::PhoneOutOfReach {
+        #[cfg(feature = "test-support")]
+        out_of_reach(f, peer, clients, &phone, &selected_phone, public_media).await;
+        return;
+    }
 
     let source_key = f
         .server
@@ -699,6 +704,70 @@ async fn refreshed(
 
 /// The person hangs up the private call and keeps their public one. The server
 /// ends the consultation itself: everybody hears everybody again.
+async fn revoke_phone(f: &Fixture, selected: &Value) {
+    let source = selected
+        .get("endpoint_credential_id")
+        .unwrap_or(&selected["route_credential_id"])
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = f.server.store.clone();
+    let admin = store.authenticate(&f.admin).unwrap();
+    tokio::task::spawn_blocking(move || store.revoke(&admin, &source))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// The caller and the agent talk again while the BYE is still on its way, and
+/// what the phone goes on sending reaches neither of them.
+#[cfg(feature = "test-support")]
+async fn out_of_reach(
+    f: &Fixture,
+    peer: &PeerSip,
+    clients: &mut Vec<Peer>,
+    phone: &str,
+    selected: &Value,
+    public_media: Option<std::net::SocketAddr>,
+) {
+    peer.unreachable
+        .store(true, std::sync::atomic::Ordering::Release);
+    let revoked = tokio::time::Instant::now();
+    revoke_phone(f, selected).await;
+    while installed_private_endpoints(f) != 0 {
+        assert!(
+            revoked.elapsed() < Duration::from_secs(5),
+            "the caller waits for the BYE"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eprintln!("PRIVATE_SIP_OUT_OF_REACH_BACK_AFTER {:?}", revoked.elapsed());
+    probe(clients, 1, &[0], "caller-after-the-phone-was-lost").await;
+    let still_ending = LiveCalls::new(f)
+        .query_row(
+            "SELECT state<>'retired' FROM current_native_connections WHERE id=?1",
+            [phone],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(still_ending, "the BYE was confirmed, so this proves nothing");
+    let byes = |peer: &PeerSip| {
+        let methods = peer.methods.lock().unwrap();
+        methods.iter().filter(|m| **m == Method::Bye).count()
+    };
+    assert!(byes(peer) > 0, "the phone was not hung up");
+    let private_media = *peer.media_target.lock().unwrap();
+    for target in [private_media, public_media] {
+        *peer.media_target.lock().unwrap() = target;
+        assert_eq!(
+            marked(peer, clients).await,
+            vec![0, 0],
+            "the lost phone is still heard"
+        );
+    }
+    assert_eq!(peer.unique(), 2, "somebody was called again");
+}
+
 async fn gone_from_the_telephone(
     f: &Fixture,
     peer: &PeerSip,

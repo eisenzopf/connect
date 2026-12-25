@@ -58,6 +58,14 @@ async fn production_private_sip_candidate_hanging_up_gives_the_call_back() {
     exercise_admission("EdDSA", true, Ending::PhoneHangsUp, false).await;
 }
 
+/// The consulted colleague loses their right and their phone is out of reach, so
+/// it never confirms that it was hung up. The caller doesn't wait for that.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back() {
+    exercise_admission("EdDSA", true, Ending::PhoneOutOfReach, false).await;
+}
+
 /// What ends the private pair once its audio is established.
 #[derive(Clone, Copy, PartialEq)]
 enum Ending {
@@ -71,6 +79,8 @@ enum Ending {
         listens: bool,
     },
     PhoneHangsUp,
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+    PhoneOutOfReach,
 }
 
 async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> {
@@ -312,7 +322,12 @@ async fn exercise_admission(algorithm: &str, complete: bool, ending: Ending, lat
         .await
     };
     let held_revision = stream_revision(&f, &held.id);
-    let selection = json!({"subscriptions":[{"from_participant":phone.clone(),"kinds":["audio"]}]});
+    // Without the telephone these two browsers have only each other.
+    let mut heard = vec![json!({"from_participant":phone.clone(),"kinds":["audio"]})];
+    if ending == Ending::PhoneOutOfReach {
+        heard.push(json!({"from_participant":own.clone(),"kinds":["audio"]}));
+    }
+    let selection = json!({"subscriptions":heard});
     if late {
         let response = held
             .client
@@ -493,7 +508,18 @@ async fn exercise_admission(algorithm: &str, complete: bool, ending: Ending, lat
         for p in &mut clients {
             p.client.close();
         }
-        f.server.shutdown().await.unwrap();
+        let stopped = f.server.shutdown().await;
+        if ending == Ending::PhoneOutOfReach {
+            // Nobody confirmed the BYE, and the shutdown says so. It does not
+            // pretend that the call to that phone has ended.
+            let error = stopped.unwrap_err().to_string();
+            assert!(
+                error.contains("Initial telephone drain includes unconfirmed work"),
+                "{error}"
+            );
+            return;
+        }
+        stopped.unwrap();
         return;
     }
     let kinds: (String, String) = db.query_row(

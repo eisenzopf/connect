@@ -9,6 +9,15 @@ use super::*;
 use crate::runtime_membership::topology::attempts::control as native_control;
 pub(crate) use connect_orchestration::typed::connection_selection::SessionConsultation as Floor;
 
+/// What a new return or handoff has to know about the consultation it names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Standing {
+    pub floor: Floor,
+    /// Connect has decoded audio from the consultant in this private audience.
+    /// Silence later, a mute or a device move does not take that back.
+    pub heard: bool,
+}
+
 /// One attempt by its own evidence. Before its first evidence a signed
 /// consultation is only reserved.
 pub(super) fn attempt(previous: Option<&Attempt>) -> Floor {
@@ -86,6 +95,18 @@ pub(crate) fn recorded(c: &Connection, record: &str) -> Result<Option<Floor>> {
         }
         Some((floor, _)) => Some(floor),
     })
+}
+
+/// The same for a command that names this consultation.
+pub(crate) fn named(c: &Connection, record: &str) -> Result<Option<Standing>> {
+    let Some(floor) = recorded(c, record)? else {
+        return Ok(None);
+    };
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let index = owner.private_executions.get().ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(err)?;
+    let heard = state.attempt(record).is_some_and(|a| a.decoded);
+    Ok(Some(Standing { floor, heard }))
 }
 
 #[cfg(test)]
@@ -237,6 +258,7 @@ mod tests {
             event_applied_witness: true,
             event_binding_matches_fact_binding: true,
             fact_private_scope: true,
+            fact_private_audio_heard: true,
             fact_current_authority: true,
             fact_reserved_capacity: true,
             fact_allowed_overlap: true,
@@ -284,7 +306,7 @@ mod tests {
                 ),
                 (
                     "handoff",
-                    Event::SessionHandoffLinked,
+                    Event::SessionHandoffLinkedHeard,
                     &["journal.reserveMoveAndOutbox"],
                 ),
                 (

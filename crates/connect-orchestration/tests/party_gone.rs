@@ -338,6 +338,7 @@ fn closing_and_lifting_accept_no_command() {
         event_revision: Some(1),
         fact_revision: Some(1),
         fact_private_scope: true,
+        fact_private_audio_heard: true,
         fact_reserved_capacity: true,
         fact_allowed_overlap: true,
         fact_transfer_scope: true,
@@ -349,8 +350,8 @@ fn closing_and_lifting_accept_no_command() {
         Event::SessionConsult,
         Event::SessionConsultDurable,
         Event::SessionConsultReturn,
-        Event::SessionHandoffLinked,
-        Event::SessionHandoffLinkedEphemeral,
+        Event::SessionHandoffLinkedHeard,
+        Event::SessionHandoffLinkedEphemeralHeard,
     ] {
         for talk in [Talk::Closing, Talk::Lifting] {
             let refused = step(at(talk), event, &everything).unwrap_err();
@@ -452,5 +453,72 @@ fn the_shut_off_and_the_restore_keep_their_order() {
         let (next, row) = step(at(talk), Event::ConsultRemoteFenced, &yes).unwrap();
         assert_eq!(next, at(talk));
         assert_eq!(row.effects, [Effect::AuthorityFenceConnection]);
+    }
+}
+
+/// A colleague whom nobody has heard gets no call, but the customer can always
+/// come back to the agent.
+#[test]
+fn a_silent_consultation_can_return_and_can_not_be_handed_off() {
+    let silent = GuardValues {
+        fact_current_authority: true,
+        event_revision: Some(1),
+        fact_revision: Some(1),
+        fact_private_scope: true,
+        fact_reserved_capacity: true,
+        fact_allowed_overlap: true,
+        fact_transfer_scope: true,
+        event_now: Some(0),
+        fact_prepare_deadline: Some(1),
+        ..GuardValues::default()
+    };
+    let private = State {
+        session_consultation: Talk::Private,
+        session_engagement: Call::Active,
+        ..State::default()
+    };
+    for event in [
+        Event::SessionHandoffLinkedHeard,
+        Event::SessionHandoffLinkedEphemeralHeard,
+    ] {
+        let refused = step(private, event, &silent).unwrap_err();
+        assert_eq!(refused, Refusal::GuardRejected("privateAudioHeard"));
+        let heard = GuardValues {
+            fact_private_audio_heard: true,
+            ..silent
+        };
+        let (next, _) = step(private, event, &heard).unwrap();
+        assert_eq!(next.session_consultation, Talk::Committing);
+    }
+    let (next, _) = step(private, Event::SessionConsultReturn, &silent).unwrap();
+    assert_eq!(next.session_consultation, Talk::Restoring);
+}
+
+/// Nobody can say who is connected after a switch that crashed half way.
+#[test]
+fn a_handoff_whose_switch_is_lost_ends_the_session_once() {
+    let ours = GuardValues {
+        event_custody_matches_fact_custody: true,
+        ..GuardValues::default()
+    };
+    let event = Event::HandoffSwitchLost;
+    for engagement in [Call::Inviting, Call::Negotiating, Call::Active, Call::Grace] {
+        for talk in [Talk::Public, Talk::Committing] {
+            let from = State {
+                session_consultation: talk,
+                session_engagement: engagement,
+                ..State::default()
+            };
+            assert!(step(from, event, &GuardValues::default()).is_err());
+            let (next, row) = step(from, event, &ours).unwrap();
+            assert_eq!(next.session_engagement, Call::Ending);
+            assert_eq!(next.session_consultation, talk);
+            assert_eq!(
+                row.effects,
+                [Effect::AuthorityFenceSession, Effect::ExecutorJoinSession]
+            );
+            let again = step(next, event, &ours).unwrap_err();
+            assert_eq!(again, Refusal::OutOfState);
+        }
     }
 }

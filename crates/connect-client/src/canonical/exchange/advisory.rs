@@ -26,7 +26,49 @@ fn rows(value: &Value, fields: &[&str]) -> bool {
         .is_some_and(|array| array.iter().all(|row| only(row, fields)))
 }
 
+/// The server gave the call back after a private consultation. The typed SDK has
+/// no reader for this news. It settles nothing, so nobody waits for it either.
+fn returning(frame: &Envelope) -> bool {
+    let original = frame.original();
+    let p = &original["payload"];
+    frame.kind() == "operation.updated"
+        && frame.scope(Scope::Reply).is_none()
+        && frame.expected_revision().is_none()
+        && only(
+            original,
+            &[
+                "v",
+                "type",
+                "id",
+                "ts",
+                "cid",
+                "sid",
+                "operation_id",
+                "payload",
+                "signature",
+            ],
+        )
+        && only(
+            p,
+            &[
+                "operation_id",
+                "record_id",
+                "state",
+                "revision",
+                "consultation",
+            ],
+        )
+        && only(
+            &p["consultation"],
+            &["state", "connection_id", "remote_continuing"],
+        )
+        && p["consultation"]["state"] == "returning"
+}
+
 pub(super) fn consumed(frame: &Envelope) -> bool {
+    if returning(frame) {
+        return true;
+    }
     if frame.scope(Scope::Reply).is_some()
         || frame.scope(Scope::Operation).is_some()
         || frame.expected_revision().is_some()

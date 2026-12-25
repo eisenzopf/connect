@@ -75,6 +75,7 @@ fn commit(id: &str) -> Commit {
         authorized: true,
         overlap: true,
         capacity: true,
+        heard: true,
     }
 }
 fn give_back(id: &str) -> Report {
@@ -773,6 +774,7 @@ fn yaml_198_to_200_and_272_a_handoff_out_of_the_consultation() {
         change(|h| h.overlap = false),
         change(|h| h.capacity = false),
         change(|h| h.deadline = 0),
+        change(|h| h.heard = false),
         change(|h| h.to = p("supervisor")),
         change(|h| h.engagement = crate::SessionEngagement::Grace),
     ] {
@@ -787,7 +789,7 @@ fn yaml_198_to_200_and_272_a_handoff_out_of_the_consultation() {
         .book
         .report(&call.session, &o("k"), Report::Handoff(commit("pass")))
         .unwrap();
-    assert_eq!(done[0].row.id, "ORCH-HANDOFF/begin-linked");
+    assert_eq!(done[0].row.id, "ORCH-HANDOFF/begin-linked-heard");
     // The same row opens the move. Its regions go to the move's owner.
     assert_eq!(done[0].state.connection_selection, Selection::Reserving);
     assert!(call.send(Report::HandoffPublished(o("other"))).is_err());
@@ -800,7 +802,7 @@ fn yaml_198_to_200_and_272_a_handoff_out_of_the_consultation() {
     live.durable = false;
     assert_eq!(
         call.ok(Report::Handoff(live)),
-        ["ORCH-HANDOFF/begin-linked-ephemeral"]
+        ["ORCH-HANDOFF/begin-linked-ephemeral-heard"]
     );
     assert_eq!(
         call.ok(Report::HandoffPublished(o("live"))),
@@ -846,7 +848,7 @@ fn yaml_204_and_205_a_successor_revoked_at_the_cut() {
         for device in ["a", "b"] {
             s.set_floor(&c(device), Some(Floor::Private(o("k"))));
         }
-        s.admit(MoveRequest {
+        let request = MoveRequest {
             engagement: Active,
             expected_revision: 1,
             original: o("pass"),
@@ -864,8 +866,8 @@ fn yaml_204_and_205_a_successor_revoked_at_the_cut() {
             drain: None,
             durable: false,
             successor_may_receive: BTreeSet::from([c("r")]),
-        })
-        .unwrap();
+        };
+        s.admit_move(request, Some((&o("k"), true))).unwrap();
         // Before the cut there is nothing that could have been switched.
         let revoked = || Report::HandoffRevokedAtCut(o("pass"));
         assert_eq!(call.send(revoked()), Err(Refusal::OutOfState));
@@ -1323,4 +1325,47 @@ fn a_report_follows_a_finished_device_move_by_itself() {
     call.ok(prepared);
     assert_eq!(call.at(), Some(At::Publishing));
     assert!(call.book.get(&o("k")).unwrap().holds(&c("a9")));
+}
+
+#[test]
+fn who_is_alone_never_depends_on_a_private_consultation() {
+    let mut s = Session::new(16);
+    for (device, who) in [("r", "customer"), ("a", "agent"), ("b", "consultant")] {
+        s.permit(&p(who), permit(1));
+        s.attach(c(device), p(who)).unwrap();
+    }
+    let flow = |s: &mut Session, device: &str, who: &str| {
+        let generation = s.attachment(&c(device)).unwrap().generation;
+        s.public_flow(&c(device), &p(who), 1, generation)
+    };
+    let alone = |s: &Session| {
+        s.alone()
+            .map(|(who, epoch)| (who.as_str().to_owned(), epoch))
+    };
+    // Being invited or attached is not being heard and seen.
+    assert_eq!(alone(&s), None);
+    flow(&mut s, "r", "customer").unwrap();
+    assert_eq!(alone(&s), Some(("customer".into(), 1)));
+    // It clears as soon as somebody joins.
+    flow(&mut s, "a", "agent").unwrap();
+    assert_eq!(alone(&s), None);
+    s.set_floor(&c("a"), Some(Floor::Private(o("k"))));
+    s.set_floor(&c("b"), Some(Floor::Private(o("k"))));
+    assert!(flow(&mut s, "b", "consultant").is_err());
+    // The customer waits and the agent talks in private: nothing changes.
+    assert_eq!(alone(&s), None);
+    s.detach(&c("a"));
+    // The consultant is still there. Saying so would betray the private talk.
+    assert_eq!(alone(&s), Some(("customer".into(), 1)));
+    s.detach(&c("r"));
+    assert_eq!(alone(&s), None);
+    s.set_floor(&c("b"), None);
+    flow(&mut s, "b", "consultant").unwrap();
+    assert_eq!(alone(&s), Some(("consultant".into(), 1)));
+    // A second device of the same person is not company.
+    s.attach(c("b2"), p("consultant")).unwrap();
+    flow(&mut s, "b2", "consultant").unwrap();
+    assert_eq!(alone(&s), Some(("consultant".into(), 1)));
+    s.permit(&p("consultant"), None);
+    assert_eq!(alone(&s), None);
 }

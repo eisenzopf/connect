@@ -85,6 +85,8 @@ pub struct Commit {
     pub authorized: bool,
     pub overlap: bool,
     pub capacity: bool,
+    /// Connect has decoded private audio from the consultant at least once.
+    pub heard: bool,
 }
 
 /// What happened to a consultation. An answer about a return or a handoff
@@ -506,6 +508,7 @@ impl Consultation {
             fact_prepare_deadline: Some(commit.deadline),
             fact_transfer_scope: named,
             fact_private_scope: named && present,
+            fact_private_audio_heard: commit.heard,
             ..GuardValues::default()
         };
         let source = State {
@@ -513,9 +516,9 @@ impl Consultation {
             ..State::default()
         };
         let event = if commit.durable {
-            Event::SessionHandoffLinked
+            Event::SessionHandoffLinkedHeard
         } else {
-            Event::SessionHandoffLinkedEphemeral
+            Event::SessionHandoffLinkedEphemeralHeard
         };
         let done = self.run(source, event, guards)?;
         self.follower = Some(Follower::Handoff(commit.original));

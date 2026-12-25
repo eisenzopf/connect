@@ -570,6 +570,9 @@ impl Runtime {
         let Ok((adapter, _)) = self.telephone_route(&leg.route.policy.route_reference) else {
             return;
         };
+        // Whoever stays in the call does not wait for this phone's BYE.
+        let session = SessionId::from_string(origin.snapshot().session_id.clone());
+        self.core.detach_session_connection(&session, &id);
         if adapter.is_connection_live(&id) {
             let _ = self
                 .core

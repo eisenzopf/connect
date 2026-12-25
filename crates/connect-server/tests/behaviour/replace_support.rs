@@ -375,6 +375,11 @@ pub(crate) struct Call {
     pub(crate) old_handle: u16,
     /// A separate SDK device of the retained identity for public reads.
     pub(crate) observer: CanonicalClientConfig,
+    /// The Participant IDs of the client identity and of the peer identity.
+    #[allow(dead_code)]
+    pub(crate) owner_participant: String,
+    #[allow(dead_code)]
+    pub(crate) peer_participant: String,
 }
 
 pub(crate) async fn call() -> Call {
@@ -534,6 +539,8 @@ pub(crate) async fn call_with(extra: &[&str]) -> Call {
         old,
         old_handle,
         observer,
+        owner_participant: owner_id.clone(),
+        peer_participant: peer_id.clone(),
     }
 }
 
