@@ -314,7 +314,20 @@ impl HandoffSeal {
     ) -> Result<CheckedFacts> {
         let (mut facts, life) = self.route(store, c, native, None, owner)?;
         // A later handoff that leaves this device out ends its phone route too.
+        // That handoff seats the phone again, but no longer names this device.
         attach_audience_keys(native, native, &mut facts.keys);
+        let retained = self.plan["handoff"]["retained"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        if attempts::occupancy::superseded(
+            c,
+            store.runtime_epoch(),
+            native.session_id(),
+            &self.record,
+            retained,
+        )? {
+            return Err(Error::forbidden());
+        }
         let native = native.connection_id();
         if phone.is_some_and(|(phone, receives)| {
             !life.pairs.contains(&if receives {
