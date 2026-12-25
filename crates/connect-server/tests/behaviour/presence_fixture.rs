@@ -68,11 +68,10 @@ fn collaboration() -> Scope {
 /// The grace is installation policy (the same value the server config key
 /// `session_reconnect_grace_seconds` installs), applied before any invitation.
 pub async fn start(grace_seconds: u32) -> Fixture {
-    let f = Fixture::with_native_end_scope("EdDSA", 12).await;
-    f.server
-        .store
-        .configure_session_reconnect_grace(grace_seconds)
-        .unwrap();
+    let f = Fixture::with_native_end_scope("EdDSA", 12)
+        .await
+        .with_reconnect_grace(grace_seconds)
+        .await;
     verify_endpoint(&f, &f.client.identity_id, &f.client.device_id, "source");
     f
 }
@@ -266,6 +265,15 @@ async fn control(client: &mut CanonicalClient) -> Envelope {
 /// Connect a device's media to the Session: offer, answer the server's
 /// callback offer, then send real PCMU so the flow is observed.
 pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection: &str) {
+    offer_device(client, cid, connection).await.unwrap();
+}
+
+/// The same for a device that may be refused. `Err` has the server's answer.
+pub async fn offer_device(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+) -> Result<(), String> {
     let capabilities = json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"});
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -293,12 +301,9 @@ pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection:
         }
         break frame;
     };
-    assert_eq!(
-        answer.kind(),
-        "connection.answer",
-        "{:?}",
-        answer.original()
-    );
+    if answer.kind() != "connection.answer" {
+        return Err(format!("{:?}", answer.original()));
+    }
     assert_eq!(answer.original()["in_reply_to"], request);
     let callback = loop {
         let frame = control(client).await;
@@ -311,12 +316,9 @@ pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection:
         }
         break frame;
     };
-    assert_eq!(
-        callback.kind(),
-        "connection.offer",
-        "{:?}",
-        callback.original()
-    );
+    if callback.kind() != "connection.offer" {
+        return Err(format!("{:?}", callback.original()));
+    }
     let p = &callback.original()["payload"];
     let streams = p["substrate_setup"]["streams"]
         .as_array()
@@ -340,6 +342,7 @@ pub async fn connect_device(client: &mut CanonicalClient, cid: &str, connection:
         .as_u64()
         .unwrap() as u16;
     flow(client, handle).await;
+    Ok(())
 }
 
 /// About 0.6 s of real PCMU datagrams on one stream.

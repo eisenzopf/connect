@@ -1,7 +1,9 @@
-//! End a Session whose handoff stopped after its media switch began. The fence
-//! is taken by whoever noticed. Joining the media and recording the end have a
-//! task of their own, so the end of another call cannot delay them.
-use super::*;
+//! End a Session that the server fenced itself: its handoff stopped after the
+//! media switch began, or nobody came back in time. The fence is taken by
+//! whoever noticed. Joining the media and recording the end have a task of
+//! their own, so the end of another call cannot delay them.
+use super::{reconcile::Fenced, *};
+use crate::session_runtime::terminal::Release;
 use crate::{canonical_consultation::MovementWait, canonical_runtime::Runtime as Server};
 use connect_protocol::Error;
 
@@ -23,7 +25,7 @@ impl Writer {
             _ => false,
         };
         tracing::warn!(target: "connect_service::membership", session = sid, passes,
-            code = refusal.code(), "The end of a half switched Session was refused");
+            code = refusal.code(), "The end of a fenced Session was refused");
         if passes {
             Error::storage()
         } else {
@@ -47,11 +49,8 @@ impl Writer {
             session,
         };
         self.runtime.resolve(&key).is_ok_and(|slot| {
-            // The same interruption again changes nothing.
             self.runtime
-                .turn(slot, tick(self.clock), |s| {
-                    s.interrupt_member_session().is_ok()
-                })
+                .turn(slot, tick(self.clock), |s| s.member_roster_current())
                 .unwrap_or(false)
         })
     }
@@ -92,29 +91,51 @@ impl Server {
             }
             Err(_) => return,
         };
-        if !writer.delivery.interrupted(sid) {
-            return;
-        }
+        self.record_own_end(sid, Fenced::Interrupted(held), release);
+    }
+
+    /// Finish the end of a fenced Session. The first caller owns it.
+    pub(super) fn record_own_end(self: &Arc<Self>, sid: &str, held: Fenced, release: Release) {
         let Ok(executor) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        if !self
+            .membership_writer()
+            .is_ok_and(|writer| writer.delivery.claim_own_end(sid))
+        {
+            return;
+        }
         let (server, sid) = (self.clone(), sid.to_owned());
-        executor.spawn(async move { server.record_half_switched(sid, held, release).await });
+        executor.spawn(async move { server.keep_own_end(sid, held, release).await });
     }
 
-    async fn record_half_switched(
-        self: Arc<Self>,
-        sid: String,
-        held: Interruption,
-        release: crate::session_runtime::terminal::Release,
-    ) {
+    async fn stop_media(self: &Arc<Self>, sid: &str) {
+        let Ok(writer) = self.membership_writer() else {
+            return;
+        };
+        if let Some(view) = writer.views.session(sid) {
+            // Recording the end asks again and reports a refusal.
+            let _ = writer.end_media(self, &view).await;
+        }
+    }
+
+    async fn keep_own_end(self: Arc<Self>, sid: String, held: Fenced, release: Release) {
         let joined = tokio::select! { biased;
             _ = self.stop.cancelled() => return,
-            joined = release.joined() => joined,
+            joined = async {
+                // An offer that outlived its caller may hold the engine's
+                // Session until this ends it.
+                if matches!(held, Fenced::Grace(_)) {
+                    let (_, joined) = tokio::join!(self.stop_media(&sid), release.joined());
+                    joined
+                } else {
+                    release.joined().await
+                }
+            } => joined,
         };
         if joined.is_err() {
             tracing::error!(target: "connect_service::membership", session = sid,
-                "A half switched Session is silent, but its media never confirmed that it stopped");
+                "A fenced Session is silent, but its media never confirmed that it stopped");
             return;
         }
         // Each later try waits for a Store release or commit. No timer.
@@ -130,14 +151,14 @@ impl Server {
                     if writer.delivery.directory(&sid).is_none() {
                         return Ok(());
                     }
-                    let recorded = writer.record_interrupted(&self, &sid, &held).await;
+                    let recorded = writer.record_fenced(&self, &sid, &held).await;
                     recorded.map_err(|refusal| writer.end_refused(&sid, refusal))
                 },
             )
             .await;
         if let Err(error) = recorded {
             tracing::error!(target: "connect_service::membership", session = sid,
-                code = %error.code, "A half switched Session ended without its record");
+                code = %error.code, "A fenced Session ended without its record");
         }
     }
 }
