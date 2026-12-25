@@ -46,6 +46,14 @@ pub struct CanonicalTelephoneConfig {
 }
 /// The shortest interval that RFC 4028 (section 5) allows.
 const MIN_SESSION_INTERVAL_SECONDS: u32 = 90;
+/// The contract allows a question "about every 15 minutes", not much more.
+const MIN_SESSION_CHECK_SECONDS: u32 = 600;
+/// Server tests can't wait that long. The feature is never in a release.
+const SESSION_CHECK_FLOOR: u32 = if cfg!(feature = "test-support") {
+    MIN_SESSION_INTERVAL_SECONDS / 2
+} else {
+    MIN_SESSION_CHECK_SECONDS
+};
 /// RFC 4028 (section 4) advises against offering less than this.
 fn default_session_interval_seconds() -> u32 {
     1800
@@ -54,6 +62,10 @@ fn default_session_interval_seconds() -> u32 {
 /// (connect-operations.md, "Asking a carrier about a phone call").
 fn default_session_check_seconds() -> u32 {
     900
+}
+/// Each question offers twice this time as its own interval, of a day at most.
+fn session_check_allowed(seconds: u32, floor: u32) -> bool {
+    seconds == 0 || (floor..=43_200).contains(&seconds)
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,12 +114,9 @@ impl CanonicalTelephoneConfig {
                 || (MIN_SESSION_INTERVAL_SECONDS..=86_400).contains(&self.session_interval_seconds),
             "A SIP session interval is 0 for none, or 90 to 86400 seconds"
         );
-        // Each question offers twice this time as its own interval.
         anyhow::ensure!(
-            self.session_check_seconds == 0
-                || (MIN_SESSION_INTERVAL_SECONDS / 2..=43_200)
-                    .contains(&self.session_check_seconds),
-            "A SIP session check is 0 for none, or every 45 to 43200 seconds"
+            session_check_allowed(self.session_check_seconds, SESSION_CHECK_FLOOR),
+            "A SIP session check is 0 for none, or every {SESSION_CHECK_FLOOR} to 43200 seconds"
         );
         anyhow::ensure!(
             self.media_port_start >= 1024
@@ -446,6 +455,13 @@ mod tests {
             assert_eq!(
                 config.validate(NativeNetworkProfile::Local, 4).is_ok(),
                 valid,
+                "{seconds}"
+            );
+        }
+        for (seconds, allowed) in [(0, true), (599, false), (600, true), (900, true)] {
+            assert_eq!(
+                session_check_allowed(seconds, MIN_SESSION_CHECK_SECONDS),
+                allowed,
                 "{seconds}"
             );
         }
