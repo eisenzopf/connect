@@ -104,7 +104,7 @@ async fn hang_up(phone: &PeerSip) {
 }
 
 /// The connection of one person or of the phone, as the server records it.
-fn connection_ended(f: &Fixture, connection: &str) -> bool {
+pub(super) fn connection_ended(f: &Fixture, connection: &str) -> bool {
     live_row(
         f,
         "SELECT NOT EXISTS(SELECT 1 FROM current_native_connections
@@ -262,26 +262,19 @@ pub(super) async fn exercise(
                 assert_eq!(heard, 0, "the phone still hears the new agent");
             }
             pause.release();
-            // Without its new agent the call has no current roles to complete
-            // with. The switch itself stays recorded, as for a caller on a device.
-            let wait = wait_state(&f, key, &operation, the_phone_ends);
+            // The switch was made, so it finishes, whoever ended since.
+            let wait = wait_state(&f, key, &operation, true);
             Some(with_live_media(&mut peers, leaves, wait).await)
         }
     };
     with_live_media(&mut peers, leaves, until(|| connection_ended(&f, &ends))).await;
     peers[TAKES].live = the_phone_ends;
 
-    let unfinished = stop.when == When::Switched && !the_phone_ends;
     if stop.when == When::Switched {
         let done = state.unwrap();
         assert_eq!(done.effects.len(), 1);
         assert_eq!(done.effects[0].state, EffectState::Confirmed);
-        let state = if the_phone_ends {
-            OperationState::Completed
-        } else {
-            OperationState::Preparing
-        };
-        assert_eq!(done.state, state, "{done:?}");
+        assert_eq!(done.state, OperationState::Completed, "{done:?}");
     } else {
         // Nobody's audio changed, except that the one who left is gone. After a
         // private talk the two go on talking; with nobody left to consult, the
@@ -305,7 +298,6 @@ pub(super) async fn exercise(
     for peer in &mut peers {
         peer.client.close();
     }
-    // A server that stops says so when a switch it recorded was never completed.
-    let stopped = f.server.shutdown().await;
-    assert_eq!(stopped.is_ok(), !unfinished, "{:?}", stopped.err());
+    // It says so if a switch that it recorded was never completed.
+    f.server.shutdown().await.unwrap();
 }

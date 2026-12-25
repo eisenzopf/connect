@@ -27,6 +27,7 @@ pub(super) use private_scope::{
     require_signal_scope,
 };
 mod selection;
+pub(crate) use selection::appearance;
 mod selector;
 mod signed;
 mod streams;

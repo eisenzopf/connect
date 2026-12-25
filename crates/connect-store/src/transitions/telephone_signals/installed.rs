@@ -153,7 +153,9 @@ impl InstalledTelephoneOrigin {
         let actor = store.native_signal_actor(c, &native)?;
         actor.require(direction.native_permission())?;
         let view = native_read.target();
-        store.require_sip_native_signal(c, &self.facts.connection_id, &native, view, direction)?;
+        // The pair's own membership says who is on this line.
+        let phone_id = &self.facts.connection_id;
+        store.require_sip_native_signal(c, phone_id, &native, view, direction, true)?;
         if !phone.current()
             || !native_read.current()
             || view.publication_suspended

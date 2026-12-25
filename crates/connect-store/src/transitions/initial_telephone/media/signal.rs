@@ -273,6 +273,9 @@ impl Store {
                     TelephoneSignalDirection::ToTelephone
                 }
             },
+            // A private candidate has its own context, checked above.
+            phone.origin().source().is_private_candidate()
+                || phone.origin().source().invited(&view.session.actor),
         )?;
         let actor = self.native_signal_actor(c, &native)?;
         actor.require(match direction {

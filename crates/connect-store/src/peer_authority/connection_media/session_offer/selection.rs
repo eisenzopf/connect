@@ -3,7 +3,7 @@
 use super::*;
 use connect_protocol::{membership::MemberView, native_streams::Command};
 
-fn appearance(original: &MemberView, current: &MemberView) -> bool {
+pub(crate) fn appearance(original: &MemberView, current: &MemberView) -> bool {
     original.active
         && current.active
         && original.conversation_id == current.conversation_id
@@ -81,9 +81,7 @@ impl control::PreparedControl {
         {
             return Ok(None);
         }
-        let invited = appearance(&source.caller, member)
-            || source.audience.iter().any(|peer| appearance(peer, member));
-        if !invited {
+        if !source.invited(member) {
             let c = store.try_connection()?;
             match handed_phone_pair(store, &c, origin, phone.connection_id()) {
                 Ok(Some(_)) => {}

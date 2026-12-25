@@ -120,7 +120,9 @@ pub(super) async fn pressed(
         .collect()
 }
 
-/// One person sends a key to the phone. Whether the phone gets it.
+/// One person sends a key to the phone. Whether the phone gets it. "Busy" says
+/// that nothing was sent. An accepted key can also meet a busy moment on its way
+/// out, before anything was sent, so ask twice more for one that doesn't arrive.
 pub(super) async fn reaches_the_phone(
     phone: &PeerSip,
     peer: &mut Peer,
@@ -134,11 +136,12 @@ pub(super) async fn reaches_the_phone(
             .any(|packet| String::from_utf8_lossy(packet).contains(&signal))
     };
     assert!(!arrived(), "{digit} was sent before");
-    // "Busy" says that nothing was sent and that asking again is right.
-    let mut sent;
     let mut tries = 0;
+    let mut lost = 0;
+    let asked = tokio::time::Instant::now();
     loop {
-        sent = peer
+        tries += 1;
+        let sent = peer
             .client
             .send_native_dtmf(
                 CommandScope {
@@ -153,20 +156,25 @@ pub(super) async fn reaches_the_phone(
                 "info",
             )
             .await;
-        tries += 1;
+        // Shown only when a test fails.
+        println!("key {digit}: {sent:?}, try {tries}, {:?}", asked.elapsed());
         let busy = matches!(&sent, Err(error) if format!("{error:?}").contains("authority-busy"));
-        if !busy || tries == 5 {
-            break;
+        if busy && asked.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let until = tokio::time::Instant::now() + Duration::from_secs(1);
+        while !arrived() && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if arrived() {
+            return true;
+        }
+        lost += 1;
+        if sent.is_err() || lost == 3 {
+            return false;
+        }
     }
-    let until = tokio::time::Instant::now() + Duration::from_secs(1);
-    // Shown only when a test fails.
-    println!("key {digit}: {sent:?}");
-    while !arrived() && tokio::time::Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    arrived()
 }
 
 /// Hand the call over while the phone holds a key down. It is pressed before

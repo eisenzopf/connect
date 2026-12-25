@@ -297,7 +297,7 @@ fn a_listener_after_a_handoff_gets_the_keys_of_a_moved_phone_and_sends_none() {
         allowed.extend(["dtmf.send".into(), "dtmf.receive".into()]);
         call.f.set_operations(key, &allowed);
     }
-    call.hand_over();
+    call.hand_on();
     // The person whose phone it is also has a device, which the line's own
     // membership names.
     let device = consultation_reads::ready(&call.f, caller);

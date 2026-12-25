@@ -191,10 +191,14 @@ fn resolve_installed(
         .into_iter()
         .map(|m| (m.identity, m.participant, m.epoch))
         .collect::<Vec<_>>();
-    if let Some(eligible) = crate::connection_control::handoff_preparation::observation_audience(
-        c,
-        origin.connection_id(),
-    )? {
+    use crate::connection_control::handoff_preparation::{handed_audience, observation_audience};
+    let eligible = match observation_audience(c, origin.connection_id())? {
+        Some(prepared) => Some(prepared),
+        // An assistant that gave a call away and listens on writes down what
+        // the others say. Only the people of that handoff may read it.
+        None => handed_audience(c, origin.session_id(), origin.runtime_connection_id())?,
+    };
+    if let Some(eligible) = eligible {
         audience.retain(|(_, pid, epoch)| eligible.contains(&(pid.clone(), *epoch)));
     }
     if !audience.iter().any(|(id, _, _)| id == &actor.identity_id)

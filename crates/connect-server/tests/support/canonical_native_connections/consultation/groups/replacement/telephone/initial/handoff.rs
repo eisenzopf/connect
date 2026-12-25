@@ -470,8 +470,10 @@ pub(super) async fn exercise(
         let keys = keys::pressed(&peer, &mut peers, cid, hears).await;
         assert_eq!(keys[GIVES], "57", "the agent gets the keys: {keys:?}");
         assert_eq!(keys[TAKES], "", "the prepared person gets a key: {keys:?}");
-        if let [_, _, listener, _] = &keys[..] {
+        if let [_, _, listener, late] = &keys[..] {
             assert_eq!(listener, "57", "the listener gets the keys: {keys:?}");
+            assert_eq!(late, "", "someone who can't hear the phone gets its keys");
+            assert!(!keys::reaches_the_phone(&peer, &mut peers[3], cid, "9").await);
         }
         for (who, digit, may) in [(GIVES, "1", true), (TAKES, "2", false)] {
             let reached = keys::reaches_the_phone(&peer, &mut peers[who], cid, digit).await;
@@ -615,6 +617,7 @@ pub(super) async fn exercise(
             &mut peers,
             others.pop().unwrap(),
             &phone,
+            phone_participant,
             cid,
             later,
         )
