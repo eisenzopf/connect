@@ -11,6 +11,8 @@ use connect_protocol::transitions::{
 };
 use std::{collections::BTreeSet, sync::Arc};
 
+mod prepared_agent;
+
 fn get(store: &Store, key: &str, operation: &str) -> OperationRecord {
     let action = OperationAction::Get {
         operation_id: operation.into(),
@@ -74,6 +76,20 @@ pub(super) fn complete_with(
     revision: u64,
     edges: &[[&Arc<NativeMediaOrigin>; 2]],
 ) -> Vec<Route> {
+    complete_watched(f, sources, origin, closed, revision, edges, || {})
+}
+
+/// The same, with a look at the call once the handoff was started and its
+/// outcome is not recorded yet.
+fn complete_watched(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    origin: &NativeHandoffOrigin,
+    closed: Option<&NativeMediaOrigin>,
+    revision: u64,
+    edges: &[[&Arc<NativeMediaOrigin>; 2]],
+    look: impl FnOnce(),
+) -> Vec<Route> {
     let mut plan = handoff_custody::plan(f, sources, origin, OutgoingDisposition::Observe);
     if let Some(closed) = closed {
         plan["receivers"][closed.runtime_connection_id()] = json!([]);
@@ -83,6 +99,10 @@ pub(super) fn complete_with(
         plan["expected_receiver_revisions"][port.runtime_connection_id()] = json!(revision);
     }
     let read = f.store.try_native_handoff_read(origin, sources).unwrap();
+    let incoming = read.media(sources[2].connection_id(), None).unwrap();
+    if incoming.target().handoff_preparation {
+        plan["activate_muted"] = json!(sources[2].runtime_connection_id());
+    }
     let lease = f
         .store
         .prepare_native_handoff(read, plan.clone())
@@ -113,6 +133,7 @@ pub(super) fn complete_with(
     let observed = handoff_custody::observation(sources, origin, &plan);
     let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
     let receipt = attempt.applied(observed, metadata).unwrap();
+    look();
     f.store.record_native_handoff_applied(&receipt).unwrap();
     f.store.complete_native_handoff(&receipt).unwrap().unwrap();
     routes
