@@ -1663,7 +1663,7 @@ async fn an_operator_cannot_declare_an_unfinished_transfer_completed() {
     host.restart().await;
     let mut operator = Controller::open(&host, OPERATIONS).await;
     let closed = operator.status(&transfer.command).await.unwrap();
-    assert!(matches!(state_of(&closed).as_str(), "failed" | "unknown"));
+    assert_eq!(state_of(&closed), "unknown");
     declare_completed(&mut operator, &transfer.command, "declare-closed").await;
     let after = operator.status(&transfer.command).await.unwrap();
     assert_eq!(state_of(&after), state_of(&closed));

@@ -34,13 +34,13 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
         )
         .unwrap()
         .cursor;
-    let ordinary = f.count("journal");
+    let mirrored = || {
+        let c = f.store.connection().unwrap();
+        f.count_unlocked(&c, "journal")
+    };
+    let ordinary = mirrored();
     let mut body = receipt::append(&f, &member, names);
-    assert_eq!(
-        f.count("journal"),
-        ordinary,
-        "device events are never mirrored"
-    );
+    assert_eq!(mirrored(), ordinary, "device events are never mirrored");
     let delivered = f
         .store
         .conversation_events(

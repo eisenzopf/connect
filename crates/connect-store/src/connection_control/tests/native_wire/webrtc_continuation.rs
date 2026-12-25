@@ -959,8 +959,14 @@ struct Stopped {
 }
 /// Its successor before the Session writer is bound.
 struct Successor {
-    _host:
+    /// Restored after the bind, as the service does it.
+    host: Option<
         crate::connection_control::tests::native_stream_authority::signal_fixture::TaskSessionHost,
+    >,
+    saved: Option<
+        crate::connection_control::tests::native_stream_authority::signal_fixture::SavedSessions,
+    >,
+    key: String,
     store: Store,
     writer: Arc<connect_durable::Durable>,
 }
@@ -999,9 +1005,10 @@ impl Stopped {
         let writer =
             crate::connection_control::tests::native_stream_authority::open_signal_writer(&store);
         store.prepare_runtime_identities(&writer).unwrap();
-        let _host = store.restored_session_host_for_test(self.saved.take().unwrap(), &self.key);
         Successor {
-            _host,
+            host: None,
+            saved: self.saved.take(),
+            key: self.key.clone(),
             store,
             writer,
         }
@@ -1009,13 +1016,18 @@ impl Stopped {
     fn close(&mut self, next: Successor) {
         self.runtime = next.store.runtime_epoch().to_owned();
         drop(next.store);
-        self.saved = Some(next._host.stop_for_restart());
+        self.saved = match next.host {
+            Some(host) => Some(host.stop_for_restart()),
+            None => next.saved,
+        };
         Arc::try_unwrap(next.writer).ok().unwrap().close();
     }
 }
 impl Successor {
-    fn bind(&self) {
+    fn bind(&mut self) {
         self.store.bind_session_writer(&self.writer).unwrap();
+        let saved = self.saved.take().unwrap();
+        self.host = Some(self.store.restored_session_host_for_test(saved, &self.key));
     }
     /// Operation state, connection state and whether a lifetime is open.
     fn state(&self, record: &str) -> (String, Option<String>, bool) {
@@ -1107,7 +1119,7 @@ fn restart_settles_unrecorded_retirement(completed: bool) {
     );
 
     let mut old = stopped(f);
-    let next = old.open();
+    let mut next = old.open();
     let left = next.state(&record).0;
     assert_eq!(left, if completed { "completed" } else { "preparing" });
     // Before the bind nothing can be settled. Every entry says so, and the
@@ -1158,7 +1170,7 @@ fn restart_settles_unrecorded_retirement(completed: bool) {
 
     // This process ends here too. The next recovery has nothing to repeat.
     old.close(next);
-    let last = old.open();
+    let mut last = old.open();
     last.bind();
     assert_eq!(
         last.store
@@ -1198,7 +1210,7 @@ fn restart_fences_an_unproven_offer(completed: bool) {
     drop(origin);
     let record = attempt.record_id().to_owned();
     let mut old = stopped(f);
-    let next = old.open();
+    let mut next = old.open();
     next.bind();
     assert_eq!(
         next.store.recover_native_offer_cleanup(&StillLive).unwrap(),
@@ -1215,7 +1227,7 @@ fn restart_fences_an_unproven_offer(completed: bool) {
     assert!(!next.redispatched(&old.key, &request));
     // A later proof of release still settles it.
     old.close(next);
-    let last = old.open();
+    let mut last = old.open();
     last.bind();
     assert_eq!(
         last.store
@@ -1259,7 +1271,7 @@ fn restart_fails_an_offer_never_begun(expired: bool) {
     while expired && accepted.expires_at.unwrap() > crate::now() {
         std::thread::sleep(Duration::from_millis(100));
     }
-    let next = old.open();
+    let mut next = old.open();
     next.bind();
     assert_eq!(next.state(&record).0, "accepted");
     assert_eq!(
@@ -1303,7 +1315,7 @@ fn repair_opens_with_a_begun_offer_and_leaves_it_to_the_next_runtime() {
     let repair = Store::open_for_recovery(&old.path, Limits::default()).unwrap();
     assert_eq!(command_facts(&repair), facts);
     drop(repair);
-    let next = old.open();
+    let mut next = old.open();
     next.bind();
     assert_eq!(next.state(&record).0, "preparing");
     assert_eq!(
@@ -1408,7 +1420,7 @@ fn restart_settles_a_stream(begin: bool) {
     }
     drop(proof);
     let mut old = stopped(f);
-    let next = old.open();
+    let mut next = old.open();
     let facts = next.facts();
     if begin {
         // The old startup order: the commit needs the bound writer.
@@ -1443,7 +1455,7 @@ fn restart_settles_a_stream(begin: bool) {
     // No deadline of the old runtime is left to hide a live one.
     assert_eq!(next.store.next_native_recovery_deadline().unwrap(), None);
     old.close(next);
-    let last = old.open();
+    let mut last = old.open();
     last.bind();
     assert_eq!(last.store.recover_native_streams(256).unwrap(), 0);
     assert!(last

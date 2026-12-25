@@ -257,6 +257,22 @@ impl Fixture {
     fn restart(self) -> Restarted {
         self.restart_after(|_| ()).unwrap()
     }
+    /// End this process and open the installation again with the same fixture.
+    fn reopened(mut self) -> Self {
+        let path = self.store.path().to_path_buf();
+        let host = self._session_host.take().unwrap();
+        drop((self.signal_writer.take(), self.packet_scope.take()));
+        self.offers.get_mut().unwrap().clear();
+        drop(self.store);
+        // The host's reader also holds this installation.
+        let saved = host.stop_for_restart();
+        self.store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let host = self
+            .store
+            .restored_session_host_for_test(saved, &self.admin);
+        self._session_host = Some(host);
+        self
+    }
     /// The same, with a change to the closed installation in between.
     fn restart_after(self, change: impl FnOnce(&std::path::Path)) -> Result<Restarted> {
         let path = self.store.path().to_path_buf();

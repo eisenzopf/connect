@@ -596,13 +596,26 @@ mod tests {
                 }],
             },
         );
-        let journal_count = || {
+        let _history = f.store.empty_session_history_for_test();
+        let cursor = f
+            .store
+            .conversation_snapshot(&f.admin, &own.conversation_id, Default::default())
+            .unwrap()
+            .cursor;
+        let events = || {
             f.store
-                .connection()
+                .conversation_events(
+                    &f.admin,
+                    &own.conversation_id,
+                    connect_protocol::events::EventQuery {
+                        after: Some(cursor.clone()),
+                        ..Default::default()
+                    },
+                )
                 .unwrap()
-                .query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, u64>(0))
-                .unwrap()
+                .events
         };
+        let journal_count = || crate::session_control::ending::budget::durable_usage(&f.store).0;
         let before = journal_count();
         let first = f
             .store
@@ -658,17 +671,14 @@ mod tests {
             .unwrap();
         assert_eq!(deleted.revision, 3);
         assert_eq!(journal_count(), before + 4);
-        let count: u64 = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM journal WHERE kind='record_unavailable'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 2);
+        // Whoever catches up now learns only that the record is gone.
+        let told = events();
+        assert!(matches!(
+            told.iter().map(|e| &e.data).collect::<Vec<_>>()[..],
+            [connect_protocol::events::JournalData::Record(
+                connect_protocol::events::RecordAvailability::Unavailable { .. }
+            )]
+        ));
         assert!(
             f.store
                 .mutate_authorized_record(&key, &own, |_, _, _| panic!(
@@ -690,13 +700,10 @@ mod tests {
             before + 4,
             "historical replay appended another event"
         );
-        let exposed:u64=f.store.connection().unwrap().query_row("SELECT count(*) FROM journal WHERE source_json LIKE '%erase-own%' OR source_json LIKE '%delete-all%'",[],|r|r.get(0)).unwrap();
-        assert_eq!(exposed, 0);
-        let exposed:u64=f.store.connection().unwrap().query_row("SELECT count(*) FROM journal WHERE kind='record_unavailable' AND source_json LIKE '%'||?1||'%'",[&f.uuid],|r|r.get(0)).unwrap();
-        assert_eq!(
-            exposed, 0,
-            "unavailable provenance disclosed a record handle"
-        );
+        let told = serde_json::to_string(&events()).unwrap();
+        for hidden in ["erase-own", "delete-all", f.uuid.as_str()] {
+            assert!(!told.contains(hidden), "an event names {hidden}");
+        }
         let mut changed = own.clone();
         changed.expected_revision = 2;
         assert!(
@@ -848,26 +855,17 @@ mod tests {
                 change_outcome(b)
             });
         assert!(transformed);
-        assert!(result.is_err());
+        // The credential itself ran out. The check after the transform says
+        // so; without it a later guard still refuses, as "forbidden".
+        assert_eq!(result.err().map(|e| e.code).as_deref(), Some("unauthorized"));
         let c = f.store.connection().unwrap();
-        for table in [
-            "session_record_mutations",
-            "session_record_mutation_authority",
-        ] {
-            assert_eq!(
-                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
-                    .get::<_, u64>(0))
-                    .unwrap(),
-                0
-            );
-        }
+        assert!(!journal::issued(&c, &f.uuid, &request.operation_id).unwrap());
         assert_eq!(
-            c.query_row(
-                "SELECT revision FROM session_records WHERE uuid=?1",
-                [&f.uuid],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            crate::records::objects::current(&c, &f.uuid)
+                .unwrap()
+                .unwrap()
+                .handle
+                .revision,
             1
         );
         drop(c);

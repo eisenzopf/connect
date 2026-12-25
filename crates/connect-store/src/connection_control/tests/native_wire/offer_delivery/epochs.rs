@@ -53,6 +53,29 @@ pub(super) fn readmit(f: &Fixture, index: usize) {
     assert_eq!(after.membership_epoch, before.membership_epoch + 1);
 }
 
+/// The Session owner's answer to a removal: it withdraws the old epoch of
+/// each person and never adopts a later one by itself.
+fn withdraw(f: &Fixture, mut roster: crate::RuntimeRoster, gone: &[usize]) {
+    for index in gone {
+        let old = roster
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == f.pids[*index])
+            .unwrap();
+        old.member.active = false;
+        old.state = "removed".into();
+    }
+    roster.conversation_revision = f
+        .store
+        .membership_snapshot(&f.admin, &f.cid)
+        .unwrap()
+        .revision;
+    let step = gone.len() as u64;
+    roster.session.revision += step;
+    roster.session.topology_revision += step;
+    f.store.publish_runtime_roster(roster).unwrap();
+}
+
 #[test]
 fn initial_signed_offer_requires_the_original_actor_epoch_with_or_without_a_participant() {
     let f = Fixture::new();
@@ -133,43 +156,34 @@ async fn a_late_release_never_inherits_a_recipient_or_issuer_readmission() {
     let f = Fixture::new();
     let (db, audience, handle, effect, lease) = original(&f).await;
     let ids = db.ids().clone();
+    let original_roster = || {
+        let host = f._session_host.as_ref().unwrap();
+        host.roster_before_removal(&f.keys[0], &f.cid, "session")
+    };
+    let [one_gone, two_gone] = [original_roster(), original_roster()];
     readmit(&f, 2);
+    withdraw(&f, one_gone, &[2]);
     assert!(!lease.current());
     let cursors: Vec<_> = f.keys.iter().map(|key| cursor(&f, key)).collect();
     let guard = f.store.runtime_journal_unit().unwrap();
     let result = db
-        .write(move |tx| {
-            let (result, trace) = d::statement_probe::count_here(|| {
-                let row = tx.finish_kept(&handle, d::Outcome::Cancelled(None))?;
-                tx.settle_effect(effect, d::Settlement::Failed, None)?;
-                let entries = audience.connection_events(&ids, &row, None).unwrap();
-                assert_eq!(entries.len(), 4);
-                tx.append_transition_journal(&entries)
-            });
-            result.map(|_| trace)
-        })
+        .write(move |tx| issuer::settle(tx, &ids, &audience, &handle, effect, None).map(drop))
         .await
         .unwrap();
     drop(guard);
-    let trace = result.value;
-    assert_eq!(trace.statements, 3);
-    assert_eq!(trace.executed(), 3);
-    assert_eq!(trace.bodies, 0);
-    assert_eq!(trace.triggers, 4 * 3);
-    assert_eq!(
-        result.cost.data_statements(),
-        trace.executed() + trace.triggers
-    );
+    // The device settlement and one append hold the terminal, the
+    // retirement and its four deliveries.
+    assert_eq!(result.cost.data_statements(), 2, "{:?}", result.cost);
     assert_eq!(result.cost.control_statements, 2);
-    eprintln!(
-        "offer cancellation, device settlement and four deliveries {trace:?} raw cost {:?}",
-        result.cost
-    );
-    let stored_epoch: u64 = f.store.connection().unwrap().query_row(
-        "SELECT recipient_epoch FROM journal WHERE kind='connection_retired' AND recipient_participant_id=?1",
-        [&f.pids[2]], |row| row.get(0),
-    ).unwrap();
-    assert_eq!(stored_epoch, 1);
+    let addressed: Vec<u64> = {
+        let c = f.store.connection().unwrap();
+        let mut rows = c
+            .prepare("SELECT membership_epoch FROM durable_journal_deliveries WHERE projection=2")
+            .unwrap();
+        let epochs = rows.query_map([], |row| row.get(0)).unwrap();
+        epochs.map(Result::unwrap).collect()
+    };
+    assert_eq!(addressed, [1; 4]);
     assert!(observed(&f, &f.keys[2]).is_empty());
     assert_eq!(observed(&f, &f.keys[0]).len(), 1);
     assert!(events(&f, &f.keys[2], &cursors[2]).is_empty());
@@ -195,7 +209,8 @@ async fn a_late_release_never_inherits_a_recipient_or_issuer_readmission() {
         )
         .is_err());
     readmit(&f, 1);
+    withdraw(&f, two_gone, &[1, 2]);
     assert!(observed(&f, &f.keys[0]).is_empty());
     assert!(events(&f, &f.keys[0], &cursors[0]).is_empty());
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }
