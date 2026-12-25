@@ -160,6 +160,11 @@ authorization refusal before any operation is created. Protocol data permission
 is derived from named signal permission; Session, media and subscription grants
 remain separate.
 
+The same rule holds for every kind of connection, a phone leg included: a
+successor that keeps only key-press permission renews the connection and loses
+its audio and video. A phone renewed that way stays connected and silent until
+someone ends the call, and the carrier keeps billing it.
+
 Task-scoped native profiles, production partial/recovery cases and exact
 auxiliary-clause qualification remain open.
 The [SDK component report](../evidence/gate-6/auxiliary-sdk-step-up.json) records
