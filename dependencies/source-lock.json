@@ -4316,6 +4316,12 @@
       "path": "patches/rvoip/connect-sip-session-refresh-interval-limit.patch",
       "sha256": "67fd2e96aab427e36febe758357dd6ac18c1acce682b57d1981d5fddeeb991d5",
       "source": "Follow a 422 to a session refresh only up to an interval of one day. A larger demand is treated like any lasting refusal, so a peer can't push the next proof of the call out of sight."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-peers-follow-up.patch",
+      "sha256": "2c45ba159150a84ebfbd03408195bfe28cd2b33de6724faa6ef0fc4bf1903096",
+      "source": "Refuse to start a listener that has both a peer policy and ICE, because ICE candidates are not held to the policy. Count 198.18.0.0/15, 192.0.0.0/24 and 240.0.0.0/4 as internal. Test the media address in the SDP of an ACK on the wire."
     }
   ]
 }

@@ -64,6 +64,8 @@ its networks": that line has the address.
 - List a private network, such as `10.1.0.0/16`, only if a phone system or a
   carrier behind your own router really is there. A public range never opens the
   private addresses inside it.
+- The ranges that no carrier uses count as private too: `198.18.0.0/15`,
+  `192.0.0.0/24` and `240.0.0.0/4`.
 - A range wider than `/8` (IPv6: `/16`) is refused when the server starts.
 - Multicast addresses and Connect's own SIP port are always refused.
 - An IPv6 address that only wraps an IPv4 one (NAT64 `64:ff9b::/96`, 6to4
@@ -78,6 +80,11 @@ A dial answered with a refused audio address ends. A later offer with one gets
 `488`, and the call keeps its old audio.
 A description of the audio that can't be read is refused in the same way, because
 nobody could tell which address it names.
+That also holds for a body that is no SDP at all: an INVITE with a multipart
+body, for instance, gets `488` on a listener or route with this rule.
+
+ICE candidates in a description are not judged, because Connect's SIP side never
+uses them. A SIP listener with both this rule and ICE refuses to start.
 
 The same list decides who may speak in a running call. A request from any other
 address gets `403` and changes nothing.
