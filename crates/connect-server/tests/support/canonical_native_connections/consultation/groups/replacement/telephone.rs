@@ -132,6 +132,8 @@ struct PeerSip {
     info_responses: tokio::sync::watch::Receiver<Vec<(u32, String)>>,
     reject_info: Arc<std::sync::atomic::AtomicBool>,
     reject_refresh: Arc<std::sync::atomic::AtomicBool>,
+    /// The phone has lost its network: a BYE reaches the wire and nobody answers.
+    unreachable: Arc<std::sync::atomic::AtomicBool>,
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
     media: UdpSocket,
     media_target: Arc<Mutex<Option<std::net::SocketAddr>>>,
@@ -170,6 +172,8 @@ impl PeerSip {
         let changed = method_seen.clone();
         let reject_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reject = reject_refresh.clone();
+        let unreachable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lost = unreachable.clone();
         let task = tokio::spawn(async move {
             let mut data = [0; 16384];
             let mut original = None;
@@ -286,6 +290,7 @@ impl PeerSip {
                             },
                         )
                     }
+                    Method::Bye if lost.load(std::sync::atomic::Ordering::Acquire) => continue,
                     Method::Cancel | Method::Bye => {
                         rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                             &request,
@@ -381,6 +386,7 @@ impl PeerSip {
             info_responses,
             reject_info,
             reject_refresh,
+            unreachable,
             ledger,
             media,
             media_target,

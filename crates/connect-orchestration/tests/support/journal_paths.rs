@@ -326,8 +326,13 @@ fn durable_linked_handoff_retains_the_private_leg_until_a_proven_cut() {
             .into(),
         )
         .unwrap();
-    let begin = "session.handoff:linked";
-    for field in ["transferScope", "privateScope", "currentAuthority"] {
+    let begin = "session.handoff:linked-heard";
+    for field in [
+        "transferScope",
+        "privateScope",
+        "currentAuthority",
+        "privateAudioHeard",
+    ] {
         blocked(&private, begin, field, Outcome::GuardRejected(field));
     }
     let reserved = decide(&private, begin, "");

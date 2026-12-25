@@ -1309,6 +1309,13 @@
       "origin": "normalized-control-input",
       "source": "grace-expiry"
     },
+    "handoff.switch-lost": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "handoff.switch-lost"
+    },
     "idle-expiry": {
       "fields": {
         "custody": "token",
@@ -2182,6 +2189,22 @@
       "origin": "normalized-control-input",
       "source": "session.handoff:linked-ephemeral"
     },
+    "session.handoff:linked-ephemeral-heard": {
+      "fields": {
+        "now": "u64",
+        "revision": "u64"
+      },
+      "origin": "normalized-control-input",
+      "source": "session.handoff:linked-ephemeral-heard"
+    },
+    "session.handoff:linked-heard": {
+      "fields": {
+        "now": "u64",
+        "revision": "u64"
+      },
+      "origin": "normalized-control-input",
+      "source": "session.handoff:linked-heard"
+    },
     "session.invite": {
       "fields": {
         "revision": "u64"
@@ -2490,6 +2513,7 @@
     "possibleSubmission": "bool",
     "prepareDeadline": "u64",
     "prepareTimer": "token",
+    "privateAudioHeard": "bool",
     "privateScope": "bool",
     "publication": "token",
     "readinessDeadline": "u64",
@@ -2896,6 +2920,12 @@
       "operator": "eq",
       "right": "fact.prepareTimer"
     },
+    "privateAudioHeard": {
+      "left": "fact.privateAudioHeard",
+      "meaning": "Connect has decoded audio from the consultant in this consultation's own private audience. It is a fact of the consultation: silence later, being muted later or a device move does not take it back.",
+      "operator": "true",
+      "right": null
+    },
     "privateScope": {
       "left": "fact.privateScope",
       "meaning": "Verified exact private audience, retained remote, outgoing role and return handle.",
@@ -2999,7 +3029,7 @@
       "right": null
     }
   },
-  "model_sha256": "d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722",
+  "model_sha256": "d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -11115,6 +11145,120 @@
       ],
       "id": "ORCH-RETURN/restored-remote-alone-consultant-gone",
       "on": "return.applied:remote-alone-consultant-gone",
+      "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Connection.selection": "reserving",
+        "Session.consultation": "committing"
+      },
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/connection-handoff.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "emit": [
+        "journal.reserveMoveAndOutbox"
+      ],
+      "family": "ORCH-HANDOFF",
+      "from": {
+        "Connection.selection": [
+          "incumbent"
+        ],
+        "Operation.notice": [
+          "absent"
+        ],
+        "Session.consultation": [
+          "private"
+        ],
+        "Session.engagement": [
+          "active"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "allowedOverlap",
+        "finiteCapacity",
+        "prepareInTime",
+        "transferScope",
+        "privateScope",
+        "privateAudioHeard"
+      ],
+      "id": "ORCH-HANDOFF/begin-linked-heard",
+      "on": "session.handoff:linked-heard",
+      "proof": "COS-T04"
+    },
+    {
+      "assign": {
+        "Connection.selection": "preparing",
+        "Operation.notice": "reserved",
+        "Session.consultation": "committing"
+      },
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/connection-handoff.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "emit": [
+        "adapter.preparePrivateCandidate"
+      ],
+      "family": "ORCH-HANDOFF",
+      "from": {
+        "Connection.selection": [
+          "incumbent"
+        ],
+        "Operation.notice": [
+          "absent"
+        ],
+        "Session.consultation": [
+          "private"
+        ],
+        "Session.engagement": [
+          "active"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "allowedOverlap",
+        "finiteCapacity",
+        "prepareInTime",
+        "transferScope",
+        "privateScope",
+        "privateAudioHeard"
+      ],
+      "id": "ORCH-HANDOFF/begin-linked-ephemeral-heard",
+      "on": "session.handoff:linked-ephemeral-heard",
+      "proof": "COS-T04"
+    },
+    {
+      "assign": {
+        "Session.engagement": "ending"
+      },
+      "contract_paths": [
+        "contracts/connection-handoff.md",
+        "contracts/private-consultation.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "authority.fenceSession",
+        "executor.joinSession"
+      ],
+      "family": "ORCH-HANDOFF",
+      "from": {
+        "Session.engagement": [
+          "inviting",
+          "negotiating",
+          "active",
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated"
+      ],
+      "id": "ORCH-HANDOFF/switch-lost",
+      "on": "handoff.switch-lost",
       "proof": "COS-T02"
     }
   ],

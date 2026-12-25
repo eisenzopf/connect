@@ -162,8 +162,10 @@ function item(v: unknown, validate: Validator, depth: number): boolean {
             return (
                 closed(
                     d,
-                    "session_id participant_id membership_epoch role state",
+                    "session_id participant_id membership_epoch role state" +
+                        (Object.hasOwn(d, "alone") ? " alone" : ""),
                 ) &&
+                ["undefined", "boolean"].includes(typeof d.alone) &&
                 text(d.session_id) &&
                 text(d.participant_id) &&
                 epoch(d.membership_epoch) &&

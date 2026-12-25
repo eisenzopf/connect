@@ -20,9 +20,27 @@ pub(in crate::canonical) enum Sequence {
     CatchUp,
     Extensions,
     Receipts,
+    /// A private consultation returns, told about the operation under query.
+    Returning,
     Direct,
     Correlated,
     Revoke,
+}
+
+fn returning() -> Value {
+    let mut value = envelope(
+        "operation.updated",
+        json!({
+            "operation_id":"original-send","record_id":"consultation-record","state":"completed",
+            "revision":7,"consultation":{
+                "state":"returning","connection_id":"agent-browser","remote_continuing":true
+            }
+        }),
+    );
+    value["cid"] = json!("conv_one");
+    value["sid"] = json!("session_one");
+    value["operation_id"] = json!("original-send");
+    value
 }
 
 fn notice(index: usize) -> Value {
@@ -80,7 +98,7 @@ pub(super) async fn emit(
         return catch_up::emit(request, writer, signer).await;
     }
     let count = match sequence {
-        Sequence::Sustained => COUNT,
+        Sequence::Sustained | Sequence::Returning => COUNT,
         Sequence::Receipts => MAX_BATCH_FRAMES + 1,
         Sequence::Direct | Sequence::Extensions => KINDS.len(),
         _ => 1,
@@ -104,6 +122,8 @@ pub(super) async fn emit(
             value["cid"] = json!("conv_one");
             value["operation_id"] = json!(operation);
             value
+        } else if matches!(sequence, Sequence::Returning) {
+            returning()
         } else {
             notice(i)
         };
@@ -163,7 +183,18 @@ async fn join(host: tokio::task::JoinHandle<()>) {
 
 #[tokio::test]
 async fn signed_notices_cannot_exhaust_the_owned_sdk_across_separate_requests() {
-    let (peer, host, _) = controlled(Fault::SdkWorker(Traffic::Notices(Sequence::Sustained))).await;
+    unread(Sequence::Sustained).await;
+}
+
+/// The same worker serves the Rust, Node and Python SDKs. The state in this
+/// notice belongs to no waiter, and an installation can send any number of them.
+#[tokio::test]
+async fn a_returning_consultation_neither_ends_the_owned_sdk_nor_settles_its_operation() {
+    unread(Sequence::Returning).await;
+}
+
+async fn unread(sequence: Sequence) {
+    let (peer, host, _) = controlled(Fault::SdkWorker(Traffic::Notices(sequence))).await;
     let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
     let original = client
         .restore(reference(), client.operation_kinds().message_send)
@@ -218,6 +249,29 @@ async fn unsolicited_hints_cannot_hide_a_wrong_reply_scope_or_terminal_authentic
         let _ = client.close(options()).await;
         join(host).await;
     }
+}
+
+#[tokio::test]
+async fn direct_canonical_receive_gets_the_notice_of_a_returning_consultation() {
+    let (mut peer, host, _) =
+        controlled(Fault::SdkWorker(Traffic::Notices(Sequence::Returning))).await;
+    for revision in 1..=COUNT as u64 {
+        let observed = peer.operation_get("original-send", scope()).await.unwrap();
+        assert_eq!(observed.revision, revision);
+        let frame = peer.receive().await.unwrap();
+        let told = &frame.original()["payload"]["consultation"];
+        assert_eq!(told["state"], "returning");
+        assert_eq!(told["connection_id"], "agent-browser");
+        assert_eq!(told["remote_continuing"], true);
+    }
+    // What this build does not know may matter to a newer reader.
+    let mut later = returning();
+    later["payload"]["consultation"]["muted"] = json!(true);
+    peer.retain_unmatched_frame(Envelope::from_value(later).unwrap())
+        .unwrap();
+    assert_eq!(peer.events.len(), 1);
+    peer.close();
+    join(host).await;
 }
 
 // Exercise the worker fallback in isolation too. An exchange or subscription

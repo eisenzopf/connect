@@ -142,6 +142,20 @@ async fn session_state(call: &Call) -> String {
     session.state
 }
 
+/// The Participants that a Session snapshot shows as alone to this reader, whose
+/// credential may name `others`.
+fn alone(call: &Call, identity: &str, others: &str) -> Vec<String> {
+    let store = &call.f.server.store;
+    let until = chrono::Utc::now().timestamp() + 600;
+    let scope = connect_store::Scope::communications(vec![others.to_owned()]);
+    let key = store.issue(identity, scope, until).unwrap();
+    let people = store
+        .session_presence(&key.id, &call.cid, replace_support::SESSION)
+        .unwrap();
+    let alone = people.into_iter().filter(|p| p.alone);
+    alone.map(|p| p.participant_id).collect()
+}
+
 async fn the_call_resumes_without_the_consulted_person(how: How) {
     let mut call = started().await;
     let (mut desk, mut candidate) = Desk::new(&mut call).await;
@@ -230,6 +244,83 @@ async fn the_call_resumes_without_the_consulted_person(how: How) {
     call.f.server.shutdown().await.unwrap();
 }
 
+/// The server forgets where to reach a client that has sent it nothing for a
+/// minute. The agent talks in private for longer than that, so the notice
+/// finds nobody. The call comes back all the same, and the notice follows as
+/// soon as the agent's client is heard from again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_agent_is_told_once_their_client_can_be_reached_again() {
+    /// The server keeps a client's route for this long after its last command.
+    const ROUTE: Duration = Duration::from_secs(60);
+    let mut call = started().await;
+    let (mut desk, mut candidate) = Desk::new(&mut call).await;
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let at_caller = listen(&call.retained);
+    let at_agent = listen(&call.old);
+    let at_consulted = listen(&candidate);
+    let caller = AtomicU8::new(CALLER);
+    let agent = AtomicU8::new(PUBLIC);
+    let story = async {
+        heard_at_least(&at_caller, PUBLIC, 25, SOON, "the agent before it").await;
+        heard_at_least(&at_agent, CALLER, 25, SOON, "the caller before it").await;
+        let leg = desk
+            .consult(&call, &mut candidate, "consult", "consulted")
+            .await;
+        let consulted = AtomicU8::new(CONSULTED);
+        tokio::select! {
+            () = async {
+                desk.settled(&call, "consult").await;
+                agent.store(PRIVATE, Ordering::Release);
+                heard_at_least(&at_consulted, PRIVATE, 50, SOON, "the agent in private").await;
+                // The agent's client says nothing to the server meanwhile.
+                tokio::time::sleep(ROUTE + Duration::from_secs(2)).await;
+                let heard = of(&at_consulted, PRIVATE).len();
+                heard_at_least(&at_consulted, PRIVATE, heard + 50, SOON, "still in private").await;
+            } => {}
+            () = speaker(&candidate, leg.handle, &consulted, epoch) => unreachable!(),
+        }
+        agent.store(LEAVING, Ordering::Release);
+        let gone = Instant::now();
+        leave(&call, &desk, &leg, &mut candidate, How::Closed).await;
+        heard_at_least(&at_caller, LEAVING, 50, BACK, "the agent after the loss").await;
+        assert!(of(&at_agent, CALLER).iter().any(|at| *at > gone));
+        silent(&at_caller, &[PRIVATE, CONSULTED], "the caller on hold");
+        leg.record
+    };
+    let record = tokio::select! {
+        record = story => record,
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    };
+    // The agent's other device comes up. Their call is still the same one.
+    let device = canonical_native_connections::party_with_scope(
+        &call.f,
+        &call.f.client.identity_id,
+        97,
+        vec!["audio".into()],
+        Scope::collaboration(vec!["*".into()]),
+    );
+    let mut back = CanonicalClient::open(device).await.unwrap();
+    let notice = told_to_be_back(&mut back, &record).await;
+    assert_eq!(notice["payload"]["consultation"]["remote_continuing"], true);
+    // Nothing had reached the client that the server could no longer reach.
+    let unread = loop {
+        match call.old.receive().await {
+            Ok(frame) => assert!(
+                !frame.original()["payload"]["consultation"].is_object(),
+                "the notice reached a client without a route"
+            ),
+            Err(error) => break error,
+        }
+    };
+    eprintln!("the silent client's channel ended its reading with {unread:?}");
+    let _ = back.shutdown().await;
+    let _ = candidate.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_call_resumes_when_the_consulted_device_closes() {
     the_call_resumes_without_the_consulted_person(How::Closed).await;
@@ -275,6 +366,9 @@ async fn the_caller_is_left_alone_without_the_agent(revoked: bool) {
         () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
         () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
     };
+    let (owner, peer) = (&call.f.client.identity_id, &call.f.peer.identity_id);
+    // A customer on hold isn't alone, or the snapshot would tell of the talk.
+    assert!(alone(&call, peer, "*").is_empty());
     if revoked {
         let store = &call.f.server.store;
         let admin = store.authenticate(&call.f.admin).unwrap();
@@ -306,6 +400,9 @@ async fn the_caller_is_left_alone_without_the_agent(revoked: bool) {
         "ended",
         "the caller lost the call"
     );
+    assert_eq!(alone(&call, peer, "*"), [call.peer_participant.clone()]);
+    // Whoever may not see the caller learns nothing about them.
+    assert!(alone(&call, owner, &desk.identity).is_empty());
     let _ = candidate.shutdown().await;
     let _ = call.old.shutdown().await;
     let _ = call.retained.shutdown().await;

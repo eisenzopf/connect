@@ -57,12 +57,14 @@ impl Service {
 
 impl Host {
     /// Hang up the private call of one consultation, at whatever stage it is.
-    /// The call's own worker then ends it.
-    pub(crate) fn end_private(&self, record: &str) {
+    /// The call's own worker then ends it. Returns whether there was one.
+    pub(crate) fn end_private(&self, record: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(job) = state.active.get(&format!("private:{record}")) {
+        let job = state.active.get(&format!("private:{record}"));
+        if let Some(job) = job {
             job.cancel();
         }
+        job.is_some()
     }
     pub(crate) async fn prepare_private(
         self: &Arc<Self>,

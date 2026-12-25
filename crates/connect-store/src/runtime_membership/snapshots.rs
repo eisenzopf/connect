@@ -181,7 +181,7 @@ impl Index {
         sid: &str,
         expected: Option<&SessionView>,
     ) -> Result<Vec<SessionAppearance>> {
-        self.inspect(sid, |live| {
+        let found = self.inspect(sid, |live| {
             if live.view.session.conversation_id != cid
                 || !actor.permits_recipient(&live.view.initiator_identity)
             {
@@ -209,12 +209,22 @@ impl Index {
                         "invited"
                     }
                     .into(),
+                    alone: false,
                 });
             }
             entries.sort_unstable_by(|a, b| a.participant_id.cmp(&b.participant_id));
-            Ok(entries)
-        })?
-        .ok_or_else(Error::forbidden)
+            Ok((entries, live.view.authority.clone()))
+        })?;
+        let (mut entries, host) = found.ok_or_else(Error::forbidden)?;
+        // Ask the live Session without this index's lock. Only a person whom
+        // this reader already sees can carry the answer.
+        let host = host.and_then(|host| host.upgrade());
+        if let Some((person, epoch)) = host.and_then(|host| host.alone(sid)) {
+            for entry in &mut entries {
+                entry.alone = entry.participant_id == person && entry.membership_epoch == epoch;
+            }
+        }
+        Ok(entries)
     }
 
     pub(crate) fn appearance_visible(

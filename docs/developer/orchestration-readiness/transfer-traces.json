@@ -3,7 +3,7 @@
   "transaction": "TX-011",
   "command": "session.handoff",
   "linked_publication": [
-    "ORCH-HANDOFF/begin-linked",
+    "ORCH-HANDOFF/begin-linked-heard",
     "ORCH-REPLACE/prepare",
     "ORCH-REPLACE/request-publish",
     "ORCH-NOTIFY/after-cut-no-drain"

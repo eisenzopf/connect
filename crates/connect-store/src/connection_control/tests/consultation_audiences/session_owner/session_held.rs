@@ -102,6 +102,7 @@ async fn reserved_handoff_after(ended: Ended) {
     let people = ConsultationCommand::Handoff {
         from: f.pids[0].clone(),
         to: f.pids[2].clone(),
+        heard: true,
     };
     assert_eq!(turn.command, people);
     for leg in &reserved.legs {

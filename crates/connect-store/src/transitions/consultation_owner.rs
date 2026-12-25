@@ -37,6 +37,8 @@ pub enum ConsultationCommand {
     Handoff {
         from: String,
         to: String,
+        /// Whether somebody has heard the consultant in private.
+        heard: bool,
     },
 }
 
@@ -131,11 +133,18 @@ impl Decision {
                 let Ok(consultation) = text(named) else {
                     return Ok(None);
                 };
+                // Only a decision asks for it. What became of one needs no read.
+                let heard = match moment {
+                    Moment::Admitted => private_execution::standing::named(c, &consultation)?
+                        .is_some_and(|standing| standing.heard),
+                    Moment::Ended { .. } => false,
+                };
                 (
                     consultation,
                     ConsultationCommand::Handoff {
                         from: text(&wire["source_participant"])?,
                         to: text(&wire["target_participant"])?,
+                        heard,
                     },
                 )
             }

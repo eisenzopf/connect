@@ -155,7 +155,7 @@ def generate():
     tx = audit['transactions']
     exact(list(tx), [r[0] for r in source['tx']], 'transaction assessments')
     exact(list(audit['methods']), list(methods), 'SDK methods')
-    require(len(tx)==27 and len(methods)==28 and len(rules)==266, 'Review changed baseline')
+    require(len(tx)==27 and len(methods)==28 and len(rules)==290, 'Review changed baseline')
     require(all(r['implementation_qualified'] is False for r in methods.values()), 'Review SDK qualification')
     require(all(r['status'] in ('conflict','partial') for r in tx.values()), 'Review assessments')
     counts = Counter(r['status'] for r in tx.values())
@@ -260,19 +260,19 @@ def generate():
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
         'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
         refs(['crates/connect-durable/src/operations.rs:546','crates/connect-durable/src/external_effects.rs:220',
-              'crates/connect-store/src/transitions/native_handoffs.rs:664','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
+              'crates/connect-store/src/transitions/native_handoffs.rs:670','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
         refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
-              'crates/connect-durable/src/worker_commit.rs:182','crates/connect-durable/src/worker_commit.rs:343',
+              'crates/connect-durable/src/worker_commit.rs:195','crates/connect-durable/src/worker_commit.rs:356',
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:179'])))
     add('</section>')
     hits=scan(chart['events'])
     prior=read('orchestration/superseded-v2-rows.json')
     historical={r['id'] for r in prior['rows']}|set(prior['history_only'])
-    require(len(historical)==19 and historical<=owners.keys(),'Review superseded selectors')
+    require(len(historical)==33 and historical<=owners.keys(),'Review superseded selectors')
     add(section('rules','05   Executable YAML v3',
         f"{len(rules)} rows including {len(historical)} superseded selectors, {len(chart['events'])} events and {len(families)} families. "
         'The <a href="../../crates/connect-orchestration/build.rs#L44">compiler</a> reads this chart. '
@@ -413,7 +413,7 @@ def generate():
              'Current Gate 6 schema, canonical, protected, enrollment, record mutation and application-family generation checks passed.'))
     add(para('<b>December 14 corrections.</b> The SDK source verifier and the conversation, membership and event generators now follow current sources. '
              'The earlier test counts refer to the original audit scope. See the <a href="connect-journal-validation-plan.md">current plan</a> for scoped corrections.'))
-    add(para(refs(['scripts/check-gate6-sdk-contract.py:35','scripts/generate-gate6-event-reference.py:96',
+    add(para(refs(['scripts/check-gate6-sdk-contract.py:35','scripts/generate-gate6-event-reference.py:97',
                    'scripts/generate-gate6-conversation-reference.py:1','scripts/generate-gate6-membership-reference.py:1'])))
     add(para('Independent source reviews checked public bindings, host teardown, event order, codec scope, media completion order, '
              'ICE custody and signal retention. Counter-tests listed above are proposed work. No gate or matrix result changes here.'))
@@ -448,4 +448,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 266 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 290 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')

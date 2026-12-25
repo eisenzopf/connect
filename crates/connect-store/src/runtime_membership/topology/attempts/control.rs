@@ -411,7 +411,7 @@ impl State {
         data: &Control,
         attempt: Option<&Attempt>,
         private: Option<private::Physical>,
-        standing: Option<private::standing::Floor>,
+        standing: Option<private::standing::Standing>,
     ) -> Result<Update> {
         if (attempt.is_some() && data.progress.command != "session.handoff")
             || (private.is_some() && data.progress.command == "session.handoff")
@@ -1093,13 +1093,6 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
     let prior = get(c, &d.progress.record)?;
     let physical = private::physical(c, &d.progress.record)?;
     let named = consultation(&d)?;
-    // Silence doesn't undo a private talk, but nobody is handed a caller before
-    // they were heard once.
-    if d.progress.command == "session.handoff" {
-        if let Some(id) = &named {
-            private::standing::require_heard(c, id)?;
-        }
-    }
     // The completion of a switch moves the Session to its next revision. A
     // return that was admitted at the old one could never be completed.
     if d.progress.command == "session.consult.return" {
@@ -1113,7 +1106,7 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
         }
     }
     let standing = named
-        .map(|id| private::standing::recorded(c, &id))
+        .map(|id| private::standing::named(c, &id))
         .transpose()?
         .flatten();
     let update = ledger.controls.read().map_err(err)?.prepare_step(
@@ -1657,7 +1650,7 @@ mod tests {
     }
     #[test]
     fn a_handoff_from_an_ended_consultation_is_refused_before_it_is_saved() {
-        use private::standing::Floor;
+        use private::standing::{Floor, Standing};
         let mut d = admission();
         let Change::Admit(a) = &mut d.change else {
             unreachable!()
@@ -1666,9 +1659,14 @@ mod tests {
         value["payload_extensions"] = serde_json::json!({"consultation_record_id":"opr_consult"});
         (d.progress.original_digest, a.intent) = crate::transitions::digest(&value).unwrap();
         let state = State::default();
-        let from = |standing| state.prepare_step(&d, None, None, standing).is_ok();
+        let from = |standing: Option<Floor>, heard| {
+            let standing = standing.map(|floor| Standing { floor, heard });
+            state.prepare_step(&d, None, None, standing).is_ok()
+        };
         assert_eq!(consultation(&d).unwrap().as_deref(), Some("opr_consult"));
-        assert!(from(Some(Floor::Private)));
+        assert!(from(Some(Floor::Private), true));
+        // Nobody has heard the person who would take the call.
+        assert!(!from(Some(Floor::Private), false));
         for ended in [
             Floor::Public,
             Floor::Reserving,
@@ -1677,10 +1675,10 @@ mod tests {
             Floor::Uncertain,
             Floor::Restoring,
         ] {
-            assert!(!from(Some(ended)), "{ended:?}");
+            assert!(!from(Some(ended), true), "{ended:?}");
         }
         // An entry that is already in the journal always opens again.
-        assert!(from(None));
+        assert!(from(None, false));
     }
     fn cancel(d: &mut Control) {
         let (digest, intent) =

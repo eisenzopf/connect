@@ -133,6 +133,7 @@ fn handoff_request(original: &str, disposition: Disposition) -> HandoffRequest {
         original: o(original),
         digest: format!("d-{original}"),
         consultation: Some(o("k1")),
+        private_audio_heard: true,
         from: p("agent"),
         from_connection: c("a"),
         to: p("consultant"),

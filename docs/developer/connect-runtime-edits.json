@@ -151,7 +151,7 @@
         "crates/connect-service/src/canonical_native.rs:372",
         "crates/connect-service/src/canonical_native_lifecycle.rs:191",
         "crates/connect-service/src/canonical_native_dtmf.rs:196",
-        "crates/connect-service/src/canonical_native_dtmf.rs:608"
+        "crates/connect-service/src/canonical_native_dtmf.rs:616"
       ],
       "edit": "Replace 5 and 10 ms retries with affected-grant, route-ready and writer-available signals. Bind the physical generation and retire on cancellation. A captured tone outcome may retry recording on recovery, never physical execution."
     },
@@ -209,8 +209,8 @@
       "sources": [
         "sdk/typescript/src/operation_watch.ts:45",
         "sdk/typescript/src/operation_watch.ts:121",
-        "sdk/typescript/src/browser_sdk.ts:1587",
-        "sdk/typescript/src/browser_sdk.ts:2822"
+        "sdk/typescript/src/browser_sdk.ts:1588",
+        "sdk/typescript/src/browser_sdk.ts:2823"
       ],
       "edit": "Browser status and pre-cut video readiness now use registered notices, decoder events, disconnects and actual deadlines. Verify zero idle probes and bounded cancellation."
     },
@@ -234,10 +234,10 @@
     {
       "area": "Provider calls and jobs",
       "sources": [
-        "crates/connect-server/src/canonical_provider_voice.rs:1061",
-        "crates/connect-server/src/canonical_provider_voice.rs:1163",
-        "crates/connect-server/src/voice.rs:228",
-        "crates/connect-server/src/voice.rs:247"
+        "crates/connect-server/src/canonical_provider_voice.rs:1093",
+        "crates/connect-server/src/canonical_provider_voice.rs:1198",
+        "crates/connect-server/src/voice.rs:234",
+        "crates/connect-server/src/voice.rs:253"
       ],
       "edit": "Remove 100 ms authority and queue probes, two-second status and incoming scans, and five-second discovery. Require authenticated callbacks or a subscribed event stream, job-ready and lease signals, explicit recovery on gaps and a real expiry. Silence never proves release. Verify zero idle driver calls and no duplicate dial on reconnect."
     }

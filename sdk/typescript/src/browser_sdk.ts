@@ -1361,7 +1361,8 @@ class State {
                         "present",
                         "left",
                         "removed",
-                    ].includes(String(d.state))
+                    ].includes(String(d.state)) ||
+                    !["undefined", "boolean"].includes(typeof d.alone)
                 )
                     this.malformed();
                 const id = d.session_id + ":" + d.participant_id;

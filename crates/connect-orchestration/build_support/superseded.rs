@@ -84,7 +84,8 @@ pub fn validate(
 
 /// The December 14 correction also retires one V3 selector. The rules for a
 /// person who is gone from a private consultation retire ten V3 rows and two
-/// V2 rows. These exact reviewed inputs may remain in the historical tables
+/// V2 rows, and the rule that private audio was heard before a handoff retires
+/// two more. These exact reviewed inputs may remain in the historical tables
 /// but no caller of the service interpreter or typed steps may dispatch them.
 pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String>, String> {
     let list: List = serde_json::from_slice(list).map_err(|e| e.to_string())?;
@@ -106,6 +107,8 @@ pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String
         "ORCH-RETURN/refused",
         "ORCH-CONSULT/consult.applied",
         "ORCH-RETURN/restored",
+        "ORCH-HANDOFF/begin-linked",
+        "ORCH-HANDOFF/begin-linked-ephemeral",
     ];
     let replacements = [
         "ORCH-INVITE/solo",
@@ -116,6 +119,8 @@ pub fn history_only(list: &[u8], active: &BTreeSet<String>) -> Result<Vec<String
         "ORCH-CONSULT/handoff-unpublished-parties-present",
         "ORCH-CONSULT/handoff-unpublished-party-gone",
         "ORCH-CONSULT/party-gone",
+        "ORCH-HANDOFF/begin-linked-ephemeral-heard",
+        "ORCH-HANDOFF/begin-linked-heard",
         "ORCH-RETURN/refused-parties-present",
         "ORCH-RETURN/refused-party-gone",
         "ORCH-RETURN/restored-remote-alone",

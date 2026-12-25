@@ -43,6 +43,10 @@ TEST_RENAMES = {
     'Regression/crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs'
     '#the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path':
         'the_shared_lookup_uses_only_the_recovered_index_and_live_owners',
+    # Two handoffs in one second are ordered by the Session's turn.
+    'Regression/crates/connect-store/src/runtime_membership/topology/attempts/occupancy.rs'
+    '#confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay':
+        'confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay',
     # An operation result and an event snapshot are different closed shapes.
     'Regression/sdk/tests/test_python_readers.py#test_generic_session_matches_the_current_event_snapshot':
         'test_session_result_and_event_snapshot_are_checked_as_different_shapes',

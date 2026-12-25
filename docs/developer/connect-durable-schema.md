@@ -1,6 +1,6 @@
 # Session storage design and transaction contract
 
-[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **Approved production boundary.** The [operations contract](../../contracts/connect-operations.md#L166) and [VoIP 3 decision VC-D05](connect-voip3-uctp-design.html#VC-D05) govern all 27 groups. The schema descriptions and measurements below record implementation checkpoints. Any other SQLite writer, mutable projection or parallel ledger is cutover work. It has no additional budget.
+[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **Approved production boundary.** The [operations contract](../../contracts/connect-operations.md#L187) and [VoIP 3 decision VC-D05](connect-voip3-uctp-design.html#VC-D05) govern all 27 groups. The schema descriptions and measurements below record implementation checkpoints. Any other SQLite writer, mutable projection or parallel ledger is cutover work. It has no additional budget.
 
 **December 14, 2026 · Cutover in progress.** [Transaction map and measurements](session-runtime-transactions.html#measure) · [Migration 13](../../crates/connect-durable/migrations/013_session_journal.sql) · [Writer tests](../../crates/connect-durable/tests/session_journal.rs) · [Requirements and evidence](connect-orchestration-state-machine-plan.json)
 

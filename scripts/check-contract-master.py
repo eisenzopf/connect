@@ -151,7 +151,7 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1363','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1403','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
@@ -173,7 +173,7 @@ AGGREGATE_METHODS=['session.update','operation.status','operation.cancel']
 AGGREGATE_BINDINGS={
     'sdk/python/connect_sdk/sdk_sessions.py:123':'def codec_reconciliation(',
     'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
-    'sdk/typescript/src/browser_sdk.ts:3259':'codecReconciliation(',
+    'sdk/typescript/src/browser_sdk.ts:3260':'codecReconciliation(',
     SDK+'operation.rs:182':'session_codec_reconcile:',
     'sdk/python/connect_sdk/client.py:364':'session_codec_reconcile:',
     'sdk/typescript/src/node_sdk.ts:839':'session_codec_reconcile:',
@@ -305,8 +305,8 @@ def graph():
         ('Node managed',['sdk/typescript/src/node_sdk.ts:954','sdk/typescript/src/sdk_helper.ts:116']),
         ('Python managed',['sdk/python/connect_sdk/client.py:643','sdk/python/connect_sdk/_sdk_helper.py:145']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:270']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2244','sdk/typescript/src/browser_sdk.ts:2269','sdk/typescript/src/browser_sdk.ts:1257']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:680','sdk/typescript/src/browser_sdk.ts:3863']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2245','sdk/typescript/src/browser_sdk.ts:2270','sdk/typescript/src/browser_sdk.ts:1257']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:680','sdk/typescript/src/browser_sdk.ts:3864']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -329,6 +329,14 @@ def graph():
         add('UCTP/'+verb,'Wire',verb,'contracts/schemas/uctp-envelope-2.schema.json#/properties/type/enum',
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
             w['direction']+'. '+(w['notes']+' '+' '.join(w['gaps'])).rstrip()+'\n'+fields,refs+assertions)
+    uncalled=json.loads((ROOT/'docs/developer/connect-chart-callers.json').read_text())['events']
+    # Rows of a private consultation that a test on a running server has applied.
+    served=json.loads((ROOT/'docs/developer/connect-consultation-server-proof.json').read_text())['rows']
+    old=json.loads((ROOT/'orchestration/superseded-v2-rows.json').read_text())
+    retired=set(old['history_only'])|{v['id'] for v in old['rows']}
+    consulting={v['id'] for v in chart['transitions'] if v['id'] not in retired
+                and 'Session.consultation' in {*v['from'],*v['assign']}}
+    assert served.keys()<=consulting,'Server proof names a row that no consultation runs: '+str(served.keys()-consulting)
     for row,number in zip(chart['transitions'],mapping['ruleLines'],strict=True):
         flow=mapping['ruleFlows'].get(row['id'], family[row['family'].removeprefix('ORCH-')])
         match=[key for verb,key in by_wire.items() if row['on']==verb or row['on'].startswith(verb+':')]
@@ -355,8 +363,15 @@ def graph():
             flows.append('handoff')
         elif row['on'] == 'move.session-ended' and 'draining' in selection:
             flows.append('replace')
+        # A rule that no product code asks for proves nothing about the server.
+        reason=uncalled.get(row['on'])
+        said='Not proven. No server code asks the chart for this rule. '+reason+' · ' if reason else ''
+        if not reason and row['id'] in consulting:
+            seen=served.get(row['id'])
+            said='Applied on a running server by '+', '.join(seen)+'. · ' if seen else 'Not proven on a server: no test on a running server has applied this rule. · '
+            reason=not seen
         add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
-            'Scope',row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
+            'Open' if reason else 'Scope',said+row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
             ' · '+', '.join(row['contract_paths'])+'. Verify actual dispatch in the transaction audit.')
     for q in ledger['verification']['requirements']:
         flows=[t[0] for t in mapping['tx'] if int(q['id'][4:]) in map(int,t[3].split())]
@@ -567,7 +582,7 @@ def graph():
                 refs=rows['Rust/Session.codec_reconciliation']['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3888']
+                refs=['sdk/typescript/src/browser_sdk.ts:3889']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
                 refs=[SDK+'operation.rs:249',SDK+'operation.rs:547',SDK+'decisions.rs:56']
@@ -600,6 +615,9 @@ def graph():
                 # Preserve allocated IDs when an earlier section grows.
                 # Source locations below always use the actual heading position.
                 anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
+                         ('contracts/connect-events.md','Returning during reconnect grace'):131,
+                         ('contracts/connect-operations.md','Operation notices'):144,
+                         ('contracts/connect-transitions.md','Session membership during negotiation'):338,
                          ('contracts/connectors/profile-v2.md','Replacement route lifetime'):115}
                 key=old.get('id','Section/'+p[10:]+'/'+str(anchors.get((p,h),start)))
                 linked=[k for k,x in tx.items() if any(r.startswith(p+':') and
@@ -750,8 +768,8 @@ def graph():
         ('durable_operations',DURABLE+'operations.rs:620',[]),
         ('durable_operation_outcomes',DURABLE+'operations.rs:275',[]),
         ('durable_external_effects',DURABLE+'external_effects.rs:233',[]),
-        ('journal',STORE+'journal_append.rs:86',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/rows.rs:740',['decision'])]:
+        ('journal',STORE+'journal_append.rs:134',['member','room','message','handoff','consult','offer','control','select','replace']),
+        ('journal',STORE+'transitions/rows.rs:741',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))
@@ -900,8 +918,8 @@ def verify(rows):
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
-                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':246,'Historical rule':19,'Artifact':170,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':170}.items():
+                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':257,'Historical rule':33,'Artifact':170,
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':177}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 

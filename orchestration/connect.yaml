@@ -2157,6 +2157,29 @@
         "custody": "token",
         "appliedWitness": "bool"
       }
+    },
+    "session.handoff:linked-heard": {
+      "origin": "normalized-control-input",
+      "source": "session.handoff:linked-heard",
+      "fields": {
+        "revision": "u64",
+        "now": "u64"
+      }
+    },
+    "session.handoff:linked-ephemeral-heard": {
+      "origin": "normalized-control-input",
+      "source": "session.handoff:linked-ephemeral-heard",
+      "fields": {
+        "revision": "u64",
+        "now": "u64"
+      }
+    },
+    "handoff.switch-lost": {
+      "origin": "normalized",
+      "source": "handoff.switch-lost",
+      "fields": {
+        "custody": "token"
+      }
     }
   },
   "guards": {
@@ -2645,6 +2668,12 @@
       "left": "fact.holdEndedHere",
       "right": null,
       "meaning": "This consultation had applied and put the remote on hold, its hold has ended, and the application hasn't been told since that the remote is alone."
+    },
+    "privateAudioHeard": {
+      "operator": "true",
+      "left": "fact.privateAudioHeard",
+      "right": null,
+      "meaning": "Connect has decoded audio from the consultant in this consultation's own private audience. It is a fact of the consultation: silence later, being muted later or a device move does not take it back."
     }
   },
   "effects": {
@@ -11051,6 +11080,120 @@
         "contracts/connect-transitions.md"
       ],
       "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-HANDOFF/begin-linked-heard",
+      "family": "ORCH-HANDOFF",
+      "on": "session.handoff:linked-heard",
+      "from": {
+        "Session.consultation": [
+          "private"
+        ],
+        "Connection.selection": [
+          "incumbent"
+        ],
+        "Operation.notice": [
+          "absent"
+        ],
+        "Session.engagement": [
+          "active"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "allowedOverlap",
+        "finiteCapacity",
+        "prepareInTime",
+        "transferScope",
+        "privateScope",
+        "privateAudioHeard"
+      ],
+      "assign": {
+        "Session.consultation": "committing",
+        "Connection.selection": "reserving"
+      },
+      "emit": [
+        "journal.reserveMoveAndOutbox"
+      ],
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/connection-handoff.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "proof": "COS-T04"
+    },
+    {
+      "id": "ORCH-HANDOFF/begin-linked-ephemeral-heard",
+      "family": "ORCH-HANDOFF",
+      "on": "session.handoff:linked-ephemeral-heard",
+      "from": {
+        "Session.consultation": [
+          "private"
+        ],
+        "Connection.selection": [
+          "incumbent"
+        ],
+        "Operation.notice": [
+          "absent"
+        ],
+        "Session.engagement": [
+          "active"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "allowedOverlap",
+        "finiteCapacity",
+        "prepareInTime",
+        "transferScope",
+        "privateScope",
+        "privateAudioHeard"
+      ],
+      "assign": {
+        "Session.consultation": "committing",
+        "Connection.selection": "preparing",
+        "Operation.notice": "reserved"
+      },
+      "emit": [
+        "adapter.preparePrivateCandidate"
+      ],
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/connection-handoff.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "proof": "COS-T04"
+    },
+    {
+      "id": "ORCH-HANDOFF/switch-lost",
+      "family": "ORCH-HANDOFF",
+      "on": "handoff.switch-lost",
+      "from": {
+        "Session.engagement": [
+          "inviting",
+          "negotiating",
+          "active",
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated"
+      ],
+      "assign": {
+        "Session.engagement": "ending"
+      },
+      "emit": [
+        "authority.fenceSession",
+        "executor.joinSession"
+      ],
+      "contract_paths": [
+        "contracts/connection-handoff.md",
+        "contracts/private-consultation.md",
+        "contracts/connect-transitions.md"
+      ],
+      "proof": "COS-T02"
     }
   ],
   "facts": {
@@ -11122,7 +11265,8 @@
     "consultantPresent": "bool",
     "remoteAlone": "bool",
     "notRemoteAlone": "bool",
-    "holdEndedHere": "bool"
+    "holdEndedHere": "bool",
+    "privateAudioHeard": "bool"
   },
   "wire_bindings": {
     "codegen_target": "crates/connect-orchestration",

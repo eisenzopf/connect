@@ -400,7 +400,7 @@ impl connect_store::ConsultationOwner for Owner {
                     (done, effects)
                 })
             }
-            ConsultationCommand::Handoff { from, to } => {
+            ConsultationCommand::Handoff { from, to, heard } => {
                 let report = Report::Handoff(ConsultationHandoff {
                     original: original(&turn.record)?,
                     from: ParticipantId::new(from).map_err(denied)?,
@@ -414,6 +414,7 @@ impl connect_store::ConsultationOwner for Owner {
                     deadline,
                     durable: true,
                     authorized: true,
+                    heard: *heard,
                 });
                 owner.turn(slot, |s| {
                     let mut effects = project(s, turn);

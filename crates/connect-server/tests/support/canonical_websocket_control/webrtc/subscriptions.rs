@@ -2,6 +2,9 @@
 use super::*;
 #[path = "av.rs"]
 mod av;
+#[cfg(feature = "test-support")]
+#[path = "consultation.rs"]
+mod consultation;
 #[path = "executor.rs"]
 mod executor;
 #[path = "gates.rs"]
