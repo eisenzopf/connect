@@ -75,6 +75,34 @@ fn held_people(f: &Fixture, people: &[String], attempt: &mut dyn FnMut()) {
         .authority
         .with_external_probe_writer_for_test(&person, || held_people(f, rest, attempt));
 }
+/// The waiting caller's next try, refused. Under load the database can be
+/// busy before the try reaches a lock; such a try shows nothing about the
+/// locks and keeps every earlier request. Try until a lock stops it.
+fn stopped_try(
+    f: &Fixture,
+    earlier: crate::ReleaseScope,
+    attempt: &mut dyn FnMut(&crate::ReleaseScope),
+) -> crate::ReleaseScope {
+    let mut earlier = earlier;
+    let until = Instant::now() + 5 * SOON;
+    loop {
+        let next = f.store.release_scope();
+        attempt(&next);
+        f.store.keep_asked(&next, &earlier);
+        let stopped = next.refused();
+        if !stopped {
+            assert!(
+                next.asking(),
+                "a try that reached no lock ended the request"
+            );
+            assert!(Instant::now() < until, "no lock stopped the next try");
+        }
+        earlier = next;
+        if stopped {
+            return earlier;
+        }
+    }
+}
 fn wait() -> AuthorityWait {
     AuthorityWait::new(SOON)
 }
@@ -133,49 +161,49 @@ pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
     // that entry lock for a moment. Such a try has not asked for the
     // conversation, so the request before it must stay.
     let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
-    let next = f.store.release_scope();
-    f.store
-        .authority
-        .with_external_probe_writer_for_test(&conversation, || {
-            refused(next.enter(|| writer(&wait())))
-        });
-    f.store.keep_asked(&next, &earlier);
-    earlier = next;
+    earlier = stopped_try(f, earlier, &mut |next| {
+        f.store
+            .authority
+            .with_external_probe_writer_for_test(&conversation, || {
+                refused(next.enter(|| writer(&wait())))
+            })
+    });
     assert!(earlier.asking());
     kept_out(f, &first);
     kept_out(f, &second);
     // A try that is stopped at an earlier lock, a person's, is another
     // matter. It may wait there for long, and a request switches audio off
     // until it ends. The conversation's request ends, and audio reads again.
-    let next = f.store.release_scope();
     let people = f
         .keys
         .iter()
         .map(|key| f.store.revalidate(key).unwrap().identity_id)
         .collect::<Vec<_>>();
-    held_people(f, &people, &mut || refused(next.enter(|| writer(&wait()))));
-    f.store.keep_asked(&next, &earlier);
-    earlier = next;
+    earlier = stopped_try(f, earlier, &mut |next| {
+        held_people(f, &people, &mut || refused(next.enter(|| writer(&wait()))))
+    });
     reads(f, &second);
     // The try after that reaches the conversation and asks again.
-    let next = f.store.release_scope();
-    refused(next.enter(|| writer(&wait())));
-    f.store.keep_asked(&next, &earlier);
-    earlier = next;
+    earlier = stopped_try(f, earlier, &mut |next| {
+        refused(next.enter(|| writer(&wait())))
+    });
     assert!(earlier.asking());
     kept_out(f, &first);
     kept_out(f, &second);
-    let mut released = earlier.busy();
+    let mut released = Some(earlier.busy());
     drop(packet);
     // As the waiting caller does: wait to be told, try in a new scope, and
     // let the request before it go only when that try has ended. Somebody
     // else may hold the lock for a moment, so a try can be refused once more;
-    // it must then be told again.
+    // it must then be told again. A try that the busy database refused
+    // before it reached a lock has nobody to be told by and tries again.
     let until = tokio::time::Instant::now() + 2 * SOON;
     loop {
-        tokio::time::timeout_at(until, released)
-            .await
-            .expect("the refused try was not told of a release");
+        if let Some(released) = released.take() {
+            tokio::time::timeout_at(until, released)
+                .await
+                .expect("the refused try was not told of a release");
+        }
         // Still asked for: audio that comes now cannot take the lock first.
         kept_out(f, &first);
         kept_out(f, &second);
@@ -191,11 +219,14 @@ pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
             assert!(!next.asking());
             break;
         }
-        assert!(next.refused(), "no lock of this Store refused the next try");
-        assert!(next.asking(), "the request ended with the refused next try");
-        released = next.busy();
         // As the waiting caller does when a try has ended.
         f.store.keep_asked(&next, &earlier);
+        assert!(next.asking(), "the request ended with the refused next try");
+        if next.refused() {
+            released = Some(next.busy());
+        } else {
+            assert!(tokio::time::Instant::now() < until, "no try reached a lock");
+        }
         earlier = next;
     }
     // The try has ended, so its caller lets the earlier request go.
@@ -320,4 +351,103 @@ async fn a_given_up_wait_for_the_lock_leaves_audio_reading() {
         drop(packet);
     }
     assert!(!f.store.media_authorization.stopped());
+}
+
+/// A try that is stopped at the conversation's entry first and gets its
+/// locks then, inside one attempt, takes no earlier request over: audio
+/// reads again as soon as the writer has let go. From the adversarial
+/// validator.
+#[tokio::test]
+async fn a_try_that_got_its_locks_ends_the_earlier_request() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let attempt = begin(
+        &f,
+        prepare(&f, &sources, &origin, OutgoingDisposition::Observe),
+    );
+    let admission = attempt.admission();
+    let writer = || {
+        f.store
+            .try_native_handoff_started_scene_write(&admission, &wait())
+            .map(drop)
+    };
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let first = audio(&f);
+    reads(&f, &first);
+    let packet = first.admit().unwrap();
+    let earlier = f.store.release_scope();
+    busy(earlier.enter(writer));
+    assert!(earlier.asking());
+    let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+    let next = f.store.release_scope();
+    f.store
+        .authority
+        .with_external_probe_writer_for_test(&conversation, || busy(next.enter(writer)));
+    drop(packet);
+    let until = Instant::now() + 5 * SOON;
+    while next.enter(writer).is_err() {
+        assert!(Instant::now() < until, "the writer never got its locks");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    f.store.keep_asked(&next, &earlier);
+    drop(earlier);
+    assert!(!next.asking(), "a request outlived the try that succeeded");
+    reads(&f, &first);
+}
+
+/// The next try can be refused before it reaches any lock: this writer
+/// reads its locks from the database first, and that reader can be in use.
+/// Such a try has asked audio for nothing and shows nothing about the
+/// locks, so the earlier request stays, whole. On a loaded machine this
+/// happened by itself and let audio back in while the handoff waited.
+#[tokio::test]
+async fn a_try_refused_before_any_lock_keeps_the_earlier_request() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let attempt = begin(
+        &f,
+        prepare(&f, &sources, &origin, OutgoingDisposition::Observe),
+    );
+    let admission = attempt.admission();
+    let writer = |wait: &AuthorityWait| {
+        f.store
+            .try_native_handoff_started_scene_write(&admission, wait)
+            .map(drop)
+    };
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let first = audio(&f);
+    reads(&f, &first);
+    let packet = first.admit().unwrap();
+    let earlier = f.store.release_scope();
+    busy(earlier.enter(|| writer(&wait())));
+    assert!(earlier.asking());
+    kept_out(&f, &first);
+    let next = f.store.release_scope();
+    f.store
+        .with_conversation_readers_held_for_test(|| {
+            busy(next.enter(|| writer(&AuthorityWait::new(Duration::from_millis(20)))))
+        })
+        .unwrap();
+    // The same for a try whose wait ran out before it began.
+    let late = f.store.release_scope();
+    busy(late.enter(|| writer(&AuthorityWait::new(Duration::ZERO))));
+    assert!(!late.refused(), "a lock of this Store refused the try");
+    f.store.keep_asked(&late, &earlier);
+    drop(earlier);
+    assert!(
+        late.asking(),
+        "the request ended with a try that asked nothing"
+    );
+    kept_out(&f, &first);
+    let earlier = late;
+    // As the waiting caller does when a try has ended.
+    f.store.keep_asked(&next, &earlier);
+    drop(earlier);
+    assert!(
+        next.asking(),
+        "the request ended with a try that asked nothing"
+    );
+    kept_out(&f, &first);
+    // The request still ends with its scope.
+    drop(packet);
+    drop(next);
+    reads(&f, &first);
 }

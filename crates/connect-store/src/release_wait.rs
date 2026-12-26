@@ -283,6 +283,8 @@ struct ScopeState {
     /// What a refused writer of this attempt asked of media readers. They
     /// stay asked while the scope lives. They hold no lock and no SQL handle.
     asked: Mutex<Vec<crate::media_authorization::WriterNotice>>,
+    /// A writer of this attempt got its locks.
+    admitted: AtomicBool,
 }
 
 thread_local! {
@@ -354,6 +356,21 @@ impl ReleaseScope {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
+    }
+    /// A writer of this attempt got its locks.
+    pub(crate) fn writer_admitted(&self) {
+        self.0.admitted.store(true, Ordering::Release);
+    }
+    pub(crate) fn admitted(&self) -> bool {
+        self.0.admitted.load(Ordering::Acquire)
+    }
+    /// Move every request of `earlier` to this attempt.
+    pub(crate) fn take_over_all(&self, earlier: &ReleaseScope) {
+        if Arc::ptr_eq(&self.0, &earlier.0) {
+            return;
+        }
+        let mut kept = std::mem::take(&mut *requests_of(&earlier.0));
+        requests_of(&self.0).append(&mut kept);
     }
     /// The exact locks that refused this attempt.
     pub(crate) fn stopped_at(&self) -> Vec<Arc<Signal>> {
@@ -450,6 +467,7 @@ impl crate::Store {
             capture: Capture::store(self),
             entered: AtomicBool::new(false),
             asked: Mutex::default(),
+            admitted: AtomicBool::new(false),
         }))
     }
 }

@@ -316,25 +316,41 @@ impl Store {
         if !is_busy(&result) {
             requests.clear();
         }
+        if result.is_ok() {
+            scope.writer_admitted();
+        }
         scope.ask(requests);
         result
     }
 
-    /// The attempt `ended` was refused and its caller will try again. Until
-    /// now the attempt before it kept audio asked to let go. A writer asks
-    /// for a lock only once it stands in line for it, so an attempt that was
-    /// stopped at the entry of a lock has not asked for that lock, whether
-    /// it came as the writer or as a read before it. Ending the earlier
-    /// request for it now would let audio take the lock back before the next
-    /// try. So that one request moves on to `ended`. Nothing else does: the
-    /// earlier requests for other locks end with their attempt, so that a
-    /// caller stuck at an earlier lock does not keep audio out for its whole
-    /// wait. At most one request moves; it ends with `ended`, or moves on in
-    /// the same way.
+    /// The attempt `ended` is over and its caller will try again. Until now
+    /// the attempt before it kept audio asked to let go. What becomes of
+    /// those requests depends on how far `ended` came:
+    ///
+    /// - Its writer got its locks: they end. The wait is over.
+    /// - It was stopped at the entry of a lock, as the writer or as a read
+    ///   before it. A writer asks for a lock only once it stands in line for
+    ///   it, so `ended` has not asked for that lock, and ending the earlier
+    ///   request would let audio take the lock back before the next try. That
+    ///   one request moves on to `ended`. The earlier requests for other
+    ///   locks end, so that a caller stuck at an earlier lock does not keep
+    ///   audio out for its whole wait.
+    /// - No lock refused it: the database or its readers were busy, or it
+    ///   gave up before it reached a lock. It has shown nothing about the locks, so the earlier
+    ///   requests all move on unchanged.
+    ///
+    /// Requests only move; none is added. They end with the attempt that
+    /// holds them, on success, or when the caller stops waiting.
     pub fn keep_asked(&self, ended: &crate::ReleaseScope, earlier: &crate::ReleaseScope) {
-        let stopped_at = ended.stopped_at();
-        if stopped_at.is_empty() {
+        if ended.admitted() {
             return;
+        }
+        // Only a lock tells where the attempt stood. A wait for a database
+        // reader that ran out is no lock.
+        let mut stopped_at = ended.stopped_at();
+        stopped_at.retain(|signal| self.authority.lock_signal(signal));
+        if stopped_at.is_empty() {
+            return ended.take_over_all(earlier);
         }
         ended.take_over(earlier, |request| {
             request.scopes().iter().any(|scope| {

@@ -988,8 +988,8 @@ impl<'a> MovementWait<'a> {
         }
     }
     /// The attempt taken with `release_scope` has ended, so what the attempt
-    /// before it asked of audio readers is withdrawn. Only the request for a
-    /// lock at whose entry this attempt was stopped stays, with this attempt.
+    /// before it asked of audio readers is withdrawn, except what this
+    /// attempt did not get to ask for itself (`Store::keep_asked`).
     fn attempt_ended(&mut self) {
         match self {
             Self::Store { store, asked, .. } => {

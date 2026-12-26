@@ -386,6 +386,12 @@ impl LockWaits {
     fn waited(&self, name: &str) -> Option<Arc<crate::wake::Signal>> {
         self.signals().get(name).and_then(Weak::upgrade)
     }
+    /// Whether some lock's waiters keep this signal.
+    fn names(&self, signal: &Arc<crate::wake::Signal>) -> bool {
+        self.signals()
+            .values()
+            .any(|one| std::ptr::eq(one.as_ptr(), Arc::as_ptr(signal)))
+    }
     fn released(&self, name: &str) {
         if self.live.load(Ordering::SeqCst) == 0 {
             return;
@@ -903,6 +909,10 @@ impl Manager {
     pub(crate) fn entry_signal(&self, scope: &AuthorityScope) -> Option<Arc<crate::wake::Signal>> {
         let name = self.name(&(scope.kind, scope.id.clone())).ok()?;
         self.lock_waits.waited(&format!("{name}.admission"))
+    }
+    /// Whether this is the release signal of one of the locks kept here.
+    pub(crate) fn lock_signal(&self, signal: &Arc<crate::wake::Signal>) -> bool {
+        Arc::ptr_eq(signal, &self.file_identities.released) || self.lock_waits.names(signal)
     }
     /// The release to wait for. `None` means that nothing is held.
     pub(crate) fn refused_signal(&self, refused: &Refused) -> Option<Arc<crate::wake::Signal>> {
