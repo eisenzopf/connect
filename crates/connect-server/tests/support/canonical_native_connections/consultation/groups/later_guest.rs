@@ -526,6 +526,13 @@ async fn production_a_removed_consultant_comes_back_outside_the_consultation_the
     let _ = gone.client.shutdown().await;
     let record = status(&f, &group.key.id, &group.command.operation_id).await;
     eprintln!("consultation after the removal: {:?}", record.state);
+    // The person who asked is told that their call comes back from the
+    // consultation.
+    let told = peers[PA].client.receive_control().await.unwrap();
+    let told = serde_json::to_value(told).unwrap();
+    assert_eq!(told["type"], "operation.updated", "{told}");
+    assert_eq!(told["operation_id"], "consult-removed", "{told}");
+    assert_eq!(told["payload"]["consultation"]["state"], "returning");
     let again = admit(
         &f,
         &mut peers[PA].client,
