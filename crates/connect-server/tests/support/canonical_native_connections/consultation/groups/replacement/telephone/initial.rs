@@ -335,6 +335,7 @@ async fn configured_initial_at(
     server.shutdown().await.unwrap();
     config.telephone = Some(
         connect_server::canonical_telephone::CanonicalTelephoneConfig {
+            carrier_networks: Default::default(),
             media_bind_ip: None,
             advertised: None,
             media_public_ip: None,

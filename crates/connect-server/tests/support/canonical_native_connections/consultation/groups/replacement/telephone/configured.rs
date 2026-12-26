@@ -4,6 +4,7 @@ use connect_server::canonical_telephone::{CanonicalTelephoneConfig, CanonicalTel
 
 fn listener_config(credential_id: String) -> CanonicalTelephoneConfig {
     CanonicalTelephoneConfig {
+        carrier_networks: Default::default(),
         media_bind_ip: None,
         advertised: None,
         media_public_ip: None,

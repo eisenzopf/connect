@@ -163,7 +163,10 @@ impl Service {
             }
             profiles.push(Profile {
                 identity: actor.identity_id,
-                route,
+                route: InitialTelephoneRoute {
+                    originate: crate::telephone_target::bounded(route.originate),
+                    policy: route.policy,
+                },
             });
         }
         let mut installed = runtime.telephone.lock().map_err(|_| Error::storage())?;

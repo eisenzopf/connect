@@ -1,0 +1,207 @@
+diff --git a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+--- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
++++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+@@ -5541,6 +5541,27 @@ impl SessionCrossCrateEventHandler {
+             return Ok(());
+         };
+ 
++        if snapshot.session_refresh_phase
++            == crate::session_store::state::SessionRefreshPhase::ReinviteInFlight
++        {
++            let refusal = Refusal::IntervalTooSmall(min_se_secs);
++            if let Err(error) = self
++                .state_machine
++                .process_session_refresh_exact(
++                    handle,
++                    SessionRefreshStateInput::ReinviteRefused(refusal),
++                )
++                .await
++            {
++                debug!(
++                    session_id = %session_id,
++                    %error,
++                    "stale RFC 4028 interval refusal was suppressed"
++                );
++            }
++            return Ok(());
++        }
++
+         const CAP: u8 = 2;
+         let current_retries = snapshot.session_timer_retry_count;
+         let can_retry = min_se_secs > 0 && current_retries < CAP;
+diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
+--- a/crates/sip/rvoip-sip/src/session_store/state.rs
++++ b/crates/sip/rvoip-sip/src/session_store/state.rs
+@@ -236,6 +236,9 @@ pub struct SessionStateCold {
+     pub(crate) session_refresh_refusals: u8,
+     /// A refresh got no answer since the last successful one.
+     pub(crate) session_refresh_unanswered: bool,
++    /// The peer's Min-SE has raised the interval since the last successful
++    /// refresh.
++    pub(crate) session_refresh_interval_raised: bool,
+     /// How often a standstill has given this session interval extra time.
+     pub(crate) session_refresh_stalls: u8,
+     /// Wait before the next refresh, decided by the last outcome.
+@@ -1033,6 +1036,7 @@ impl SessionState {
+                 session_refresh_sent_at: None,
+                 session_refresh_refusals: 0,
+                 session_refresh_unanswered: false,
++                session_refresh_interval_raised: false,
+                 session_refresh_stalls: 0,
+                 session_refresh_retry_after: std::time::Duration::ZERO,
+                 session_refresh_phase: SessionRefreshPhase::Idle,
+diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+--- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+@@ -193,9 +193,11 @@ fn session_refresh_headers(session: &SessionState) -> crate::errors::Result<Vec<
+             ));
+         }
+     };
++    // RFC 4028 section 7.4: a minimum that the peer demanded stays in force.
++    let minimum = session.session_timer_min_se.unwrap_or_default();
+     Ok(vec![
+         TypedHeader::SessionExpires(SessionExpires::new(interval, Some(refresher))),
+-        TypedHeader::MinSE(MinSE::new(interval.clamp(1, 90))),
++        TypedHeader::MinSE(MinSE::new(minimum.max(interval.clamp(1, 90)))),
+         TypedHeader::Supported(Supported::new(vec!["timer".to_string()])),
+     ])
+ }
+@@ -3269,6 +3271,7 @@ pub(crate) async fn execute_action(
+                     session.session_refresh_second_at = Some(now + (half + lifetime) / 2);
+                     session.session_refresh_refusals = 0;
+                     session.session_refresh_unanswered = false;
++                    session.session_refresh_interval_raised = false;
+                     session.session_refresh_stalls = 0;
+                     let delay = if local_refresher {
+                         // Up to 5% early, so that calls answered together do
+diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -640,6 +640,8 @@ pub(crate) enum Refusal {
+     Glare,
+     Passing,
+     Lasting,
++    /// 422: the peer wants an interval of at least so many seconds.
++    IntervalTooSmall(u32),
+ }
+ 
+ impl SessionRefreshStateInput {
+@@ -804,7 +806,19 @@ impl SessionRefreshStateInput {
+             _ => session.session_refresh_phase = SessionRefreshPhase::Idle,
+         }
+         match self {
+-            Self::ReinviteRefused(Refusal::Lasting) => {
++            Self::ReinviteRefused(Refusal::IntervalTooSmall(minimum))
++                if !session.session_refresh_interval_raised
++                    && session
++                        .session_refresh_interval_secs
++                        .is_some_and(|interval| interval < minimum) =>
++            {
++                session.session_refresh_interval_raised = true;
++                session.session_refresh_interval_secs = Some(minimum);
++                session.session_timer_min_se = Some(minimum);
++                // The refused request has to leave its place first.
++                session.session_refresh_retry_after = std::time::Duration::from_secs(1);
++            }
++            Self::ReinviteRefused(Refusal::Lasting | Refusal::IntervalTooSmall(_)) => {
+                 // Once more, late in the interval. After that only the end of
+                 // the interval is left to wait for.
+                 let next = session
+@@ -4328,6 +4342,21 @@ mod tests {
+         session.session_refresh_second_at = Some(now);
+         SessionRefreshStateInput::ReinviteRefused(Refusal::Lasting).apply(&mut session);
+         assert!(session.session_refresh_retry_after > Duration::from_secs(55));
++        // A longer interval is offered once. A peer that then wants still more,
++        // or no more than it had, is treated like any lasting refusal.
++        let too_small = |minimum| {
++            SessionRefreshStateInput::ReinviteRefused(Refusal::IntervalTooSmall(minimum))
++        };
++        let interval = session.session_refresh_interval_secs.unwrap();
++        too_small(interval).apply(&mut session);
++        assert!(session.session_refresh_retry_after > Duration::from_secs(55));
++        too_small(interval + 60).apply(&mut session);
++        assert_eq!(session.session_refresh_retry_after, Duration::from_secs(1));
++        assert_eq!(session.session_refresh_interval_secs, Some(interval + 60));
++        too_small(interval + 120).apply(&mut session);
++        assert!(session.session_refresh_retry_after > Duration::from_secs(55));
++        assert_eq!(session.session_refresh_interval_secs, Some(interval + 60));
++
+         SessionRefreshStateInput::ReinviteRefused(Refusal::Glare).apply(&mut session);
+         let glare = session.session_refresh_retry_after;
+         assert!(glare >= Duration::from_millis(2100) && glare < Duration::from_secs(4));
+diff --git a/crates/sip/rvoip-sip/tests/session_refresh_refused.rs b/crates/sip/rvoip-sip/tests/session_refresh_refused.rs
+--- a/crates/sip/rvoip-sip/tests/session_refresh_refused.rs
++++ b/crates/sip/rvoip-sip/tests/session_refresh_refused.rs
+@@ -74,6 +74,42 @@ async fn a_silent_update_leaves_time_for_the_invite_on_a_short_interval() {
+     assert!(refreshed(&mut events).await, "the refresh must succeed");
+ }
+ 
++/// RFC 4028 section 7.4: a 422 names the interval that the peer accepts.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_422_is_answered_with_the_interval_that_the_peer_demands() {
++    let peer = SessionTimerPeer::bind("24;refresher=uac").await;
++    let mut caller = StreamPeer::with_config(Config::local("alice", 35_479))
++        .await
++        .expect("start caller");
++    let mut events = caller.control().subscribe_events().await.expect("events");
++    let call = caller.invite(peer.uri()).send().await.expect("call");
++    peer.accept_call().await;
++    caller.wait_for_answered(&call).await.expect("answered");
++
++    let mut refused = false;
++    let mut repeated = false;
++    while let Some((request, from)) = peer.next(Duration::from_secs(16)).await {
++        match request.split(' ').next().unwrap_or_default() {
++            "INVITE" if refused => {
++                for header in ["Session-Expires: 120;refresher=uac\r\n", "Min-SE: 120\r\n"] {
++                    assert!(request.contains(header), "{header} is missing: {request}");
++                }
++                repeated = true;
++                peer.answer(&request, from, Answer::Accept).await;
++                break;
++            }
++            method @ ("UPDATE" | "INVITE") => {
++                refused = method == "INVITE";
++                peer.answer(&request, from, Answer::TooSmall(120)).await;
++            }
++            "BYE" => panic!("a 422 ended the call"),
++            _ => {}
++        }
++    }
++    assert!(repeated, "the re-INVITE must come again");
++    assert!(refreshed(&mut events).await, "the refresh must succeed");
++}
++
+ async fn refreshed(events: &mut EventReceiver) -> bool {
+     let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+         while let Some(event) = events.next().await {
+diff --git a/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs b/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
+--- a/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
++++ b/crates/sip/rvoip-sip/tests/support/session_timer_peer.rs
+@@ -8,6 +8,8 @@ use tokio::net::UdpSocket;
+ /// What the peer answers to one request inside the call.
+ pub enum Answer {
+     Refuse(&'static str),
++    /// 422 with the shortest interval that the peer accepts.
++    TooSmall(u32),
+     Accept,
+ }
+ 
+@@ -44,11 +46,16 @@ impl SessionTimerPeer {
+ 
+     pub async fn answer(&self, request: &str, to: SocketAddr, answer: Answer) {
+         let accepted = matches!(answer, Answer::Accept);
++        let mut minimum = String::new();
+         let status = match answer {
+             Answer::Refuse(status) => status,
++            Answer::TooSmall(seconds) => {
++                minimum = format!("Min-SE: {seconds}\r\n");
++                "422 Session Interval Too Small"
++            }
+             Answer::Accept => "200 OK",
+         };
+-        let mut response = format!("SIP/2.0 {status}\r\n");
++        let mut response = format!("SIP/2.0 {status}\r\n{minimum}");
+         for line in request.lines().take_while(|line| !line.is_empty()) {
+             let name = line.split(':').next().unwrap_or_default();
+             if ["Via", "From", "Call-ID", "CSeq"].contains(&name) {

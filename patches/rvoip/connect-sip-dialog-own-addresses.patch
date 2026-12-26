@@ -1,0 +1,154 @@
+diff --git a/crates/sip/sip-dialog/src/dialog/media_peers.rs b/crates/sip/sip-dialog/src/dialog/media_peers.rs
+--- a/crates/sip/sip-dialog/src/dialog/media_peers.rs
++++ b/crates/sip/sip-dialog/src/dialog/media_peers.rs
+@@ -1,6 +1,6 @@
+ //! Which media addresses of an SDP a dialog may use.
+ 
+-use std::net::{IpAddr, SocketAddr, UdpSocket};
++use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+ use std::str::FromStr;
+ 
+ use rvoip_sip_core::types::sdp::{ParsedAttribute, SdpSession};
+@@ -20,10 +20,27 @@ impl DialogPeerPolicy {
+     }
+ }
+ 
+-/// Whether `address` belongs to this machine: the kernel binds a socket only
+-/// to an address of its own.
++/// Whether `address` belongs to this machine. The kernel tells by its routes:
++/// towards one of its own addresses it sends from that very address. Nothing
++/// is sent for the question. Binding a socket to the address is no proof,
++/// because a host may allow that for every address
++/// (`net.ipv4.ip_nonlocal_bind`).
+ pub(crate) fn is_own(address: IpAddr) -> bool {
+-    UdpSocket::bind(SocketAddr::new(address, 0)).is_ok()
++    let address = address.to_canonical();
++    // The whole loopback network is this machine, whatever it sends from.
++    if address.is_loopback() {
++        return true;
++    }
++    let any: IpAddr = match address {
++        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
++        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
++    };
++    UdpSocket::bind(SocketAddr::new(any, 0))
++        .and_then(|socket| {
++            socket.connect(SocketAddr::new(address, 9))?;
++            socket.local_addr()
++        })
++        .is_ok_and(|local| local.ip().to_canonical() == address)
+ }
+ 
+ /// Why the SDP of a peer is not used.
+@@ -160,6 +177,33 @@ mod tests {
+         assert!(refused(&[], &sdp("IP6 ::ffff:10.0.0.5", "")).is_some());
+     }
+ 
++    /// The address that this machine sends from towards the Internet, if it
++    /// has a route there.
++    fn outward_address() -> Option<IpAddr> {
++        let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
++        socket.connect("198.51.100.9:9").ok()?;
++        Some(socket.local_addr().ok()?.ip())
++    }
++
++    #[test]
++    fn own_addresses_are_told_from_others_without_binding() {
++        for own in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"] {
++            assert!(is_own(own.parse().unwrap()), "{own}");
++        }
++        for other in ["198.51.100.9", "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
++            assert!(!is_own(other.parse().unwrap()), "{other}");
++        }
++        if let Some(own) = outward_address().filter(|own| !own.is_unspecified()) {
++            assert!(is_own(own), "{own}");
++            if let IpAddr::V4(own) = own {
++                // Its neighbour is another machine, although a host that lets
++                // sockets bind anywhere would bind there too.
++                let neighbour = Ipv4Addr::from(u32::from(own) ^ 1);
++                assert!(!is_own(neighbour.into()), "{neighbour}");
++            }
++        }
++    }
++
+     #[test]
+     fn silence_candidates_and_no_body_name_no_machine() {
+         let host = "a=candidate:1 1 UDP 2130706431 10.0.0.5 40000 typ host\r\n";
+diff --git a/crates/sip/sip-dialog/src/dialog/peer_policy.rs b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+--- a/crates/sip/sip-dialog/src/dialog/peer_policy.rs
++++ b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+@@ -11,7 +11,7 @@ use rvoip_sip_core::types::{uri::Scheme, uri::Uri, Param};
+ use rvoip_sip_transport::{resolver::ResolvedTarget, transport::TransportType};
+ use serde::{Deserialize, Serialize};
+ use std::{
+-    net::{IpAddr, Ipv4Addr, SocketAddr},
++    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+     str::FromStr,
+ };
+ 
+@@ -167,12 +167,33 @@ pub(super) fn is_internal(address: IpAddr) -> bool {
+                 || (first == 100 && second & 0xc0 == 64)
+         }
+         IpAddr::V6(address) => {
+-            let first = address.segments()[0];
+-            address.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
++            let [first, second, third, ..] = address.segments();
++            address.is_loopback()
++                // Unique local, link-local and the old site-local addresses.
++                || first & 0xfe00 == 0xfc00
++                || first & 0xffc0 == 0xfe80
++                || first & 0xffc0 == 0xfec0
++                // The NAT64 prefix for use inside one network (RFC 8215).
++                || (first, second, third) == (0x64, 0xff9b, 1)
++                || carried_ipv4(address).is_some_and(|inner| is_internal(inner.into()))
+         }
+     }
+ }
+ 
++/// The IPv4 address that an IPv6 address carries to a translator or tunnel:
++/// NAT64 (RFC 6052), 6to4 (RFC 3056) and the old IPv4-compatible form. The
++/// packet ends at that IPv4 machine, so it is judged like one.
++fn carried_ipv4(address: Ipv6Addr) -> Option<Ipv4Addr> {
++    let segments = address.segments();
++    let last = || Ipv4Addr::from((u32::from(segments[6]) << 16) | u32::from(segments[7]));
++    match segments {
++        [0x64, 0xff9b, 0, 0, 0, 0, _, _] => Some(last()),
++        [0x2002, high, low, ..] => Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))),
++        [0, 0, 0, 0, 0, 0, _, _] => Some(last()),
++        _ => None,
++    }
++}
++
+ /// Whether `address` is one of our own listeners. A listener on a wildcard
+ /// address owns its port on every address of this machine.
+ pub(crate) fn is_own_listener(listeners: &[SocketAddr], address: SocketAddr) -> bool {
+@@ -272,6 +293,29 @@ mod tests {
+         assert!(!policy.allows(None, ip("203.0.113.7")));
+     }
+ 
++    #[test]
++    fn an_address_that_leads_to_an_internal_ipv4_machine_is_internal() {
++        for inside in [
++            "64:ff9b::10.0.0.5",
++            "64:ff9b::127.0.0.1",
++            "64:ff9b:1::1",
++            "2002:a00:5::1",
++            "2002:c0a8:101::",
++            "::10.0.0.5",
++            "fec0::1",
++            "feff::1",
++        ] {
++            assert!(is_internal(ip(inside)), "{inside}");
++        }
++        for outside in ["64:ff9b::203.0.113.7", "2002:cb00:7107::1", "2001:db8::1"] {
++            assert!(!is_internal(ip(outside)), "{outside}");
++        }
++        // The prefix of a translator doesn't open the internal machines behind it.
++        let translator = policy(&["64:ff9b::/96"]);
++        assert!(translator.allows(None, ip("64:ff9b::203.0.113.7")));
++        assert!(!translator.allows(None, ip("64:ff9b::10.0.0.5")));
++    }
++
+     #[test]
+     fn a_caller_from_inside_needs_a_listing() {
+         let open = policy(&[]);

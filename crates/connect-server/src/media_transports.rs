@@ -77,6 +77,9 @@ async fn start_sip(
     listener.local_ip = sip.media_bind_ip.unwrap_or(sip.bind.ip());
     listener.local_uri = format!("sip:connect@{}:{}", listener.local_ip, sip.bind.port());
     listener.sip_advertised_addr = sip.advertised;
+    listener.dialog_peers = Some(rvoip_sip::DialogPeerPolicy::new(
+        sip.carrier_networks.clone(),
+    ));
     if let Some(outbound) = &sip.outbound {
         apply_outbound_trunk(&mut listener, outbound, |name| {
             crate::secrets::resolve(name).map(|value| value.expose().to_owned())
