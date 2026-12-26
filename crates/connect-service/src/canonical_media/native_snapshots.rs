@@ -800,6 +800,16 @@ impl Connection {
         Ok(())
     }
 
+    /// This connection's own ordinary publication, current now. Setup may have
+    /// deferred it while busy, and established packets never ask for it again.
+    pub(in crate::canonical_media) fn prepare_own_route(
+        self: &Arc<Self>,
+        store: &Arc<Store>,
+    ) -> connect_protocol::Result<()> {
+        self.prepare_lifetime_snapshot(store)?;
+        self.prepare_snapshot_route_current(store, None, None, None)
+    }
+
     pub(super) fn withdraw_inactive_ordinary_unary_route(&self) -> connect_protocol::Result<()> {
         self.withdraw_unary_route(None)
     }

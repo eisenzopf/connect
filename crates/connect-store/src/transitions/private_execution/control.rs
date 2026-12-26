@@ -373,6 +373,11 @@ pub(crate) fn physical(c: &Connection, id: &str) -> Result<Option<Physical>> {
         sip::outstanding(c, id)?,
     ))
 }
+/// This original has reserved its provider and prepared no media switch.
+/// Nobody's audience depends on it yet.
+pub(crate) fn initializing(c: &Connection, id: &str) -> Result<bool> {
+    Ok(find(c, id)?.is_none() && provider::find(c, id)?.is_some() && !sip::outstanding(c, id)?)
+}
 /// Only the captured provider is left of this original, and its owner is here
 /// to report how it ended.
 pub(crate) fn awaits_provider(c: &Connection, store: &Store, id: &str) -> Result<bool> {
@@ -678,10 +683,6 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
                 previous.is_some_and(|a| a.submitted() && a.applied.is_none());
             // The Store discards the consultant's leg when this original ends.
             let (event, effect) = if e.origin.restore {
-                // This record ends the return alone, and both rows for a
-                // refused return do that. Whether someone is gone, so that the
-                // consultation closes too, is decided by the live Session.
-                grant.fact_parties_present = true;
                 (Event::ReturnRefusedPartiesPresent, "journal.settleOriginal")
             } else {
                 (Event::ConsultRefused, "adapter.discardCandidate")

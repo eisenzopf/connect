@@ -527,7 +527,9 @@ pub(crate) fn stage(
         owner.current() && at < actor.expires_at,
     )?;
     if result.is_ok() && env.decision.delta.share.is_some() {
-        store.authority_writer_boundary.stage_history_access()?;
+        store
+            .authority_writer_boundary
+            .stage_history_access(&r.conversation_id)?;
     } else if result.is_ok() {
         let affected = env
             .decision

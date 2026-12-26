@@ -12,6 +12,7 @@ pub(super) enum Joining {
     Requested(Arc<Pending>),
     /// The server could not give a call back after a private consultation.
     Failed(Weak<crate::RouteView>),
+    Interrupted(Interruption),
 }
 
 pub(super) struct Pending {

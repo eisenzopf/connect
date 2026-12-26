@@ -438,7 +438,7 @@ impl Store {
             .connection_id
             .as_deref()
             .ok_or_else(Error::forbidden)?;
-        if !unclaimed || super::private_consultation::private_partner(&tx, primary)?.is_some() {
+        if !unclaimed || super::private_consultation::open_partner(&tx, primary)?.is_some() {
             return Err(conflict());
         }
         if super::occupied_connections(&tx)? >= self.limits().connections {

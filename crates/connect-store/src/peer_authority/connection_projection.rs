@@ -389,11 +389,8 @@ pub(crate) fn current_projection(
         serde_json::from_str(&row.endpoint_caps).map_err(|_| Error::storage())?;
     if private.is_some()
         || handoff_preparation
-        || crate::connection_control::private_consultation::private_partner(
-            c,
-            &intent.connection_id,
-        )?
-        .is_some()
+        || crate::connection_control::private_consultation::open_partner(c, &intent.connection_id)?
+            .is_some()
     {
         endpoint_capabilities.retain(|v| v == "audio");
     }

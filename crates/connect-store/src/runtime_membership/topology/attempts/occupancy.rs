@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 pub(super) struct Session {
     historical: bool,
     consumed: std::collections::HashSet<String>,
+    // Ports that a confirmed handoff gave the call to.
+    seated: std::collections::HashSet<String>,
     // The newest started original wins, including uncertain submissions. Two
     // can share a second, so they order by their turn on the Session.
     cuts: HashMap<String, BTreeSet<(u64, String)>>,
@@ -21,6 +23,7 @@ pub(super) struct Audience {
     rank: (Option<u64>, u64),
     members: BTreeSet<String>,
     consultation: Option<String>,
+    incoming: Option<String>,
     selected: Vec<Value>,
     receivers: Value,
 }
@@ -66,6 +69,7 @@ impl Publication {
                 members,
                 selected: serde_json::from_str(&a.binding.selection).map_err(err)?,
                 receivers: plan["receivers"].take(),
+                incoming: plan["handoff"]["incoming"].as_str().map(str::to_owned),
                 consultation: request["payload_extensions"]["consultation_record_id"]
                     .as_str()
                     .map(str::to_owned),
@@ -112,6 +116,7 @@ impl Session {
                 if let Some(id) = &group.consultation {
                     self.consumed.insert(id.clone());
                 }
+                self.seated.extend(group.incoming.clone());
                 for id in &group.members {
                     if self
                         .audiences
@@ -242,6 +247,25 @@ pub(crate) fn session_pair(
     Ok(Some(DirectedPair {
         consultation: group.consultation.clone(),
     }))
+}
+
+/// Whether a confirmed handoff gave the call to this physical port. Accepting
+/// or starting one, or not knowing how it ended, seats nobody.
+pub(crate) fn seated(owner: &InstallationOwnership, session: &str, port: &str) -> Result<bool> {
+    crate::authority_facts::used_process_state();
+    let records = ledger(owner)?.records.read().map_err(err)?;
+    Ok(records
+        .sessions
+        .get(owner.runtime_epoch())
+        .and_then(|sessions| sessions.get(session))
+        .is_some_and(|group| group.seats(port)))
+}
+
+impl Session {
+    /// A call with handoffs from before this ledger cannot tell who has it now.
+    fn seats(&self, port: &str) -> bool {
+        !self.historical && self.seated.contains(port)
+    }
 }
 
 /// Whether the last completed handoff that seated `participant` on this line of
@@ -574,6 +598,7 @@ mod tests {
                 .map(str::to_owned)
                 .collect(),
             consultation: None,
+            incoming: None,
             selected: ["observer", "incoming", "retained", "sibling"]
                 .into_iter()
                 .map(|id| serde_json::json!({"runtime_connection_id":id}))
@@ -633,6 +658,7 @@ mod tests {
                     rank: (Some(revision), turn),
                     members: BTreeSet::from(["shared".into(), record.into()]),
                     consultation: (record == "a").then(|| "old".into()),
+                    incoming: (record == "a").then(|| "new".into()),
                     selected: vec![],
                     receivers: Value::Null,
                 })),
@@ -645,8 +671,11 @@ mod tests {
         assert_eq!(s.audiences["z"].rank, (Some(7), 3));
         assert!(s.consumed.contains("old"));
         assert!(!s.consumed.contains("other"));
+        assert_eq!(s.seated, ["new".to_owned()].into());
         assert!(!s.historical);
+        assert!(s.seats("new") && !s.seats("shared"));
         s.publish("legacy", Publication::Historical);
         assert!(s.historical);
+        assert!(!s.seats("new"), "older handoffs are not in this ledger");
     }
 }

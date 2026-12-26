@@ -123,7 +123,7 @@ impl Index {
                 grant
                     .current()
                     .then(|| grant.clone())
-                    .ok_or_else(Error::forbidden)
+                    .ok_or_else(|| session.retired())
             })?
             .ok_or_else(Error::forbidden)
         } else if scope.epochs.is_some() {

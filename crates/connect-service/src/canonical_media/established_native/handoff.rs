@@ -1,11 +1,13 @@
 //! Public handoff routes staged beside the incumbent, on the same Core release.
 use super::*;
+use crate::canonical_media::sip_installed::{CutOwner, HandoffPath};
 
 type RouteKey = (ConnectionId, Option<ConnectionId>, EstablishedRtpFootprint);
 
 pub(crate) struct SelectedHandoffRoutes {
     grouped: BTreeMap<RouteKey, RtpRouteSelection>,
     requests: Vec<NativeEstablishedRouteRequest>,
+    phones: Vec<HandoffPath>,
 }
 
 pub(crate) struct SealedHandoffRoutes {
@@ -14,6 +16,7 @@ pub(crate) struct SealedHandoffRoutes {
         RtpRouteSelection,
         connect_store::NativeEstablishedReplacementPermit,
     )>,
+    phones: Vec<(HandoffPath, connect_store::SipCutPermit)>,
 }
 
 impl Policy {
@@ -24,7 +27,12 @@ impl Policy {
         publishers: &[SelectedRtpPort],
     ) -> connect_protocol::Result<SelectedHandoffRoutes> {
         let mut selections = Vec::new();
+        let mut phones = Vec::new();
         for edge in edges {
+            if let Some(path) = self.sip_handoff_path(entries, edge)? {
+                phones.push(path);
+                continue;
+            }
             selections.push((
                 edge.target.connection.clone(),
                 Some(edge.source.connection.clone()),
@@ -32,6 +40,9 @@ impl Policy {
             ));
         }
         for port in publishers {
+            if port.transport == rvoip_core::Transport::Sip {
+                continue;
+            }
             selections.push((
                 port.connection.clone(),
                 None,
@@ -39,7 +50,7 @@ impl Policy {
             ));
         }
         if selections.is_empty()
-            || selections.len() > super::super::native_snapshots::MAX_ROUTE_SNAPSHOTS
+            || selections.len() + phones.len() > super::super::native_snapshots::MAX_ROUTE_SNAPSHOTS
         {
             return Err(connect_protocol::Error::forbidden());
         }
@@ -82,11 +93,24 @@ impl Policy {
                 })
             })
             .collect::<connect_protocol::Result<_>>()?;
-        Ok(SelectedHandoffRoutes { grouped, requests })
+        Ok(SelectedHandoffRoutes {
+            grouped,
+            requests,
+            phones,
+        })
     }
 }
 
 impl SelectedHandoffRoutes {
+    /// The kept phone's own current resources, which this switch must leave
+    /// as they are. Empty when every party is on a device.
+    pub(crate) fn phones(&self) -> BTreeMap<ConnectionId, CutOwner> {
+        self.phones
+            .iter()
+            .map(|path| (path.phone().clone(), path.owner.clone()))
+            .collect()
+    }
+
     // Seal the chosen physical ports inside the same Store worker that
     // acquired the original Writer. No Session role is held by that worker.
     pub(crate) fn seal(
@@ -96,7 +120,13 @@ impl SelectedHandoffRoutes {
         read: &connect_store::NativeHandoffRead,
     ) -> connect_protocol::Result<SealedHandoffRoutes> {
         let permits = store.stage_native_handoff_rtp_cut(attempt, read, self.requests)?;
-        if self.grouped.len() != permits.len() {
+        let requests = self
+            .phones
+            .iter()
+            .map(|path| path.request.clone())
+            .collect::<Vec<_>>();
+        let phones = store.stage_native_handoff_sip_cut(attempt, read, &requests)?;
+        if self.grouped.len() != permits.len() || self.phones.len() != phones.len() {
             return Err(connect_protocol::Error::storage());
         }
         let routes = self
@@ -105,7 +135,10 @@ impl SelectedHandoffRoutes {
             .zip(permits)
             .map(|((key, selection), permit)| (key, selection, permit))
             .collect();
-        Ok(SealedHandoffRoutes { routes })
+        Ok(SealedHandoffRoutes {
+            routes,
+            phones: self.phones.into_iter().zip(phones).collect(),
+        })
     }
 }
 
@@ -119,7 +152,7 @@ impl SealedHandoffRoutes {
     ) -> connect_protocol::Result<NativeQuicCut> {
         let mut cut = NativeQuicCut {
             visibility: Arc::new(CutVisibility {
-                publication,
+                publication: publication.clone(),
                 staged: AtomicBool::new(true),
             }),
             routes: Vec::new(),
@@ -178,6 +211,9 @@ impl SealedHandoffRoutes {
             if !target.is_ordinary() {
                 target.replacement_cut.store(Some(cut.visibility.clone()));
             }
+        }
+        for (path, permit) in self.phones {
+            cut.stage_sip(path.stage(permit, publication.clone())?);
         }
         Ok(cut)
     }

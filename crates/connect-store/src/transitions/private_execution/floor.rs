@@ -323,6 +323,32 @@ pub(crate) fn content(c: &Connection, id: &str) -> Result<Option<Floor>> {
     Ok(items.pop().map(|claim| claim.floor))
 }
 
+/// The private audience this Connection is in now. A talk that a completed
+/// handoff ended is over for both of its people, whoever has the call since.
+/// `content` keeps answering for it, because its media must stay refused.
+pub(crate) fn open(c: &Connection, id: &str) -> Result<Option<Floor>> {
+    use crate::runtime_membership::topology::attempts::occupancy::{consumed, Lookup};
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let mut open = None;
+    for claim in claims_by(&owner, id)? {
+        match consumed(
+            c,
+            owner.runtime_epoch(),
+            &claim.session,
+            &claim.floor.record,
+        )? {
+            Lookup::Mounted(true) => {}
+            Lookup::Historical => return content(c, id),
+            Lookup::Mounted(false) => {
+                if open.replace(claim.floor).is_some() {
+                    return Err(Error::forbidden());
+                }
+            }
+        }
+    }
+    Ok(open)
+}
+
 /// The public primary, private candidate and held remote each exclude a
 /// competing consultation. Only the same issuer's original or the exact
 /// predecessor consumed by a confirmed Session handoff can release a claim.

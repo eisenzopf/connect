@@ -1,0 +1,58 @@
+diff --git a/crates/sip/rvoip-sip/src/originate.rs b/crates/sip/rvoip-sip/src/originate.rs
+--- a/crates/sip/rvoip-sip/src/originate.rs
++++ b/crates/sip/rvoip-sip/src/originate.rs
+@@ -349,6 +349,12 @@
+             None => io.await,
+         }
+     }
++
++    fn initial_invite_expires(&self) -> Option<u32> {
++        self.application
++            .as_ref()
++            .and_then(|application| application.initial_invite_expires())
++    }
+ }
+ 
+ /// SIP-specific options carried opaquely by an outbound originate request.
+@@ -924,6 +930,41 @@
+ mod tests {
+     use super::*;
+ 
++    /// The addresses of a call travel with the application's own policy. What
++    /// that policy states about an INVITE must still be heard through them.
++    #[test]
++    fn a_call_with_listed_addresses_keeps_the_ringing_time_of_its_policy() {
++        struct Ringing;
++        #[async_trait::async_trait]
++        impl ClientRequestWriteAuthority for Ringing {
++            async fn write(
++                &self,
++                _: &ClientRequestWriteScope<'_>,
++                io: ClientRequestWriteFuture<'_>,
++            ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++                io.await
++            }
++            fn initial_invite_expires(&self) -> Option<u32> {
++                Some(42)
++            }
++        }
++        let plain =
++            SipOriginateContext::new().with_request_write_authority(std::sync::Arc::new(Ringing));
++        let guarded = plain.clone().with_dialog_peers(Default::default());
++        for context in [plain, guarded.clone()] {
++            let authority = context.request_write_authority().unwrap();
++            assert_eq!(authority.initial_invite_expires(), Some(42));
++        }
++        assert!(guarded
++            .request_write_authority()
++            .unwrap()
++            .dialog_peers()
++            .is_some());
++        let alone = SipOriginateContext::new().with_dialog_peers(Default::default());
++        let authority = alone.request_write_authority().unwrap();
++        assert_eq!(authority.initial_invite_expires(), None);
++    }
++
+     #[test]
+     fn duplicate_headers_preserve_exact_insertion_order() {
+         let headers = SipInitialHeaders::new([

@@ -115,6 +115,61 @@ pub(super) fn require_no_other(
     Ok(())
 }
 
+/// The last handoff that kept this phone. A connection identifies one
+/// generation of a phone, so a newer one never inherits its answer.
+fn kept_phone(store: &Store, c: &Connection, session: &str, phone: &str) -> Result<Option<String>> {
+    let Lookup::Mounted(Some(cut)) =
+        occupancy::current(c, store.runtime_epoch(), session, &[phone.to_owned()], None)?
+    else {
+        return Ok(None);
+    };
+    if cut.observed.is_none() {
+        return Err(Error::new(
+            "handoff-pending",
+            "Native handoff outcome is not yet attributed",
+        ));
+    }
+    Ok(Some(cut.record))
+}
+
+/// What a handoff gave a device and a phone it put together. Never nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct HandedPhonePair {
+    pub device_hears: bool,
+    pub phone_hears: bool,
+}
+
+/// Whether a handoff put this device and this phone together. It stands in for
+/// one thing only: having been in the original invitation of the phone. Every
+/// caller still checks both credentials, their recipients, members and roles.
+/// Refused when a handoff kept this phone for other people.
+pub(crate) fn handed_phone_pair(
+    store: &Store,
+    c: &Connection,
+    native: &NativeMediaOrigin,
+    phone: &str,
+) -> Result<Option<HandedPhonePair>> {
+    let Some(record) = kept_phone(store, c, native.session_id(), phone)? else {
+        return Ok(None);
+    };
+    // A phone inside a private talk belongs to that talk alone.
+    if crate::connection_control::private_consultation::replacement_lineage::open_floor(c, phone)?
+        .is_some()
+    {
+        return Err(Error::forbidden());
+    }
+    let life = current(store, c, native)?.ok_or_else(Error::forbidden)?;
+    let pair = |target: &str, source: &str| life.pairs.contains(&(target.into(), source.into()));
+    let handed = HandedPhonePair {
+        device_hears: pair(native.connection_id(), phone),
+        phone_hears: pair(phone, native.connection_id()),
+    };
+    if life.record != record || !(handed.device_hears || handed.phone_hears) {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(handed))
+}
+
 pub(super) fn current_except(
     store: &Store,
     c: &Connection,

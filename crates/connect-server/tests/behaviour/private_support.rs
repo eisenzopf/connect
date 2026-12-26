@@ -280,6 +280,26 @@ impl Desk {
             .issue(&call.f.client.identity_id, scope, until)
             .unwrap()
     }
+    /// Remove the consulted person from the Conversation.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn remove_consulted(&mut self, call: &Call) {
+        let snapshot = self
+            .controller
+            .conversation_snapshot(&call.cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap();
+        self.controller
+            .participant_change(
+                &call.cid,
+                "remove-consultant",
+                Some(snapshot.revision),
+                serde_json::from_value(json!({"type":"conversation.participant.remove",
+                    "payload":{"participant_id":self.target,"reason":"removed mid-call"}}))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
     /// Ask for a private consultation and admit the consulted person's leg.
     pub(crate) async fn consult(
         &mut self,
@@ -479,6 +499,15 @@ impl Desk {
         self.settled(call, operation).await;
     }
     pub(crate) async fn ask_hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.try_hand_off(call, leg, operation).await.unwrap();
+    }
+    /// Ask to hand the call to the consulted person, which may be refused.
+    pub(crate) async fn try_hand_off(
+        &mut self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> Result<(), String> {
         let command = TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
@@ -497,6 +526,7 @@ impl Desk {
             ]),
             ..leg.consult.clone()
         };
-        self.controller.transition(command).await.unwrap();
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
     }
 }

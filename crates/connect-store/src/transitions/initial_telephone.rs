@@ -112,6 +112,12 @@ impl InitialTelephoneSource {
     pub fn is_private_candidate(&self) -> bool {
         matches!(self.parent, InitialTelephoneParent::Consultation { .. })
     }
+    /// Whether the invitation that called this phone named this very member.
+    pub(crate) fn invited(&self, member: &MemberView) -> bool {
+        use crate::peer_authority::appearance;
+        appearance(&self.caller, member)
+            || self.audience.iter().any(|peer| appearance(peer, member))
+    }
 }
 #[derive(Clone)]
 pub struct InitialTelephoneOrigin {

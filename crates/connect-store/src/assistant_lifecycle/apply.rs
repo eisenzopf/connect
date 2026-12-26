@@ -71,9 +71,9 @@ impl Rows {
             if p.seed.parent.is_some()
                 || !p.delivered
                 || !p.live()
-                || &p.seed.target != t
+                || !p.seed.target.same_call(t)
                 || (p.tenant, p.actor, p.room) != (d.tenant, d.actor, d.room)
-                || *p.principals != a.principals
+                || !p.remain(&t.audience, &a.principals)
             {
                 return Err(Error::forbidden());
             }
@@ -261,13 +261,14 @@ impl Rows {
                 }
                 r.end_unknown = true;
             }
-            Closed { reference }
-                if !child && exact(reference) && r.ending.is_some() && !r.end_unknown =>
-            {
+            // The exact end can still be confirmed after its result was
+            // recorded as unknown. A closed instance never becomes live again.
+            Closed { reference } if !child && exact(reference) && r.ending.is_some() => {
                 if r.closed {
                     return Ok(None);
                 }
                 r.closed = true;
+                r.end_unknown = false;
             }
             Interrupt => {
                 if !r.recoverable() || (original && r.deadline().is_none_or(|until| d.at < until)) {

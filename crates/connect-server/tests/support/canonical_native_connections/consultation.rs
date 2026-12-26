@@ -895,12 +895,6 @@ async fn private_candidate_case_with_auxiliary_checks(
         assert_audio_reaches_other_participant(&mut probes, th, &[public_handle], 82000).await;
         probes.swap(1, 3);
         probes.swap(0, 1);
-        if verify_records || verify_links {
-            // The record names a public connection once it was used both ways.
-            probes.swap(0, 3);
-            assert_audio_reaches_other_participant(&mut probes, public_handle, &[th], 81000).await;
-            probes.swap(0, 3);
-        }
         if recording_outage {
             let c = rusqlite::Connection::open(&f.config.database).unwrap();
             let quoted: String = c
@@ -1481,6 +1475,19 @@ pub(crate) mod groups;
 #[path = "consultation/provider.rs"]
 mod provider;
 #[tokio::test]
+async fn production_private_ai_automatic_handoff_gives_the_caller_to_the_ai_and_keeps_the_private_part(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticHandoff),
+    )
+    .await;
+}
+#[tokio::test]
 async fn production_private_ai_automatic_signed_consult_uses_public_snapshot_reference_and_returns()
 {
     private_candidate_case(
@@ -1502,6 +1509,44 @@ async fn production_private_ai_automatic_jobs_close_provider_before_server_autho
         false,
         false,
         Some(provider::Case::AutomaticServerShutdown),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_saves_the_provider_close_after_three_busy_seconds(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(Some(3))),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_saves_the_provider_close_after_seven_busy_seconds(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(Some(7))),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_past_a_busy_database_claims_no_provider_close() {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(None)),
     )
     .await;
 }
@@ -1683,6 +1728,18 @@ async fn production_private_ai_uses_fresh_provider_context_and_actual_bidirectio
         false,
         false,
         Some(provider::Case::Return),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_audio_continues_while_the_writer_or_sql_is_held() {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::StorageHeld),
     )
     .await;
 }

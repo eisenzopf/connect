@@ -1,0 +1,64 @@
+diff --git b/crates/sip/rvoip-sip/tests/session_timer_needs_a_refresher.rs b/crates/sip/rvoip-sip/tests/session_timer_needs_a_refresher.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/rvoip-sip/tests/session_timer_needs_a_refresher.rs
+@@ -0,0 +1,29 @@
++//! RFC 4028 section 9: a 2xx with Session-Expires names the refresher. When
++//! the caller offered no timer and nobody is named, nothing was agreed.
++
++#[path = "support/session_timer_peer.rs"]
++mod session_timer_peer;
++
++use std::time::Duration;
++
++use rvoip_sip::{Config, StreamPeer};
++use session_timer_peer::SessionTimerPeer;
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_caller_without_timers_never_takes_itself_for_the_refresher() {
++    let peer = SessionTimerPeer::bind("4").await;
++    let mut caller = StreamPeer::with_config(Config::local("alice", 35_475))
++        .await
++        .expect("start caller");
++    let call = caller.invite(peer.uri()).send().await.expect("call");
++    peer.accept_call().await;
++    caller.wait_for_answered(&call).await.expect("answered");
++
++    while let Some((request, _)) = peer.next(Duration::from_secs(5)).await {
++        let method = request.split(' ').next().unwrap_or_default();
++        assert!(
++            !["UPDATE", "INVITE", "BYE"].contains(&method),
++            "nothing was agreed, yet the caller sent {method}"
++        );
++    }
++}
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -6942,17 +6942,19 @@ impl DialogManager {
+ 
+                         // RFC 4028 UAC: capture negotiated Session-Expires
+                         // from the 2xx. The refresher is whoever the peer
+-                        // named; if the peer omitted `refresher=`, RFC 4028
+-                        // §7.1 default for a UAC that originally requested
+-                        // `refresher=uac` is that the UAC refreshes.
++                        // named. Section 9 obliges it to name one; if it
++                        // didn't, we refresh only when we asked to. Without
++                        // our own offer nothing was agreed, so no timer runs.
+                         use rvoip_sip_core::types::session_expires::Refresher;
+                         use rvoip_sip_core::types::TypedHeader;
+-                        if let Some(se) = response.headers.iter().find_map(|h| {
+-                            if let TypedHeader::SessionExpires(se) = h {
++                        if let Some(se) = response.headers.iter().find_map(|h| match h {
++                            TypedHeader::SessionExpires(se)
++                                if se.refresher.is_some()
++                                    || self.config_session_timer_settings().is_some() =>
++                            {
+                                 Some(se)
+-                            } else {
+-                                None
+                             }
++                            _ => None,
+                         }) {
+                             dialog.session_expires_secs = Some(se.delta_seconds);
+                             dialog.is_session_refresher =

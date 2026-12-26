@@ -614,6 +614,19 @@ impl Directory {
         Ok(tenant)
     }
 
+    /// Leave the directory unreadable, as a panic under its lock would.
+    #[cfg(test)]
+    pub(crate) fn break_for_test(&self) {
+        let broken = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _held = self.0.write().unwrap();
+                panic!("fixture: the grant directory is unreadable");
+            })
+            .join()
+        });
+        assert!(broken.is_err() && self.0.is_poisoned());
+    }
+
     /// Counterexamples for a current physical reader. Only the mounted
     /// observation changes, never the grant issuer or the durable receipt.
     #[cfg(test)]

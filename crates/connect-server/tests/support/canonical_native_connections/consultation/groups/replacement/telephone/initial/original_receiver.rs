@@ -10,6 +10,7 @@ pub(super) async fn add(
     cid: &str,
     revision: u64,
     name: &str,
+    kind: IdentityKind,
     config: impl FnOnce(&str) -> CanonicalClientConfig,
 ) -> Peer {
     let admin = f.server.store.authenticate(&f.admin).unwrap();
@@ -24,7 +25,7 @@ pub(super) async fn add(
             ProvisioningCommand::Identity {
                 operation_id: format!("identity-{name}"),
                 alias: name.into(),
-                kind: IdentityKind::Human,
+                kind: kind.clone(),
                 display_name: None,
             },
         )
@@ -39,7 +40,7 @@ pub(super) async fn add(
             Some(revision),
             payload(
                 "conversation.participant.add",
-                json!({"identity_id":identity,"kind":IdentityKind::Human,"role":"consultant"}),
+                json!({"identity_id":identity,"kind":kind,"role":"consultant"}),
             ),
         )
         .await
@@ -101,19 +102,7 @@ pub(super) async fn accept(
     // Serialize answers so each relay can be checked against the exact
     // signed request that still owns delivery to this physical caller.
     let capabilities = offered(request);
-    held.client
-        .session_command(Request {
-            operation_id: format!("accept-{}", held.id),
-            conversation_id: request.conversation_id.clone(),
-            session_id: request.session_id.clone(),
-            by_participant: None,
-            expected_revision: Some(revision(f)),
-            action: Action::Accept {
-                capabilities: capabilities.clone(),
-            },
-        })
-        .await
-        .unwrap();
+    accept_later(f, held, &request.conversation_id, capabilities.clone()).await;
     tokio::time::timeout(
         Duration::from_secs(5),
         acceptance_relay(
@@ -126,4 +115,19 @@ pub(super) async fn accept(
     )
     .await
     .expect("receiver acceptance for the replayed original");
+}
+
+/// Accept the original invitation once the call already runs.
+pub(super) async fn accept_later(f: &Fixture, held: &mut Peer, cid: &str, capabilities: Value) {
+    held.client
+        .session_command(Request {
+            operation_id: format!("accept-{}", held.id),
+            conversation_id: cid.into(),
+            session_id: "native-session".into(),
+            by_participant: None,
+            expected_revision: Some(revision(f)),
+            action: Action::Accept { capabilities },
+        })
+        .await
+        .unwrap();
 }

@@ -2,6 +2,7 @@
 //! This grants no role command; the host must bind only the already stored role.
 mod roster;
 use super::*;
+pub(crate) use roster::legacy_connection_counts;
 use std::collections::{BTreeMap, BTreeSet};
 pub struct SessionRoleMediaRead {
     roster: registry::RoleRoster,

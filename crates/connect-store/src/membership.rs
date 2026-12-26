@@ -1,7 +1,7 @@
 //! Serialized membership mutations, invitations and explicit sharing receipts.
 pub(crate) mod control;
 #[cfg(test)]
-mod guarded_fixture_tests;
+pub(crate) mod guarded_fixture_tests;
 pub(crate) mod journal;
 pub(crate) mod mutations;
 mod queries;

@@ -166,6 +166,56 @@ impl Session {
             == Some(plan)
     }
 
+    /// Core selected `carried` of the edges that the issued plan would give to
+    /// the successor. Issue that smaller plan under the same attempt. An edge
+    /// left out is removed at the cut with everything else that leaves the
+    /// incumbent, so no later table can bring it back. The adapter has not
+    /// been given the plan yet, so nothing is recalled.
+    pub fn narrow_cut(&mut self, issued: &CutPlan, carried: &BTreeSet<Edge>) -> Option<CutPlan> {
+        if !self.owns_cut(issued) {
+            return None;
+        }
+        let m = self.moves.get_mut(&issued.attempt.original)?;
+        if !matches!(m.flow.phase(), MovePhase::CutInFlight { .. }) {
+            return None;
+        }
+        let (incumbent, successor) = (
+            m.request.variant.incumbent().clone(),
+            m.request.variant.successor().clone(),
+        );
+        let mut plan = issued.clone();
+        let mut dropped = Vec::new();
+        plan.switch_sources.retain(|edge| {
+            let kept = carried.contains(&Edge {
+                source: successor.clone(),
+                ..edge.clone()
+            });
+            if !kept {
+                dropped.push(edge.clone());
+            }
+            kept
+        });
+        plan.add_receivers.retain(|edge| {
+            let kept = carried.contains(edge);
+            if !kept {
+                dropped.push(Edge {
+                    receiver: incumbent.clone(),
+                    ..edge.clone()
+                });
+            }
+            kept
+        });
+        // Core and the Session cut one set. An edge that only Core selected
+        // was never authorized here.
+        if plan.switch_sources.len() + plan.add_receivers.len() != carried.len() {
+            return None;
+        }
+        dropped.retain(|edge| !plan.remove.contains(edge));
+        plan.remove.extend(dropped);
+        m.plan = Some(plan.clone());
+        Some(plan)
+    }
+
     /// The Store is the physical writer of this exact followed cut. Its
     /// projection and its reply can arrive in either order.
     #[cfg(feature = "store-projection")]

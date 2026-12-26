@@ -234,6 +234,18 @@ credential or peer loses authority. A receiver that did not negotiate
 apply to it. No other notice, readiness message or status read may use this
 exception.
 
+**Asking a carrier about a phone call.** The owner approved a second exception
+on December 24, 2026. Some carriers, such as Twilio, agree to no SIP session
+interval, so a phone that vanished would stay unnoticed. For a connected phone
+call at such a carrier, Connect may ask the carrier about every 15 minutes
+whether the call still exists. It asks with one SIP refresh inside that call,
+from that call's own timer. The answers 408 and 481 end the call. After no answer
+Connect asks once more, some minutes later, and a second silence ends the call.
+Any other answer leaves it running. A refusal such as 491 or 503 waits for the
+next question, about 15 minutes later. Asking stops when the call ends. It writes
+nothing unless the call ends. Silence on the audio path is no reason to ask or to
+end. No other check may use this exception.
+
 ## Runtime ownership and journal checkpoints
 
 These requirements govern every durable transaction, including work entered
@@ -284,7 +296,7 @@ execution, release an uncertain sibling attempt or revive a retired route.
 Cancel and reconcile receipts preserve `target_operation_id`, `state_at_decision`,
 disposition and any evidence ID. Their own status reference uses the recorded
 decision scope. Authorize before returning an already-settled refusal. Never
-fall back to a different target owner after denial or an absent match.
+fall back to a different target owner after denial or an absent match. A provider request already under way at a cancellation may finish within its own limit, at most five seconds.
 
 **Authority.** Authorize at admission. Reserve bounded capacity for work and
 promised deliveries. Stamp affected grants, epochs, expiries and revisions.
@@ -388,3 +400,18 @@ outcome, so waiters keep waiting.
   from another copy needs a named person. This holds for a telephone dial only. For a
   consultation, handoff or return, a deadline or a restart is still no evidence.
   This rule is off for a trunk until that trunk has been checked for it.
+
+### A committed change that cannot be shown
+
+A Session change can commit while the live roster that shows it never reaches
+its readers. Before the answer, end every presence that the new roster would
+have ended or narrowed. Grant nothing that only the new roster would have
+given. Everybody else keeps established audio. Without a roster to compare,
+or when the Session itself has ended, everybody in the Session loses presence.
+
+When nobody can say whether the change committed, treat it as committed for
+taking a right away and as not committed for giving one. No later roster
+restores a presence ended in this way. That person returns only through a fresh
+Conversation membership, or after a restart has recovered the Session from the
+journal. Ordinary contention cannot lead here: a busy writer refuses the change
+before it commits, and that refusal is a proven rollback.

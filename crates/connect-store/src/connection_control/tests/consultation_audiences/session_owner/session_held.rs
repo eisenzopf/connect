@@ -353,3 +353,24 @@ async fn an_ended_consultation_stays_ended_after_a_restart() {
     // The process that saw it end is gone, and its receipt with it.
     assert!(store.record_consultation_ended(&receipt).is_err());
 }
+
+/// Another person's revocation doesn't end the consultation. A revoked caller
+/// leaves the private talk open (ORCH-CONSULT/remote-fenced).
+#[tokio::test]
+async fn the_server_does_not_end_a_consultation_because_its_caller_is_revoked() {
+    let scene = Private::new().await;
+    scene.revoke(&scene.f.keys[1]);
+    scene.caller.retire();
+    assert!(scene.caller.origin().session_offer_fenced());
+    let refused = lift(&scene, &[&scene.agent, &scene.consultant]);
+    assert_eq!(refused.unwrap_err().code, "conflict");
+    let store = &scene.f.store;
+    for (target, source) in [
+        (&scene.agent, &scene.consultant),
+        (&scene.consultant, &scene.agent),
+    ] {
+        store
+            .try_native_media_read(target.origin(), Some(source.origin()))
+            .unwrap();
+    }
+}

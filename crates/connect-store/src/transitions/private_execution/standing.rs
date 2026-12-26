@@ -35,7 +35,8 @@ pub(super) fn attempt(previous: Option<&Attempt>) -> Floor {
     if a.ended.is_some() {
         return Floor::Public;
     }
-    match (a.origin.restore, a.started, a.applied.is_some()) {
+    // A switch that is proved to have changed nothing counts as never made.
+    match (a.origin.restore, a.submitted(), a.applied.is_some()) {
         // An admitted return changes nothing until its one attempt begins.
         (true, false, _) => Floor::Private,
         (true, true, false) => Floor::Restoring,
@@ -195,6 +196,11 @@ mod tests {
         };
         assert_eq!(State::default().consultation("consult"), None);
         assert_eq!(attempt(None), Floor::Reserving);
+        assert_eq!(
+            of(vec![Change::Begin, Change::NotApplied]),
+            Some(Floor::Preparing),
+            "its original ends next"
+        );
         assert_eq!(of(vec![]), Some(Floor::Preparing));
         assert_eq!(of(vec![Change::Begin]), Some(Floor::Publishing));
         assert_eq!(
@@ -251,6 +257,16 @@ mod tests {
             &mut state,
             "waiting",
             vec![Change::Restore(plan("waiting"))],
+        );
+        assert_eq!(state.consultation("consult"), Some(Floor::Private));
+        come_back(
+            &mut state,
+            "refused",
+            vec![
+                Change::Restore(plan("refused")),
+                Change::Begin,
+                Change::NotApplied,
+            ],
         );
         assert_eq!(state.consultation("consult"), Some(Floor::Private));
         come_back(

@@ -133,6 +133,33 @@ fn media_attempted(c: &Connection, row: &rows::Saved) -> Result<bool> {
             && row.record.effects.iter().all(|effect| effect.attempt == 0)))
 }
 
+/// Who reports that an accepted consultation ended before its media attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unstarted {
+    /// The worker, which could not start it.
+    Preflight,
+    /// The provider's owner, after it observed the provider's end.
+    ProviderEnded,
+    /// The provider's owner, at its cleanup limit without that observation.
+    ProviderUnconfirmed,
+}
+impl Unstarted {
+    /// Only the provider's owner may report for a preparation that was stopped
+    /// before its switch. A worker leaves every begun attempt alone.
+    fn attempted(self, c: &Connection, row: &rows::Saved) -> Result<bool> {
+        match self {
+            Self::Preflight => Ok(row.native_consultation || !row.record.effects.is_empty()),
+            Self::ProviderEnded | Self::ProviderUnconfirmed => media_attempted(c, row),
+        }
+    }
+    fn source(self) -> &'static str {
+        match self {
+            Self::Preflight => "native-consultation",
+            _ => "native-consultation-initialization",
+        }
+    }
+}
+
 /// What the live Session owner holds under the linked private Connection.
 #[derive(Clone, Copy)]
 struct HeldLeg<'a> {
@@ -170,7 +197,7 @@ impl Store {
         origin: &NativeConsultationOrigin,
         code: &str,
     ) -> Result<bool> {
-        self.end_native_consultation_initialization(origin, code, false)
+        self.end_native_consultation_initialization(origin, code, Unstarted::ProviderEnded)
     }
     /// The provider's owner reached its cleanup limit without observing the
     /// provider's end. The original finishes unknown; a later close cannot
@@ -179,13 +206,17 @@ impl Store {
         &self,
         origin: &NativeConsultationOrigin,
     ) -> Result<bool> {
-        self.end_native_consultation_initialization(origin, "provider-end-unconfirmed", true)
+        self.end_native_consultation_initialization(
+            origin,
+            "provider-end-unconfirmed",
+            Unstarted::ProviderUnconfirmed,
+        )
     }
     fn end_native_consultation_initialization(
         &self,
         origin: &NativeConsultationOrigin,
         code: &str,
-        unconfirmed: bool,
+        end: Unstarted,
     ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         if origin.runtime != self.runtime_epoch()
@@ -200,8 +231,7 @@ impl Store {
             &origin.record,
             |row| Ok(row.digest == origin.digest && rows::request(row)? == origin.request),
             code,
-            "native-consultation-initialization",
-            unconfirmed,
+            end,
         )
     }
     /// The worker of an accepted original could not start it. The refusal names
@@ -223,8 +253,7 @@ impl Store {
                     && original == command.with_expiry(original.expires_at))
             },
             code,
-            "native-consultation",
-            false,
+            Unstarted::Preflight,
         )
     }
     /// Never settles an original whose audience attempt, effect or provider may
@@ -234,8 +263,7 @@ impl Store {
         record: &str,
         original: impl Fn(&rows::Saved) -> Result<bool>,
         code: &str,
-        source: &str,
-        unconfirmed: bool,
+        end: Unstarted,
     ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         if !owner.current()
@@ -252,7 +280,7 @@ impl Store {
             let row = rows::by_record(&c, record)?;
             // These facts are monotonic; ordinary completed media must not
             // acquire a new Conversation writer merely to reject settlement.
-            if row.record.state.terminal() || media_attempted(&c, &row)? {
+            if row.record.state.terminal() || end.attempted(&c, &row)? {
                 return Ok(false);
             }
         }
@@ -278,12 +306,13 @@ impl Store {
         }
         let mounted = super::native_control::admission(&tx, record)?.is_some();
         if row.record.state.terminal()
-            || media_attempted(&tx, &row)?
-            || initialization_outstanding(&tx, record, mounted)? != unconfirmed
+            || end.attempted(&tx, &row)?
+            || initialization_outstanding(&tx, record, mounted)?
+                != (end == Unstarted::ProviderUnconfirmed)
         {
             return Ok(false);
         }
-        if unconfirmed {
+        if end == Unstarted::ProviderUnconfirmed {
             let recorded = super::native_control::state(&owner, record)?;
             if !mounted || recorded == Some(OperationState::Unknown) {
                 return Ok(false);
@@ -301,7 +330,7 @@ impl Store {
                 self,
                 &tx,
                 &row,
-                Some(serde_json::json!({"code":code,"source":source})),
+                Some(serde_json::json!({"code":code,"source":end.source()})),
                 None,
             )?;
             pending.commit(self, tx, || Ok(()))?;
@@ -312,7 +341,7 @@ impl Store {
             "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
             params![
                 record,
-                serde_json::json!({"code":code,"source":source}).to_string()
+                serde_json::json!({"code":code,"source":end.source()}).to_string()
             ],
         )
         .map_err(|_| Error::storage())?;

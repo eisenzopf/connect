@@ -90,9 +90,18 @@ async fn fresh_selection_wakes_an_activation_missing_its_captured_ports() {
         }
         leases.push(lease);
     }
-    f.store.reconnect_turn("session").unwrap();
-    assert_eq!(f.count("session_started_facts"), 0);
-    assert_eq!(f.count("session_participant_facts"), 4);
+    let ready = || {
+        let offers = f.store.observed_session_offers(&f.cid, "session", None);
+        offers
+            .unwrap()
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect::<Vec<_>>()
+    };
+    // The host's own device cannot count toward a start yet.
+    let host = leases[0].origin().connection_id();
+    assert_eq!(ready().len(), 3);
+    assert!(ready().iter().all(|r| r.connection.connid != host));
     let changes = Arc::new(Changes::default());
     f.store
         .register_store_changes(&(changes.clone() as Arc<dyn crate::StoreChangeSignal>))
@@ -117,24 +126,14 @@ async fn fresh_selection_wakes_an_activation_missing_its_captured_ports() {
     )
     .await;
     assert_eq!(changes.0.load(Ordering::Relaxed), 1);
-    f.store.reconnect_turn("session").unwrap();
-    f.store.reconnect_turn("session").unwrap();
-    let start = f
-        .store
-        .session_started_template(&f.cid, "session")
-        .unwrap()
-        .0;
-    let list = start.negotiated_capabilities["connections"]
-        .as_array()
-        .unwrap();
-    let host = list
+    let complete = ready();
+    assert_eq!(complete.len(), 4);
+    let host = complete
         .iter()
-        .find(|c| c["connid"] == leases[0].origin().connection_id())
+        .find(|r| r.connection.connid == host)
         .unwrap();
-    assert_eq!(host["capabilities"]["audio_codecs"][0]["name"], "g.711-a");
-    assert_eq!(f.count("session_started_facts"), 1);
-    assert_eq!(f.count("session_participant_facts"), 4);
+    assert_eq!(host.capabilities["audio_codecs"][0]["name"], "g.711-a");
     assert_eq!(f.count("connections"), 0);
     drop(leases);
-    Arc::try_unwrap(db).ok().unwrap().close();
+    drop(db);
 }

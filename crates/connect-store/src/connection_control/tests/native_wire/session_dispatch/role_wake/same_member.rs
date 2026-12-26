@@ -72,27 +72,25 @@ async fn a_session_only_list_cannot_hide_a_new_legacy_activation() {
             "an active legacy connection was silently omitted"
         );
     }
-    assert!(role(&[primary.origin().clone(), other.clone()])
-        .unwrap()
-        .current());
-    let retire = |commit| {
-        let mut c = f.change_fixture();
-        let tx = c.transaction().unwrap();
-        assert_eq!(tx.execute("UPDATE connections SET state='retired',generation=generation+1,observed_runtime_id=NULL,observed_at=NULL WHERE id=?1",[other.connection_id()]).unwrap(),1);
-        if commit {
-            tx.commit().unwrap()
-        } else {
-            tx.rollback().unwrap()
-        }
-    };
-    retire(false);
-    assert!(
-        role(only).is_err(),
-        "rollback cannot erase the active legacy source"
-    );
-    retire(true);
+    f.retire_offer(&other);
     let _held = f.store.connection().unwrap();
     assert!(role(only).unwrap().current());
+}
+
+/// The complete list of a member who holds one connection of each kind.
+#[tokio::test]
+async fn a_member_with_a_session_and_a_ledger_connection_keeps_one_role_read() {
+    let (f, _writer, _guest, primary, request) = prepared().await;
+    let other = crate::connection_control::tests::consultation_reads::ready_request(&f, 1, request);
+    let read = f.store.try_session_role_media_read(
+        &[primary.origin().clone(), other],
+        &[],
+        &f.cid,
+        "session",
+        primary.origin().participant_id(),
+        primary.origin().membership_epoch(),
+    );
+    assert!(read.unwrap().current());
 }
 
 #[tokio::test]

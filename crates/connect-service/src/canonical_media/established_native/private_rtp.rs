@@ -989,8 +989,7 @@ impl Policy {
                 != context.source_connection_id.as_deref()
             || Some(self.entry(&request.admitted)?.origin.connection_id())
                 != context.target_connection_id.as_deref()
-            || self.entry(&request.retained)?.origin.connection_id()
-                != context.retained_connection_id
+            || self.scene_connection_id(&request.retained)? != context.retained_connection_id
         {
             return Err(StreamControlError::Authority);
         }

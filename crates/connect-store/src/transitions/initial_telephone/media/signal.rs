@@ -260,11 +260,22 @@ impl Store {
         };
         let native_read = self.native_signal_read_in(c, &native, interval, phone.expires_at())?;
         let view = native_read.target();
-        self.require_sip_native_pair_context(
+        self.require_sip_native_signal(
             c,
             phone.origin().connection_id(),
             &native,
-            view.private_consultation.as_deref(),
+            view,
+            match direction {
+                InitialTelephoneSignalDirection::FromTelephone => {
+                    TelephoneSignalDirection::FromTelephone
+                }
+                InitialTelephoneSignalDirection::ToTelephone => {
+                    TelephoneSignalDirection::ToTelephone
+                }
+            },
+            // A private candidate has its own context, checked above.
+            phone.origin().source().is_private_candidate()
+                || phone.origin().source().invited(&view.session.actor),
         )?;
         let actor = self.native_signal_actor(c, &native)?;
         actor.require(match direction {
@@ -273,7 +284,6 @@ impl Store {
         })?;
         if !phone.current()
             || !native_read.current()
-            || view.handoff_preparation
             || view.publication_suspended
             || !view.session.session.media.iter().any(|m| m == "audio")
             || !view.endpoint_capabilities.iter().any(|m| m == "audio")

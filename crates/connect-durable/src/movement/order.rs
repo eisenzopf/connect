@@ -28,6 +28,8 @@ struct State {
     runs: Vec<(i64, i64)>, // first Session sequence, ordinary prefix
     uncertain: Option<usize>,
     fenced: bool,
+    /// Rooms whose saved content the open transaction may take away.
+    lost: Vec<(usize, Option<i64>)>,
 }
 
 /// Only the Store installation receives this capability. Its transaction
@@ -230,8 +232,37 @@ impl JournalOrder {
         Ok(())
     }
 
+    pub(super) fn note_lost(&self, id: usize, facts: &[Fact]) -> Result<()> {
+        use crate::session_journal::{given_content, GivenContent};
+        let mut state = self.lock()?;
+        for fact in facts {
+            let lost = (id, fact.conversation_k);
+            if given_content(fact.subject_kind) == GivenContent::MayBeLost
+                && !state.lost.contains(&lost)
+            {
+                state.lost.push(lost);
+            }
+        }
+        Ok(())
+    }
+
+    /// Rooms to recheck before this connection's commit can be seen. None
+    /// means every room. A rolled back savepoint may leave an extra room.
+    pub fn take_lost(&self, id: usize) -> Result<Vec<Option<i64>>> {
+        let mut state = self.lock()?;
+        let mut rooms = Vec::new();
+        state.lost.retain(|(connection, room)| {
+            if *connection == id {
+                rooms.push(*room);
+            }
+            *connection != id
+        });
+        Ok(rooms)
+    }
+
     pub fn rollback(&self, id: usize) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.lost.retain(|(connection, _)| *connection != id);
         if let Some(t) = state.tentative.filter(|t| t.connection == id) {
             state.tentative = None;
             // SQLite also invokes rollback_hook for a vetoed COMMIT.

@@ -155,20 +155,31 @@ pub(crate) fn endpoint_of(f: &Fixture, device: &str) -> String {
     std::fs::read_to_string(endpoint_note(f, device)).expect("provisioned native party")
 }
 
+/// A read taken while someone saves is refused as busy, and a client asks
+/// again. Every other refusal is an answer.
+fn read<T>(mut ask: impl FnMut() -> connect_protocol::Result<T>) -> connect_protocol::Result<T> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match ask() {
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            answer => return answer,
+        }
+    }
+}
+
 fn reader(f: &Fixture) -> (String, String) {
     let store = &f.server.store;
-    let credential = store
-        .authenticate(&f.client.credential)
+    let credential = read(|| store.authenticate(&f.client.credential))
         .unwrap()
         .credential_id;
-    let rooms = store
-        .list_conversations(&credential, serde_json::from_value(json!({})).unwrap())
-        .unwrap()
-        .conversations;
+    let rooms =
+        read(|| store.list_conversations(&credential, serde_json::from_value(json!({})).unwrap()))
+            .unwrap()
+            .conversations;
     let mut found = rooms.iter().filter(|room| {
-        store
-            .session_view(&credential, &room.id, "native-session")
-            .is_ok()
+        read(|| store.session_view(&credential, &room.id, "native-session")).is_ok()
     });
     let room = found.next().expect("one room holds the native session");
     assert!(found.next().is_none());
@@ -178,10 +189,8 @@ fn reader(f: &Fixture) -> (String, String) {
 /// The Session as its owner reports it now.
 pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::SessionView {
     let (credential, room) = reader(f);
-    f.server
-        .store
-        .session_view(&credential, &room, "native-session")
-        .unwrap()
+    let store = &f.server.store;
+    read(|| store.session_view(&credential, &room, "native-session")).unwrap()
 }
 
 /// The receiver revision of a ready connection as its owner reports it now.
@@ -206,9 +215,27 @@ pub(crate) async fn settled_stream_revision(f: &Fixture, id: &str) -> u64 {
 
 fn try_connection_stream_revision(f: &Fixture, id: &str) -> connect_protocol::Result<u64> {
     let (credential, room) = reader(f);
+    stream_revision_for(f, &credential, &room, id)
+}
+
+/// The same, as the person whose connection it is reads it.
+pub(crate) fn own_stream_revision(f: &Fixture, token: &str, id: &str) -> u64 {
+    let (_, room) = reader(f);
+    let credential = read(|| f.server.store.authenticate(token))
+        .unwrap()
+        .credential_id;
+    read(|| stream_revision_for(f, &credential, &room, id)).unwrap()
+}
+
+fn stream_revision_for(
+    f: &Fixture,
+    credential: &str,
+    room: &str,
+    id: &str,
+) -> connect_protocol::Result<u64> {
     let page = f.server.store.conversation_snapshot(
-        &credential,
-        &room,
+        credential,
+        room,
         serde_json::from_value(json!({})).unwrap(),
     )?;
     let revision = page
@@ -227,15 +254,12 @@ fn try_connection_stream_revision(f: &Fixture, id: &str) -> connect_protocol::Re
 /// A participant's Session role as the Session's owner reports it now.
 pub(crate) fn session_role(f: &Fixture, participant: &str) -> String {
     let (credential, room) = reader(f);
-    let page = f
-        .server
-        .store
-        .conversation_snapshot(
-            &credential,
-            &room,
-            serde_json::from_value(json!({})).unwrap(),
-        )
-        .unwrap();
+    let store = &f.server.store;
+    let page = read(|| {
+        let page = serde_json::from_value(json!({})).unwrap();
+        store.conversation_snapshot(&credential, &room, page)
+    })
+    .unwrap();
     page.items
         .into_iter()
         .find_map(|item| match item {
@@ -247,4 +271,29 @@ pub(crate) fn session_role(f: &Fixture, participant: &str) -> String {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no Session participant {participant}"))
+}
+
+/// This connection as the people in the room see it now, while it is listed.
+pub(crate) fn connection_now(
+    f: &Fixture,
+    id: &str,
+) -> Option<connect_protocol::events::ConnectionState> {
+    use connect_protocol::events::SnapshotItem;
+    let (credential, room) = reader(f);
+    f.server
+        .store
+        .conversation_snapshot(&credential, &room, Default::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            SnapshotItem::Connection(c) if c.connection_id == id => Some(c),
+            _ => None,
+        })
+}
+
+/// One more change saved by the journal's own writer, which touches nobody's
+/// call: a new identity. An end that is still owed is written again after it.
+pub(crate) async fn another_saved_change(f: &Fixture) {
+    f.server.durable_identity("another-saved-change").await;
 }

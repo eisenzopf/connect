@@ -6,6 +6,9 @@ use connect_protocol::transitions::{
     OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
 };
 use std::sync::Arc;
+
+mod after_a_private_talk;
+
 #[test]
 fn handoff_caller_projection_uses_the_authorized_controller_without_a_native_controller_connection()
 {

@@ -216,13 +216,19 @@ impl Index {
             Ok((entries, live.view.authority.clone()))
         })?;
         let (mut entries, host) = found.ok_or_else(Error::forbidden)?;
-        // Ask the live Session without this index's lock. Only a person whom
-        // this reader already sees can carry the answer.
+        // Ask the live Session without this index's lock. Somebody is alone
+        // for this reader when nobody else whom the reader sees is connected.
+        // Counting people the reader can't see would tell that they are there.
         let host = host.and_then(|host| host.upgrade());
-        if let Some((person, epoch)) = host.and_then(|host| host.alone(sid)) {
-            for entry in &mut entries {
-                entry.alone = entry.participant_id == person && entry.membership_epoch == epoch;
-            }
+        let connected = host.map_or_else(Vec::new, |host| host.connected_in_public(sid));
+        let mut seen = entries.iter_mut().filter(|entry| {
+            let who = (entry.participant_id.as_str(), entry.membership_epoch);
+            connected
+                .iter()
+                .any(|(person, epoch)| (person.as_str(), *epoch) == who)
+        });
+        if let (Some(only), None) = (seen.next(), seen.next()) {
+            only.alone = true;
         }
         Ok(entries)
     }
@@ -268,12 +274,18 @@ impl Index {
             .flatten())
     }
 
-    /// Whether the last published roster holds this Session and, if given, this
-    /// exact active appearance. It may be withdrawn, so it never grants a read.
-    pub(crate) fn named(&self, cid: &str, sid: &str, m: Option<&MemberView>) -> Result<bool> {
+    /// Whether the last published roster of this Session belongs to that
+    /// Conversation and, if given, holds this exact active appearance. It may
+    /// be withdrawn, so it never grants a read. None without any roster yet.
+    pub(crate) fn named(
+        &self,
+        cid: &str,
+        sid: &str,
+        m: Option<&MemberView>,
+    ) -> Result<Option<bool>> {
         let index = self.0.get().ok_or_else(Error::storage)?;
         let directory = index.directory.read().map_err(|_| Error::storage())?;
-        Ok(directory.sessions.get(sid).is_some_and(|live| {
+        Ok(directory.sessions.get(sid).map(|live| {
             live.view.session.conversation_id == cid
                 && m.is_none_or(|m| {
                     live.original.get(&m.participant_id).is_some_and(|prior| {

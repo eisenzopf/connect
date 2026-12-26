@@ -133,8 +133,28 @@ attempt unknown, and cannot borrow predecessor tokens.
 
 A published handoff that waits to be saved keeps the next Session revision, so
 `session.end` answers `conflict` until it is saved. That refusal asks the Store
-again. If the worker ends without a result, the revision is given back and the
-Session can be ended while the handoff stays unproven.
+again.
+
+If the switch began and the server can't learn or save what Core did, nobody knows
+who hears whom. That is so when the worker died, when Core could not say, or when
+the Store refuses the result for good. The server then ends the Session itself. It
+fences all media at once, waits until the media has stopped, and records the end
+with the reason `handoff-interrupted` and no participant as its author. If that
+record can't be written, the call stays silent and the next Store release or commit
+brings the next try. If its media never confirms that it stopped, or its roster is
+lost, there is no further try: the call stays silent and looks open until the server
+restarts. The handoff ends `unknown`. The call does not end when a handoff only waits
+for a busy Store, or when the switch is saved and only its completion is missing.
+
+A server that crashes before it records that end leaves no trace of the interruption.
+After the restart the handoff is `unknown`, and the call ends by its reconnect grace or
+goes on with new connections.
+
+If Core itself crashes before its first effect, the handoff ends `failed` and the call
+goes on. Core then refuses another handoff on the same connections. Removing a person or
+revoking a key still stops their audio at once.
+Consultations and returns that stop this way keep their reservation, and
+`session.end` works for them.
 
 The trusted native runtime may turn an actual paired Core media/participant
 observation into `NativeHandoffApplied`. Attribution must match the original
@@ -161,17 +181,17 @@ separate pending result. Conversation membership and historical access remain
 intact. Result IDs, role/default events, Session topology and completion are
 recorded once. Replays emit no additional events. Capacity failure rolls back the
 role/result/event transaction and allows the same captured fact to be retried.
-Newer topology, Conversation revision, membership epochs, physical loss or changed
-selected generations remain untouched; completion returns pending rather than
+Newer topology, Conversation revision, membership epochs or changed selected
+generations remain untouched; completion returns pending rather than
 overwriting them. A late cancel after captured application requires reconciliation
 and cannot report cancellation before commit.
 
-Native leave cleanup may be observed before role projection. Its exact original
-native lifetime, completed offer and confirmed effect can identify the retired
-outgoing tombstone after the normal one-generation advance and live-field clear.
-That captured leave fact may complete without reviving the port. A missing
-retirement marker, later generation, different runtime, lost observer or unhealthy
-incoming/retained peer remains pending. Immutable offer, endpoint and native
+A selected port can end before role projection: the outgoing one by leaving, any
+one by a revocation or a lost connection. Its exact original native lifetime,
+completed offer and confirmed effect identify the retired tombstone after the
+normal one-generation advance and live-field clear. The confirmed switch completes
+without reviving that port. A missing retirement marker, later generation or
+different runtime remains pending. Immutable offer, endpoint and native
 origin bindings cannot be reassigned to make another port inherit this fact.
 
 This is fresh schema 55. Existing incompatible local state needs the documented
@@ -285,6 +305,39 @@ input then completes one native attempt. Stale topology requests are refused.
 Cancellation, stale topology, policy denial and uncertainty are not readiness retries. The complete Gate 6 qualification matrix remains in its assigned tasks. A model tool
 request, declared ready row or generic receipt cannot stand in for actual decoded
 duplex readiness, current policy or the actual role/media commit.
+
+### When the caller is on a phone
+
+The Connection a handoff retains may be a phone that this server called. The
+phone is not called again: its call goes on, and its audio changes hands with the
+same switch as everyone else's.
+
+- **Who hears whom.** The new agent and the phone hear each other. A former agent
+  who stays with `observe` listens to both and is heard by neither. Everyone else
+  who listened before is outside the new audience, as after any handoff, and
+  asking again is refused. Nothing sent before the switch comes out later than
+  200 ms after it.
+- **Why the new agent may.** A phone is normally heard only by those named in the
+  invitation that called it. The completed handoff stands in for that one
+  condition. Both credentials, their recipient lists, memberships and roles are
+  still checked, and a later handoff ends what an earlier one gave.
+- **Key presses** go the way the sound goes. A former agent who listens gets the
+  phone's keys and can send it none. A key held down over the switch reaches at
+  most one side.
+- **Hang-ups and lost permission.** Before the switch the handoff ends as failed,
+  and nothing changes for the others. After it, the sound stops in both
+  directions. If the new agent loses permission or
+  their connection right after the switch, the sound stops at once and the
+  operation still finishes as `completed`: the switch was made. A device that
+  ended can't undo it either, whichever side of the handoff it was on.
+
+These are refused:
+
+- a phone as the outgoing or the incoming side of a handoff: not supported yet;
+- a phone whose call moved to it from another device: not supported yet;
+- a handoff between others that does not name a phone in the same call;
+- a private consultation by the new agent after the handoff. The call goes on as
+  it was.
 
 ### When a prepared handoff can no longer switch
 

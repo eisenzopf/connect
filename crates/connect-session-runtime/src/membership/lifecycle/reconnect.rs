@@ -99,7 +99,13 @@ impl SessionMembership {
                 event_binding_matches_fact_binding: flow.event_binding_matches_fact_binding,
                 fact_target_authorized: flow.fact_target_authorized,
                 event_now: Some(session.owner_tick()),
-                fact_grace_deadline: Some(timer.at),
+                // `attach` refused every device that came after the deadline.
+                // One that came in time has until its own offer ends.
+                fact_grace_deadline: Some(
+                    session
+                        .device_offer_deadline(connection)
+                        .map_or(timer.at, |offer| offer.max(timer.at)),
+                ),
                 ..Default::default()
             };
             if grace(self.chart_engagement(), self.return_event(), &inputs)

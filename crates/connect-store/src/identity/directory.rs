@@ -137,6 +137,14 @@ impl State {
 #[derive(Default)]
 pub(crate) struct Directory(RwLock<State>);
 impl Directory {
+    #[cfg(test)]
+    pub(crate) fn person_for_test(&self, alias: &str) -> Person {
+        let state = self.0.read().unwrap();
+        let mut found = state.people.values().filter(|p| p.alias == alias);
+        let person = Person::clone(found.next().unwrap());
+        assert!(found.next().is_none());
+        person
+    }
     /// Only the person's own state. Memberships and credentials stay as they
     /// are, which no provisioning command leaves behind.
     #[cfg(test)]

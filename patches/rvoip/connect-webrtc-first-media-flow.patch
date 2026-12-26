@@ -1,0 +1,451 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical.rs b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+index 05d60d5..6887b7a 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+@@ -19,7 +19,7 @@ use futures::{
+     future::{BoxFuture, Shared},
+     FutureExt,
+ };
+-pub use media::{RtcMediaActivation, RtcMediaPhysicalWitness, RtcMediaResourceWitness};
++pub use media::{RtcMediaActivation, RtcMediaFlowObservation, RtcMediaPhysicalWitness, RtcMediaResourceWitness};
+ use rvoip_core::{
+     adapter::*,
+     capability::{CapabilityDescriptor, NegotiatedCodecs},
+@@ -1002,6 +1002,27 @@ impl CanonicalWebRtcAdapter {
+         };
+         backend.initial_resources(deadline, cancel).await
+     }
++    /// The first real two-way audio of this exact installed connection. SDP,
++    /// ICE, DTLS and peer reports cannot complete it. Dropping the wait
++    /// changes nothing.
++    pub async fn wait_media_flow(
++        &self,
++        id: &ConnectionId,
++        principal: &AuthenticatedPrincipal,
++        cancel: &CancellationToken,
++    ) -> rvoip_core::staged_streams::ControlResult<RtcMediaFlowObservation> {
++        use rvoip_core::staged_streams::StreamControlError;
++        let (controller, backend) = {
++            let route = self.routes.get(id).ok_or(StreamControlError::Authority)?;
++            let installed = route
++                .installation
++                .lock()
++                .map_err(|_| StreamControlError::Authority)?;
++            let installed = installed.as_ref().ok_or(StreamControlError::NotReady)?;
++            (Arc::downgrade(&installed.controller), installed.backend.clone())
++        };
++        backend.media_flow(&controller, principal, cancel).await
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+index 56de493..63182ed 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -1,6 +1,7 @@
+ //! Owned canonical audio/VP8 ports on one actual RTC peer. No signaling
+ //! answer or remote declaration alone establishes a source/sink resource.
+ use super::*;
++mod flow;
+ mod worker_health;
+ mod initial_picture;
+ mod public_warm;
+@@ -24,6 +25,8 @@ use std::{
+ use tokio::sync::{mpsc, watch};
+ use webrtc::media_stream::track_remote::TrackRemoteEvent;
+ use worker_health::WorkerHealth;
++pub use flow::RtcMediaFlowObservation;
++use flow::PortFlow;
+ type Done = Shared<BoxFuture<'static, std::result::Result<(), ()>>>;
+ struct Reservation {
+     peer: Weak<PeerAdmission>,
+@@ -226,6 +229,7 @@ struct PortIo {
+     binding: ReadyMediaBinding,
+     physical: Arc<WebRtcPhysicalBinding>,
+     health: WorkerHealth,
++    flow: Arc<PortFlow>,
+     input: mpsc::Sender<Received>,
+     input_refused: AtomicU64,
+     close: OnceLock<Done>,
+@@ -356,6 +360,7 @@ impl MediaPortCleanup for PortIo {
+         if let Some(map) = self.map.upgrade() {
+             map.remove(self);
+         }
++        self.flow.closed();
+         Ok(())
+     }
+ }
+@@ -366,6 +371,8 @@ pub(super) struct Backend {
+     physical: Arc<WebRtcPhysicalBinding>,
+     lifetime: CancellationToken,
+     ports: Arc<PortRegistry>,
++    /// First packets on any port, for the metadata observer only.
++    flow_changed: Arc<tokio::sync::Notify>,
+     reserved_video_outputs: Arc<DashMap<StreamId,Arc<ReservedVideoOutput>>>,
+     sources: [OnceLock<SourceJob>; 2],
+     close: OnceLock<Done>,
+@@ -432,6 +439,7 @@ impl Backend {
+             physical,
+             lifetime,
+             ports: Arc::new(PortRegistry::default()),
++            flow_changed: Default::default(),
+             reserved_video_outputs: Arc::new(DashMap::new()),
+             sources: Default::default(),
+             close: OnceLock::new(),
+@@ -892,6 +900,7 @@ impl Backend {
+             binding: b.clone(),
+             physical: self.physical.clone(),
+             health: WorkerHealth::new(self.lifetime.child_token()),
++            flow: PortFlow::new(self.flow_changed.clone()),
+             input: tx,
+             input_refused: AtomicU64::new(0),
+             close: OnceLock::new(),
+@@ -953,7 +962,7 @@ impl Backend {
+             None
+         };
+         if let Some(source) = source {
+-            io.start(ingress(io.port.clone(), io.health.stop.clone(), rx, source))?;
++            io.start(ingress(io.port.clone(), io.health.stop.clone(), rx, source, io.flow.clone()))?;
+         }
+         if let Some(egress) = egress {
+             if reserved_public {
+@@ -972,6 +981,8 @@ impl Backend {
+             }
+             io.start(egress_loop(
+                 egress,
++                io.port.clone(),
++                io.flow.clone(),
+                 io.health.stop.clone(),
+                 b.negotiated.requested.medium,
+             ))?;
+@@ -1362,6 +1373,7 @@ async fn ingress(
+     stop: CancellationToken,
+     mut input: mpsc::Receiver<Received>,
+     source: Arc<Source>,
++    flow: Arc<PortFlow>,
+ ) -> ControlResult<()> {
+     let refused = AtomicU64::new(0);
+     use rvoip_core::staged_streams::original_ingress::OriginalWebRtcAudioFollowup;
+@@ -1515,6 +1527,7 @@ async fn ingress(
+             }
+             match result {
+                 Ok(()) => {
++                    flow.received();
+                     if let Some(tail) = original.take_webrtc_audio_followup() {
+                         followup = Some((received.packet.header.sequence_number, tail));
+                     }
+@@ -1675,6 +1688,8 @@ impl Egress {
+ }
+ async fn egress_loop(
+     mut egress: Egress,
++    port: WeakAdapterMediaPort,
++    flow: Arc<PortFlow>,
+     stop: CancellationToken,
+     medium: Medium,
+ ) -> ControlResult<()> {
+@@ -1684,8 +1699,16 @@ async fn egress_loop(
+             Ok(Some(w))=>w,Ok(None)=>return Ok(()),Err(StreamControlError::Deadline)=>continue,Err(e)=>return Err(e),
+         }};
+         let result = tokio::select! {biased;_=stop.cancelled()=>None,r=write.result()=>Some(r)};
+-        if let Some(Err(error)) = result {
+-            packet_refusal(&refused, medium, "original-driver-write", error);
++        match result {
++            // A muted preparation may already write to its own peer. Only an
++            // activated port carries the call.
++            Some(Ok(_)) if !flow.has_sent() => {
++                if port.upgrade().is_some_and(|p| p.status() == PortStatus::Active) {
++                    flow.sent();
++                }
++            }
++            Some(Err(error)) => packet_refusal(&refused, medium, "original-driver-write", error),
++            _ => {}
+         }
+         // Original submission custody never moves into an observation waiter.
+         write
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs
+new file mode 100644
+index 0000000..22da1aa
+--- /dev/null
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/flow.rs
+@@ -0,0 +1,206 @@
++//! Historical first packets on the exact installed ports. An observation
++//! grants no IO, and packet workers only ever set one bit per direction.
++use super::*;
++use rvoip_core::identity::AuthenticatedPrincipal;
++use tokio::sync::Notify;
++
++/// One port's own evidence. A successor port starts without any.
++#[derive(Default)]
++pub(super) struct PortFlow {
++    received: AtomicBool,
++    sent: AtomicBool,
++    changed: Arc<Notify>,
++}
++impl PortFlow {
++    pub(super) fn new(changed: Arc<Notify>) -> Arc<Self> {
++        Arc::new(Self {
++            changed,
++            ..Default::default()
++        })
++    }
++    /// Core accepted a decrypted packet from the peer through this port.
++    pub(super) fn received(&self) {
++        self.mark(&self.received);
++    }
++    /// The original driver confirmed writing a packet to the peer.
++    pub(super) fn sent(&self) {
++        self.mark(&self.sent);
++    }
++    pub(super) fn has_sent(&self) -> bool {
++        self.sent.load(Ordering::Relaxed)
++    }
++    fn mark(&self, seen: &AtomicBool) {
++        if !seen.load(Ordering::Relaxed) && !seen.swap(true, Ordering::AcqRel) {
++            self.changed.notify_waiters();
++        }
++    }
++    /// Its removal can leave only flowing ports behind.
++    pub(super) fn closed(&self) {
++        self.changed.notify_waiters();
++    }
++    pub(super) fn covers(&self, direction: StreamDirection) -> bool {
++        (direction == StreamDirection::Send || self.received.load(Ordering::Acquire))
++            && (direction == StreamDirection::Receive || self.sent.load(Ordering::Acquire))
++    }
++}
++
++/// Audio decides whether a call flows. A camera may be off, and its outgoing
++/// half needs another participant's camera, so video decides only without audio.
++pub(super) fn deciding(bindings: &[ReadyMediaBinding]) -> impl Iterator<Item = &ReadyMediaBinding> {
++    let audio = bindings
++        .iter()
++        .any(|b| b.negotiated.requested.medium == Medium::Audio);
++    bindings
++        .iter()
++        .filter(move |b| !audio || b.negotiated.requested.medium == Medium::Audio)
++}
++
++/// Minted only by the original backend after real packets crossed its ports.
++/// It has no public constructor and supplies no current media authority.
++#[derive(Clone)]
++pub struct RtcMediaFlowObservation {
++    connection: ConnectionId,
++    principal: AuthenticatedPrincipal,
++    revision: u64,
++    credential_revision: u64,
++    observed_at: chrono::DateTime<Utc>,
++    streams: Vec<ReadyMediaBinding>,
++}
++impl RtcMediaFlowObservation {
++    pub fn connection(&self) -> &ConnectionId {
++        &self.connection
++    }
++    pub fn principal(&self) -> &AuthenticatedPrincipal {
++        &self.principal
++    }
++    pub fn revision(&self) -> u64 {
++        self.revision
++    }
++    pub fn credential_revision(&self) -> u64 {
++        self.credential_revision
++    }
++    pub fn observed_at(&self) -> chrono::DateTime<Utc> {
++        self.observed_at
++    }
++    pub fn streams(&self) -> &[ReadyMediaBinding] {
++        &self.streams
++    }
++}
++
++impl Backend {
++    fn observe_flow(
++        &self,
++        controller: &StreamController,
++        principal: &AuthenticatedPrincipal,
++        revision: u64,
++    ) -> ControlResult<RtcMediaFlowObservation> {
++        controller.capture_ready_metadata(
++            principal,
++            &self.id,
++            revision,
++            |credential_revision, bindings| {
++                if !self.current() {
++                    return Err(StreamControlError::NotReady);
++                }
++                let ports = self.ports.published.load();
++                let flowing = deciding(bindings).all(|binding| {
++                    ports.get(&binding.transport_id).is_some_and(|io| {
++                        io.health.confirmed()
++                            && same_binding(&io.binding, binding)
++                            && io.flow.covers(binding.negotiated.requested.direction)
++                    })
++                });
++                if !flowing {
++                    return Err(StreamControlError::NotReady);
++                }
++                Ok((
++                    RtcMediaFlowObservation {
++                        connection: self.id.clone(),
++                        principal: principal.clone(),
++                        revision,
++                        credential_revision,
++                        observed_at: Utc::now(),
++                        streams: bindings.to_vec(),
++                    },
++                    self.lifetime.child_token(),
++                ))
++            },
++        )
++    }
++
++    /// Park until audio really crossed the current ports in every negotiated
++    /// direction. Woken by the first packets or by the exact metadata lock
++    /// that refused the capture, never by a clock.
++    pub(in crate::canonical) async fn media_flow(
++        &self,
++        controller: &Weak<StreamController>,
++        principal: &AuthenticatedPrincipal,
++        cancel: &CancellationToken,
++    ) -> ControlResult<RtcMediaFlowObservation> {
++        loop {
++            let changed = self.flow_changed.notified();
++            tokio::pin!(changed);
++            changed.as_mut().enable();
++            let (result, refused) = {
++                let controller = controller.upgrade().ok_or(StreamControlError::Cancelled)?;
++                let revision = controller.revision();
++                let (result, refused) = metadata_release::recording(|| {
++                    self.observe_flow(&controller, principal, revision)
++                });
++                if result.is_err() && controller.revision() != revision {
++                    // The capture raced one committed change. Read it afresh.
++                    continue;
++                }
++                (result, refused)
++            };
++            match result {
++                // A port may be changing, or the credential may have a successor
++                // whose owner starts its own wait. Neither ends this one.
++                Err(
++                    StreamControlError::NotReady
++                    | StreamControlError::MetadataBusy
++                    | StreamControlError::Authority,
++                ) => {}
++                result => return result,
++            }
++            tokio::select! { biased;
++                _ = self.lifetime.cancelled() => return Err(StreamControlError::Cancelled),
++                _ = self.physical.lifetime.cancelled() => return Err(StreamControlError::Cancelled),
++                _ = cancel.cancelled() => return Err(StreamControlError::Cancelled),
++                _ = &mut changed => {}
++                _ = refused.released() => {}
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn only_real_packets_in_every_negotiated_direction_are_flow() {
++        let changed = Arc::new(Notify::new());
++        let port = PortFlow::new(changed.clone());
++        assert!(!port.covers(StreamDirection::Both));
++        assert!(!port.covers(StreamDirection::Receive));
++        assert!(!port.covers(StreamDirection::Send));
++        let wake = changed.notified();
++        tokio::pin!(wake);
++        wake.as_mut().enable();
++        port.received();
++        wake.await;
++        assert!(port.covers(StreamDirection::Receive));
++        assert!(!port.covers(StreamDirection::Both), "one-way media");
++        port.sent();
++        assert!(port.covers(StreamDirection::Both));
++        // Later packets cost no notification.
++        let quiet = changed.notified();
++        tokio::pin!(quiet);
++        quiet.as_mut().enable();
++        port.received();
++        port.sent();
++        assert!(futures::poll!(quiet).is_pending());
++        assert!(!PortFlow::new(changed.clone()).covers(StreamDirection::Receive));
++    }
++}
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+index 000d2e7..b1ad6be 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+@@ -405,6 +405,7 @@ impl Fixture {
+             stop.clone(),
+             receive,
+             self.source.clone(),
++            Default::default(),
+         ));
+         (send, stop, task)
+     }
+@@ -811,6 +812,7 @@ async fn rtc_reordered_burst_does_not_self_drop_before_original_age() {
+     let ports = Arc::new(PortRegistry::default());
+     let (input, receive) = input_channel(Medium::Video);
+     let io = Arc::new(PortIo {
++        flow: Default::default(),
+         port: f.port.downgrade(),
+         binding: f.port.binding().clone(),
+         physical,
+@@ -826,6 +828,7 @@ async fn rtc_reordered_burst_does_not_self_drop_before_original_age() {
+         io.health.stop.clone(),
+         receive,
+         f.source.clone(),
++        io.flow.clone(),
+     ))
+     .unwrap();
+     {
+@@ -983,6 +986,7 @@ impl BurstPortOwner {
+         // EXACT same private channel constructor as Backend.prepare_port.
+         let (input, receive) = input_channel(f.medium);
+         let io = Arc::new(PortIo {
++            flow: Default::default(),
+             port: f.port.downgrade(),
+             binding: f.port.binding().clone(),
+             physical,
+@@ -998,6 +1002,7 @@ impl BurstPortOwner {
+             io.health.stop.clone(),
+             receive,
+             f.source.clone(),
++            io.flow.clone(),
+         ))
+         .unwrap();
+         {
+@@ -1531,6 +1536,7 @@ async fn reserved_video_queue_has_no_native_worker_and_original_close_releases_i
+         let weak=Arc::downgrade(&queue);owners.insert(queue.stream.clone(),queue); // sole strong queue root
+         let (input,_receive)=input_channel(Medium::Video);
+         let io=Arc::new(PortIo {
++            flow: Default::default(),
+             port:f.port.downgrade(),binding:f.port.binding().clone(),physical,
+             health:WorkerHealth::new(lifetime.child_token()),input,input_refused:AtomicU64::new(0),
+             close:OnceLock::new(),reserved_video:Some(weak.clone()),map:Weak::new(),
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
+index 9c6604d..3d1387d 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
+@@ -94,7 +94,7 @@ impl Backend {
+             terminal_warm_refusal(request, "adapter-picture-worker-install", "original-queue-consumed-worker-effect-possible", &error);
+             error
+         })?;
+-        io.start_locked(&mut setup,egress_loop(Egress::Video(video),io.health.stop.clone(),Medium::Video)).map_err(|error|{terminal_warm_refusal(request,"adapter-egress-worker-install","original-queue-consumed-picture-worker-installed",&error);error})?;
++        io.start_locked(&mut setup,egress_loop(Egress::Video(video),io.port.clone(),io.flow.clone(),io.health.stop.clone(),Medium::Video)).map_err(|error|{terminal_warm_refusal(request,"adapter-egress-worker-install","original-queue-consumed-picture-worker-installed",&error);error})?;
+         Ok(())
+     }
+ 
+@@ -177,7 +177,7 @@ impl Backend {
+             drop(signals);
+             result
+         })?;
+-        io.start_locked(&mut setup, egress_loop(Egress::Video(video), io.health.stop.clone(), Medium::Video))?;
++        io.start_locked(&mut setup, egress_loop(Egress::Video(video),io.port.clone(),io.flow.clone(),io.health.stop.clone(), Medium::Video))?;
+         Ok(receipt)
+     }
+ 

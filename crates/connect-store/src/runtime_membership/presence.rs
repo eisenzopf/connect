@@ -1,17 +1,23 @@
 //! Preserve physical presence through a role change. A disappearing member,
-//! a different epoch, revoked authority, or loss of accepted codecs ends it.
+//! a different epoch or revoked authority ends it. Another person's arrival
+//! or departure does not, nor does adding media. A withdrawn RTP format ends
+//! the routes that use it, and an unnamed use of the appearance as a whole.
 //! An already issued media grant always belongs to one exact role revision.
 use super::*;
 use arc_swap::ArcSwap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) mod rights;
+use rights::Formats;
+
 struct Roles {
     session: Arc<crate::session_control::SessionProjection>,
     room: String,
     presence: String,
+    accepted: Option<Arc<serde_json::Value>>,
     grant: Generation,
-    #[cfg(feature = "test-support")]
-    narrowed: Option<Arc<serde_json::Value>>,
+    /// Each RTP format this person may use, with its own lifetime.
+    formats: Arc<Formats>,
 }
 
 pub(crate) struct Presence {
@@ -19,6 +25,9 @@ pub(crate) struct Presence {
     suspended: AtomicBool,
     media_changed: OnceLock<event_listener::Event>,
     settling: std::sync::Mutex<Option<Generation>>,
+    /// A telephone line or a movement holds this appearance as a whole and
+    /// names no formats, so losing any format ends the appearance.
+    whole: AtomicBool,
     roles: ArcSwap<Roles>,
     /// The role a movement is about to give, and the grant it will carry.
     next: std::sync::Mutex<Option<(String, Generation)>>,
@@ -30,24 +39,57 @@ pub(crate) struct Presence {
 pub(crate) struct RoleGrant {
     presence: Arc<Presence>,
     role: Generation,
+    /// The grant ends when any of these formats is withdrawn. An installed
+    /// route narrows them to the ones it uses.
+    formats: Arc<Formats>,
 }
 
 impl RoleGrant {
     pub(crate) fn watch_media(&self, watch: &mut crate::media_authorization::Watch) {
         watch.generation(&self.role);
         watch.generation(&self.presence.life);
-        watch.listen(
-            self.presence
-                .media_changed
-                .get_or_init(Default::default)
-                .listen(),
-        );
+        for lifetime in self.formats.values() {
+            watch.generation(lifetime);
+        }
+        watch.listen(self.presence.media_changes());
     }
     pub(crate) fn current(&self) -> bool {
-        self.role.current() && self.presence.active()
+        self.role.current() && self.presence.active() && self.formats_current()
     }
     pub(crate) fn terminal(&self) -> bool {
-        !self.role.current() || !self.presence.life.current()
+        !self.role.current() || !self.presence.life.current() || !self.formats_current()
+    }
+    fn formats_current(&self) -> bool {
+        self.formats.values().all(Generation::current)
+    }
+    /// The same grant for a route that uses only `formats`. Withdrawing any
+    /// other format leaves the route in place.
+    pub(crate) fn selected(
+        &self,
+        formats: &std::collections::BTreeSet<crate::EstablishedRtpFormat>,
+    ) -> Result<Self> {
+        let mut held = Formats::new();
+        for format in formats {
+            let lifetime = self.formats.get(format).ok_or_else(Error::forbidden)?;
+            held.insert(format.clone(), lifetime.clone());
+        }
+        Ok(Self {
+            formats: Arc::new(held),
+            ..self.clone()
+        })
+    }
+    /// Whether this person may still use reliable Data. Withdrawing Data
+    /// leaves the person's other media connected, so a Data read asks here.
+    pub(crate) fn permits_data(&self) -> bool {
+        let roles = self.presence.roles.load();
+        let session = &roles.session.session;
+        roles.accepted.as_deref().is_some_and(|accepted| {
+            rights::data(
+                &session.media,
+                session.capabilities_offer.as_ref(),
+                accepted,
+            )
+        })
     }
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.presence, &other.presence) && self.role.same(&other.role)
@@ -78,6 +120,7 @@ impl RoleGrant {
         Self {
             presence: self.presence.clone(),
             role: generation,
+            formats: self.formats.clone(),
         }
     }
 }
@@ -86,8 +129,12 @@ impl Member {
     /// The caller holds the directory, so the role cannot change meanwhile.
     pub(super) fn grant(&self, session: &Session, role: &str) -> RoleGrant {
         let presence = self.presence(session, role);
-        let role = presence.role_generation();
-        RoleGrant { presence, role }
+        let roles = presence.roles.load();
+        RoleGrant {
+            role: roles.grant.clone(),
+            formats: roles.formats.clone(),
+            presence: presence.clone(),
+        }
     }
 
     pub(super) fn presence(&self, session: &Session, role: &str) -> Arc<Presence> {
@@ -98,13 +145,18 @@ impl Member {
                     suspended: AtomicBool::new(false),
                     media_changed: OnceLock::new(),
                     settling: std::sync::Mutex::default(),
+                    whole: AtomicBool::new(false),
                     roles: ArcSwap::from_pointee(Roles {
                         session: session.view.clone(),
                         room: self.role.clone(),
                         presence: role.into(),
+                        accepted: self.accepted.clone(),
                         grant: Generation::default(),
-                        #[cfg(feature = "test-support")]
-                        narrowed: None,
+                        formats: Arc::new(rights::formats(
+                            &session.view.session,
+                            self.accepted.as_deref(),
+                            &Formats::new(),
+                        )),
                     }),
                     next: std::sync::Mutex::default(),
                 })
@@ -114,11 +166,20 @@ impl Member {
 }
 
 impl Presence {
+    /// The next settled change. Listen before reading `active`.
+    pub(crate) fn media_changes(&self) -> event_listener::EventListener {
+        self.media_changed.get_or_init(Default::default).listen()
+    }
     pub(super) fn observe_telephone_role(self: &Arc<Self>) -> RuntimeTelephoneRole {
         RuntimeTelephoneRole {
             physical: self.clone(),
             roles: self.roles.load_full(),
         }
+    }
+
+    /// End this whole appearance when it loses any RTP format.
+    pub(super) fn hold_whole(&self) {
+        self.whole.store(true, Ordering::Release);
     }
 
     /// A scheduling witness only. Projection still rechecks the exact
@@ -182,12 +243,19 @@ impl Presence {
         }
         let prior = self.roles.load();
         retire.invalidate(&prior.grant);
+        let formats = rights::formats(
+            &prior.session.session,
+            Some(accepted.as_ref()),
+            &prior.formats,
+        );
+        rights::withdraw(&prior.formats, &formats, retire);
         self.roles.store(Arc::new(Roles {
             session: prior.session.clone(),
             room: prior.room.clone(),
             presence: prior.presence.clone(),
+            accepted: Some(accepted),
             grant: Generation::default(),
-            narrowed: Some(accepted),
+            formats: Arc::new(formats),
         }));
     }
     pub(crate) fn project(
@@ -196,9 +264,10 @@ impl Presence {
     ) -> Result<RoleGrant> {
         self.require_active()?;
         let roles = self.roles.load();
-        #[cfg(feature = "test-support")]
-        if let Some(accepted) = &roles.narrowed {
-            view.accepted_capabilities.clone_from(accepted.as_ref());
+        // The answer can change while this appearance stays connected.
+        let accepted = roles.accepted.as_deref().ok_or_else(Error::forbidden)?;
+        if view.accepted_capabilities != *accepted {
+            view.accepted_capabilities.clone_from(accepted);
         }
         view.presence_role.clone_from(&roles.presence);
         view.session.actor.role.clone_from(&roles.room);
@@ -211,12 +280,29 @@ impl Presence {
         Ok(RoleGrant {
             presence: self.clone(),
             role: roles.grant.clone(),
+            formats: roles.formats.clone(),
         })
     }
 }
 
 #[cfg(test)]
+impl Presence {
+    pub(crate) fn grant_for_test(self: &Arc<Self>) -> RoleGrant {
+        RoleGrant {
+            presence: self.clone(),
+            role: self.role_generation(),
+            formats: self.roles.load().formats.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
 impl Index {
+    pub(crate) fn present_for_test(&self, sid: &str, pid: &str) -> bool {
+        let directory = self.0.get().unwrap().directory.read().unwrap();
+        directory.sessions[sid].original[pid].present_role.is_some()
+    }
+
     pub(crate) fn presence_for_test(&self, sid: &str, pid: &str) -> Arc<Presence> {
         self.inspect(sid, |live| {
             let member = live.original.get(pid).ok_or_else(Error::forbidden)?;
@@ -244,6 +330,122 @@ impl Session {
         }
     }
 
+    /// The same people in the same Session, still open for media.
+    fn continues(&self, new: &Session) -> bool {
+        self.id == new.id
+            && self.tenant == new.tenant
+            && self.source == new.source
+            && self.view.initiator_identity == new.view.initiator_identity
+            && self.view.session.conversation_id == new.view.session.conversation_id
+            && self.view.conversation_k == new.view.conversation_k
+            && new.view.is_open()
+            && matches!(
+                new.view.session.state.as_str(),
+                "accepted" | "ready" | "active"
+            )
+    }
+
+    /// The appearance of this member that lives on in `new`, and its role.
+    fn carried<'a>(
+        &self,
+        new: &'a Session,
+        pid: &str,
+        prior: &Member,
+    ) -> Option<(&'a Member, &'a String)> {
+        let member = new.original.get(pid)?;
+        let role = member.present_role.as_ref()?;
+        (member.active
+            && member.epoch == prior.epoch
+            && member.identity == prior.identity
+            && member.kind == prior.kind
+            && rights::comparable(&self.view.session, prior, &new.view.session, member))
+        .then_some((member, role))
+    }
+
+    /// Take away what a roster that never arrived would have taken. This
+    /// roster stays installed for everybody else. True if anybody lost.
+    pub(super) fn lose(
+        &mut self,
+        next: Option<&Session>,
+        projected: bool,
+        withdrawals: &mut Withdrawals,
+    ) -> bool {
+        let compatible = next.filter(|new| self.continues(new));
+        let mut lost = Vec::new();
+        for (pid, prior) in &self.original {
+            if prior.kind == connect_protocol::provisioning::IdentityKind::Ai {
+                self.transfer_assistant(pid, prior, next, withdrawals);
+            }
+            let Some(role) = &prior.present_role else {
+                continue;
+            };
+            let same = compatible
+                .and_then(|new| self.carried(new, pid, prior))
+                .is_some_and(|(member, now)| {
+                    now == role
+                        && member.role == prior.role
+                        && compatible.is_some_and(|new| {
+                            // Its next roster withdraws only the lost media.
+                            // Nobody can wait for that roster here.
+                            rights::keeps(&self.view.session, prior, &new.view.session, member)
+                        })
+                });
+            if !same {
+                let presence = prior.presence(self, role);
+                withdrawals.invalidate(&presence.life);
+                presence.settle(withdrawals);
+                lost.push(pid.clone());
+            }
+        }
+        if lost.is_empty() {
+            return false;
+        }
+        for pid in &lost {
+            if let Some(member) = self.original.get_mut(pid) {
+                member.present_role = None;
+                if projected {
+                    member.presence.take();
+                }
+            }
+        }
+        // Commands, moves and calls prepared for the larger group end with
+        // it. The people who stay prepare new ones.
+        self.withdraw_controls(withdrawals);
+        self.status_reads.take();
+        self.connection_ends.take();
+        self.controls.take();
+        for grant in [self.enrollment.take(), self.audience.take()]
+            .into_iter()
+            .flatten()
+        {
+            withdrawals.invalidate(&grant);
+        }
+        if self.generation.current() {
+            withdrawals.invalidate(&self.generation);
+            self.generation = Generation::default();
+        }
+        true
+    }
+
+    /// Everyone present, each in one appearance.
+    fn present(&self) -> BTreeSet<(&str, &str, u64)> {
+        self.original
+            .iter()
+            .filter(|(_, m)| m.active && m.present_role.is_some())
+            .map(|(pid, m)| (pid.as_str(), m.identity.as_str(), m.epoch))
+            .collect()
+    }
+
+    pub(super) fn transfer_audience(&self, next: Option<&Session>, withdrawals: &mut Withdrawals) {
+        let Some(audience) = self.audience.get() else {
+            return;
+        };
+        let kept = next.filter(|new| new.view.is_open() && new.present() == self.present());
+        if !kept.is_some_and(|new| new.audience.set(audience.clone()).is_ok()) {
+            withdrawals.invalidate(audience);
+        }
+    }
+
     /// A conversation movement holds the handoff until its exact writer settles.
     /// Installation happens before the old physical lifetime is continued.
     pub(super) fn transfer_presence(
@@ -265,39 +467,7 @@ impl Session {
                     .store(true, std::sync::atomic::Ordering::Release);
             }
         }
-        let compatible = next.filter(|new| {
-            self.id == new.id
-                && self.tenant == new.tenant
-                && self.source == new.source
-                && self.view.initiator_identity == new.view.initiator_identity
-                && self.view.session.conversation_id == new.view.session.conversation_id
-                && self.view.conversation_k == new.view.conversation_k
-                && new.view.is_open()
-                && matches!(
-                    new.view.session.state.as_str(),
-                    "accepted" | "ready" | "active"
-                )
-                && self.view.session.media == new.view.session.media
-                && self.view.session.capabilities_offer == new.view.session.capabilities_offer
-                && new
-                    .original
-                    .iter()
-                    .filter(|(_, m)| m.active)
-                    .all(|(pid, member)| {
-                        // Adding a genuinely new participant changes the
-                        // audience of future offers. It cannot retire an
-                        // unrelated current physical appearance. An existing
-                        // identity or participant at a new epoch still fences.
-                        match self.original.get(pid) {
-                            None => !self.identities.contains(&member.identity),
-                            Some(old) => {
-                                old.active
-                                    && old.epoch == member.epoch
-                                    && old.identity == member.identity
-                            }
-                        }
-                    })
-        });
+        let compatible = next.filter(|new| self.continues(new));
         for (pid, prior) in &self.original {
             if prior.kind == connect_protocol::provisioning::IdentityKind::Ai {
                 self.transfer_assistant(pid, prior, next, withdrawals);
@@ -305,15 +475,14 @@ impl Session {
             let Some(shared) = prior.presence.get() else {
                 continue;
             };
-            let Some((new, member, role)) = compatible.and_then(|new| {
-                let member = new.original.get(pid)?;
-                let role = member.present_role.as_ref()?;
-                (member.active
-                    && member.epoch == prior.epoch
-                    && member.identity == prior.identity
-                    && member.kind == prior.kind
-                    && member.accepted == prior.accepted)
-                    .then_some((new, member, role))
+            let Some((new, member, role, formats)) = compatible.and_then(|new| {
+                let (member, role) = self.carried(new, pid, prior)?;
+                let old = shared.roles.load();
+                let formats =
+                    rights::formats(&new.view.session, member.accepted.as_deref(), &old.formats);
+                let whole = shared.whole.load(Ordering::Acquire);
+                (!whole || old.formats.keys().all(|f| formats.contains_key(f)))
+                    .then_some((new, member, role, formats))
             }) else {
                 withdrawals.invalidate(&shared.life);
                 shared.settle(withdrawals);
@@ -340,13 +509,15 @@ impl Session {
                     }
                 }
             };
+            // Only the routes that use a withdrawn format end with it.
+            rights::withdraw(&old.formats, &formats, withdrawals);
             shared.roles.store(Arc::new(Roles {
                 session: new.view.clone(),
                 room: member.role.clone(),
                 presence: role.clone(),
+                accepted: member.accepted.clone(),
                 grant,
-                #[cfg(feature = "test-support")]
-                narrowed: old.narrowed.clone(),
+                formats: Arc::new(formats),
             }));
             drop(next);
             if !defer_resume {

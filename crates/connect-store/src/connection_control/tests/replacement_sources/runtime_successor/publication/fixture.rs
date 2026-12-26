@@ -203,6 +203,33 @@ impl Move {
             body,
         }
     }
+    /// The last step was sent and its answer was lost.
+    pub(super) async fn unknown(self) {
+        let Self {
+            db,
+            handle,
+            signal,
+            recipient,
+            ..
+        } = self;
+        let id = db.ids().encode(handle.op());
+        let closed = db
+            .write(move |tx| {
+                let closed = tx.close_operation(
+                    handle.op(),
+                    d::OperationState::Committing,
+                    handle.revision(),
+                    d::Close::Unknown,
+                )?;
+                tx.lose_effect_outcome(signal)?;
+                journal(tx, id, recipient, &closed, "unknown")?;
+                Ok(closed)
+            })
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(closed.state, d::OperationState::Unknown);
+    }
     pub(super) async fn commit(self) -> d::SuccessorPublication {
         let Self {
             db,
@@ -217,30 +244,42 @@ impl Move {
             let bytes = serde_json::to_vec(&body).unwrap();
             let record = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(&bytes)))?;
             tx.settle_effect(signal, d::Settlement::Confirmed, None)?;
-            let source = record.source.as_ref().unwrap();
-            let scope = source.replacement().unwrap();
-            tx.append_transition_journal(&[crate::RuntimeJournalEntry::operation(
-                format!("rt-{id}-{}-0", record.revision),
-                recipient,
-                source.conversation_id.clone(),
-                "operation_updated".into(),
-                json!({
-                    "record_id":id,
-                    "operation_id":std::str::from_utf8(&record.operation_id).unwrap(),
-                    "session_id":source.session_id,
-                    "connection_id":scope.source_connection_id,
-                    "command_type":"connection.replace",
-                    "replacement_subjects":[scope.initiator_identity,scope.retained_identity],
-                    "state":"completed","code":null
-                })
-                .to_string(),
-                record.revision,
-                Some((scope.actor_participant_id.clone(), scope.actor_epoch)),
-            )])?;
+            journal(tx, id, recipient, &record, "completed")?;
             tx.successor_publication(&handle, record)
         })
         .await
         .unwrap()
         .value
     }
+}
+
+/// The caller's own fact, written with the outcome.
+fn journal(
+    tx: &mut d::Tx<'_>,
+    id: String,
+    recipient: String,
+    record: &d::OperationRecord,
+    state: &str,
+) -> d::Result<()> {
+    let source = record.source.as_ref().unwrap();
+    let scope = source.replacement().unwrap();
+    tx.append_transition_journal(&[crate::RuntimeJournalEntry::operation(
+        format!("rt-{id}-{}-0", record.revision),
+        recipient,
+        source.conversation_id.clone(),
+        "operation_updated".into(),
+        json!({
+            "record_id":id,
+            "operation_id":std::str::from_utf8(&record.operation_id).unwrap(),
+            "session_id":source.session_id,
+            "connection_id":scope.source_connection_id,
+            "command_type":"connection.replace",
+            "replacement_subjects":[scope.initiator_identity,scope.retained_identity],
+            "state":state,"code":null
+        })
+        .to_string(),
+        record.revision,
+        Some((scope.actor_participant_id.clone(), scope.actor_epoch)),
+    )])
+    .map(drop)
 }

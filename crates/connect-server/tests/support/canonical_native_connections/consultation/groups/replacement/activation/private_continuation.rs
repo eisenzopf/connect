@@ -14,6 +14,8 @@ enum Case {
     OrdinaryReplacement,
     PausedReplacement,
     RevokedRemoteBeforeReady,
+    CancelledBeforeReady,
+    OriginalExpiresAfterMove,
     RevokedPartnerAfterCommit,
     RevokedRemoteAfterCommit,
     RevokedPartnerAfterInstall,
@@ -57,8 +59,31 @@ async fn production_held_remote_revocation_fences_private_preroll_before_ready()
     exercise(Case::RevokedRemoteBeforeReady).await;
 }
 
+/// The person changing devices cancels. The pair they left untouched goes on
+/// talking, the held caller still hears neither, and the return still works.
+#[tokio::test]
+async fn production_cancelled_private_replacement_keeps_the_original_pair_and_its_return() {
+    exercise(Case::CancelledBeforeReady).await;
+}
+
+/// The new device has a longer grant than the one that began the private talk.
+/// Moving to it does not make the talk last any longer.
+#[tokio::test]
+async fn production_private_replacement_ends_when_the_original_grant_would_have() {
+    exercise(Case::OriginalExpiresAfterMove).await;
+}
+
+/// Leaves time for the whole private setup and the move before the end.
+const SHORT_GRANT: i64 = 75;
+
 async fn exercise(case: Case) {
-    let (running, (), source_config) = codecs::setup_with_host_and_source(|_| ()).await;
+    let original_ends = chrono::Utc::now().timestamp() + SHORT_GRANT;
+    let (running, source_config) = if matches!(case, Case::OriginalExpiresAfterMove) {
+        codecs::setup_with_client_until(original_ends).await
+    } else {
+        let (running, (), source) = codecs::setup_with_host_and_source(|_| ()).await;
+        (running, source)
+    };
     let codecs::Running {
         f,
         mut clients,
@@ -397,6 +422,46 @@ async fn exercise(case: Case) {
         "a pending candidate must preserve the private direction generations"
     );
     let candidate = scope.connection_id.clone().unwrap();
+    if matches!(case, Case::CancelledBeforeReady) {
+        controller
+            .request(
+                self::payload(
+                    "operation.cancel",
+                    json!({"operation_id":command.operation_id}),
+                ),
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    operation_id: Some("cancel-private-replacement".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        finished.before(cutoff, record).await;
+        let ended = status(&f, &key.id, &command.operation_id).await;
+        assert_eq!(ended.record_id, record);
+        assert_eq!(ended.state, OperationState::Cancelled, "{ended:?}");
+        assert!(f
+            .server
+            .store
+            .held_origin_for_test("native-session", &candidate)
+            .is_err());
+        // The server may already have closed the discarded device.
+        let _ = client.shutdown().await;
+        assert_eq!(physical(&peers[1]), old_core);
+        assert_eq!(physical(&peers[2]), partner_core);
+        probe(&mut peers, 1, &[2], "cancelled-move-primary-to-partner").await;
+        probe(&mut peers, 2, &[1], "cancelled-move-partner-to-primary").await;
+        probe(&mut peers, 0, &[], "cancelled-move-remote-still-excluded").await;
+        restore(&f, &mut peers, &cid, &group).await;
+        probe(&mut peers, 0, &[1], "cancelled-move-return-from-remote").await;
+        probe(&mut peers, 1, &[0], "cancelled-move-return-to-remote").await;
+        for peer in peers {
+            peer.client.shutdown().await.unwrap();
+        }
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     if matches!(case, Case::RevokedRemoteBeforeReady) {
         // The only receiver here is the authorized, still muted candidate.
         // Retain the exact packet epoch across key withdrawal without signing Ready.
@@ -673,6 +738,29 @@ async fn exercise(case: Case) {
         "completed-private-public-remote-remains-excluded",
     )
     .await;
+    if matches!(case, Case::OriginalExpiresAfterMove) {
+        let ends = seal["private_expires_at"].as_i64().unwrap();
+        assert!(ends <= original_ends, "{ends} after {original_ends}");
+        let now = || chrono::Utc::now().timestamp();
+        assert!(now() < ends, "the setup took longer than the short grant");
+        while now() <= ends {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let fresh = &peers[3].config.as_ref().unwrap().credential;
+        f.server
+            .store
+            .authenticate(fresh)
+            .expect("the new device's own grant is still live");
+        probe(&mut peers, 2, &[], "ended-private-partner-is-silent").await;
+        probe(&mut peers, 3, &[], "ended-private-new-device-is-silent").await;
+        probe(&mut peers, 0, &[], "ended-private-remote-still-excluded").await;
+        for peer in peers {
+            // Ending the private talk may already have closed either device.
+            let _ = peer.client.shutdown().await;
+        }
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     let replay = controller.transition(command.clone()).await.unwrap();
     assert_eq!(
         replay.record_id.as_ref().map(|id| id.as_str()),

@@ -25,6 +25,10 @@ confirmation_digits = "55#"
 timeout_seconds = 30
 ```
 
+If the carrier answers calls from other machines than `sip_authority`, list its
+networks first, or every call ends when it is answered:
+[List each carrier's networks](remote-media-configuration.md#list-each-carriers-networks).
+
 This is the existing local canonical profile: the SIP bind must be a concrete,
 nonzero loopback address. The explicit RTP range must start at 1024 or higher
 and end at or above its start. The route count is bounded by the connection

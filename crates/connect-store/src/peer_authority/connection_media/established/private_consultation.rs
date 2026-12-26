@@ -413,7 +413,6 @@ impl NativePrivateConsultationSeal {
     ) -> Result<()> {
         let selected: serde_json::Value =
             serde_json::from_str(&self.selection).map_err(|_| Error::storage())?;
-        let private = selected["private"].as_array().ok_or_else(Error::storage)?;
         let session: String = c
             .query_row(
                 "SELECT session_id FROM private_execution_operations WHERE record_id=?1",
@@ -421,74 +420,96 @@ impl NativePrivateConsultationSeal {
                 |row| row.get(0),
             )
             .map_err(|_| Error::storage())?;
-        let remote = with_remote.then_some(&selected["remote"]);
-        for binding in private.iter().chain(remote) {
-            let connection = binding["connection_id"]
-                .as_str()
-                .ok_or_else(Error::storage)?;
-            if exclude == Some(connection) {
+        attach_physical_bindings(
+            c,
+            &session,
+            &selected,
+            &self.credential_origins,
+            exclude,
+            with_remote,
+            keys,
+        )
+    }
+}
+
+/// Everything the physical members of one private selection depend on: both
+/// private people and, unless the pair alone is asked for, the person who
+/// waits outside.
+pub(crate) fn attach_physical_bindings(
+    c: &Connection,
+    session: &str,
+    selected: &serde_json::Value,
+    origins: &std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
+    exclude: Option<&str>,
+    with_remote: bool,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
+    let private = selected["private"].as_array().ok_or_else(Error::storage)?;
+    for binding in private.iter().chain(with_remote.then_some(&selected["remote"])) {
+        let connection = binding["connection_id"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        if exclude == Some(connection) {
+            continue;
+        }
+        keys.insert(Key::new("connection", connection, None));
+        let held = crate::peer_authority::held_connection(c, session, connection)?;
+        let credential = if let Some(origin) = origins
+            .get(connection)
+            .map(AsRef::as_ref)
+            .or_else(|| held.as_ref().map(|live| live.origin()))
+        {
+            Some((
+                origin
+                    .binding
+                    .credentials
+                    .last()
+                    .ok_or_else(Error::forbidden)?
+                    .clone(),
+                origin.offer_record_id().to_owned(),
+                origin.credential_epoch(),
+            ))
+        } else {
+            c.query_row("SELECT n.credential_id,n.operation_record_id,COALESCE((SELECT max(b.epoch) FROM current_native_rotations b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND b.state='applied'),0) FROM current_native_sources n WHERE n.connection_id=?1", [connection], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional().map_err(|_|Error::storage())?
+        };
+        if let Some((credential, parent, epoch)) = &credential {
+            keys.insert(Key::new("credential", credential, None));
+            keys.insert(Key::new(
+                "credential-epoch",
+                parent,
+                Some(&epoch.to_string()),
+            ));
+        }
+        for (relation, field) in [
+            ("credential", "credential_id"),
+            ("signing-key", "key_id"),
+            ("device", "device_id"),
+            ("endpoint", "endpoint_id"),
+            ("participant", "participant_id"),
+        ] {
+            if relation == "credential" && credential.is_some() {
                 continue;
             }
-            keys.insert(Key::new("connection", connection, None));
-            let held = crate::peer_authority::held_connection(c, &session, connection)?;
-            let credential = if let Some(origin) = self
-                .credential_origins
-                .get(connection)
-                .map(AsRef::as_ref)
-                .or_else(|| held.as_ref().map(|live| live.origin()))
-            {
-                Some((
-                    origin
-                        .binding
-                        .credentials
-                        .last()
-                        .ok_or_else(Error::forbidden)?
-                        .clone(),
-                    origin.offer_record_id().to_owned(),
-                    origin.credential_epoch(),
-                ))
-            } else {
-                c.query_row("SELECT n.credential_id,n.operation_record_id,COALESCE((SELECT max(b.epoch) FROM current_native_rotations b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND b.state='applied'),0) FROM current_native_sources n WHERE n.connection_id=?1", [connection], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional().map_err(|_|Error::storage())?
-            };
-            if let Some((credential, parent, epoch)) = &credential {
-                keys.insert(Key::new("credential", credential, None));
-                keys.insert(Key::new(
-                    "credential-epoch",
-                    parent,
-                    Some(&epoch.to_string()),
-                ));
-            }
-            for (relation, field) in [
-                ("credential", "credential_id"),
-                ("signing-key", "key_id"),
-                ("device", "device_id"),
-                ("endpoint", "endpoint_id"),
-                ("participant", "participant_id"),
-            ] {
-                if relation == "credential" && credential.is_some() {
-                    continue;
-                }
-                if let Some(id) = binding[field].as_str() {
-                    keys.insert(Key::new(relation, id, None));
-                }
-            }
-            let identity: Option<String> = match &held {
-                Some(live) => Some(live.identity()?.to_owned()),
-                None => c
-                    .query_row(
-                        "SELECT identity_id FROM current_native_connections WHERE id=?1",
-                        [connection],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|_| Error::storage())?,
-            };
-            if let Some(identity) = identity {
-                keys.insert(Key::new("identity", &identity, None));
+            if let Some(id) = binding[field].as_str() {
+                keys.insert(Key::new(relation, id, None));
             }
         }
-        Ok(())
+        let identity: Option<String> = match &held {
+            Some(live) => Some(live.identity()?.to_owned()),
+            None => c
+                .query_row(
+                    "SELECT identity_id FROM current_native_connections WHERE id=?1",
+                    [connection],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| Error::storage())?,
+        };
+        if let Some(identity) = identity {
+            keys.insert(Key::new("identity", &identity, None));
+        }
     }
+    Ok(())
 }
 
 impl Store {

@@ -243,7 +243,11 @@ impl NativeMove {
             if retained.runtime_connection_id() != id.as_str()
                 || commit.captured_gates(id).is_none()
                 || commit.connections().any(|c| {
-                    c != id && c != &outcome.replaced && c != &outcome.admitted && Some(c) != phone
+                    c != id
+                        && c != &outcome.replaced
+                        && c != &outcome.admitted
+                        && Some(c) != phone
+                        && !publication.kept(c)
                 })
                 || before == 0
                 || !(before == after || before.checked_add(1) == Some(after))

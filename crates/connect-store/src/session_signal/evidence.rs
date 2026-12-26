@@ -621,6 +621,8 @@ impl Index {
             unrecorded: Default::default(),
             unqueued: Default::default(),
             recovery: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            lose_receipt: Default::default(),
             reserved: Default::default(),
             entries: Mutex::new(entries),
             recovered: Mutex::new(recovered),

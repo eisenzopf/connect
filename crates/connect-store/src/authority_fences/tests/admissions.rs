@@ -410,11 +410,19 @@ fn idle_descriptor_process() {
             .code,
         "authority-busy"
     );
-    assert_eq!(
-        open_descriptors(),
-        held_count,
-        "deadline retained partial descriptors"
-    );
+    // The kernel cannot withdraw a queued lock, so the one waiter thread keeps
+    // its duplicate until the holder releases (`bounded_unlock`, at most 32).
+    // It holds nothing else: every scope admitted before it is free again.
+    let settled = |parked: usize| {
+        assert_eq!(super::super::bounded_unlock::parked_for_test(), parked);
+        assert_eq!(
+            open_descriptors(),
+            held_count + parked,
+            "an ended wait retained partial descriptors"
+        );
+        drop(f.store.try_acquire_authority(&[a.clone()]).unwrap());
+    };
+    settled(1);
     let wait = AuthorityWait::new(Duration::from_secs(2));
     let cancel = wait.cancel_on_drop();
     let store = f.store.clone();
@@ -425,12 +433,13 @@ fn idle_descriptor_process() {
     waiting(&f.store, &b);
     drop(cancel);
     assert_eq!(worker.join().unwrap().unwrap_err().code, "cancelled");
-    assert_eq!(
-        open_descriptors(),
-        held_count,
-        "cancelled original retained partial descriptors"
-    );
+    settled(2);
     drop(held);
+    let until = Instant::now() + Duration::from_secs(2);
+    while super::super::bounded_unlock::parked_for_test() > 0 {
+        assert!(Instant::now() < until, "a released waiter kept its place");
+        std::thread::yield_now();
+    }
     assert_eq!(open_descriptors(), baseline);
     let writer = f.store.try_acquire_authority(&[a, b]).unwrap();
     assert_eq!(

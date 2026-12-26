@@ -26,6 +26,11 @@ impl EnrollmentGeneration {
         }
     }
 
+    /// Every route selected at this generation has been observed.
+    pub(crate) fn completed(&self, selection: u64) -> bool {
+        selection != u64::MAX && self.0.load(Ordering::Acquire) == selection
+    }
+
     pub(crate) fn invalidate(&self) {
         self.0.store(u64::MAX, Ordering::Release);
     }
@@ -55,6 +60,10 @@ enum Endpoint {
 }
 
 impl Policy {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn busy_first_routes_for_test(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        self.busy_first_routes.clone()
+    }
     pub(crate) fn enroll_initial_receive_participant(
         &self,
         leg: &Arc<crate::initial_telephone::policy::Leg>,

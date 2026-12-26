@@ -369,6 +369,12 @@ async fn the_caller_is_left_alone_without_the_agent(revoked: bool) {
     let (owner, peer) = (&call.f.client.identity_id, &call.f.peer.identity_id);
     // A customer on hold isn't alone, or the snapshot would tell of the talk.
     assert!(alone(&call, peer, "*").is_empty());
+    // A reader who may not see the caller sees the agent as the only one. If
+    // the agent were shown as not alone, that would tell of somebody hidden.
+    assert_eq!(
+        alone(&call, owner, &desk.identity),
+        [call.owner_participant.clone()]
+    );
     if revoked {
         let store = &call.f.server.store;
         let admin = store.authenticate(&call.f.admin).unwrap();

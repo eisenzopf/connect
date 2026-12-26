@@ -45,6 +45,8 @@ mod canonical_native;
 mod canonical_native_capabilities;
 mod canonical_native_data;
 mod canonical_native_dtmf;
+#[cfg(feature = "test-support")]
+pub use canonical_native_dtmf::gate::{ToneGate, ToneStop};
 mod canonical_native_lifecycle;
 mod canonical_native_quality;
 mod canonical_native_streams;
@@ -65,7 +67,9 @@ pub mod canonical_webrtc;
 pub use canonical_runtime::CanonicalRuntimeSnapshot;
 mod assistant_context;
 mod assistant_observations;
-pub use assistant_context::{AssistantContextRead, AssistantProviderContextRead};
+pub use assistant_context::{
+    AssistantAudioRoute, AssistantContextRead, AssistantProviderContextRead,
+};
 pub use assistant_observations::ProviderObservationSource;
 mod canonical_consultation;
 mod canonical_consultation_return;
@@ -127,6 +131,7 @@ pub use session_bindings::StoreSessionBindingResolver;
 pub mod readiness;
 pub mod resources;
 pub mod tasks;
+mod telephone_target;
 
 /// Actual private preparation state for bounded isolated downstream controls.
 /// This is metadata only and cannot authorize a packet or publish a route.
@@ -471,11 +476,48 @@ impl Service {
             .busy_handoff_cuts
             .clone())
     }
+    /// Stop every following tone here until the gate is released.
+    #[cfg(feature = "test-support")]
+    pub fn stop_tones_for_test(&self, stop: ToneStop) -> Result<Arc<ToneGate>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let gate = ToneGate::new(stop);
+        *runtime.tone_gate.lock().unwrap() = Some(gate.clone());
+        Ok(gate)
+    }
     /// Faults inside the next consultation, return or handoff switch.
     #[cfg(feature = "test-support")]
     pub fn switch_faults_for_test(&self) -> Result<Arc<SwitchFaults>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         Ok(runtime.media.switch_faults.clone())
+    }
+    /// How many further Connections meet a busy route map at their first
+    /// registration. Zero after a run proves that each one was refused.
+    #[cfg(feature = "test-support")]
+    pub fn busy_first_media_routes_for_test(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+        Ok(self
+            .canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .busy_first_routes_for_test())
+    }
+    /// Keep the Core Session of this conversation held, for `hold`, while its
+    /// next browser start takes the last reading before it is recorded ready.
+    #[cfg(feature = "test-support")]
+    pub fn hold_session_at_browser_start_for_test(
+        &self,
+        conversation: &str,
+        hold: std::time::Duration,
+    ) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.held_start.arm(conversation, hold);
+        Ok(())
+    }
+    /// Whether that hold still waits for a browser start.
+    #[cfg(feature = "test-support")]
+    pub fn session_hold_at_browser_start_pending_for_test(&self) -> Result<bool> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        Ok(runtime.held_start.armed())
     }
     /// Actual Core metadata for isolated contention tests; grants no IO authority.
     #[cfg(feature = "test-support")]
@@ -581,6 +623,17 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let hints = runtime.membership_writer()?.delivery.hints.clone();
         Ok(hints.lock_owned().await)
+    }
+
+    /// The queue of committed invitation decisions takes nothing while `full`.
+    #[cfg(feature = "test-support")]
+    pub fn fill_decision_queue_for_test(&self, full: bool) -> Result<()> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let delivery = &runtime.membership_writer()?.delivery;
+        delivery
+            .decisions_full
+            .store(full, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// Hold only the actual role coordinator for an isolated scheduler-delay
@@ -847,21 +900,6 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .media
             .pause_replacement_projection_for_test(record, true)
-    }
-
-    /// Observe the actual unary Store slot without retaining its read or handle.
-    #[cfg(feature = "test-support")]
-    pub fn canonical_replacement_unary_snapshot_for_test(
-        &self,
-        record: &str,
-        runtime: &str,
-        ordinary: bool,
-    ) -> Result<connect_store::NativeMediaSnapshotStamp> {
-        self.canonical_runtime
-            .get()
-            .ok_or_else(Error::forbidden)?
-            .media
-            .replacement_unary_snapshot_for_test(record, runtime, ordinary)
     }
 
     #[cfg(feature = "test-support")]

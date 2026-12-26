@@ -1,14 +1,63 @@
 //! Serialized updates use this owned socket and leave independent receipts.
+//! The job that owns the socket goes on with its own work: it sends the new
+//! content when asked and watches for the provider's exact answer.
 use super::*;
+
+/// Longest wait for the provider to repeat the new content.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// New content on its way to the provider, held by the owner of the socket.
+pub(super) struct Sending {
+    /// The rights to the new content and to everything sent before it.
+    read: Option<AssistantProviderContextRead>,
+    content: String,
+    truncated: Arc<AtomicBool>,
+    answer: Option<oneshot::Sender<Result<String>>>,
+}
+impl Sending {
+    /// The message to send now, or nothing when a right to it is gone. The
+    /// caller keeps the read, or an installed route that covers the content.
+    pub(super) fn take(&mut self) -> Option<(Message, AssistantProviderContextRead)> {
+        match self.read.take() {
+            Some(read) if read.current() => {
+                Some((initialization::system_message(&self.content), read))
+            }
+            _ => {
+                self.finish(Err(Error::forbidden()));
+                None
+            }
+        }
+    }
+    /// Look at one provider event. True once its answer is complete.
+    pub(super) fn observe(&mut self, text: &str) -> Result<bool> {
+        let mut truncated = false;
+        let body = initialization::repeated(text, &self.content, &mut truncated)?;
+        if truncated {
+            self.truncated.store(true, Ordering::Release);
+        }
+        let Some(body) = body else {
+            return Ok(false);
+        };
+        self.finish(Ok(body));
+        Ok(true)
+    }
+    /// The socket cannot answer any more, or its owner stops.
+    pub(super) fn finish(&mut self, answer: Result<String>) {
+        if let Some(waiting) = self.answer.take() {
+            let _ = waiting.send(answer);
+        }
+    }
+}
+/// How an update reaches the socket. It closes when the owner stops.
+pub(super) type Wire = mpsc::Sender<Sending>;
 pub(super) async fn process(
     service: &Arc<Service>,
     context: &AssistantProviderContext,
     applied: &Arc<AssistantProviderApplied>,
-    socket: &mut Socket,
+    wire: &Wire,
     stop: &CancellationToken,
     status: &watch::Sender<AssistantVapiStatus>,
-    ended: &mut bool,
-    capture: &mut Option<crate::agent_observations::Capture>,
+    ended: &AtomicBool,
     request: UpdateRequest,
 ) -> Result<()> {
     if request.reply.is_closed() {
@@ -18,11 +67,10 @@ pub(super) async fn process(
         service,
         context,
         applied,
-        socket,
+        wire,
         stop,
         status,
         ended,
-        capture,
         &request.operation_id,
     )
     .await;
@@ -55,11 +103,10 @@ async fn apply(
     service: &Arc<Service>,
     context: &AssistantProviderContext,
     applied: &Arc<AssistantProviderApplied>,
-    socket: &mut Socket,
+    wire: &Wire,
     stop: &CancellationToken,
     status: &watch::Sender<AssistantVapiStatus>,
-    ended: &mut bool,
-    capture: &mut Option<crate::agent_observations::Capture>,
+    ended: &AtomicBool,
     operation_id: &str,
 ) -> (Result<String>, bool) {
     let prepared = retry(|| {
@@ -96,7 +143,7 @@ async fn apply(
             state.export_started,
         );
     }
-    if stop.is_cancelled() {
+    if stop.is_cancelled() || wire.is_closed() {
         return not_exported(service, &update, problem_error("cancelled")).await;
     }
     let selected = retry(|| {
@@ -119,6 +166,10 @@ async fn apply(
     };
     let original_cutoff = selected.expires_at();
     drop(selected);
+    // From here the installed audio also depends on the new content.
+    if let Err(error) = applied.sending(&update) {
+        return not_exported(service, &update, error).await;
+    }
     // Retry only pre-reservation admission, under the same original cutoff.
     // Once begin returns its original export, leave this loop permanently.
     let admitted = retry(|| {
@@ -126,9 +177,12 @@ async fn apply(
         let u = update.clone();
         let p = applied.clone();
         let expected = content.clone();
-        let stop = stop.clone();
+        let (stop, wire) = (stop.clone(), wire.clone());
         move || {
-            if stop.is_cancelled() || chrono::Utc::now().timestamp() >= original_cutoff {
+            if stop.is_cancelled()
+                || wire.is_closed()
+                || chrono::Utc::now().timestamp() >= original_cutoff
+            {
                 return Err(Error::forbidden());
             }
             let mut selected = s.try_assistant_update_read(&u, &p)?;
@@ -177,14 +231,23 @@ async fn apply(
     status.send_replace(AssistantVapiStatus::Updating {
         delivery_id: update.delivery_id().into(),
     });
-    let mut truncated = false;
-    let result=current_io(&selected,async {
-        if stop.is_cancelled(){return Err(problem_error("cancelled"));}
-        socket.send(Message::Text(json!({"type":"add-message","message":{"role":"system","content":content},"triggerResponseEnabled":false}).to_string().into())).await.map_err(|_|problem_error("provider-context-unconfirmed"))?;
-        let body=initialization::acknowledge(socket,&content,applied.provider_ref(),capture.as_mut(),&mut truncated,ended,stop).await?;
-        export.acknowledged(&body)
-    }).await;
-    drop(selected);
+    let truncated = Arc::new(AtomicBool::new(false));
+    let (answer, answered) = oneshot::channel();
+    let sending = Sending {
+        read: Some(selected),
+        content,
+        truncated: truncated.clone(),
+        answer: Some(answer),
+    };
+    let result = match wire.try_send(sending) {
+        Err(_) => Err(problem_error("cancelled")),
+        Ok(()) => match tokio::time::timeout(ANSWER, answered).await {
+            Ok(Ok(Ok(body))) => export.acknowledged(&body),
+            Ok(Ok(Err(error))) => Err(error),
+            Ok(Err(_)) => Err(problem_error("provider-context-unconfirmed")),
+            Err(_) => Err(problem_error("provider-context-timeout")),
+        },
+    };
     match result {
         Ok(ack) => {
             let ack = Arc::new(ack);
@@ -200,7 +263,7 @@ async fn apply(
             }
         }
         Err(error) => {
-            let recorded = if truncated {
+            let recorded = if truncated.load(Ordering::Acquire) {
                 let rejected = Arc::new(export.rejected(AssistantContextFailure::Truncated));
                 retry(|| {
                     let s = service.store.clone();
@@ -208,7 +271,7 @@ async fn apply(
                     move || s.record_native_assistant_update_rejected(&p)
                 })
                 .await
-            } else if *ended {
+            } else if ended.load(Ordering::Acquire) {
                 let export = export.clone();
                 retry(|| {
                     let s = service.store.clone();
@@ -228,4 +291,59 @@ async fn apply(
             (Err(recorded.err().unwrap_or(error)), true)
         }
     }
+}
+
+/// One update of a job without audio, which has nothing else to do meanwhile.
+pub(super) async fn exchange(
+    service: &Arc<Service>,
+    context: &AssistantProviderContext,
+    applied: &Arc<AssistantProviderApplied>,
+    socket: &mut Socket,
+    stop: &CancellationToken,
+    status: &watch::Sender<AssistantVapiStatus>,
+    ended: &mut bool,
+    capture: &mut Option<crate::agent_observations::Capture>,
+    request: UpdateRequest,
+) -> Result<()> {
+    let (wire, mut outbox) = mpsc::channel(1);
+    let terminal = AtomicBool::new(false);
+    let update = process(
+        service, context, applied, &wire, stop, status, &terminal, request,
+    );
+    tokio::pin!(update);
+    let result = loop {
+        let mut sending: Sending = tokio::select! {biased;
+            result = &mut update => break result,
+            Some(sending) = outbox.recv() => sending,
+        };
+        let Some((message, read)) = sending.take() else {
+            continue;
+        };
+        let answer = current_io(&read, async {
+            socket
+                .send(message)
+                .await
+                .map_err(|_| problem_error("provider-context-unconfirmed"))?;
+            let mut end = false;
+            let body = initialization::acknowledge(
+                socket,
+                &sending.content,
+                applied.provider_ref(),
+                capture.as_mut(),
+                &sending.truncated,
+                &mut end,
+                stop,
+            )
+            .await;
+            if end {
+                terminal.store(true, Ordering::Release);
+            }
+            body
+        })
+        .await;
+        drop(read);
+        sending.finish(answer);
+    };
+    *ended |= terminal.load(Ordering::Acquire);
+    result
 }

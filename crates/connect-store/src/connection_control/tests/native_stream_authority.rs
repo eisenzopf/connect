@@ -1,7 +1,6 @@
 //! Controlled ledger source states test authorization, never physical readiness.
 //! The production server suite owns real native resource/admission evidence.
 use super::*;
-use crate::changed_rows::Changed as _;
 use crate::{AuthorityWait, PeerAuthorityRequest, PeerCommand};
 use connect_protocol::native_streams::{Command, Intent};
 use std::time::Duration;
@@ -16,6 +15,7 @@ pub(super) mod received_dtmf;
 pub(super) mod signal_fixture;
 pub(super) use signal_fixture::provision_keys;
 pub(crate) use signal_fixture::TaskSessionHost;
+pub(super) use sip_signal::answered;
 mod sip_signal;
 mod subscription_bookkeeping;
 
@@ -46,6 +46,39 @@ fn parent_permissions(
 ) -> (Fixture, PeerAuthorityRequest, String) {
     let (f, request, record, _) = parent_permissions_origin(granted, completed, end, data, send);
     (f, request, record)
+}
+/// The next roster of the fixture's Session, as its owner would publish it.
+/// Every call starts from the accepted Session, so a later change repeats the
+/// earlier ones it keeps.
+fn next_roster(
+    f: &Fixture,
+    change: impl FnOnce(&mut crate::RuntimeRoster),
+) -> crate::RuntimeRoster {
+    let mut roster = f
+        ._session_host
+        .as_ref()
+        .unwrap()
+        .roster_before_removal(&f.keys[0], &f.cid, "session");
+    let current = f.runtime_session();
+    roster.session.revision = current.session.revision + 1;
+    roster.session.topology_revision = current.session.topology_revision + 1;
+    change(&mut roster);
+    roster
+}
+fn publish_session(f: &Fixture, change: impl FnOnce(&mut crate::RuntimeRoster)) {
+    let roster = next_roster(f, change);
+    f.store.publish_runtime_roster(roster).unwrap();
+}
+/// What this participant accepted.
+fn accepted<'a>(roster: &'a mut crate::RuntimeRoster, participant: &str) -> &'a mut Value {
+    roster
+        .members
+        .iter_mut()
+        .find(|m| m.member.participant_id == participant)
+        .unwrap()
+        .accepted
+        .as_mut()
+        .unwrap()
 }
 fn parent_permissions_origin(
     granted: bool,
@@ -1281,10 +1314,19 @@ fn native_connection_end_cannot_use_subscription_success_or_another_generation_a
 fn data_request(completed: bool) -> (Fixture, PeerAuthorityRequest, String) {
     data_request_with_send(completed, true)
 }
-fn data_request_with_send(completed: bool, send: bool) -> (Fixture, PeerAuthorityRequest, String) {
-    // Data publication uses the separate send grant; no stream.subscribe grant
-    // is needed to publish one's own already accepted data source.
-    let (f, mut request, parent) = parent_permissions(false, completed, false, true, send);
+/// One person's published Data message for another who also has a call with
+/// Audio, plus the publisher's own connection.
+pub(super) fn mixed_data_request() -> (
+    Fixture,
+    PeerAuthorityRequest,
+    std::sync::Arc<crate::NativeMediaOrigin>,
+) {
+    let (f, mut request, _, origin) =
+        parent_permissions_origin_filtered_media(false, true, false, true, true, &[], &[], true);
+    address_data(&f, &mut request);
+    (f, request, origin)
+}
+fn address_data(f: &Fixture, request: &mut PeerAuthorityRequest) {
     let PeerCommand::NativeStream(intent) = &mut request.command else {
         panic!()
     };
@@ -1293,7 +1335,26 @@ fn data_request_with_send(completed: bool, send: bool) -> (Fixture, PeerAuthorit
     intent.by_participant = Some(f.pids[0].clone());
     intent.command = Command::Data;
     intent.payload = json!({"from":f.pids[0],"msg_id":"application-message","label":"application","to":[f.pids[1]],"content_type":"application/json","body":"{\"hello\":true}","future":{"keep":true}});
+}
+fn data_request_with_send(completed: bool, send: bool) -> (Fixture, PeerAuthorityRequest, String) {
+    let (f, request, parent, _) = data_request_origin(completed, send);
     (f, request, parent)
+}
+fn data_request_origin(
+    completed: bool,
+    send: bool,
+) -> (
+    Fixture,
+    PeerAuthorityRequest,
+    String,
+    std::sync::Arc<crate::NativeMediaOrigin>,
+) {
+    // Data publication uses the separate send grant; no stream.subscribe grant
+    // is needed to publish one's own already accepted data source.
+    let (f, mut request, parent, origin) =
+        parent_permissions_origin(false, completed, false, true, send);
+    address_data(&f, &mut request);
+    (f, request, parent, origin)
 }
 #[test]
 fn native_data_source_projection_owns_current_parent_and_exact_message_without_effect_or_receipt() {
@@ -1432,26 +1493,40 @@ fn native_data_source_rechecks_message_label_actor_audience_and_revision() {
 #[test]
 fn native_data_source_rechecks_every_profile_floor_and_observed_label_before_no_effect_planning() {
     for floor in 0..5 {
-        let (f, request, _) = data_request(true);
-        drop(admit(&f, &request).unwrap());
-        {
-            let c = f.change_fixture();
-            match floor {
-                0=>c.execute(r#"UPDATE sessions SET media='["audio"]' WHERE id='session'"#,[]),
-                1=>c.execute("UPDATE endpoints SET verification_state='revoked' WHERE id=?1",[&f.endpoints[0]]),
-                2=>c.execute("UPDATE session_presence_capabilities SET capabilities_json='{}' WHERE session_id='session' AND participant_id=?1",[&f.pids[0]]),
-                3=>c.execute("UPDATE session_control SET capabilities_json='{}' WHERE session_id='session'",[]),
-                _=>c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.streams',json('[]')) WHERE id='connection-native'",[]),
-            }.unwrap();
-        }
-        if let Ok(proof) = admit(&f, &request) {
-            assert!(
+        let (f, request, _, origin) = data_request_origin(true, true);
+        let proof = admit(&f, &request).unwrap();
+        f.store
+            .project_native_data_with_peer(&f.keys[0], &proof)
+            .unwrap();
+        drop(proof);
+        match floor {
+            0 => publish_session(&f, |r| r.session.media = vec!["audio".into()]),
+            1 => {
                 f.store
-                    .project_native_data_with_peer(&f.keys[0], &proof)
-                    .is_err(),
-                "{floor}"
-            );
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeEndpoint {
+                            operation_id: "revoke-data-endpoint".into(),
+                            endpoint_id: f.endpoints[0].clone(),
+                            expected_revision: 1,
+                        },
+                    )
+                    .unwrap();
+            }
+            2 => publish_session(&f, |r| *accepted(r, &f.pids[0]) = json!({})),
+            3 => publish_session(&f, |r| r.session.capabilities_offer = Some(json!({}))),
+            // The engine reports the slot gone, and every observed label
+            // with it.
+            _ => f.retire_offer(&origin),
         }
+        let refused = match admit(&f, &request) {
+            Ok(proof) => f
+                .store
+                .project_native_data_with_peer(&f.keys[0], &proof)
+                .is_err(),
+            Err(_) => true,
+        };
+        assert!(refused, "{floor}");
         assert_eq!(f.count("operation_effects"), 1);
     }
 }
@@ -1655,6 +1730,7 @@ fn expired_native_stream_resumes_on_read_guard_release_without_another_commit() 
             .code,
         "authority-busy"
     );
+    assert!(release.blocked());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(std::pin::pin!(release.released())
         .as_mut()
@@ -1663,10 +1739,17 @@ fn expired_native_stream_resumes_on_read_guard_release_without_another_commit() 
     // The waiter lost a select race. Release before its replacement polls.
     drop(reader);
     assert!(!work.pending(), "there was no native work commit");
-    assert!(std::pin::pin!(release.released())
-        .as_mut()
-        .poll(&mut cx)
-        .is_ready());
+    // The kernel reports the unlock through its own waiting thread. Nothing
+    // here polls or retries until that one report arrives.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), release.released())
+                .await
+                .expect("the release never woke the recovery")
+        });
     assert!(std::pin::pin!(release.released())
         .as_mut()
         .poll(&mut cx)

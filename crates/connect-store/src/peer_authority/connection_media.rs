@@ -9,7 +9,9 @@ pub(crate) use established::handoff_cut::{
     HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts,
 };
 pub(crate) use established::CutRoutes;
-pub(crate) use established::{same_origin, EstablishedSipPeer};
+pub(crate) use established::{
+    attach_credential_keys, attach_physical_bindings, same_origin, EstablishedSipPeer,
+};
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
@@ -28,9 +30,10 @@ pub use assistant::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, NativeAssistantContextRead,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    NativeAssistantContextRead,
 };
 mod consultation;
 mod consultation_successor;
@@ -39,10 +42,12 @@ mod consultation_origin;
 pub use consultation_origin::ConsultationMediaOrigin;
 pub(crate) mod consultation_sip;
 use admission::NativeMediaAdmission;
+pub(crate) use consultation_sip::is_phone;
 pub use consultation_sip::{SipAudienceOrigin, SipAudienceRead};
 pub use handoff::{NativeSessionOwner, NativeSessionReservation};
 mod handoff;
 mod handoff_lifetime;
+pub(crate) use handoff_lifetime::handed_phone_pair;
 mod lifetime_snapshot;
 pub use lifetime_snapshot::{NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp};
 mod replacement;
@@ -55,16 +60,18 @@ pub use runtime_successor::NativePrivateReplacement;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
-use session_offer::{
-    attach_audience_keys, attach_private_keys, held_occupant, held_slot, installed_roster,
-    receiver_revision, require_private_scope,
-};
+pub(in crate::peer_authority) use session_offer::session_owned;
 pub(crate) use session_offer::{
-    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    appearance, connection_participant, held_by, held_connection, held_port_ended, held_port_live,
     hidden_preparation,
 };
+use session_offer::{
+    attach_audience_keys, attach_private_key, attach_private_keys, held_occupant, held_slot,
+    installed_roster, receiver_revision, require_private_scope, require_signal_scope,
+};
 pub use session_offer::{
-    ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+    AnsweredOffer, ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime,
+    SessionOfferLease,
 };
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;
@@ -78,6 +85,7 @@ pub use replacement_continuation::{
 mod video_restore;
 pub use video_restore::NativeVideoRestoreRead;
 mod roles;
+pub(crate) use roles::legacy_connection_counts;
 pub use roles::SessionRoleMediaRead;
 mod returns;
 pub use consultation::{NativeConsultationRead, NativeConsultationSelection};
@@ -1212,7 +1220,7 @@ impl Store {
                 if to.handoff_preparation || from.handoff_preparation {
                     return Err(Error::forbidden());
                 }
-                require_private_scope(&owner, target, source)?;
+                require_signal_scope(c, &owner, target, source)?;
                 require_pair_recipient_ceilings(&receiver, &sender, &to, &from)?;
                 scopes.extend(dependencies);
                 (

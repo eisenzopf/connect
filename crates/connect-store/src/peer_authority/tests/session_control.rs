@@ -68,6 +68,7 @@ fn installed() -> (Fixture, Request, Arc<connect_durable::Durable>) {
 #[test]
 fn session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt() {
     let (f, command, _writer) = installed();
+    let before = recorded(&f.store.connection().unwrap());
     let mut admission = f.request.clone();
     admission.command = PeerCommand::Binding;
     let binding = f.admit(&admission).unwrap();
@@ -101,16 +102,7 @@ fn session_control_requires_exact_current_owned_peer_proof_and_replays_one_recei
         .is_err());
     // The admission is not a committed decision. Its journal, replay,
     // projection and exact delivery are exercised by membership_journal.
-    assert!(!f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=?1)",
-            [&command.operation_id],
-            |r| r.get::<_, bool>(0)
-        )
-        .unwrap());
+    assert_eq!(recorded(&f.store.connection().unwrap()), before);
 }
 
 #[test]

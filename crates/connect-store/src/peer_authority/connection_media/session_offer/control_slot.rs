@@ -4,7 +4,9 @@ use super::*;
 use crate::session_lifecycle::Capture;
 use connect_durable as durable;
 use connect_protocol::native_streams::{Command, SelectionObservation};
+mod answered;
 mod publication;
+pub use answered::AnsweredOffer;
 
 /// The slot and selector change under one lock. A selection can change
 /// without advancing the stream revision if no port needed replacement.
@@ -15,7 +17,26 @@ pub(super) struct ControlState {
     pub(super) held: Option<Weak<OfferAudience>>,
     pub(super) selector: Option<Arc<str>>,
     pub(super) hint: Option<Arc<connect_protocol::native_streams::ReconciliationHint>>,
+    pub(super) answered: answered::Received,
+    /// Steps that somebody else's completed move took on this connection
+    /// while its own control was still open. They apply when that one ends.
+    pub(super) parked: Vec<Step>,
+    /// How far moves of others have advanced this connection. After a step
+    /// that was never seen it counts that gap too. A renewal that has begun
+    /// compares it, to tell their steps from an own control.
+    pub(super) moved: u64,
 }
+
+/// One revision of this connection that Core has already published.
+#[derive(Clone)]
+pub(super) struct Step {
+    pub(super) before: u64,
+    pub(super) after: u64,
+    /// None when only the revision is still known.
+    pub(super) gates: Option<Vec<connect_protocol::native_audience::AudienceStreamState>>,
+}
+
+const MAX_PARKED: usize = 64;
 
 impl Active {
     pub(super) fn revision(&self) -> Result<u64> {
@@ -28,6 +49,83 @@ impl Active {
     /// Take this after `control`, never before it.
     pub(super) fn streams(&self) -> Result<std::sync::MutexGuard<'_, streams::Ledger>> {
         self.streams.lock().map_err(|_| Error::storage())
+    }
+
+    /// Follow a step that Core took on this connection for somebody else. An
+    /// open control keeps the revision it was accepted at, so the step waits
+    /// for the end of that control and is never lost.
+    pub(super) fn follow(&self, step: Step) -> Result<()> {
+        if step.after == step.before {
+            return Ok(());
+        }
+        if step.before.checked_add(1) != Some(step.after) {
+            return Err(Error::forbidden());
+        }
+        let mut control = self.control.lock().map_err(|_| Error::storage())?;
+        if !control.open() {
+            return self.step(&mut control, step);
+        }
+        if control.parked.len() < MAX_PARKED {
+            control.parked.push(step);
+        } else if let Some(last) = control.parked.last_mut() {
+            // Core counts absolutely, so one entry can stand for several.
+            tracing::warn!(
+                waiting = last.after,
+                published = step.after,
+                "Folded the steps that wait for the end of an open control"
+            );
+            last.after = last.after.max(step.after);
+            last.gates = None;
+        }
+        Ok(())
+    }
+
+    /// Core owns the count and refuses every control at an older revision.
+    /// Its published revision is therefore taken over even if a step before
+    /// it was never seen. Only the description of the streams is lost then.
+    pub(super) fn step(&self, control: &mut ControlState, step: Step) -> Result<()> {
+        let now = self.stream_revision.load(Ordering::Acquire);
+        if now == 0 || step.after <= now {
+            return Err(Error::forbidden());
+        }
+        self.stream_revision
+            .compare_exchange(now, step.after, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::forbidden())?;
+        control.moved += step.after - now;
+        match step.gates {
+            Some(gates) if step.before == now => {
+                self.streams()?.audience(now, step.after, &gates);
+            }
+            _ => {
+                tracing::warn!(
+                    recorded = now,
+                    published = step.after,
+                    "Took over a published stream revision past an unseen step"
+                );
+                self.streams()?
+                    .control(now, step.after, 0, streams::Change::Lose);
+            }
+        }
+        Ok(())
+    }
+
+    /// The control that just ended released `control`. Its own revision, if
+    /// it made one, is already in place.
+    pub(super) fn settle(&self, control: &mut ControlState) {
+        if control.open() {
+            return;
+        }
+        for step in std::mem::take(&mut control.parked) {
+            if self.step(control, step).is_err() {
+                tracing::error!("A completed move did not advance a connection's stream revision");
+            }
+        }
+    }
+}
+
+impl ControlState {
+    fn open(&self) -> bool {
+        self.held.is_some() || self.ice.is_some()
     }
 }
 
@@ -42,18 +140,21 @@ pub struct ControlSlot {
 
 impl Drop for ControlSlot {
     fn drop(&mut self) {
-        if self.dispatched.is_none() || self.resolved {
-            let mut control = self
-                .active
-                .control
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if control
-                .held
-                .as_ref()
-                .is_some_and(|item| item.ptr_eq(&self.audience))
-            {
+        let mut control = self
+            .active
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if control
+            .held
+            .as_ref()
+            .is_some_and(|item| item.ptr_eq(&self.audience))
+        {
+            // An answer that led to no recorded result adds no media.
+            control.answered.withdraw();
+            if self.dispatched.is_none() || self.resolved {
                 control.held = None;
+                self.active.settle(&mut control);
             }
         }
     }

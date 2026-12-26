@@ -502,8 +502,8 @@ impl Runtime {
                         remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
                         "Started private consultation could not confirm its audience");
                 drop(read);
-                // Core was never entered for this attempt.
                 self.tell_session(sid.as_str(), &record, Report::Refused);
+                // Core was never entered for this attempt.
                 self.settle_unchanged_consultation(attempt).await?;
                 return Err(error);
             }
@@ -513,6 +513,7 @@ impl Runtime {
         if !self.consultation_may_switch(sid.as_str(), &record) {
             drop(read);
             drop(private_seal);
+            // Core was never asked.
             self.tell_session(sid.as_str(), &record, Report::Refused);
             self.settle_unchanged_consultation(attempt).await?;
             return Err(preflight_timeout());
@@ -569,6 +570,7 @@ impl Runtime {
                     original = %record, phase = "core-private-audience", ?reason,
                     "Started private consultation could not confirm its audience");
                 drop(invocation);
+                // An ordinary error of Core means that nothing changed.
                 self.tell_session(sid.as_str(), &record, Report::Refused);
                 self.settle_unchanged_consultation(attempt).await?;
                 return Err(denied(error));
@@ -1092,6 +1094,51 @@ where
                 tokio::select! {biased; _=stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep_until(deadline)=>return Err(error),_=events.changed(true)=>{}}
             }
             Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Repeat a read that others already wait for until it is answered or refused.
+/// Slow storage is neither. A busy lock waits for its holder. A failed read
+/// names no holder, so it repeats once and then waits for a commit, which
+/// shows that storage works again. Two failing readers cannot wake each other.
+/// Neither may ever come, so `until` ends the wait with the last failure.
+pub(super) async fn answered<T, F, Fut>(
+    store: &connect_store::Store,
+    stop: &tokio_util::sync::CancellationToken,
+    until: tokio::time::Instant,
+    mut read: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut events = MovementWait::new(store);
+    let mut repeated = false;
+    loop {
+        events.arm()?;
+        let error = match events.turn(read()).await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if stop.is_cancelled() || tokio::time::Instant::now() >= until {
+            return Err(error);
+        }
+        let contention = error.code == "authority-busy";
+        if !contention {
+            if error.code != "storage-unavailable" {
+                return Err(error);
+            }
+            if !std::mem::replace(&mut repeated, true) {
+                tokio::task::yield_now().await;
+                continue;
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(error),
+            _ = tokio::time::sleep_until(until) => return Err(error),
+            _ = events.changed(contention) => {}
         }
     }
 }

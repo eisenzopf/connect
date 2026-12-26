@@ -75,8 +75,9 @@ impl Service {
             ));
         }
         let mut configured = BTreeMap::new();
-        for route in routes {
+        for mut route in routes {
             route.policy.validate()?;
+            route.originate = crate::telephone_target::bounded(route.originate);
             route
                 .originate
                 .validate()

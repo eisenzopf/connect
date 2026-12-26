@@ -284,6 +284,34 @@ impl Session {
             owner.live.grace_expiry(s, timer, authorized_pending)
         })
     }
+    /// The server ends this Session itself. The fence never waits. A decision
+    /// that the journal is writing now still settles inside the ended Session.
+    pub fn interrupt_member_session(&mut self) -> Result<(Interruption, Vec<Effect>), Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            owner.live.interrupt(s)
+        })
+    }
+    /// False once this roster must be recovered. No end can be recorded then.
+    pub fn member_roster_current(&mut self) -> bool {
+        self.with_membership(|owner, _| owner.current().map(|_| ()))
+            .is_ok()
+    }
+    pub fn member_interruption_joined(
+        &mut self,
+        interruption: &Interruption,
+        original: &OriginalId,
+    ) -> Result<Decision, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            if owner.awaiting_write() {
+                return Err(Refusal::Unavailable);
+            }
+            owner
+                .live
+                .interruption_joined(s, interruption, original, s.can_release())
+        })
+    }
     pub fn member_grace_joined(
         &mut self,
         timer: &GraceTimer,
@@ -310,7 +338,7 @@ impl Session {
     pub fn member_failure_joined(&mut self, reason: &OriginalId) -> Result<Decision, Refusal> {
         self.with_membership(|owner, s| {
             owner.current()?;
-            if owner.pending.is_some() {
+            if owner.awaiting_write() {
                 return Err(Refusal::Unavailable);
             }
             owner.live.failure_joined(s, reason)

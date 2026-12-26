@@ -212,10 +212,27 @@ impl Store {
         // Authority and reader admission wait for their own release signals.
         // A suspended roster has no such signal here. Return the refusal to
         // the caller without repeatedly rediscovering the same sources. Only
-        // a completed offer that is not listed yet earns another attempt.
-        self.after_listing(&wait, || {
-            self.snapshot_attempt(credential, cid, query.clone(), peer, &wait)
+        // a completed offer that is not listed yet earns another attempt, and
+        // each attempt takes and releases its own authority. A peer's grant
+        // belongs to its caller, whose admission has already waited.
+        if peer.is_some() {
+            return self
+                .snapshot_attempt(credential, cid, query, peer, &wait)
+                .map_err(Self::unlisted_is_busy);
+        }
+        self.after_listing(cid, &wait, || {
+            self.snapshot_attempt(credential, cid, query.clone(), None, &wait)
         })
+    }
+    /// One read, which does not wait for an unlisted offer.
+    #[cfg(test)]
+    pub(crate) fn snapshot_once_for_test(
+        &self,
+        credential: &str,
+        cid: &str,
+    ) -> Result<SnapshotPage> {
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        self.snapshot_attempt(credential, cid, Default::default(), None, &wait)
     }
     fn snapshot_attempt(
         &self,
@@ -350,19 +367,22 @@ impl Store {
     ) -> Result<EventPage> {
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         wait.check()?;
-        // As for standalone snapshots, check the captured, authorized
-        // prefix under the guard instead of preparing a third projection.
-        let scopes = {
-            let c = self.connection()?;
-            let actor = actor_from_connection(&c, credential)?;
-            admission::event_scopes(&c, &actor, cid, &query, self)?
-        };
-        #[cfg(test)]
-        snapshot_test_probe::discovered();
-        let held = self.acquire_authority(&scopes, &wait)?;
-        // A changed source refuses this page. Only the caller can resume
-        // from the same cursor after a change or a new explicit request.
-        self.events_held(credential, cid, query, &held, None)
+        // No authority is held between two attempts.
+        self.after_listing(cid, &wait, || {
+            // As for standalone snapshots, check the captured, authorized
+            // prefix under the guard instead of preparing a third projection.
+            let scopes = {
+                let c = self.connection()?;
+                let actor = actor_from_connection(&c, credential)?;
+                admission::event_scopes(&c, &actor, cid, &query, self)?
+            };
+            #[cfg(test)]
+            snapshot_test_probe::discovered();
+            let held = self.acquire_authority(&scopes, &wait)?;
+            // A changed source refuses this page. Only the caller can resume
+            // from the same cursor after a change or a new explicit request.
+            self.events_attempt(credential, cid, query.clone(), &held, None)
+        })
     }
     pub fn conversation_events_with_authority(
         &self,
@@ -395,10 +415,9 @@ impl Store {
         held: &std::sync::Arc<crate::AuthorityGuardSet>,
         peer: Option<(&crate::PeerSubscriptionCommand, &crate::PeerAuthorityGuard)>,
     ) -> Result<EventPage> {
-        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
-        self.after_listing(&wait, || {
-            self.events_attempt(credential, cid, query.clone(), held, peer)
-        })
+        // The caller's authority cannot be released here, so never wait.
+        self.events_attempt(credential, cid, query, held, peer)
+            .map_err(Self::unlisted_is_busy)
     }
     fn events_attempt(
         &self,

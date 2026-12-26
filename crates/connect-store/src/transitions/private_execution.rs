@@ -35,8 +35,8 @@ pub(crate) mod standing;
 #[cfg(test)]
 pub(crate) use control::LOSE_ANSWER;
 pub(crate) use control::{
-    awaits_provider, bind_return, hand_out, hydrate, issued_return, physical, prepare_parent,
-    provider_ending, IssuedReturn, Physical, Return,
+    awaits_provider, bind_return, hand_out, hydrate, initializing, issued_return, physical,
+    prepare_parent, provider_ending, IssuedReturn, Physical, Return,
 };
 mod readers;
 pub(crate) mod receipts;
@@ -553,6 +553,18 @@ impl State {
     }
 }
 pub(crate) struct Index(RwLock<State>, Signer);
+#[cfg(test)]
+impl Index {
+    /// Takes the prepared media switch of `id` out of memory. The returned
+    /// call puts it back, as if it had been prepared at that moment.
+    pub(crate) fn hide_for_test(self: &Arc<Self>, id: &str) -> impl FnOnce() + 'static {
+        let (index, id) = (self.clone(), id.to_owned());
+        let attempt = index.0.write().unwrap().records.remove(&id).unwrap();
+        move || {
+            index.0.write().unwrap().records.insert(id, attempt);
+        }
+    }
+}
 
 fn origin(c: &Connection, id: &str) -> Result<Origin> {
     c.query_row("SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k,o.digest,

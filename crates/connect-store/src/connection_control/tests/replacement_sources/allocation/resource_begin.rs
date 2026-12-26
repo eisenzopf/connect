@@ -186,5 +186,3 @@ fn signed_allocation_read_begin_preserves_original_snapshot_epoch_and_live_io() 
 fn signed_start_read_begin_preserves_original_snapshot_epoch_and_live_io() {
     resource_begin_keeps_original_io(true);
 }
-
-mod guards;

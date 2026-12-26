@@ -2,6 +2,8 @@
 //! Quarantine and full switch profiles keep their behavior assertions separate.
 use super::*;
 use rvoip_uctp::v2::payloads::OperationState;
+#[path = "private_candidate/record.rs"]
+mod record;
 #[path = "private_candidate/switched.rs"]
 mod switched;
 
@@ -39,6 +41,17 @@ async fn production_private_sip_candidate_revocation_stops_installed_audio_both_
     exercise_admission("EdDSA", true, Ending::PhoneRevoked, false).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_audio_goes_on_across_a_credential_refresh_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: true };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_refresh_without_listening_silences_both_sides_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: false };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+
 /// Nobody asks for the call back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_private_sip_candidate_hanging_up_gives_the_call_back() {
@@ -59,6 +72,12 @@ enum Ending {
     Return,
     ReturnWithPendingInfo,
     PhoneRevoked,
+    /// Nothing but the end of the Session, whose record is then read.
+    Record,
+    /// The person at the device signs in again during the private call.
+    CallerRefreshed {
+        listens: bool,
+    },
     PhoneHangsUp,
     #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     PhoneOutOfReach,
@@ -113,6 +132,19 @@ async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> 
     counts
 }
 
+/// When a client last heard the phone, counted from the start of the wait.
+async fn last_marked(clients: &mut [Peer], duration: Duration) -> Duration {
+    let start = tokio::time::Instant::now();
+    let mut last = Duration::ZERO;
+    while start.elapsed() < duration {
+        let heard = observe_marked(clients, Duration::from_millis(10)).await;
+        if heard.iter().any(|count| *count > 0) {
+            last = start.elapsed();
+        }
+    }
+    last
+}
+
 async fn marked(peer: &PeerSip, clients: &mut [Peer]) -> Vec<usize> {
     let (_, counts) = tokio::join!(
         peer.rtp(0),
@@ -137,6 +169,11 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_public_sip_original_refuses_receiver_added_after_the_invitation() {
     exercise_admission("EdDSA", true, Ending::Return, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_is_named_in_the_finished_record() {
+    exercise_admission("EdDSA", true, Ending::Record, false).await;
 }
 
 async fn exercise_admission(algorithm: &str, complete: bool, ending: Ending, late: bool) {
@@ -177,6 +214,7 @@ async fn exercise_admission(algorithm: &str, complete: bool, ending: Ending, lat
             &room.id,
             room.revision,
             "private-held",
+            IdentityKind::Human,
             |identity| {
                 if complete {
                     party_with_scope(
@@ -440,6 +478,17 @@ async fn exercise_admission(algorithm: &str, complete: bool, ending: Ending, lat
         .unwrap();
     assert_eq!(reserved, connection);
     assert_eq!(db.query_row("SELECT count(*) FROM current_native_admissions n JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE o.connection_id=?1",[&connection],|r|r.get::<_,u64>(0)).unwrap(),0,"SIP candidate borrowed a native signing/admission source");
+    if ending == Ending::Record {
+        // Applied is enough: from here the two may hear each other.
+        wait_state(&f, &key.id, &command.operation_id, false).await;
+        record::names_the_private_phone(&f, &mut clients, &room.id, &public.0, &connection).await;
+        drop(db);
+        for p in &mut clients {
+            p.client.close();
+        }
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     if complete {
         let observed = json!({"algorithm":algorithm,"conversation_id":room.id,"record":record,"child":child,"connection":connection,"core":core,"call":call,"public":public,"details":details,"baseline":baseline,"pre_allocation_public_backlog":baseline_backlog});
         switched::exercise(

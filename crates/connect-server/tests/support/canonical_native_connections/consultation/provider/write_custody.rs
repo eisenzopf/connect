@@ -420,7 +420,10 @@ async fn initial(
         127 => stream.read_u64().await.unwrap() as usize,
         n => n as usize,
     };
-    assert!(length > 64 * 1024 && length < 256 * 1024);
+    assert!(
+        length > 64 * 1024 && length < 256 * 1024,
+        "exported frame of {length} bytes"
+    );
     let mut mask = [0u8; 4];
     stream.read_exact(&mut mask).await.unwrap();
     let mut bytes = vec![0u8; 16];
@@ -504,24 +507,28 @@ fn scope(cid: &str) -> connect_store::records::RecordScope {
         session_id: "supervised-record-source".into(),
     }
 }
-pub(super) async fn pad_record(f: &Fixture, cid: &str) {
-    let original = f
-        .server
-        .store
-        .list_records("tnt_default", cid, Some("supervised-record-source"))
-        .unwrap()
-        .pop()
-        .unwrap();
-    let padded = f
-        .server
-        .store
-        .mutate_record(
-            &scope(cid),
-            "provider-write-size-fixture",
-            connect_store::records::RecordMutationKind::Redact,
-            "provider-write-size-v1",
-            &original,
-            |bytes| {
+/// Enlarge the record through the ordinary owner route. A revision that the
+/// Store makes privately is announced to nobody, so no context would hold it.
+pub(super) async fn pad_record(f: &Fixture, cid: &str, uuid: &str) {
+    use connect_protocol::record_mutations::{Action, Mode, Request, Source, Target};
+    let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
+    let request = Request {
+        operation_id: "provider-write-size-fixture".into(),
+        conversation_id: cid.into(),
+        session_id: scope(cid).session_id,
+        uuid: uuid.into(),
+        expected_revision: 1,
+        action: Action::Redact {
+            sources: vec![Source {
+                target: Target::SessionOutcome,
+                mode: Mode::Content,
+            }],
+        },
+    };
+    let padded = live::unbusy(|| {
+        f.server
+            .store
+            .mutate_authorized_record(&admin, &request, |bytes, _, _| {
                 let mut body: Value = serde_json::from_slice(&bytes.body).unwrap();
                 body["analysis"][0]["body"]["transport_fixture_padding"] =
                 // JSON quoting expands this bounded metadata through the vCon,
@@ -533,21 +540,21 @@ pub(super) async fn pad_record(f: &Fixture, cid: &str) {
                     body: serde_json::to_vec(&body).unwrap(),
                     manifest: bytes.manifest.clone(),
                 }))
-            },
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(padded.result.revision, 2);
+            })
+    })
+    .await;
+    assert_eq!(padded.revision, 2);
 }
-fn source_until(f: &Fixture, uuid: &str) -> chrono::DateTime<chrono::Utc> {
-    let manifest: Vec<u8> = rusqlite::Connection::open(&f.config.database)
+fn source_until(f: &Fixture, cid: &str, uuid: &str) -> chrono::DateTime<chrono::Utc> {
+    let manifest = f
+        .server
+        .store
+        .read_record(&scope(cid), Some(uuid), None, None)
         .unwrap()
-        .query_row(
-            "SELECT manifest FROM session_records WHERE uuid=?1",
-            [uuid],
-            |r| r.get(0),
-        )
-        .unwrap();
+        .expect("the fixture's record is current")
+        .bytes
+        .manifest
+        .clone();
     let manifest: Value = serde_json::from_slice(&manifest).unwrap();
     let document = manifest["sources"]
         .as_array()
@@ -559,11 +566,11 @@ fn source_until(f: &Fixture, uuid: &str) -> chrono::DateTime<chrono::Utc> {
         .unwrap()
         .with_timezone(&chrono::Utc)
 }
-fn cutoff(f: &Fixture, uuid: &str) -> i64 {
-    source_until(f, uuid).timestamp()
+fn cutoff(f: &Fixture, cid: &str, uuid: &str) -> i64 {
+    source_until(f, cid, uuid).timestamp()
 }
-pub(super) fn creation_release(f: &Fixture, uuid: &str) -> i64 {
-    cutoff(f, uuid) - 4
+pub(super) fn creation_release(f: &Fixture, cid: &str, uuid: &str) -> i64 {
+    cutoff(f, cid, uuid) - 4
 }
 pub(super) async fn wait_for_source_cutoff(
     f: &Fixture,
@@ -575,15 +582,26 @@ pub(super) async fn wait_for_source_cutoff(
     // Complete native preflight before the critical export interval. The real
     // HTTP creation response is held until four seconds before this unchanged
     // frozen cutoff; creation/export each retain their original five-second cap.
-    let until = cutoff(f, uuid) - 6;
+    let until = cutoff(f, cid, uuid) - 6;
     while chrono::Utc::now().timestamp() < until {
         for peer in clients.iter_mut().chain(std::iter::once(&mut *public)) {
             let id = peer.keepalive().await.unwrap();
-            reply(peer, &id, "ack").await;
+            let mut answer = peer.receive_control().await.unwrap();
+            // The members still hear once that the Session behind the record
+            // was cancelled. Nothing else may arrive before the answer.
+            if answer.kind() == "session.cancel" {
+                assert_eq!(
+                    answer.scope(rvoip_uctp::v2::Scope::Session),
+                    Some("supervised-record-source")
+                );
+                answer = peer.receive_control().await.unwrap();
+            }
+            assert_eq!(answer.kind(), "ack", "{answer:?}");
+            assert_eq!(answer.original()["in_reply_to"], id);
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(chrono::Utc::now().timestamp() < cutoff(f, uuid));
+    assert!(chrono::Utc::now().timestamp() < cutoff(f, cid, uuid));
     assert_eq!(
         f.server
             .store
@@ -621,7 +639,7 @@ pub(super) async fn case(
     assert!(!creation.to_string().contains(uuid));
     let pending = peer.pending().await;
     let source_until = if mode == Case::AutomaticRecordWriteExpiry {
-        Some(source_until(f, uuid))
+        Some(source_until(f, cid, uuid))
     } else {
         None
     };
@@ -648,17 +666,26 @@ pub(super) async fn case(
     // self-blocked cancellation request. The expiry case must stop its actual
     // write independently of cancellation and retain its definitive failure.
     if complete {
-        client
-            .request_value(
-                "operation.cancel",
-                cancel_body.clone(),
-                cancel_scope.clone(),
-            )
-            .await
-            .unwrap()
-            .ack()
-            .unwrap();
+        live::cancel(&mut client, &cancel_body, &cancel_scope).await;
     }
+    // Read the members first. The waiting writer refuses new readers.
+    let members = f
+        .server
+        .store
+        .membership_snapshot(&credential.id, cid)
+        .unwrap();
+    let readers = members
+        .participants
+        .into_iter()
+        .filter(|p| p.active)
+        .map(|p| {
+            connect_store::AuthorityScope::identity(
+                &p.identity_id,
+                connect_store::AuthorityMode::Read,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
     let writing = if complete {
         let mut config = canonical_http_config(f);
         config.credential = f.admin.clone();
@@ -694,20 +721,6 @@ pub(super) async fn case(
                 )
                 .map(drop)
         })
-    };
-    let readers = {
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let mut q=c.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").unwrap();
-        q.query_map([cid], |r| r.get::<_, String>(0))
-            .unwrap()
-            .map(|id| {
-                connect_store::AuthorityScope::identity(
-                    &id.unwrap(),
-                    connect_store::AuthorityMode::Read,
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>()
     };
     let until = tokio::time::Instant::now() + Duration::from_secs(1);
     loop {
@@ -787,20 +800,35 @@ pub(super) async fn case(
         );
         provider.release_ack.notify_one();
     } else {
-        let (expires,created):(i64,i64)=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT export_expires_at,created_at FROM private_provider_contexts WHERE operation_record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let (expires, created): (i64, i64) = live::row(
+            f,
+            "SELECT export_expires_at,created_at FROM issued_private_provider_contexts
+             WHERE operation_record_id=?1",
+            [record],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        );
         assert_eq!(expires, source_until.as_ref().unwrap().timestamp());
         assert!(
             expires <= created + 4,
             "source retention must expire before the five-second IO cap"
         );
+        // The expiry itself ends the write and frees the waiting writer.
+        let limit = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !writing.is_finished() {
+            assert!(
+                tokio::time::Instant::now() < limit,
+                "the expired write still held its reader"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(chrono::Utc::now().timestamp() >= expires);
+        let received = peer.receive().await;
+        assert!(!received.complete);
+        assert!(received.received < received.length);
         tokio::time::timeout(Duration::from_secs(5), bridge.context_ready())
             .await
             .unwrap()
             .unwrap_err();
-        let received = peer.receive().await;
-        assert!(!received.complete);
-        assert!(received.received < received.length);
-        assert!(chrono::Utc::now().timestamp() >= expires);
         assert_eq!(provider.exports.load(Ordering::SeqCst), 0);
         // Expiry must fail the original operation without cancellation causing
         // either the partial write to retire or its authority guard to release.
@@ -812,8 +840,16 @@ pub(super) async fn case(
     let expected_state = if complete { "cancelled" } else { "failed" };
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let facts:(String,bool,bool,bool,u64)=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT o.state,o.cancel_requested,p.delivered_at IS NOT NULL,p.closed_at IS NOT NULL,(SELECT COUNT(*) FROM native_consultation_attempts n WHERE n.operation_record_id=o.record_id) FROM operations o JOIN private_provider_contexts p ON p.operation_record_id=o.record_id WHERE o.record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
-        if facts == (expected_state.into(), complete, complete, true, 0) {
+        let current = live::operation(f, &credential.id, &command.operation_id).await;
+        let phases = live::phases(f, record);
+        let facts = (
+            current.state.as_str().to_owned(),
+            current.cancel_requested,
+            phases.delivered,
+            phases.closed,
+            phases.attempts,
+        );
+        if facts == (expected_state.to_owned(), complete, complete, true, 0) {
             break;
         }
         assert!(

@@ -40,9 +40,17 @@ fn held_enrollment_reuses_the_fenced_binding_without_requerying_sql() {
         .unwrap();
     pilot.reset_after_calibration();
     let before = thread_snapshot();
-    let current = f.store.enrollment_credential_binding(id).unwrap().unwrap();
+    f.store
+        .connection()
+        .unwrap()
+        .query_row("SELECT count(*) FROM durable_journal_facts", [], |_| Ok(()))
+        .unwrap();
     let control = thread_snapshot().since(before).statements;
-    assert!(control > 0, "the enrollment lookup must reach SQL");
+    assert!(control > 0, "a statement on this thread must be counted");
+    // The owner answers the ordinary lookup from its own state as well.
+    let before = thread_snapshot();
+    let current = f.store.enrollment_credential_binding(id).unwrap().unwrap();
+    assert_eq!(thread_snapshot().since(before).statements, 0);
     let held = f.store.connection().unwrap();
     let before = thread_snapshot();
     for _ in 0..3 {
@@ -52,7 +60,7 @@ fn held_enrollment_reuses_the_fenced_binding_without_requerying_sql() {
     let cost = thread_snapshot().since(before).statements;
     drop(held);
     assert_eq!(cost, 0);
-    println!("current enrollment lookup statements {control}, three held checks {cost}");
+    println!("control statements {control}, three held checks {cost}");
 }
 
 #[test]

@@ -13,6 +13,8 @@ pub(super) struct Index {
     by_record: HashMap<String, OriginalId>,
     by_incumbent: HashMap<ConnectionId, std::collections::HashSet<OriginalId>>,
     by_target: HashMap<(SlotRef, ConnectionId), std::collections::HashSet<OriginalId>>,
+    /// Moves by the pending connection whose public name the client chose.
+    by_candidate: HashMap<String, std::collections::HashSet<OriginalId>>,
 }
 
 impl std::ops::Deref for Index {
@@ -37,6 +39,12 @@ impl Index {
             .entry((entry.slot, entry.new.clone()))
             .or_default()
             .insert(original.clone());
+        if let Some(name) = &entry.scope.candidate {
+            self.by_candidate
+                .entry(name.clone())
+                .or_default()
+                .insert(original.clone());
+        }
         self.originals.insert(original, entry);
     }
 
@@ -107,6 +115,41 @@ impl Index {
         Some((original, entry))
     }
 
+    /// Whether a move keeps this public name for its new connection: the name
+    /// of the pending connection that the client chose, or the one made from
+    /// the move's record. A cancelled or failed move keeps it for as long as
+    /// it is retained here. A completed move has handed it to a connection.
+    fn reserves(&self, connection: &str) -> bool {
+        let made = connection
+            .strip_prefix("replacement_")
+            .and_then(|record| self.by_record.get(record));
+        let chosen = self.by_candidate.get(connection).into_iter().flatten();
+        made.into_iter()
+            .chain(chosen)
+            .filter_map(|original| self.originals.get(original))
+            .any(|entry| {
+                entry.accept_refused.is_none()
+                    && entry
+                        .finished
+                        .as_ref()
+                        .is_none_or(|record| record.state != DurableState::Completed)
+            })
+    }
+
+    /// The entry a status answer may describe. `target` ends as soon as the
+    /// result is being saved, because nothing may act on the move any more.
+    /// The answer still says "committing" then, so what it describes stays
+    /// readable until the finished record replaces it.
+    pub(super) fn reported(&self, record: &str) -> Option<&Live> {
+        let entry = self.originals.get(self.by_record.get(record)?)?;
+        (entry.accepted.as_ref()?.record_id == record
+            && entry.prepared
+            && entry.finished.is_none()
+            && entry.replayed.is_none()
+            && !entry.closed)
+            .then_some(entry)
+    }
+
     pub(super) fn remember(&mut self, original: &OriginalId, limit: usize) {
         let Some(entry) = self.originals.get(original) else {
             return;
@@ -148,6 +191,9 @@ impl Index {
         };
         unlink(&mut self.by_incumbent, entry.old, original);
         unlink(&mut self.by_target, (entry.slot, entry.new), original);
+        if let Some(name) = entry.scope.candidate {
+            unlink(&mut self.by_candidate, name, original);
+        }
         if let Some(accepted) = entry.accepted {
             self.by_record.remove(&accepted.record_id);
         }
@@ -155,6 +201,13 @@ impl Index {
 }
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Only a move's own target may be offered under its reserved name. A
+    /// chosen name is in use until the move is accepted. A made name carries
+    /// the record ID, a keyed permutation that no client can compute before.
+    pub(crate) fn reserves_connection(&self, connection: &str) -> bool {
+        self.carriers.lock().reserves(connection)
+    }
+
     /// Resolve only a live target. The record ID is a selector, never proof
     /// of the signing participant, device, credential or Session.
     pub(crate) fn find_record(

@@ -469,6 +469,7 @@ impl Runtime {
             Err(error) => {
                 tracing::debug!(target:"connect_service::canonical_consultation",stage="return-core",?error,"Actual native return did not complete");
                 drop(invocation);
+                // Nothing changed, so the consultation is still private.
                 self.tell_session(sid.as_str(), origin.consultation_record_id(), refused);
                 let attempt = Arc::new(attempt);
                 self.keep_recording(origin.record_id(), || {

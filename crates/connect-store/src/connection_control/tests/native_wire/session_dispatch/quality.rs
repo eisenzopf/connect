@@ -143,10 +143,15 @@ async fn quality_settlement_is_bound_to_the_issued_cadence_and_current_target() 
     assert!(slot.publish(&control, &mut receipt, &altered).is_err());
     assert!(control.check(&f.store, &proof).is_ok());
     let _writer = f.store.connection().unwrap();
+    // Core made this hold and then moved somebody else, before either of the
+    // two is recorded here. The hold keeps its own revision, and the move's
+    // step follows it.
+    origin.observe_other_move(2, 3, Vec::new()).unwrap();
     slot.publish(&control, &mut receipt, &row).unwrap();
+    assert_eq!(origin.retained_stream_revision_for_test().unwrap(), 2);
     assert!(control.check(&f.store, &proof).is_err());
     drop(slot);
     let newer = f.store.prepare_session_control(&proof).unwrap();
-    assert_eq!(newer.stream_revision(), 2);
+    assert_eq!(newer.stream_revision(), 3);
     assert!(!newer.revision_matches());
 }
