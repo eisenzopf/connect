@@ -25,6 +25,24 @@ pub(super) async fn activate_signed(
     (lease, request)
 }
 
+/// Sign the connection's offer with exactly these streams.
+pub(super) async fn activate_offering(
+    f: &Fixture,
+    writer: &durable::Durable,
+    principal: durable::PrincipalKey,
+    idx: usize,
+    streams: Vec<serde_json::Value>,
+) -> (crate::SessionOfferLease, crate::PeerAuthorityRequest) {
+    f.bind_principal(principal, idx);
+    let mut request = f.native_request_for(idx, 600, &format!("active-{idx}"));
+    let crate::PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
+        unreachable!()
+    };
+    offer.offer["streams_offered"] = streams.into();
+    let lease = activate_request(f, writer, principal, idx, &request).await;
+    (lease, request)
+}
+
 impl Fixture {
     fn bind_principal(&self, principal: durable::PrincipalKey, idx: usize) {
         let identity = self.store.revalidate(&self.keys[idx]).unwrap().identity_id;
@@ -57,7 +75,7 @@ impl Fixture {
     }
 }
 
-async fn activate_request(
+pub(super) async fn activate_request(
     f: &Fixture,
     writer: &durable::Durable,
     principal: durable::PrincipalKey,

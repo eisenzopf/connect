@@ -316,8 +316,24 @@ impl Store {
                 return Err(invalid());
             }
         }
+        if !action.well_formed() {
+            return Err(invalid());
+        }
+        // Evidence is attested here, so releasing needs the right to observe too.
+        let release = matches!(
+            &action,
+            OperationAction::Reconcile {
+                release: Some(_),
+                ..
+            }
+        );
+        let scopes: &[&str] = if release {
+            &[scope, "operation.observe"]
+        } else {
+            &[scope]
+        };
         let (authority, access) =
-            self.transition_operation_authority_mode(credential, target, &[scope], held, false)?;
+            self.transition_operation_authority_mode(credential, target, scopes, held, false)?;
         let mut c = if !matches!(access, admission::OperationAccess::Command) {
             match OperationSql::snapshot(self, None) {
                 Err(error) if error.code == "authority-busy" => {
@@ -382,7 +398,9 @@ impl Store {
             self.require_peer_operation(&tx, peer, credential, &action)?;
         }
         let actor = actor_from_connection(&tx, credential)?;
-        actor.require(scope)?;
+        for scope in scopes {
+            actor.require(scope)?;
+        }
         let tenant = authority::tenant(&tx, &actor)?;
         let mut row =
             rows::find(&tx, &tenant, &actor.identity_id, target)?.ok_or_else(Error::forbidden)?;
@@ -407,6 +425,15 @@ impl Store {
                 "authority-busy",
                 "Current authority is busy; retry the same logical operation",
             ));
+        }
+        // The private AI may have prepared its media switch since admission. A
+        // cancellation then needs the same writers as for any other operation.
+        if matches!(action, OperationAction::Cancel { .. })
+            && row.native_provider
+            && !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?)
+            && !self.authority_covers(&authority, &admission::decision_scopes(&tx, &row, true)?)
+        {
+            return Err(admission::native_recovery_busy());
         }
         if own.is_none() {
             // Expiry can cross after admission. Never perform newly required
@@ -532,7 +559,13 @@ impl Store {
             if saved.digest != hash || saved.record.command_type != scope {
                 return Err(conflict());
             }
-            admission::require_row(self, &authority, &saved)?;
+            // The first answer is final. Repeating it only reads it.
+            if !self.authority_covers(
+                &authority,
+                &admission::owner_and_conversation_readers(&saved)?,
+            ) {
+                return Err(admission::authority_changed());
+            }
             let result = rows::view(&tx, &actor, saved)?;
             actor_from_connection(&tx, credential)?;
             if let Some(peer) = peer {
@@ -564,6 +597,7 @@ impl Store {
         if let OperationAction::Reconcile {
             outcome,
             evidence_id,
+            release: None,
             ..
         } = &action
         {
@@ -595,6 +629,33 @@ impl Store {
         // Both records commit together or disappear together on failure.
         let record = format!("opr_{}", uuid::Uuid::new_v4());
         if let Some(parent) = private_execution::sip::parent(&tx, &row.record.record_id)? {
+            let until = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            if release {
+                let release = private_execution::sip::custody::prepare(
+                    &tx,
+                    self,
+                    &row.record.record_id,
+                    &actor.credential_id,
+                    native_control::Decision {
+                        record: record.clone(),
+                        command: scope.into(),
+                        operation: own.to_string(),
+                        digest: hash,
+                        intent,
+                        result: serde_json::Value::Null,
+                    },
+                )?;
+                private_execution::sip::commit_if(
+                    self,
+                    tx,
+                    &parent,
+                    private_execution::sip::Action::Release(Box::new(release)),
+                    || handoff_control::current(until, peer, None),
+                )?;
+                return Ok(rows::by_record(&c, &record)?.record);
+            }
             if !matches!(action, OperationAction::Cancel { .. }) {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -611,9 +672,6 @@ impl Store {
                 intent,
                 result: serde_json::json!({"target_operation_id":target,"state_at_decision":state,"disposition":disposition,"evidence_id":null}),
             };
-            let until = actor
-                .expires_at
-                .min(actor_from_connection(&tx, credential)?.expires_at);
             private_execution::sip::commit_if(
                 self,
                 tx,
@@ -622,6 +680,12 @@ impl Store {
                 || handoff_control::current(until, peer, None),
             )?;
             return Ok(rows::by_record(&c, &record)?.record);
+        }
+        if release {
+            return Err(Error::new(
+                "reconciliation-required",
+                "Only a telephone call lost in a server restart can be released",
+            ));
         }
         if let Some(original) = installed_command {
             if !matches!(action, OperationAction::Cancel { .. }) {
@@ -668,6 +732,7 @@ impl Store {
                 let choice = native_control::cancel_outcome(
                     row.record.state,
                     possible,
+                    native_control::reporting(&tx, &row.record.record_id)?,
                     row.record.operation_id == target.as_str() && actor.identity_id == row.owner,
                 )?;
                 (choice.state, choice.disposition)
@@ -758,11 +823,12 @@ impl Store {
                                 &row.record.record_id,
                             )?;
                         }
-                        tx.execute(
+                        crate::operations::update_operation(
+                            &tx,
+                            crate::operations::Prior::cancelled(row.record.cancel_requested),
                             "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                             [&row.record.record_id],
-                        )
-                        .map_err(|_| Error::storage())?;
+                        )?;
                         let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM issued_native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
                         // ORCH-OPERATION/cancel-uncertain requires evidence. Absence of
                         // an effect row cannot prove an unknown attempt was never sent.

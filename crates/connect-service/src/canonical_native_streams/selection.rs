@@ -6,9 +6,9 @@ use crate::canonical_native::Reply;
 use connect_protocol::native_streams::SelectionObservation;
 use connect_session_runtime::connection::OfferOutcome;
 use control::{Armed, Start};
+use engine::Engine;
 use rvoip_uctp::v2::{
     auth_dispatch::DispatchError,
-    native::CanonicalNativeAdapter,
     native_negotiation::NativeOfferError,
     native_subscriptions::{NativeSubscriptionOutcome, NativeSubscriptionPlan},
 };
@@ -109,7 +109,7 @@ mod refusal_codes {
 
 struct Selection<'a> {
     runtime: &'a Arc<Runtime>,
-    native: Arc<CanonicalNativeAdapter>,
+    engine: Engine,
     physical: Arc<Physical>,
     armed: Armed,
     id: ConnectionId,
@@ -129,7 +129,7 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: &str,
     ) -> Result<Reply> {
-        let native = self.native_adapter(physical.binding.transport())?;
+        let engine = Engine::of(self, &physical)?;
         let armed = match self.start_control(&a, &physical, credential).await? {
             Start::Reply(reply) => return Ok(reply),
             Start::Dispatch(armed) => armed,
@@ -138,7 +138,7 @@ impl Runtime {
         let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
         let mut selection = Selection {
             runtime: self,
-            native,
+            engine,
             physical,
             armed,
             id,
@@ -162,7 +162,7 @@ impl Selection<'_> {
         let metadata = super::selection_probe::watch(self.runtime, plan)
             .filter(|_| result.is_ok())
             .and_then(|probe| {
-                let controller = self.native.media_controller(&self.id).ok()?;
+                let controller = self.engine.controller(&self.id).ok()?;
                 Some(probe.hold_metadata(controller))
             });
         let committed = result.map(|outcome| {
@@ -240,10 +240,7 @@ impl Selection<'_> {
     fn committing(&mut self, invocation: &StreamInvocation) -> Result<()> {
         self.check_lifetime()?;
         // Without an observer the commit could not be described later.
-        let controller = self
-            .native
-            .media_controller(&self.id)
-            .map_err(|_| Error::forbidden())?;
+        let controller = self.engine.controller(&self.id)?;
         self.observation = Some(
             invocation
                 .begin_subscription_observation(&controller)
@@ -258,10 +255,22 @@ impl Selection<'_> {
     }
 
     async fn perform(&mut self) -> Result<NativeSubscriptionOutcome> {
+        match self.engine {
+            Engine::Native(_) => self.perform_native().await,
+            Engine::Rtc(_) => self.perform_rtc().await,
+        }
+    }
+
+    /// Only ports this browser already negotiated can carry the selection,
+    /// so there is never a parameter exchange before the one Core commit.
+    async fn perform_rtc(&mut self) -> Result<NativeSubscriptionOutcome> {
         let Disclosure::Original(a) = &self.disclosure else {
             return Err(Error::forbidden());
         };
-        self.armed.check(self.runtime, a, &self.physical)?;
+        let a = a.clone();
+        self.armed.check(self.runtime, &a, &self.physical)?;
+        let session = self.armed.prepared.origin().session_id().to_owned();
+        let revision = self.armed.prepared.stream_revision();
         let (plan, invocation) = self
             .runtime
             .media
@@ -269,7 +278,46 @@ impl Selection<'_> {
                 &self.runtime.core,
                 a.clone(),
                 || {
-                    self.native
+                    self.runtime
+                        .rtc_subscription_plan(&a, &self.id, &session, revision)
+                },
+                &self.armed.prepared,
+                self.deadline,
+                None,
+                [
+                    &self.runtime.stop,
+                    &self.physical.lifetime,
+                    &self.armed.stop,
+                ],
+            )
+            .await?;
+        self.armed.check(self.runtime, &a, &self.physical)?;
+        invocation.selection_current()?;
+        self.committing(&invocation)?;
+        let revision = self
+            .runtime
+            .rtc_select(&session, &self.id, &plan, &a, &invocation, self.deadline)
+            .await?;
+        Ok(NativeSubscriptionOutcome {
+            revision,
+            resources_changed: false,
+        })
+    }
+
+    async fn perform_native(&mut self) -> Result<NativeSubscriptionOutcome> {
+        let Disclosure::Original(a) = &self.disclosure else {
+            return Err(Error::forbidden());
+        };
+        self.armed.check(self.runtime, a, &self.physical)?;
+        let native = self.engine.native()?.clone();
+        let (plan, invocation) = self
+            .runtime
+            .media
+            .selection_invocation(
+                &self.runtime.core,
+                a.clone(),
+                || {
+                    native
                         .plan_native_subscriptions(&self.runtime.core, &self.id, a)
                         .map_err(refused)
                 },
@@ -295,8 +343,7 @@ impl Selection<'_> {
         invocation.selection_current()?;
         let a = a.clone();
         self.committing(&invocation)?;
-        let result = self
-            .native
+        let result = native
             .subscribe_native_media(
                 &self.runtime.core,
                 &self.id,

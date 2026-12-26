@@ -51,8 +51,10 @@ Close options contain optional `expected_revision`, `reason_code` and `reason`.
 The precondition is checked inside the mutation after receipt lookup, so exact
 replay does not conflict with the revision produced by that close. Already-closed
 conversations accept omitted reason assertions; a supplied different reason
-conflicts. Unknown or unfinished Session, voice-call, SIP-leg or transition work
-blocks closure. Physical media retirement is not inferred from these SQL facts.
+conflicts. Closing a Conversation with live Sessions blocks new work and ends the
+Sessions it owns. While any of their releases is pending, failed or uncertain, the
+original stays unresolved and no closed event is issued. Physical media retirement
+is not inferred from these SQL facts.
 
 List accepts tenant, participant, Identity, state (`open` by default, `closed` or
 `all`), since and until filters. Times are RFC3339 UTC-compatible timestamps.

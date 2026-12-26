@@ -502,7 +502,26 @@ impl Views {
                 )
                 .ok_or(Refusal::Capacity)?,
         };
+        let promised_facts = Live::promised_facts(
+            terminal(&session.state),
+            prior
+                .into_iter()
+                .flat_map(|live| live.participants.values())
+                .filter(|old| {
+                    changes
+                        .iter()
+                        .all(|new| new.member.participant != old.member.participant)
+                })
+                .chain(&changes)
+                .map(|p| p.state),
+        );
         Ok(Proposal {
+            promised_before: prior.map(Live::promised).unwrap_or_default(),
+            promised_facts,
+            width: prior
+                .map_or(0, |live| live.width)
+                .max(recipients.len() as u64),
+            charged: false,
             codec: a.codec.as_ref().map(|p| p.reference()),
             retention: a.record_retention.clone(),
             manager_end,

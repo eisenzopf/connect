@@ -13,7 +13,36 @@ pub struct SipPrivateRequest {
     pub native_audio: EstablishedRtpFormat,
 }
 
+/// Current facts for one phone and native pair, read before the Core cut.
+/// Selecting it inside that cut needs neither SQL nor the authority Writer.
+pub(crate) struct PreparedSipPair {
+    request: SipPrivateRequest,
+    checked: Arc<Checked>,
+}
+
+impl PreparedSipPair {
+    pub(crate) fn matches(&self, actual: &SipPrivateRequest) -> bool {
+        self.request.phone.same_origin(&actual.phone)
+            && crate::peer_authority::same_origin(&self.request.native, &actual.native)
+            && self.request.phone_audio == actual.phone_audio
+            && self.request.native_audio == actual.native_audio
+    }
+}
+
 impl SipPrivateRequest {
+    pub(crate) fn for_pair(
+        phone: SipCutPeer,
+        native: Arc<NativeMediaOrigin>,
+        native_audio: EstablishedRtpFormat,
+    ) -> Result<Self> {
+        Ok(Self {
+            phone_audio: phone.audio()?,
+            phone,
+            native,
+            native_audio,
+        })
+    }
+
     fn capture(
         &self,
         store: &Store,
@@ -46,14 +75,10 @@ impl SipPrivateRequest {
         } else {
             self.phone.facts(store, c, Some(&peer))?
         };
-        let codec = match &self.phone {
-            SipCutPeer::Initial(origin) => origin.codec(),
-            SipCutPeer::Established(origin) => &origin.snapshot().media.codec,
-        };
         if !phone.may_receive
             || !peer.may_subscribe
             || phone.role == "observer"
-            || self.phone_audio != EstablishedRtpFormat::new("audio", codec)?
+            || self.phone_audio != self.phone.audio()?
         {
             return Err(Error::forbidden());
         }
@@ -89,6 +114,32 @@ impl Store {
         private: &Arc<NativePrivateConsultationSeal>,
         read: &NativeConsultationRead,
     ) -> Result<SipCutPermit> {
+        let facts = read.prepared_sip_pair(private, request)?.checked.clone();
+        self.require_held_sip_pair(request, private, read, &facts)?;
+        let owner = private.installation_owner()?;
+        self.publish_private_sip_cut(&owner, facts, request, private)
+    }
+
+    pub(crate) fn prepare_sip_private_audio(
+        &self,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+        request: SipPrivateRequest,
+        private: &Arc<NativePrivateConsultationSeal>,
+        read: &NativeConsultationRead,
+    ) -> Result<PreparedSipPair> {
+        let checked = Arc::new(request.capture(self, c, owner, private)?);
+        self.require_held_sip_pair(&request, private, read, &checked)?;
+        Ok(PreparedSipPair { request, checked })
+    }
+
+    fn require_held_sip_pair(
+        &self,
+        request: &SipPrivateRequest,
+        private: &NativePrivateConsultationSeal,
+        read: &NativeConsultationRead,
+        facts: &Checked,
+    ) -> Result<()> {
         if !read.current() || read.origin().record_id() != private.record_id() {
             return Err(Error::forbidden());
         }
@@ -102,16 +153,13 @@ impl Store {
         if !std::ptr::eq(phone_read, reverse_phone) || !std::ptr::eq(native_read, reverse_native) {
             return Err(Error::forbidden());
         }
-        let owner = private.installation_owner()?;
-        let c = self.try_connection()?;
-        let facts = Arc::new(request.capture(self, &c, &owner, private)?);
         if !request.matches_held_phone(&facts.phone, phone_read)
             || !facts.matches_native(Some(native_read))
-            || !self.private_sip_interval_covers(native_read.interval(), &facts)
+            || !self.private_sip_interval_covers(native_read.interval(), facts)
         {
             return Err(Error::forbidden());
         }
-        self.publish_private_sip_cut(&owner, facts, request, private)
+        Ok(())
     }
 
     /// Renew only the unchanged physical pair after its real private media
@@ -131,7 +179,7 @@ impl Store {
         };
         let held = self.try_acquire_authority(&scopes)?;
         let c = self.try_connection()?;
-        if active::current_installed(self, &c, private.record_id())?.is_none() {
+        if active::current_switched(self, &c, private.record_id())?.is_none() {
             return Err(Error::forbidden());
         }
         let facts = Arc::new(request.capture(self, &c, &owner, private)?);

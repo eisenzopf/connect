@@ -97,6 +97,14 @@ pub(super) async fn emit(
     reader: &mut quinn::RecvStream,
     signer: &Sig9421Signer,
 ) {
+    if matches!(case, Case::AnsweredFirst) {
+        // A person can answer before the caller's own receipt is written.
+        let mut early = super::answer("session.accept", first.id());
+        early["operation_id"] = json!("add-participant");
+        raw(writer, signer, early).await;
+        reply(writer, signer, first, "add-participant", Some(0), 1).await;
+        return;
+    }
     if matches!(case, Case::StaleReceipt) {
         // Duplicate targets must have failed locally. This is the first submission.
         reply(writer, signer, first, "add-stale", Some(7), 7).await;
@@ -276,6 +284,32 @@ async fn solo_addressed_and_additional_invitations_share_one_scoped_descriptor()
             .restore(saved, client.operation_kinds().session_accept)
             .is_err());
     }
+    close(client, host).await;
+}
+
+#[tokio::test]
+async fn an_answer_before_the_invitations_own_reply_does_not_disturb_it() {
+    let (client, host, _) = setup(Case::AnsweredFirst).await;
+    let operation = client
+        .conversation_by_id("conv_one".parse().unwrap())
+        .session_by_id("session_one".parse().unwrap())
+        .invite_participants(
+            NonEmpty {
+                first: "part_target".parse().unwrap(),
+                rest: vec![],
+            },
+            SessionMedium::Voice,
+            "conference".into(),
+            offer(),
+            TopologyRevision::try_from(0).unwrap(),
+            mutation("add-participant"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        operation.reference().key().operation_id.as_str(),
+        "add-participant"
+    );
     close(client, host).await;
 }
 

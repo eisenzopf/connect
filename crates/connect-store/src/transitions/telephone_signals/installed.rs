@@ -1,0 +1,243 @@
+//! Signal permission on a telephone that the running Session installed itself.
+//! Its custody is the live line: the original pair of members, the route's
+//! credential and the verified endpoint. Losing any one of them ends it. The
+//! names below only select current rows and grant nothing on their own. This
+//! origin serves named signals only and is never a media or publication origin.
+use super::*;
+use crate::transitions::native_replacements::{ProjectionPurpose, TelephoneRoute};
+use crate::{
+    AuthorityMode, InstallationOwnership, RuntimeControllerMembership, RuntimeCredentialWitness,
+    VerifiedEndpoint,
+};
+
+/// The published line, as its owner committed it.
+pub struct InstalledTelephone {
+    pub record_id: String,
+    pub connection_id: String,
+    pub runtime_connection_id: String,
+    pub sip_call_id: String,
+    pub conversation_id: String,
+    pub session_id: String,
+    pub participant_id: String,
+    pub membership_epoch: u64,
+    pub generation: u64,
+    pub identity_id: String,
+    pub route_credential_id: String,
+}
+pub struct InstalledTelephoneOrigin {
+    facts: InstalledTelephone,
+    owner: std::sync::Weak<InstallationOwnership>,
+    membership: Arc<RuntimeControllerMembership>,
+    credential: RuntimeCredentialWitness,
+    endpoint: Arc<VerifiedEndpoint>,
+}
+pub struct InstalledSignalRead {
+    origin: Arc<InstalledTelephoneOrigin>,
+    direction: TelephoneSignalDirection,
+    interval: Arc<AuthorityGuardSet>,
+    actor: Actor,
+    member: MemberView,
+    expires: i64,
+}
+pub struct InstalledNativeSignalRead {
+    phone: InstalledSignalRead,
+    native: NativeSignalRead,
+}
+redacted!(
+    InstalledTelephone,
+    InstalledTelephoneOrigin,
+    InstalledSignalRead,
+    InstalledNativeSignalRead
+);
+
+impl InstalledTelephoneOrigin {
+    pub fn facts(&self) -> &InstalledTelephone {
+        &self.facts
+    }
+    /// A veto only. The route and its member are still read afresh.
+    pub fn current(&self) -> bool {
+        self.owner.upgrade().is_some_and(|owner| owner.current())
+            && self.membership.telephone_present()
+            && self.credential.current()
+            && !self.endpoint.withdrawn()
+    }
+    fn route(&self) -> Result<TelephoneRoute<'_>> {
+        let (f, e) = (&self.facts, &self.endpoint);
+        Ok(TelephoneRoute {
+            conversation_id: &f.conversation_id,
+            session_id: &f.session_id,
+            participant_id: &f.participant_id,
+            membership_epoch: f.membership_epoch,
+            identity_id: &f.identity_id,
+            endpoint_id: &e.id,
+            device_id: &e.device,
+            endpoint_address: &e.address,
+            route_reference: e.secret_ref.as_deref().ok_or_else(Error::forbidden)?,
+            route_owner_id: &e.route_owner,
+            route_credential_id: &f.route_credential_id,
+            codec: None,
+        })
+    }
+    pub(super) fn scopes(&self, c: &Connection) -> Result<Vec<AuthorityScope>> {
+        let mut scopes = crate::authority_admission::conversation_scopes(
+            c,
+            &self.facts.conversation_id,
+            AuthorityMode::Read,
+        )?;
+        for identity in [&self.endpoint.route_owner, &self.facts.identity_id] {
+            scopes.push(AuthorityScope::identity(identity, AuthorityMode::Read)?);
+        }
+        AuthorityScope::merged(&scopes)
+    }
+    pub(super) fn pair_scopes(
+        &self,
+        store: &Store,
+        c: &Connection,
+        native: &Arc<NativeMediaOrigin>,
+    ) -> Result<Vec<AuthorityScope>> {
+        if native.conversation_id() != self.facts.conversation_id
+            || native.session_id() != self.facts.session_id
+            || native.participant_id() == self.facts.participant_id
+        {
+            return Err(Error::forbidden());
+        }
+        let mut scopes = self.scopes(c)?;
+        scopes.extend(store.native_signal_facts_at(c, native)?.1);
+        AuthorityScope::merged(&scopes)
+    }
+    pub(super) fn read_in(
+        self: &Arc<Self>,
+        store: &Store,
+        c: &Connection,
+        direction: TelephoneSignalDirection,
+        interval: Arc<AuthorityGuardSet>,
+        until: i64,
+    ) -> Result<InstalledSignalRead> {
+        let owner = store.require_runtime_owner()?;
+        if !std::ptr::eq(self.owner.as_ptr(), Arc::as_ptr(&owner))
+            || !store.authority_covers(&interval, &self.scopes(c)?)
+        {
+            return Err(Error::forbidden());
+        }
+        let route = self.route()?;
+        let projected =
+            store.telephone_route_projection(c, &route, until, ProjectionPurpose::Signal)?;
+        projected.actor.require(direction.permission())?;
+        if !self.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(InstalledSignalRead {
+            origin: self.clone(),
+            direction,
+            interval,
+            actor: projected.actor,
+            member: projected.member,
+            expires: projected.expires,
+        })
+    }
+    pub(super) fn pair_in(
+        self: &Arc<Self>,
+        store: &Store,
+        c: &Connection,
+        native: Arc<NativeMediaOrigin>,
+        direction: TelephoneSignalDirection,
+        interval: Arc<AuthorityGuardSet>,
+        until: i64,
+    ) -> Result<InstalledNativeSignalRead> {
+        if !store.authority_covers(&interval, &self.pair_scopes(store, c, &native)?) {
+            return Err(Error::forbidden());
+        }
+        let expiry = store.native_signal_facts_at(c, &native)?.2;
+        let phone = self.read_in(store, c, direction, interval.clone(), until.min(expiry))?;
+        let native_read = store.native_signal_read_in(c, &native, interval, phone.expires)?;
+        let actor = store.native_signal_actor(c, &native)?;
+        actor.require(direction.native_permission())?;
+        let view = native_read.target();
+        // The pair's own membership says who is on this line.
+        let phone_id = &self.facts.connection_id;
+        store.require_sip_native_signal(c, phone_id, &native, view, direction, true)?;
+        if !phone.current()
+            || !native_read.current()
+            || view.publication_suspended
+            || !view.session.session.media.iter().any(|m| m == "audio")
+            || !view.endpoint_capabilities.iter().any(|m| m == "audio")
+            || !actor.permits_recipient(&phone.member.identity_id)
+            || !phone
+                .actor
+                .permits_recipient(&view.session.actor.identity_id)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(InstalledNativeSignalRead {
+            phone,
+            native: native_read,
+        })
+    }
+}
+impl InstalledSignalRead {
+    pub fn current(&self) -> bool {
+        self.origin.current() && crate::now() < self.expires
+    }
+    pub fn origin(&self) -> &Arc<InstalledTelephoneOrigin> {
+        &self.origin
+    }
+    pub fn direction(&self) -> TelephoneSignalDirection {
+        self.direction
+    }
+    pub fn member(&self) -> &MemberView {
+        &self.member
+    }
+    pub fn route_actor(&self) -> &Actor {
+        &self.actor
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.expires
+    }
+    pub(super) fn snapshot(&self) -> serde_json::Value {
+        let (f, e) = (&self.origin.facts, &self.origin.endpoint);
+        serde_json::json!({"connection_id":f.connection_id,"runtime_connection_id":f.runtime_connection_id,"sip_call_id":f.sip_call_id,"participant_id":self.member.participant_id,"membership_epoch":self.member.membership_epoch,"generation":f.generation,"identity_id":self.member.identity_id,"endpoint_id":e.id,"device_id":e.device,"route_credential_id":self.actor.credential_id,"route_owner_id":e.route_owner})
+    }
+}
+impl InstalledNativeSignalRead {
+    pub fn current(&self) -> bool {
+        self.phone.current() && self.native.current()
+    }
+    pub fn phone(&self) -> &InstalledSignalRead {
+        &self.phone
+    }
+    pub fn native(&self) -> &NativeSignalRead {
+        &self.native
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.phone.expires
+    }
+    pub(crate) fn interval(&self) -> &Arc<AuthorityGuardSet> {
+        &self.phone.interval
+    }
+}
+impl Store {
+    /// Name a live line for signal reads. Nothing is stored, and every read
+    /// proves the route, the member and the endpoint again.
+    pub fn installed_telephone_origin(
+        &self,
+        facts: InstalledTelephone,
+        membership: Arc<RuntimeControllerMembership>,
+        credential: RuntimeCredentialWitness,
+        endpoint: Arc<VerifiedEndpoint>,
+    ) -> Result<Arc<InstalledTelephoneOrigin>> {
+        let origin = InstalledTelephoneOrigin {
+            facts,
+            owner: Arc::downgrade(&self.require_runtime_owner()?),
+            membership,
+            credential,
+            endpoint,
+        };
+        if origin.endpoint.identity != origin.facts.identity_id
+            || !origin.credential.current_in(self)
+            || !origin.current()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Arc::new(origin))
+    }
+}

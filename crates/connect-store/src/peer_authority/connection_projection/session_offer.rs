@@ -2,6 +2,7 @@
 //! metadata or separate preparation receipt chooses the journal address.
 use super::*;
 use crate::connection_control::private_consultation::session::{self, Audience};
+use crate::peer_authority::connection_media::session_owned;
 use crate::{Actor, VerifiedEndpoint};
 use connect_protocol::connection_control::OfferIntent;
 
@@ -51,9 +52,10 @@ impl Issuer {
         store: &Store,
         intent: &OfferIntent,
     ) -> Result<bool> {
-        use connect_protocol::provisioning::EndpointTransport::{Quic, Webtransport};
         Ok(intent.offer.get("replacement_preparation").is_none()
-            && matches!(intent.endpoint_transport(), Ok(Quic | Webtransport))
+            && intent
+                .endpoint_transport()
+                .is_ok_and(|transport| session_owned(&transport))
             && store
                 .require_runtime_owner()?
                 .session_writer
@@ -101,6 +103,7 @@ pub(crate) struct Plan {
     pub(in crate::peer_authority) generation: crate::runtime_membership::Generation,
     pub(in crate::peer_authority) public_key: Vec<u8>,
     pub(super) memberships: Arc<[(String, u64)]>,
+    pub(super) once_public: Arc<[(String, u64)]>,
     pub(super) reconnect_deadline: Option<i64>,
 }
 
@@ -262,6 +265,7 @@ impl Store {
                 generation: member.generation,
                 presence: member.presence,
                 memberships: member.memberships,
+                once_public: member.once_public,
                 reconnect_deadline: member.reconnect_deadline,
                 public_key: issuer.public_key.clone(),
             })),

@@ -548,7 +548,7 @@ impl Policy {
             return Err(StreamControlError::Authority);
         }
         let stage = match &invocation.read {
-            AudienceRead::Consult(read, Some(seal)) => {
+            AudienceRead::Consult(read, seal) => {
                 self.stage_private_start(invocation, edges, read, seal)?
             }
             AudienceRead::Return(read) => {
@@ -560,7 +560,7 @@ impl Policy {
                     None => return Ok(None),
                 }
             }
-            AudienceRead::Consult(_, None) | AudienceRead::Handoff(_) => return Ok(None),
+            AudienceRead::Handoff(_) => return Ok(None),
         };
         Ok(Some(Box::new(stage)))
     }
@@ -989,8 +989,7 @@ impl Policy {
                 != context.source_connection_id.as_deref()
             || Some(self.entry(&request.admitted)?.origin.connection_id())
                 != context.target_connection_id.as_deref()
-            || self.entry(&request.retained)?.origin.connection_id()
-                != context.retained_connection_id
+            || self.scene_connection_id(&request.retained)? != context.retained_connection_id
         {
             return Err(StreamControlError::Authority);
         }
@@ -1054,6 +1053,17 @@ impl Policy {
     }
 
     pub(in crate::canonical_media) fn remove_private_rtp_member(&self, id: &ConnectionId) {
+        self.remove_private_groups(id, |_| true);
+    }
+
+    /// Stop the private audio of a port whose consultation is ending, before
+    /// its connection is closed. A packet already being handled sees this too.
+    pub(crate) fn close_private_audio(&self, id: &ConnectionId) {
+        if let Some(groups) = self.private_rtp.snapshot().get(id) {
+            for member in groups.iter().filter_map(|group| group.members.get(id)) {
+                member.retired.store(true, Ordering::Release);
+            }
+        }
         self.remove_private_groups(id, |_| true);
     }
 

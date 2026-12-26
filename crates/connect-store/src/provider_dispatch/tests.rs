@@ -14,6 +14,10 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     pub(crate) fn new() -> Self {
+        Self::with_route_credential_lasting(600)
+    }
+    /// The route's own credential is a real grant that ends after `seconds`.
+    pub(crate) fn with_route_credential_lasting(seconds: i64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
@@ -30,7 +34,7 @@ impl Fixture {
             .unwrap()
             .id;
         let bot_key = store
-            .issue(&bot, Scope::operator(), crate::now() + 600)
+            .issue(&bot, Scope::operator(), crate::now() + seconds)
             .unwrap()
             .id;
         let Outcome::Conversation(conv) = store
@@ -248,6 +252,33 @@ fn context_revalidation_is_watermark_bounded_and_does_not_export_changed_session
     assert!(permit.check().is_ok());
     let context = job.context.as_deref().unwrap();
     assert!(context.contains("first") && !context.contains("later-source"));
+
+    // Each receipt tells how far its own selection reached.
+    let reached = |job: &str| {
+        let page = f.store.execute(
+            &f.key,
+            &Operation::ContextDeliveries {
+                conversation_id: f.cid.clone(),
+                before: None,
+                limit: 100,
+            },
+        );
+        let Outcome::ContextDeliveries(page) = page.unwrap() else {
+            panic!("context deliveries")
+        };
+        let id = format!("provider-job:{job}");
+        let mut found = page.deliveries.into_iter().filter(|d| d.id == id);
+        found.next().unwrap().watermark
+    };
+    let first = reached(&job.id);
+    assert!(first > 0);
+    drop(permit);
+    f.store
+        .finish_provider_job(&job, "completed", Some("remote"), None)
+        .unwrap();
+    let later = f.store.claim_provider_job().unwrap().unwrap();
+    assert!(reached(&later.id) > first);
+    assert_eq!(reached(&job.id), first);
 }
 #[test]
 fn recovery_distinguishes_unadmitted_local_claims_from_possible_effects_and_restored_pending() {

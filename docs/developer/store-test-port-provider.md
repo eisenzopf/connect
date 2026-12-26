@@ -72,3 +72,78 @@ same binary passes.
 Not proved by a break: the last refusal in `status_custody...` (`unauthorized`
 after the revoke), and in `runtime_history_retention_reuses...` the refusal
 while a reader is open and the page-reuse bound.
+
+## Later changes: how an uncertain switch ends
+
+The rules are in `connect-operations.md`, `native-handoff.md` and
+`native-consultation.md`. These Store tests cover them, all under
+`connection_control::tests`.
+
+| Tests | What they hold |
+| --- | --- |
+| `open_movements` | A cancelled or expired handoff, consultation or return waits for its switch and finishes on the exact report. With nobody left to report, or after a restart, it ends `unknown`, and a late result changes nothing. A handoff, consultation or return that changed nothing ends `failed`; a refused return leaves the consultation private and another may follow. |
+| `private_provider::released_claims` | An unknown consultation gives the Session back once the exact provider it holds has reported its end, and never for another record. |
+| `consultation_attempts::refused` | A refused consultation ends `failed`, or `cancelled` when that was requested, and the caller is heard again. An interrupted report is finished by the next reader. A begin that gave its caller an error ends as unchanged. Once a caller got the attempt, only that attempt can say so, also after it is lost. |
+
+Changed expectation: a movement that was refused, or never entered the media
+engine, was `unknown` and is now `failed`.
+
+## Server tests
+
+`connector_contribution` could not run: it used the JSON line client, which no
+longer reaches these operations. It now asks the running server's Store directly,
+with the same credentials. What the provider receives, what is sent again after a
+restart, and what is refused are checked as before. It no longer proves how these
+operations look to a client over the wire: request and reply encoding, transport
+authorization and error codes. The records in `docs/evidence/gate-5` and `gate-6`
+that name this file describe an earlier version of it.
+
+`connector_prism_stock` still uses the public SDK. One expectation changed: a held
+back delivery is an ordinary `pending` job, no longer `blocked`.
+
+`behaviour_private_consultation::private_switch_faults` makes the media engine
+refuse a switch, stop inside it, or lose its answer, on a running server with
+three people who speak. A handoff that stops half way ends the call; a consultation
+or a return that does so leaves the call to be ended by its people. The faults exist only with `test-support`. A stopping
+server still reports the one result it could not save.
+
+`gate6_canonical_transitions` wrote devices, connections and participants into
+tables that no longer hold a call, so none of its five tests could start. They now
+run on a real two-party call with audio, a consulted person who accepted, and one
+more device of the agent that gives every request twice: over the signed protocol
+and over HTTP with the same credential. The five names are kept; two tests were
+added. Nothing reads a table: what an operation is comes from its status on both
+transports (which must agree), and from the Store's own answer to its owner for the
+expiry.
+
+| Test | What it requires |
+| --- | --- |
+| `canonical_http_transition_commands_…` | A consultation and a device move admitted over HTTP are the same operation over the signed protocol. A status read under another Session is forbidden. A cancel ends both as `cancelled`, the original request then answers with that end, and the call's revision has not moved. |
+| `signed_consult_handoff_replace_…` | The same, admitted over the signed protocol. A replay with another revision is a `conflict` on both. The expiry of the consultation is unchanged by replay and cancel. The call can be moved again afterwards. |
+| `an_unprepared_handoff_…` (new) | A handoff to a connection nobody prepared is `forbidden` on both, and leaves nothing to read, cancel or replay. |
+| `a_signed_handoff_of_a_consulted_call_…` (new) | A handoff after a real private consultation, asked over the signed protocol, is the same operation over HTTP; both read the same `completed` record; a changed replay conflicts and a late cancel changes nothing. The caller hears the new speaker. |
+| `http_first_transition_retains_original_expiry_…` | The expiry lies inside the allowed time and never changes. The receipt survives the consulted person's removal and is read by another full credential of the owner. A credential whose policy no longer reaches the other people is `forbidden` for the replay, the status and a new request. |
+| `signed_transition_invalid_resource_…` | An unknown Session and a missing permission are `forbidden`, a device move without a connection is `invalid-request`, on both transports. None of the three names can be read afterwards, and each still admits a new request, which a recorded name would refuse. The three refusals on both transports leave the number of rows in `durable_journal_facts`, `durable_journal_deliveries`, `journal` and `operations` unchanged (the one place this file counts rows); an admission changes it. |
+| `signed_and_http_transition_extensions_…` | Unknown fields are part of the request: reordered, removed or absent they are a `conflict` on both; one that stands in for a known field is `invalid-request`; the operation is unchanged and the exact original still answers. |
+| `a_caller_with_rights_is_told_of_stale_state_…` (new) | Whether a caller may give a command is decided before the state of the call is told. A caller without the right is `forbidden` on both transports, also with a stale revision. A caller with it gets `conflict` for a consultation that already waits on both, and for a stale revision over HTTP; the signed protocol compares the revision at admission, where every refusal is `forbidden`. |
+
+Changed expectations, each because the old one described rows that no longer
+exist:
+
+- A handoff or a device move toward something unprepared was admitted and then
+  ended `failed` with a problem. It is now refused at once and records nothing.
+  The pending device move in these tests goes to a provisioned second device
+  that has not offered yet.
+- The lost policy was made by rewriting the credential's recipients in its
+  table. It is now a second credential of the same owner, issued with only the
+  owner as recipient.
+- The missing permission was made the same way and is now a credential issued
+  without the transition rights.
+- `operation.reconcile` with `record_transition_evidence`, and
+  `claim_transition`, are not exercised any more: on a real call the Store
+  answers both `forbidden` to the owner, and the evidence also to the
+  administrator. `record_transition_evidence` refuses every native consultation, return,
+  handoff and device move by its kind.
+- Row counts of `operations`, `operation_effects`, `journal` and `connections`
+  became the checks named in the table. That a refusal appends nothing to the
+  journal is no longer shown here.

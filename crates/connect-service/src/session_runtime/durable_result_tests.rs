@@ -134,8 +134,9 @@ fn a_record_for_another_command_owner_or_operation_cannot_be_projected_as_a_repl
     let f = fixture();
     let accepted = accept(&f.sink, "op-origin");
     let record = stored(&f, "op-origin");
-    let project =
-        |row: &durable::OperationRecord| record_of(row, &accepted.key, &accepted.record_id);
+    let project = |row: &durable::OperationRecord| {
+        record_of(row, &accepted.key, &accepted.record_id, f.durable.ids())
+    };
     let mut wrong = record.clone();
     wrong.command = durable::Command::ConnectionOffer;
     assert!(project(&wrong).is_err());

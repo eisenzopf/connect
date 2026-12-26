@@ -12,19 +12,22 @@ pub(crate) use connection_media::legacy_connection_counts;
 pub(crate) use connection_media::register_assistant_ready;
 pub(crate) use connection_media::SessionOffers;
 pub(crate) use connection_media::{
-    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    appearance, connection_participant, held_by, held_connection, held_port_ended, held_port_live,
     hidden_preparation,
 };
 pub(crate) mod credential_witness;
 mod held_credential;
 mod telephone_route;
 pub(crate) use connection_media::consultation_sip::SipSnapshot;
-pub(crate) use connection_media::EstablishedSipPeer;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
+pub(crate) use connection_media::{
+    attach_credential_keys, attach_physical_bindings, handed_phone_pair, is_phone, same_origin,
+    EstablishedSipPeer,
+};
 pub use connection_media::{
-    ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
-    RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+    AnsweredOffer, ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl,
+    RuntimeCandidate, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
 pub use credential_witness::RuntimeCredentialWitness;
@@ -60,17 +63,18 @@ pub use connection_media::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
-    NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
-    NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
-    NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
-    NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter,
-    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
-    NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin,
-    NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat, HandoffSilenceEpoch,
+    NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
+    NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
+    NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
+    NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
+    NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter, NativeEstablishedMedia,
+    NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
+    NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin, NativeMediaRead,
+    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
     NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,

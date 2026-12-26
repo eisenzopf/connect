@@ -356,12 +356,18 @@ fn handoff_source_replay_rechecks_generation_membership_cancellation_and_worker_
                     )
                     .unwrap();
             }
+            // The Session owner carries out its own handoffs. No other worker
+            // can take one, and trying does not disturb the original.
             "worker" => {
                 assert!(f
                     .store
                     .claim_transition(&key, &command.operation_id, 30)
                     .unwrap()
-                    .is_some());
+                    .is_none());
+                assert!(f.store.native_handoff_context(&origin).is_ok());
+                let again = f.store.native_handoff_origin(&key, command).unwrap();
+                assert_eq!(again.record_id(), origin.record_id());
+                continue;
             }
             _ => unreachable!(),
         }
@@ -391,13 +397,10 @@ fn handoff_source_has_no_idle_authority_and_cannot_cross_installation_or_restart
     let other = Store::open_administration(f.store.path(), Limits::default()).unwrap();
     assert!(other.native_handoff_context(&origin).is_err());
     drop(other);
-    let path = f.store.path().to_path_buf();
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
-    assert!(successor.native_handoff_context(&origin).is_err());
-    drop(successor);
-    drop(_dir);
+    let epoch = f.store.runtime_epoch().to_owned();
+    let successor = f.restart();
+    assert_ne!(successor.store.runtime_epoch(), epoch);
+    assert!(successor.store.native_handoff_context(&origin).is_err());
 }
 #[test]
 fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execution_authority() {
@@ -406,10 +409,7 @@ fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execu
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let operator = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&operator, &execution).unwrap();
     sources[2] = candidate;

@@ -43,6 +43,9 @@ time behind a queued revocation. Get retains writer authority because it can
 perform lazy worker recovery. Recovery of a possible submission preserves unknown
 state, the original effect and its one attempt; it cannot reclaim or resubmit it.
 Reconciliation still requires attributed evidence and existing effect settlement.
+The outcome `unresolved` is the exception: it releases what the server reserved for
+a telephone call lost in a restart and leaves the outcome as recorded. See
+[operations.md](operations.md).
 
 Local tests cover SQL-wait expiry with unchanged state, actual queued key
 retirement, source projection custody, permission attenuation, proof confusion,

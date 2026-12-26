@@ -64,6 +64,22 @@ test('decisions retain their own IDs and scope separately from the target refere
   assert.equal(requests[0].request.action.action.mutation.operation_id,'cancel');
  });
 });
+test('a lost call shows its custody and is released on an attestation, never on evidence',async()=>{
+ await fixture({custody:'held',state:'unknown'},async(client,dir)=>{
+  const target=client.operations.restore(saved(),client.operationKinds.message_send);
+  assert.equal((await target.status(opts)).custody,'held');
+  const release={expectedRevision:3,attestation:'The trunk console shows no call',withoutRingLimit:true},pending=target.releaseLostCall(release,{...opts,operationId:'release'});release.attestation='changed';
+  assert.equal((await pending).reference.command,'operation.reconcile');
+  const action=(await calls(dir)).at(-1).request.action.action;assert.equal(action.type,'release_lost_call');
+  assert.deepEqual(action.release,{expected_revision:3,attestation:'The trunk console shows no call',without_ring_limit:true});
+  const before=(await calls(dir)).length;
+  for(const bad of [{expectedRevision:-1},{attestation:''},{attestation:'é'.repeat(257)},{attestation:'a\nb'},{withoutRingLimit:'yes'}])assert.throws(()=>target.releaseLostCall({expectedRevision:3,attestation:'gone',...bad},{...opts,operationId:'other'}),{kind:'validation'});
+  assert.throws(()=>target.reconcile({outcome:'unresolved',evidenceId:'e'},{...opts,operationId:'other'}),{kind:'validation'});
+  assert.equal((await calls(dir)).length,before);
+ });
+ await fixture({},async client=>assert.equal(Object.hasOwn(await client.operations.restore(saved(),client.operationKinds.message_send).status(opts),'custody'),false));
+ await fixture({custody:'gone'},async client=>assert.rejects(client.operations.restore(saved(),client.operationKinds.message_send).status(opts),{kind:'protocol'}));
+});
 test('structured SDK errors retain trust, missing receipts and recorded certainty without raw diagnostics',async()=>{
  for(const [kind,certainty]of [['trust','not-submitted'],['receipt-unavailable','recorded'],['authentication','refused'],['backpressure','not-submitted']])await fixture({mode:'refuse',kind,certainty},async(client,dir)=>{
   const operation=client.operations.restore(saved(),client.operationKinds.message_send);

@@ -11,7 +11,7 @@ use connect_protocol::events::{
     SessionParticipantJoined, SessionParticipantLeft, SessionSnapshot, SessionStarted,
 };
 use connect_session_runtime::{
-    membership::{GraceTimer, PresenceState, SessionMember, SessionMembership},
+    membership::{GraceTimer, Interruption, PresenceState, SessionMember, SessionMembership},
     ConnectionId,
 };
 use serde_json::Value;
@@ -27,6 +27,8 @@ use departure::Departure;
 pub(crate) use departure::EndClaim;
 #[path = "lifecycle/journal.rs"]
 mod journal;
+#[path = "lifecycle/own_end.rs"]
+mod own_end;
 #[path = "lifecycle/receipt.rs"]
 mod receipt;
 #[path = "lifecycle/reconcile.rs"]
@@ -40,6 +42,9 @@ pub(in crate::session_runtime::membership_journal) use receipt::Replay;
 
 pub(in crate::session_runtime::membership_journal) use connect_durable::session_journal::SUBJECT_LIFECYCLE;
 pub(crate) type Hint = Arc<Published>;
+/// The public reason of a Session that ended because its call could not be
+/// given back after a private consultation.
+const FAILED_CONSULTATION: &str = "consultation-end-failed";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +69,17 @@ struct Lineage {
     generation: u64,
     replaces: Option<String>,
     state: String,
+}
+
+fn origin_row(origin: &connect_store::NativeMediaOrigin, state: &str) -> Lineage {
+    Lineage {
+        connection_id: origin.connection_id().into(),
+        participant_id: origin.participant_id().into(),
+        membership_epoch: origin.membership_epoch(),
+        generation: origin.generation(),
+        replaces: None,
+        state: state.into(),
+    }
 }
 
 #[derive(Clone)]
@@ -92,6 +108,11 @@ pub(super) struct Live {
     ended_event: Option<Hint>,
     appearances: BTreeMap<String, Hint>,
     lineage: BTreeMap<String, Lineage>,
+    // Connections that carried a private consultation, or were attached and
+    // never used in every negotiated direction, and are not in the journal
+    // yet. They belong to the finished record only: they are no appearance,
+    // no flow and no part of any snapshot or event.
+    unlisted_connections: BTreeMap<String, Lineage>,
     // A Ready movement has its own durable lineage before the first new
     // public packet. Keep only its original live registration until flow
     // arrives or physical custody is lost. Never restore it after restart.
@@ -107,6 +128,8 @@ pub(super) struct Live {
     // Only updated after confirmed commit.
     started: bool,
     grace: Option<(u64, i64)>,
+    /// The server fenced this Session, and `own_end.rs` records its end.
+    own_end: bool,
     terminal: bool,
     generation: u64,
     /// Attempts in a row the journal provably did not keep.
@@ -114,6 +137,20 @@ pub(super) struct Live {
 }
 
 impl Live {
+    /// Returns whether this Connection still has to be journaled. One that
+    /// already has a lineage, such as an earlier public one, keeps it.
+    fn keep_unlisted(&mut self, row: Lineage) -> bool {
+        if self.terminal
+            || self.lineage.contains_key(&row.connection_id)
+            || self.unlisted_connections.contains_key(&row.connection_id)
+        {
+            return false;
+        }
+        self.unlisted_connections
+            .insert(row.connection_id.clone(), row);
+        true
+    }
+
     fn kept(&mut self, seq: i64) {
         self.published_through = seq;
         self.refused = 0;
@@ -295,8 +332,15 @@ impl DeliveryIndex {
         let Some(live) = queue.sessions.get(sid) else {
             return Vec::new();
         };
+        // The record may be cut before the journal has the newest rows.
+        let unwritten = live
+            .unlisted_connections
+            .iter()
+            .filter(|(id, _)| !live.lineage.contains_key(*id))
+            .map(|(_, entry)| entry);
         live.lineage
             .values()
+            .chain(unwritten)
             .map(|entry| {
                 let mut row = serde_json::json!(entry);
                 // The terminal roster is published just before its delivery hints.
@@ -409,6 +453,48 @@ impl DeliveryIndex {
         q.dirty(sid);
         events.wake.notify_one();
     }
+    /// A private consultation reached this Connection's audio. Its lineage is
+    /// kept for the finished record, where only its own Participant sees it.
+    /// It never opens an appearance or ends a reconnect deadline.
+    pub(crate) fn consulted(&self, origin: &connect_store::NativeMediaOrigin) {
+        self.keep_unlisted(origin.session_id(), origin_row(origin, "private"));
+    }
+    /// The same for a phone that was called for the private consultation.
+    pub(crate) fn consulted_phone(&self, call: &connect_store::InitialTelephoneOrigin) {
+        let source = call.source();
+        self.keep_unlisted(
+            &source.session_id,
+            Lineage {
+                connection_id: call.connection_id().into(),
+                participant_id: source.target.participant_id.clone(),
+                membership_epoch: source.target.membership_epoch,
+                // A placed call keeps its first generation.
+                generation: 1,
+                replaces: None,
+                state: "private".into(),
+            },
+        );
+    }
+    /// A public Connection was attached. The finished record names it even if
+    /// it only ever listened. This alone writes nothing: the row travels with
+    /// the Session's next lineage fact, and the first flow replaces it.
+    pub(crate) fn attached(&self, origin: &connect_store::NativeMediaOrigin) {
+        self.keep_unlisted(origin.session_id(), origin_row(origin, "attached"));
+    }
+    fn keep_unlisted(&self, sid: &str, row: Lineage) {
+        let Some(events) = self.events.get() else {
+            return;
+        };
+        let mut queue = events.lock();
+        let Some(live) = queue.sessions.get_mut(sid) else {
+            return;
+        };
+        let private = row.state == "private";
+        if live.keep_unlisted(row) && private {
+            queue.dirty(sid);
+            events.wake.notify_one();
+        }
+    }
     pub(crate) fn disconnected(&self, sid: &str, connection: &ConnectionId, generation: u64) {
         let Some(events) = self.events.get() else {
             return;
@@ -482,6 +568,17 @@ impl DeliveryIndex {
             events.wake.notify_one();
         }
         queue.resume_topology(sid, revision, &events.wake);
+    }
+
+    /// The end of this Session belongs to one task now. False if it already
+    /// did, or if the Session has ended.
+    fn claim_own_end(&self, sid: &str) -> bool {
+        self.events.get().is_some_and(|events| {
+            let mut queue = events.lock();
+            queue.sessions.get_mut(sid).is_some_and(|live| {
+                !live.terminal && !std::mem::replace(&mut live.own_end, true)
+            })
+        })
     }
 
     pub(crate) fn signal(&self, sid: &str) {

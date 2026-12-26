@@ -1,21 +1,23 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 #[cfg(test)]
-mod crash_boundary;
-#[cfg(test)]
 mod append_budget;
 mod artifact_links;
+#[cfg(test)]
+mod crash_boundary;
 mod identity_durable_keys;
 pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
 mod availability;
 mod connector_observations;
 mod connector_registry;
+mod copied_calls;
 mod contacts;
 mod context;
 mod discovery;
 mod endpoint_runtime;
 mod participant_routes;
+mod provider_account;
 pub use discovery::{BrowserRoute, DiscoveryRuntime};
 pub use endpoint_runtime::{
     AssistantEndpointHost, EndpointObservation, EndpointProfile, EndpointRuntime,
@@ -60,6 +62,10 @@ mod operational;
 mod operations;
 pub mod session_signal;
 mod transitions;
+pub use transitions::consultation_owner::{
+    ConsultationCommand, ConsultationOwner, ConsultationRecord, ConsultationTurn,
+};
+pub use transitions::private_execution::sip::custody::refusal as lost_call_refusal;
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
@@ -69,16 +75,17 @@ pub use transitions::provider_sessions::{
     ProviderVoiceScanCapture,
 };
 pub use transitions::{
-    CleanupSettlement, EvidenceSource, InitialTelephoneAnswerCapture,
-    InitialTelephoneAnswerRecorded, InitialTelephoneAttempt, InitialTelephoneMediaOrigin,
-    InitialTelephoneMediaRead, InitialTelephoneNativeRead, InitialTelephoneNativeSignalRead,
-    InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephonePolicy, InitialTelephoneRead,
-    InitialTelephoneReadyObservation, InitialTelephoneRuntimeObservation,
-    InitialTelephoneSignalDirection, InitialTelephoneSignalRead, InitialTelephoneSignaling,
-    InitialTelephoneSource, NativeConsultationApplied, NativeConsultationAttempt,
-    NativeConsultationLease, NativeConsultationOrigin, NativeConsultationPreparation,
-    NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
-    NativeConsultationReturnLease, NativeConsultationReturnOrigin,
+    CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
+    InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
+    InitialTelephoneMediaOrigin, InitialTelephoneMediaRead, InitialTelephoneNativeRead,
+    InitialTelephoneNativeSignalRead, InitialTelephoneOrigin, InitialTelephoneParent,
+    InitialTelephonePolicy, InitialTelephoneRead, InitialTelephoneReadyObservation,
+    InitialTelephoneRuntimeObservation, InitialTelephoneSignalDirection,
+    InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
+    InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
+    NativeConsultationAttempt, NativeConsultationLease, NativeConsultationOrigin,
+    NativeConsultationPreparation, NativeConsultationReturnApplied,
+    NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
     NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,
@@ -148,23 +155,27 @@ pub use authority_fences::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CancelAuthorityWait,
 };
 pub use peer_authority::{
+    AnsweredOffer, ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl,
+    RuntimeCandidate, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+};
+pub use peer_authority::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
-    NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
-    NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
-    NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
-    NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataProjection,
-    NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
-    NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
-    NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
-    NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
-    NativeReplacementActivation, NativeReplacementInstallationGuard,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat, HandoffSilenceEpoch,
+    NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
+    NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
+    NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
+    NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
+    NativeCredentialRefreshTarget, NativeDataProjection, NativeDataRead, NativeDataWriter,
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
+    NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeIceOrigin,
+    NativeMediaOrigin, NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch,
+    NativeMediaSnapshotStamp, NativePrivateConsultationSeal, NativePrivateReplacement,
+    NativeReconciliationRead, NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
     NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
     NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
@@ -174,10 +185,6 @@ pub use peer_authority::{
     PeerReadReceiptCommand, PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead,
     PeerSubscriptionSource, PendingOfferActivation, PreparedOffer, SessionRoleMediaRead,
     SipAudienceOrigin, SipAudienceRead,
-};
-pub use peer_authority::{
-    ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
-    RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
@@ -192,8 +199,8 @@ mod provider_chat_context;
 mod provider_context;
 pub use private_provider::{
     PrivateProviderApplied, PrivateProviderAttempt, PrivateProviderContext, PrivateProviderCreated,
-    PrivateProviderExport, PrivateProviderMediaEpoch, PrivateProviderMediaLease,
-    PrivateProviderMediaRead, PrivateProviderMediaSnapshot, PrivateProviderRead,
+    PrivateProviderExport, PrivateProviderMediaRead, PrivateProviderMediaRoute,
+    PrivateProviderRead,
 };
 mod provider_dispatch;
 mod provider_reconciliation;
@@ -205,12 +212,13 @@ mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod endpoint_directory;
 mod provisioning;
+pub mod ringing;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
-    AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff, ConfirmedTopology,
-    MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster, RuntimeRosterMember,
-    RuntimeTelephoneRole,
+    AssistantGroup, AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff,
+    ConfirmedTopology, MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster,
+    RuntimeRosterMember, RuntimeTelephoneRole,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
@@ -288,7 +296,16 @@ pub(crate) mod native_stream_projection;
 mod release_wait;
 mod wake;
 pub use release_wait::{ReleaseScope, Scoped, StoreRelease, StoreReleaseWait};
-pub const SCHEMA_VERSION: u32 = 162;
+pub const SCHEMA_VERSION: u32 = 165;
+/// Why work that another copy of this state accepted is refused here.
+pub(crate) const RESTORED_COPY: &str = "restored-copy";
+/// After a takeover, how long a provider read that found a call of another copy
+/// live allows one end of it.
+const LIVE_READ: std::time::Duration = std::time::Duration::from_secs(10);
+/// The provider read must start after the end was asked for.
+pub(crate) fn proves_live(read: std::time::Instant, asked: std::time::Instant) -> bool {
+    read >= asked && read.elapsed() < LIVE_READ
+}
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -924,6 +941,11 @@ impl Store {
         .map_err(|_| Error::storage())?;
         peer_credentials::bindings::install(&tx)?;
         membership::journal::parent_schema::install(&tx)?;
+        tx.execute_batch(include_str!("../migrations/164_installation_copy.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/165_provider_account.sql"))
+            .map_err(|_| Error::storage())?;
+        provider_account::hold(&tx, path, 0)?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -1055,7 +1077,6 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
-        authority_writer_boundary::occupancy::install(&connection)?;
         runtime_membership::topology::install(&connection)?;
         if let Some(owner) = runtime_ownership.permit(path)? {
             runtime_membership::topology::restore(&connection, &owner)?;
@@ -1263,6 +1284,8 @@ impl Store {
     }
 }
 #[cfg(test)]
+mod source_scan;
+#[cfg(test)]
 mod test_clock;
 
 pub(crate) fn now() -> i64 {
@@ -1377,7 +1400,7 @@ pub use initial_telephone_snapshot::{
 mod sip_established;
 pub use sip_established::{
     SipCutPeer, SipCutPermit, SipCutRequest, SipEstablishedMedia, SipEstablishedPacketEpoch,
-    SipPrivateRequest,
+    SipHandoffRequest, SipPrivateRequest,
 };
 
 mod replacement_preparation_snapshot;

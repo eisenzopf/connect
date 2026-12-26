@@ -1,6 +1,5 @@
 //! Controlled origins: phase custody, complete cumulative memory and recovery.
 use super::*;
-use crate::changed_rows::Changed as _;
 use connect_protocol::{messages::*, ContextDeliveryPhase};
 fn send(f: &Fixture, id: &str, body: &str) {
     f.store
@@ -85,6 +84,14 @@ fn apply(
         .record_native_assistant_update_delivered(&ack)
         .unwrap();
     json
+}
+/// The committed updates of one provider instance, as the journal holds them.
+fn updates(
+    f: &Fixture,
+    context: &crate::AssistantProviderContext,
+) -> Vec<Arc<crate::assistant_lifecycle::Row>> {
+    let c = f.store.connection().unwrap();
+    crate::assistant_lifecycle::updates(&c, context.delivery_id()).unwrap()
 }
 fn receipt(f: &Fixture, id: &str) -> connect_protocol::ContextDelivery {
     let Outcome::ContextDeliveries(page) = f
@@ -300,7 +307,11 @@ fn every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_c
     let (f, target, endpoint, _) = setup(true);
     send(&f, "root-source", "ROOT-ONLY-HISTORY");
     let (context, applied) = root(&f, &target, &endpoint);
-    f.store
+    let Outcome::Accepted {
+        message_id: replacement,
+        ..
+    } = f
+        .store
         .execute(
             &f.keys[0],
             &Operation::Send {
@@ -312,18 +323,15 @@ fn every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_c
                 ),
             },
         )
-        .unwrap();
-    let replacement: String = f
-        .store
-        .connection()
         .unwrap()
-        .query_row(
-            "SELECT id FROM messages WHERE body='PREVIOUSLY-HIDDEN-SOURCE'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    f.store
+    else {
+        panic!("message")
+    };
+    let Outcome::Accepted {
+        message_id: message,
+        ..
+    } = f
+        .store
         .execute(
             &f.keys[0],
             &Operation::Send {
@@ -335,17 +343,10 @@ fn every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_c
                 ),
             },
         )
-        .unwrap();
-    let message: String = f
-        .store
-        .connection()
         .unwrap()
-        .query_row(
-            "SELECT id FROM messages WHERE body='REVOCABLE-UPDATE-MEMORY'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    else {
+        panic!("message")
+    };
     let MembershipOutcome::Sharing { sharing_id, .. } = f
         .store
         .execute_membership(
@@ -429,16 +430,7 @@ fn every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_c
             },
         )
         .unwrap();
-    let original_json: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT selection_json FROM context_deliveries WHERE id=?1",
-            [context.delivery_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let original_json = lifecycle(&f, &context).seed.selection.clone();
     let preview = f
         .store
         .try_native_assistant_context_read(&target, &f.keys[0], &endpoint)
@@ -566,17 +558,15 @@ fn update_recovery_is_metadata_only_and_distinguishes_zero_io_from_possible_expo
                 .try_native_assistant_begun_update_read(&export)
                 .unwrap();
             drop(read);
-            let writer = f.controlled_conversation_writer(0);
-            let c = f.store.connection_with_authority(&writer).unwrap();
-            c.execute("UPDATE native_assistant_context_updates SET export_expires_at=1 WHERE delivery_id=?1",[update.delivery_id()]).changed();
-            drop(c);
-            drop(writer);
-        } else {
-            let expires:i64=f.store.connection().unwrap().query_row("SELECT prepared_expires_at FROM native_assistant_context_updates WHERE delivery_id=?1",[update.delivery_id()],|r|r.get(0)).unwrap();
-            while crate::now() < expires {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
         }
+        // The committed deadline is immutable. Only the clock reaches it.
+        let row = updates(&f, &context).pop().unwrap();
+        assert_eq!(row.id, update.delivery_id());
+        assert_eq!(row.exporting.is_some(), started);
+        let expires = row.exporting.unwrap_or(row.seed.expires);
+        let clock = crate::test_clock::Clock::at(expires - 1);
+        assert_eq!(f.store.recover_native_assistant_providers(1).unwrap(), 0);
+        clock.set(expires);
         assert_eq!(f.store.recover_native_assistant_providers(1).unwrap(), 1);
         assert_eq!(f.store.recover_native_assistant_providers(1).unwrap(), 0);
         assert_eq!(
@@ -849,7 +839,9 @@ fn update_prebegin_retry_preserves_original_cutoff_and_stops_after_one_export() 
         .try_native_assistant_update_read(&update, &applied)
         .is_err());
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), once);
-    assert_eq!(f.count("native_assistant_context_updates"), 1);
+    let recorded = updates(&f, &context);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].id, update.delivery_id());
     let ack = export.acknowledged(&json).unwrap();
     drop(read);
     f.store

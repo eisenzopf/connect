@@ -114,8 +114,18 @@ pub(crate) fn authorize(
             conversation_id,
             call_id,
             ..
+        }
+        | Operation::CallRelease {
+            conversation_id,
+            call_id,
+            ..
         } => Some((conversation_id, call_id, ContentKind::Call)),
         Operation::SipEnd {
+            conversation_id,
+            sip_leg_id,
+            ..
+        }
+        | Operation::SipRelease {
             conversation_id,
             sip_leg_id,
             ..

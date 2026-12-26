@@ -306,10 +306,7 @@ fn handoff_read_cannot_take_an_unrelated_consultations_held_remote() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     let identity = f.store.revalidate(&f.keys[3]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -337,20 +334,15 @@ fn handoff_read_cannot_take_an_unrelated_consultations_held_remote() {
         incoming,
     ];
     assert!(f.store.try_native_handoff_read(&origin, &scene).is_err());
-    assert_eq!(f.count("native_consultation_attempts"), 1);
+    assert_eq!(f.count("issued_native_consultations"), 1);
+    assert_eq!(f.count("native_handoffs"), 0);
 }
 #[test]
 fn handoff_private_candidate_can_be_the_outgoing_observer_without_lending_private_publication() {
     for disposition in [OutgoingDisposition::Observe, OutgoingDisposition::Leave] {
         let (f, public, candidate, private, _, receipt) =
             consultation_audiences::established_fixture();
-        f.store
-            .record_native_consultation_decoded(&receipt)
-            .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         add_policy(&f, 0);
         add_policy(&f, 2);
         let selected = vec![candidate.clone(), public[1].clone(), public[0].clone()];
@@ -359,9 +351,17 @@ fn handoff_private_candidate_can_be_the_outgoing_observer_without_lending_privat
         command
             .payload_extensions
             .insert("consultation_record_id".into(), json!(private.record_id()));
+        // Silence is no failure, but nobody takes over a caller unheard. The
+        // same request is accepted once the consultant was heard.
+        let admit = || {
+            f.store
+                .admit_transition_command(&f.keys[0], command.clone())
+        };
+        assert_eq!(admit().unwrap_err().code, "not-ready");
         f.store
-            .admit_transition_command(&f.keys[0], command.clone())
+            .record_native_consultation_decoded(&receipt)
             .unwrap();
+        admit().unwrap();
         let origin = f.store.native_handoff_origin(&f.keys[0], command).unwrap();
         let scene = vec![
             public[0].clone(),
@@ -393,10 +393,7 @@ fn handoff_read_requires_its_own_private_reference_and_preserves_private_ai_hist
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         add_policy(&f, 0);
         add_policy(&f, 2);
         let selected = vec![public[0].clone(), public[1].clone(), candidate.clone()];
@@ -457,10 +454,7 @@ fn handoff_private_reference_can_select_a_separate_public_target_in_the_original
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
     f.engage_session();
@@ -538,10 +532,7 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
     // The generic consultation fixture also has another unselected public
@@ -573,6 +564,38 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
         owner.admit_sources(&signer, &stale).err().unwrap().code,
         "conflict"
     );
+    // The same signer with a credential that does not reach one of the
+    // people is refused, and a stale revision does not change that answer:
+    // the state of the call is told only to someone who may ask.
+    let everyone: Vec<String> = f
+        .keys
+        .iter()
+        .map(|key| f.store.revalidate(key).unwrap().identity_id)
+        .collect();
+    let mut narrowed_refusals = 0;
+    for unreachable in &everyone {
+        if unreachable == &signer.identity_id {
+            continue;
+        }
+        let mut narrowed = signer.clone();
+        narrowed.scope.recipients = everyone
+            .iter()
+            .filter(|identity| *identity != unreachable)
+            .cloned()
+            .collect();
+        if owner.admit_sources(&narrowed, &valid).is_ok() {
+            continue;
+        }
+        narrowed_refusals += 1;
+        for request in [&valid, &stale] {
+            assert_eq!(
+                owner.admit_sources(&narrowed, request).err().unwrap().code,
+                "forbidden",
+                "without {unreachable}"
+            );
+        }
+    }
+    assert!(narrowed_refusals >= 2, "{narrowed_refusals}");
     let foreign = f.store.revalidate(&f.keys[2]).unwrap();
     assert_eq!(
         owner.admit_sources(&foreign, &valid).err().unwrap().code,
@@ -602,9 +625,18 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
         .store
         .owned_native_handoff_origin(&f.keys[0], command.clone(), &wait)
         .unwrap();
-    let binding: String = f.store.connection().unwrap().query_row(
-        "SELECT id FROM operation_observations WHERE operation_record_id=?1 AND source='native-session-owner-admission'",
-        [origin.record_id()], |row| row.get(0)).unwrap();
+    // The owner's binding is kept with the original, under its own record ID.
+    let binding: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT source_event_id FROM handoff_admissions
+             WHERE operation_record_id=?1 AND source='native-session-owner-admission'",
+            [origin.record_id()],
+            |row| row.get(0),
+        )
+        .unwrap();
     let recover = || {
         f.store
             .execute_operation_action(
@@ -691,10 +723,7 @@ fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() 
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
     f.retire_offer(&public[2]);

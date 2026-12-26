@@ -184,6 +184,7 @@ fn reserve(c: &Connection, store: &Store, record: &str, target: &str) -> Result<
         ));
     }
     c.execute("INSERT INTO native_data_writes(operation_record_id,target_record_id,runtime_epoch) VALUES(?1,?2,?3)", params![record,target,store.runtime_epoch()]).map_err(|_|Error::storage())?;
+    crate::operations::budget::promised(c, 1)?;
     Ok(())
 }
 fn finish(
@@ -222,7 +223,8 @@ fn finish(
     };
     // Consume precisely this reservation before inserting its one owner-only
     // journal fact. Both changes roll back together on storage refusal.
-    c.execute("UPDATE native_data_writes SET disposition=?3,provenance=?4,observed_at=?5,journal_id=?6 WHERE operation_record_id=?1 AND target_record_id=?2 AND disposition IS NULL", params![record,target,disposition.as_str(),if provenance==WriteProvenance::LocalWriter {"local_writer"} else {"runtime_recovery"},observed_at,event]).map_err(|_|Error::storage())?;
+    let settled = c.execute("UPDATE native_data_writes SET disposition=?3,provenance=?4,observed_at=?5,journal_id=?6 WHERE operation_record_id=?1 AND target_record_id=?2 AND disposition IS NULL", params![record,target,disposition.as_str(),if provenance==WriteProvenance::LocalWriter {"local_writer"} else {"runtime_recovery"},observed_at,event]).map_err(|_|Error::storage())?;
+    crate::operations::budget::promised(c, -i64::try_from(settled).map_err(|_| Error::storage())?)?;
     if !crate::conversations::capacity(c, 1, 0, store)? {
         return Err(Error::new(
             "capacity-exceeded",

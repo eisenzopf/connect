@@ -5,6 +5,7 @@ use crate::{NativeConsultationRead, NativeConsultationSelection};
 use execution::consultation::{completion, issued, Issued};
 use std::sync::Weak;
 mod preparation;
+pub(super) use preparation::preflight_stopped;
 pub(crate) use preparation::settle_after_provider_closed;
 pub use preparation::NativeConsultationPreparation;
 
@@ -19,6 +20,7 @@ pub struct NativeConsultationLease {
 }
 pub struct NativeConsultationAttempt {
     lease: NativeConsultationLease,
+    reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 pub struct NativeConsultationApplied {
     owner: Weak<crate::InstallationOwnership>,
@@ -29,6 +31,7 @@ pub struct NativeConsultationApplied {
     hash: String,
     observation: String,
     metadata: connect_protocol::native_audience::AudienceMetadata,
+    _reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 impl std::fmt::Debug for NativeConsultationLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -61,6 +64,17 @@ impl NativeConsultationLease {
     }
 }
 impl NativeConsultationAttempt {
+    pub(crate) fn proof(&self) -> execution::NotApplied<'_> {
+        let origin = &self.lease.selection.origin;
+        execution::NotApplied {
+            owner: &origin.owner,
+            runtime: &origin.runtime,
+            record: &origin.record,
+            attempt: &self.lease.attempt,
+            effect: &self.lease.effect,
+            digest: &self.lease.hash,
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at
     }
@@ -123,6 +137,7 @@ impl NativeConsultationAttempt {
             hash: self.lease.hash,
             observation: encoded,
             metadata,
+            _reporter: self.reporter,
         })
     }
 }
@@ -154,6 +169,73 @@ fn bound(c: &Connection, store: &Store, lease: &NativeConsultationLease) -> Resu
         return Err(Error::forbidden());
     }
     Ok(row)
+}
+/// The device to be switched in is the one that was prepared for exactly this
+/// consultation, and its writer confirmed that it was muted. Behind it is a
+/// person, or an assistant that has its private context.
+fn require_prepared_candidate(
+    c: &Connection,
+    store: &Store,
+    row: &rows::Saved,
+    selection: &str,
+) -> Result<()> {
+    let record = &row.record.record_id;
+    let session = row.record.session_id.as_deref();
+    let session = session.ok_or_else(Error::storage)?;
+    let (candidate, audience, sip) =
+        execution::consultation::ready_candidate(c, record, selection)?;
+    let (human, ai) = crate::connection_control::private_consultation::active::candidate_kind(
+        c, store, record, &candidate,
+    )?;
+    if !human && !ai {
+        return Err(Error::new(
+            "unsupported-consultant",
+            "Only a person or an assistant can be consulted in private",
+        ));
+    }
+    if !human && !crate::private_provider::ready(c, store, record, selection, &audience)? {
+        return Err(Error::new(
+            "not-ready",
+            "The assistant has no private context yet",
+        ));
+    }
+    if sip {
+        return Ok(());
+    }
+    // A Session lifetime becomes Ready only after the writer confirms its
+    // private mute. A command-owned offer has its own evidence.
+    if let Some(live) = crate::peer_authority::held_connection(c, session, &candidate)? {
+        return if live.private_parent()? == Some(record.as_str()) {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        };
+    }
+    let media = super::native_command::capture(c, &candidate)?.ok_or_else(Error::forbidden)?;
+    let command = super::native_command::get(c, &media.parent)?.ok_or_else(Error::forbidden)?;
+    let offered = matches!(
+        command.base.source,
+        super::native_command::Source::Offer { .. }
+    );
+    let muted = command.record.result.as_ref().is_some_and(|value| {
+        let private = &value["private_consultation"];
+        private["profile"] == "connect-private-audio-v1"
+            && private["operation_record_id"] == *record
+            && private["prepared_muted"] == true
+    });
+    if command.record.state != OperationState::Completed
+        || command.retired
+        || !offered
+        || command.base.connection != candidate
+        || command.base.session != session
+        || command.base.runtime != store.runtime_epoch()
+        || media.runtime.as_deref() != Some(store.runtime_epoch())
+        || command.base.generation != media.generation
+        || !muted
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(())
 }
 fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
     if !crate::conversations::capacity(c, 1, 0, store)? {
@@ -202,7 +284,14 @@ pub(super) fn recovery_disposition(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<RecoveryDisposition>> {
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::runtime_membership::topology::attempts::reporter::awaited(
+            c,
+            &row.record.record_id,
+        )?
+        || super::private_execution::provider_ending(c, store, &row.record.record_id)?
+    {
         return Ok(None);
     }
     let (started,runtime):(bool,String)=c.query_row("SELECT started,runtime_epoch FROM issued_native_consultations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
@@ -228,23 +317,86 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
     } else {
         OperationState::Failed
     };
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(row.record.state),
         "UPDATE operations SET state=?2 WHERE record_id=?1",
         params![row.record.record_id, next.as_str()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     touch(c, &row.record.record_id, store)?;
     workers::invalidate(c, &row.record.record_id)?;
     Ok(true)
 }
+/// The result of a consultation whose switch is in the journal and whose
+/// completion never got there. The Session's own revision did not change.
+pub(crate) fn switched_result(
+    c: &Connection,
+    row: &rows::Saved,
+) -> Result<Option<serde_json::Value>> {
+    let record = &row.record;
+    if record.command_type != "session.consult"
+        || !execution::physical(c, &record.record_id)?.is_some_and(|p| p.switched)
+    {
+        return Ok(None);
+    }
+    let issued = issued(c, &record.record_id)?.ok_or_else(Error::storage)?;
+    let binding = completion(c, row, &issued)?;
+    let revision = super::consultation_source::effective_revision(c, row)?;
+    completed(
+        record,
+        &issued.plan.selection,
+        binding.candidate,
+        revision,
+        true,
+    )
+    .map(Some)
+}
+
+/// Whether a check of people says that they are all still there. `forbidden`
+/// says that somebody is gone, and so does `unauthorized`, the answer for a
+/// credential that was revoked or has expired. Any other refusal says nothing
+/// about them and goes back to the caller.
+fn still_there<T>(checked: Result<T>) -> Result<bool> {
+    match checked {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Who is in the consultation, as its result names them.
+fn completed(
+    record: &OperationRecord,
+    selection: &str,
+    candidate: String,
+    session_revision: u64,
+    with_remote: bool,
+) -> Result<serde_json::Value> {
+    let mut retained = vec![record.connection_id.clone().ok_or_else(Error::storage)?];
+    if with_remote {
+        let selected: serde_json::Value =
+            serde_json::from_str(selection).map_err(|_| Error::storage())?;
+        let remote = selected["remote"]["connection_id"].as_str();
+        retained.push(remote.ok_or_else(Error::storage)?.into());
+    }
+    retained.sort();
+    serde_json::to_value(TransitionCompletion {
+        retained_connection_ids: retained,
+        admitted_connection_ids: vec![candidate],
+        retired_connection_ids: vec![],
+        session_revision,
+        conversation_revision: None,
+    })
+    .map_err(|_| Error::storage())
+}
 impl Store {
-    /// Complete only after captured decoded media and exact private preparation.
-    /// AI additionally requires independently captured fresh provider context;
-    /// Participant/Endpoint labels cannot manufacture initialization readiness.
+    /// A consultation is complete once its media switch is recorded. The begin
+    /// checked who and what is switched in, and Core switched exactly that, so
+    /// nothing that happened to the people since then can refuse this.
     pub fn complete_native_consultation(
         &self,
         receipt: &NativeConsultationApplied,
-    ) -> Result<Option<OperationRecord>> {
+    ) -> Result<OperationRecord> {
         let owner = self.require_runtime_owner()?;
         if receipt.runtime != self.runtime_epoch()
             || !receipt
@@ -293,11 +445,14 @@ impl Store {
         let selection = &issued.plan.selection;
         let audience = &binding.audience;
         if row.record.state == OperationState::Completed {
-            if crate::runtime_membership::topology::settled(&tx, &receipt.record)?.is_none() {
+            // Completed in its own time, or already settled from its switch.
+            if crate::runtime_membership::topology::settled(&tx, &receipt.record)?.is_none()
+                && row.record.result.is_none()
+            {
                 return Err(Error::forbidden());
             }
             tx.commit().map_err(|_| Error::storage())?;
-            return Ok(Some(row.record));
+            return Ok(row.record);
         }
         let tx = connect_durable::MovementTransaction::new(tx);
         if !matches!(
@@ -306,98 +461,87 @@ impl Store {
         ) {
             return Err(conflict());
         }
-        if binding.returned {
-            return Err(conflict());
-        }
-        let context = crate::connection_control::private_consultation::active::validate(
-            self,
-            &tx,
-            &receipt.record,
-            selection,
-            audience,
-        )?;
-        let (human, _) = crate::connection_control::private_consultation::active::candidate_kind(
-            &tx,
-            self,
-            &receipt.record,
-            &context.candidate,
-        )?;
-        if !human
-            && !crate::private_provider::ready(&tx, self, &receipt.record, selection, audience)?
-        {
-            return Ok(None);
-        }
-        if context.candidate != binding.candidate {
-            return Err(Error::forbidden());
-        }
-        if !binding.sip {
-            // The validated selection above binds the exact incarnation. A
-            // Session lifetime becomes Ready only after the writer confirms
-            // its private mute. A command-owned offer has its own evidence.
-            if let Some(live) =
-                crate::peer_authority::held_connection(&tx, &context.session, &context.candidate)?
-            {
-                if live.private_parent()? != Some(receipt.record.as_str()) {
-                    return Err(Error::forbidden());
-                }
-            } else {
-                let media = super::native_command::capture(&tx, &context.candidate)?
-                    .ok_or_else(Error::forbidden)?;
-                let command =
-                    super::native_command::get(&tx, &media.parent)?.ok_or_else(Error::forbidden)?;
-                let prepared = command.record.state == OperationState::Completed
-                    && !command.retired
-                    && matches!(
-                        command.base.source,
-                        super::native_command::Source::Offer { .. }
-                    )
-                    && command.base.connection == context.candidate
-                    && command.base.session == context.session
-                    && command.base.runtime == self.runtime_epoch()
-                    && media.runtime.as_deref() == Some(self.runtime_epoch())
-                    && command.base.generation == media.generation
-                    && command.record.result.as_ref().is_some_and(|value| {
-                        let private = &value["private_consultation"];
-                        private["profile"] == "connect-private-audio-v1"
-                            && private["operation_record_id"] == receipt.record
-                            && private["prepared_muted"] == true
-                    });
-                if !prepared {
-                    return Err(Error::forbidden());
-                }
-            }
-        }
+        // The customer may leave, or lose access, after the switch. The result
+        // then doesn't retain them. If one of the pair is gone, the server gives
+        // the call back, which is recorded on its own.
+        use crate::connection_control::private_consultation::active;
+        // A phone roster that is just changing refuses too, and says nothing
+        // about the customer. Such a refusal goes back, and the caller completes
+        // the consultation from its recorded switch, with the customer.
+        let current = still_there::<active::Established>;
+        let record = &receipt.record;
+        let departed = !current(active::validate(self, &tx, record, selection, audience))?
+            && current(active::validate_pair(
+                self, &tx, record, selection, audience,
+            ))?;
         let base_revision = super::consultation_source::effective_revision(&tx, &row)?;
         let session_revision = base_revision
             .checked_add(1)
             .filter(|n| *n < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
-        let mut retained = vec![context.primary, context.remote];
-        retained.sort();
-        let completion = TransitionCompletion {
-            retained_connection_ids: retained,
-            admitted_connection_ids: vec![context.candidate],
-            retired_connection_ids: vec![],
+        let result = completed(
+            &row.record,
+            selection,
+            binding.candidate,
             session_revision,
-            conversation_revision: None,
-        };
+            !departed,
+        )?;
         let pending = self.stage_confirmed_topology(
             &tx,
             &row.record,
             &row.owner,
             base_revision,
             None,
-            Some((
-                &row.digest,
-                serde_json::to_value(completion).map_err(|_| Error::storage())?,
-            )),
+            Some((&row.digest, result)),
         )?;
         let result = pending.result(row.record, &row.owner, &row.digest)?;
         pending.commit(tx, || {})?;
-        Ok(Some(result))
+        Ok(result)
     }
-    /// Actual sealed-handle failure after audience application preserves known
-    /// effect confirmation and fences the unfinished engagement as unknown.
+    /// The ordinary completion was refused for good. The switch is recorded all
+    /// the same, so the consultation is completed from that record. The Session
+    /// keeps its revision.
+    pub fn settle_switched_consultation(
+        &self,
+        receipt: &NativeConsultationApplied,
+    ) -> Result<OperationRecord> {
+        let owner = self.require_runtime_owner()?;
+        if receipt.runtime != self.runtime_epoch()
+            || !receipt
+                .owner
+                .upgrade()
+                .is_some_and(|p| Arc::ptr_eq(&owner, &p))
+            || !owner.current()
+        {
+            return Err(Error::forbidden());
+        }
+        let held = self.stable_authority(
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            || {
+                let c = self.try_connection()?;
+                admission::mutation_row_scopes(&rows::by_record(&c, &receipt.record)?)
+            },
+        )?;
+        let mut c = self.connection_with_authority(&held)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let mut row = rows::by_record(&tx, &receipt.record)?;
+        admission::require_row(self, &held, &row)?;
+        receipt.issued(&tx, true)?;
+        if row.record.state.terminal() {
+            return Ok(row.record);
+        }
+        if !super::native_control::completing(&tx, &receipt.record)? {
+            return Err(conflict());
+        }
+        let pending = super::native_control::settle(self, &tx, &row, None, None)?;
+        pending.apply_to(&mut row)?;
+        pending.commit(self, tx, || Ok(()))?;
+        Ok(row.record)
+    }
+    /// The talk ended, or lost its audio, after its recorded switch. That and
+    /// its reason are recorded beside the consultation, which stays completed.
     pub fn record_native_consultation_interrupted(
         &self,
         receipt: &NativeConsultationApplied,
@@ -470,8 +614,8 @@ impl Store {
         execution::commit(self, tx, pending)
     }
     /// Trusted runtime calls only after the actual sealed Core consultation
-    /// handle reports decoded candidate audio. This is historical progress,
-    /// not provider readiness or permission to complete/execute a transition.
+    /// handle reports decoded candidate audio. It changes nobody's operation. A
+    /// handoff out of this consultation needs it.
     pub fn record_native_consultation_decoded(
         &self,
         receipt: &NativeConsultationApplied,
@@ -735,6 +879,7 @@ impl Store {
             lease.record_id(),
             &lease.selection_json,
         )?;
+        require_prepared_candidate(&tx, self, &row, &lease.selection_json)?;
         if row.record.state != OperationState::Preparing {
             return Err(conflict());
         }
@@ -750,12 +895,18 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
+        let reporter = crate::runtime_membership::topology::attempts::reporter::take(
+            &self.require_runtime_owner()?,
+            lease.record_id(),
+        )?;
+        let handed_out = execution::hand_out(&tx, lease.record_id())?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
-        Ok((NativeConsultationAttempt { lease }, read))
+        handed_out.done()?;
+        Ok((NativeConsultationAttempt { lease, reporter }, read))
     }
     /// An engine error after attempt admission is uncertainty, never permission
     /// to call Core again. The caller drops its bounded IO readers first.
@@ -805,6 +956,15 @@ impl Store {
             return execution::commit(self, tx, Some(pending));
         }
         Err(Error::storage())
+    }
+    /// The media engine was never entered for this attempt, or refused it before
+    /// its first effect. Everybody is heard as before, and the consultant's leg
+    /// is over.
+    pub fn record_native_consultation_not_applied(
+        &self,
+        attempt: &NativeConsultationAttempt,
+    ) -> Result<()> {
+        self.record_private_switch_not_applied(attempt.proof())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.
@@ -866,5 +1026,28 @@ impl Store {
         let result = rows::by_record(&tx, &receipt.record)?.record;
         execution::commit(self, tx, pending)?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phone roster that is just changing, a busy Store and a storage fault
+    /// say nothing about who is there. `forbidden` and `unauthorized` do.
+    #[test]
+    fn only_forbidden_and_unauthorized_say_that_somebody_is_gone() {
+        assert_eq!(still_there(Ok(())), Ok(true));
+        assert_eq!(still_there::<()>(Err(Error::forbidden())), Ok(false));
+        assert_eq!(still_there::<()>(Err(Error::unauthorized())), Ok(false));
+        for other in [
+            Error::new("authority-unavailable", "SIP audience source set changed"),
+            Error::new("authority-busy", "busy"),
+            Error::new("storage-unavailable", "storage"),
+            Error::storage(),
+            conflict(),
+        ] {
+            assert_eq!(still_there::<()>(Err(other.clone())), Err(other));
+        }
     }
 }

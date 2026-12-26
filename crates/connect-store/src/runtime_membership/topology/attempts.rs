@@ -5,6 +5,7 @@ pub(crate) mod control;
 pub(crate) mod media;
 pub(crate) mod occupancy;
 pub(crate) mod receivers;
+pub(crate) mod reporter;
 use super::*;
 use crate::transitions::native_command;
 use crate::{InstallationOwnership, OperationStateChange};
@@ -35,6 +36,7 @@ struct Ledger {
     media: RwLock<media::Index>,
     controls: RwLock<control::State>,
     commands: native_command::Index,
+    reporters: reporter::Reporters,
 }
 
 // Reserving a physical handoff permanently takes the Session out of the
@@ -131,6 +133,27 @@ struct Attempt {
     progress: Progress,
     at: i64,
     events: Vec<String>,
+}
+
+/// Everyone this handoff leaves out of its audience. No new grant lets them
+/// hear anyone in it. A grant from before must end with this same commit, or
+/// it comes back to life when a later private consultation returns.
+fn outside(binding: &Binding) -> Result<Vec<String>> {
+    let plan: serde_json::Value = serde_json::from_str(&binding.plan).map_err(err)?;
+    let slots: Vec<serde_json::Value> = serde_json::from_str(&binding.selection).map_err(err)?;
+    let audience = plan["private_connections"]
+        .as_array()
+        .ok_or_else(Error::storage)?;
+    slots
+        .iter()
+        .filter(|slot| !audience.contains(&slot["runtime_connection_id"]))
+        .map(|slot| {
+            slot["connection_id"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(Error::storage)
+        })
+        .collect()
 }
 
 impl Evidence {
@@ -288,7 +311,10 @@ impl Evidence {
             || prior.session != p.session
             || before.is_some_and(|v| {
                 v.progress.revision > p.previous
-                    || (p.state != OperationState::Unknown && v.progress.revision != p.previous)
+                    // The report can follow a cancellation or the final
+                    // `unknown`. `State::validates` checks its exact revision.
+                    || (!matches!(self.step, Step::Applied { .. })
+                        && v.progress.revision != p.previous)
             })
         {
             return Err(Error::storage());
@@ -449,7 +475,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
     }
     commands.restore_budget(owner)?;
     controls.restore_budget(owner);
-    private.install(owner, signer.clone());
+    private.install(owner, signer.clone())?;
     let _ = index.set(Ledger {
         commands,
         signer,
@@ -457,6 +483,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         receivers: RwLock::new(receivers),
         media: RwLock::new(media),
         controls: RwLock::new(controls),
+        reporters: reporter::Reporters::default(),
     });
     Ok(())
 }
@@ -529,6 +556,9 @@ pub(crate) fn project(
         EffectState::Prepared
     } else if record.state == OperationState::Unknown {
         EffectState::Unknown
+    } else if record.state.terminal() {
+        // Submitted, and proved to have changed nothing.
+        EffectState::Failed
     } else {
         EffectState::Submitting
     };
@@ -561,14 +591,15 @@ pub(crate) fn project(
 pub(crate) fn recovery_worker(c: &Connection, id: &str) -> Result<()> {
     let Some(a) = get(c, id)? else { return Ok(()) };
     let b = &a.binding;
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(OperationState::Accepted),
         "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
                   worker_generation=1,worker_runtime=?4,worker_cleanup=0
                WHERE record_id=?1 AND command_type='session.handoff' AND state='accepted'
                  AND lease_owner IS NULL AND worker_generation=0",
         params![id, b.attempt, b.until, b.worker],
-    )
-    .map_err(err)?;
+    )?;
     Ok(())
 }
 
@@ -689,6 +720,7 @@ pub(super) fn install(db: &Connection) -> Result<()> {
                      WHEN connect_handoff_field_v1(record_id,'started')=0 THEN
                           CASE WHEN state IN ('failed','cancelled') THEN 'cancelled' ELSE 'prepared' END
                      WHEN state='unknown' THEN 'unknown'
+                     WHEN state IN ('failed','cancelled') THEN 'failed'
                      ELSE 'submitting' END,
                 connect_handoff_field_v1(record_id,'started'),
                 connect_handoff_field_v1(record_id,'started'),NULL,NULL
@@ -799,6 +831,13 @@ pub(crate) fn stage(
             matches!(&env.data.step, Step::Reserve(_)),
             consultation.as_deref(),
         )?;
+    }
+    if matches!(&env.data.step, Step::Applied { .. }) {
+        for bystander in outside(&next.binding)? {
+            store
+                .authority_writer_boundary
+                .stage_outside_audience(&bystander)?;
+        }
     }
     store
         .authority_writer_boundary

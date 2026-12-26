@@ -178,6 +178,32 @@ pub(super) fn scopes_for_admission(
     intent: &Intent,
     recover_due: bool,
 ) -> Result<Vec<AuthorityScope>> {
+    let mut scopes = command_scopes(store, c, actor, device, key, intent, recover_due)?;
+    if intent.is_ice_restart() {
+        // The restart reads the media of its connection under this admission.
+        // One that arrived by a device move also depends on what the move was
+        // admitted with, which the command itself does not name.
+        let origins = store.session_origins(&intent.conversation_id, &intent.session_id)?;
+        if let Some(admitted) = origins
+            .iter()
+            .find(|origin| origin.connection_id() == intent.connection_id)
+            .and_then(|origin| origin.session_scopes())
+        {
+            scopes.extend(admitted.iter().cloned());
+            return AuthorityScope::merged(&scopes);
+        }
+    }
+    Ok(scopes)
+}
+fn command_scopes(
+    store: &Store,
+    c: &Connection,
+    actor: &crate::Actor,
+    device: &str,
+    key: &str,
+    intent: &Intent,
+    recover_due: bool,
+) -> Result<Vec<AuthorityScope>> {
     if intent.command == connect_protocol::native_streams::Command::Reconcile {
         return Err(Error::forbidden());
     }
@@ -399,6 +425,28 @@ fn dtmf_scene_scopes(
         .map(|id| AuthorityScope::identity(id, AuthorityMode::Read))
         .collect::<Result<Vec<_>>>()?;
     scopes.extend(store.telephone_scene_scopes(c, &intent.conversation_id, &intent.session_id)?);
+    // A member may have moved to a telephone inside the running Session. The
+    // account behind it is named by that member's verified endpoint.
+    if let Some(owner) = crate::operations::application::installed(c) {
+        let limit = store.limits().connections;
+        let mut accounts = std::collections::BTreeSet::new();
+        for id in &ids {
+            for endpoint in owner.resources.participant_endpoints(id, limit)? {
+                if endpoint.verified() && endpoint.transport.as_str() == "telephone" {
+                    accounts.insert(endpoint.route_owner);
+                }
+            }
+        }
+        if accounts.len() > limit {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "DTMF scene exceeds its bounded profile",
+            ));
+        }
+        for id in &accounts {
+            scopes.push(AuthorityScope::identity(id, AuthorityMode::Read)?);
+        }
+    }
     AuthorityScope::merged(&scopes)
 }
 impl Store {

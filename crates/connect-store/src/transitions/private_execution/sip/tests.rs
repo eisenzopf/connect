@@ -1,6 +1,8 @@
 use super::*;
 use connect_protocol::{membership::MemberView, provisioning::IdentityKind, session_control};
 
+mod custody;
+
 fn member(id: &str) -> MemberView {
     MemberView {
         participant_id: id.into(),
@@ -54,6 +56,7 @@ fn invitation() -> Start {
         route_reference: "route".into(),
         sip_authority: "example.org".into(),
         timeout_seconds: 30,
+        release_unanswered: false,
     };
     let (digest, intent) = crate::transitions::digest(
         &json!({"parent":source.parent,"target":"phone","policy":policy}),
@@ -89,6 +92,8 @@ fn invitation() -> Start {
             runtime: "boot".into(),
             origin,
         }),
+        ring_limit: None,
+        copy: None,
     }
 }
 fn apply(state: &mut State, action: Action) -> Result<Fact> {
@@ -502,6 +507,7 @@ fn mounted_return_roster_rejects_an_omitted_live_phone_without_sql() {
             &[],
             ["primary".into(), "held".into()],
             Some("partner"),
+            false,
         )
     };
     native_only("pure-native").unwrap();

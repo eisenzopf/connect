@@ -7,6 +7,7 @@ mod auth_refresh;
 pub(super) mod native_media;
 mod native_queue;
 mod owned_signaling;
+pub(super) mod public_audio_preparation;
 mod public_audio_subscription;
 mod replacement_allocation;
 mod sdk_administration;
@@ -78,6 +79,7 @@ fn canonical_cursor_facts_bind_outer_resources_to_the_authoritative_journal_even
 #[derive(Clone, Copy)]
 pub(super) enum Fault {
     PublicAudioSubscription(bool),
+    PublicAudioPreparation(public_audio_preparation::Case),
     SdkWorker(sdk_worker::Traffic),
     SessionEnd(session_end::Case),
     SdkRaw,
@@ -170,6 +172,12 @@ pub(super) async fn controlled(
             .await;
             connection.closed().await;
             server.close(0u32.into(), b"public audio subscription fixture complete");
+            return;
+        }
+        if let Fault::PublicAudioPreparation(case) = fault {
+            public_audio_preparation::emit(case, request, &mut writer, &mut reader, &signer).await;
+            connection.closed().await;
+            server.close(0u32.into(), b"public audio preparation fixture complete");
             return;
         }
         if let Fault::NativeVideoRecovery(loss) = fault {

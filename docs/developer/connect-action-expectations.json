@@ -1,15 +1,15 @@
 {
   "format": "connect/action-expectations/1",
   "model_table_sha256": "13450133ef845001fc74caab8697d33268d882a0b946be39469fb5f46c3ac721",
-  "yaml_sha256": "ed81bd00c6c41708c9a178cbad2beea648b0dde3bbc585a1a31ff5acb2a5a186",
+  "yaml_sha256": "36da16a907d8cfd8255d07483da3b942b6f4bc794c74277f54f183bf7d797e66",
   "sdk_revision": 7,
   "actions": {
     "Conversation.open": {
       "contract": [
-        "contracts/connect-control-v1.md:204",
+        "contracts/connect-control-v1.md:219",
         "contracts/openapi-canonical-http.json:2436",
-        "contracts/connect-uctp.md:437",
-        "contracts/connect-events.md:11",
+        "contracts/connect-uctp.md:461",
+        "contracts/connect-events.md:14",
         "contracts/connect-operations.md:70"
       ],
       "rules": [
@@ -32,10 +32,10 @@
     },
     "Conversation.continue": {
       "contract": [
-        "contracts/connect-control-v1.md:204",
-        "contracts/connect-uctp.md:216",
-        "contracts/connect-uctp.md:218",
-        "contracts/connect-transitions.md:131"
+        "contracts/connect-control-v1.md:219",
+        "contracts/connect-uctp.md:240",
+        "contracts/connect-uctp.md:242",
+        "contracts/connect-transitions.md:150"
       ],
       "rules": [],
       "boundary": "Continuation has no command of its own. Later Messages and Sessions use their own rules.",
@@ -60,9 +60,9 @@
     "Conversation.resume": {
       "contract": [
         "contracts/connect-events.md:7",
-        "contracts/connect-events.md:13",
-        "contracts/connect-events.md:20",
-        "contracts/connect-audiences.md:42"
+        "contracts/connect-events.md:16",
+        "contracts/connect-events.md:28",
+        "contracts/connect-audiences.md:52"
       ],
       "rules": [],
       "boundary": "Snapshot and cursor catch-up are read paths. Resume grants no right to reopen or expand access.",
@@ -87,7 +87,7 @@
     "Conversation.close": {
       "contract": [
         "contracts/uctp-gate-6-requirements.json:4347",
-        "contracts/connect-uctp.md:437",
+        "contracts/connect-uctp.md:461",
         "contracts/openapi-events.json:2524",
         "contracts/connect-uctp.md:80",
         "contracts/sdk-gate-6-api.json:451"
@@ -118,9 +118,9 @@
     },
     "Message.send": {
       "contract": [
-        "contracts/connect-audiences.md:23",
-        "contracts/connect-events.md:11",
-        "contracts/connect-operations.md:133",
+        "contracts/connect-audiences.md:33",
+        "contracts/connect-events.md:14",
+        "contracts/connect-operations.md:193",
         "contracts/connect-operations.md:70"
       ],
       "rules": [
@@ -144,10 +144,10 @@
     },
     "Message.receive": {
       "contract": [
-        "contracts/connect-uctp.md:199",
-        "contracts/connect-events.md:20",
-        "contracts/connect-audiences.md:34",
-        "contracts/connect-audiences.md:42",
+        "contracts/connect-uctp.md:223",
+        "contracts/connect-events.md:28",
+        "contracts/connect-audiences.md:44",
+        "contracts/connect-audiences.md:52",
         "contracts/openapi-attachments.json:106",
         "contracts/sdk-gate-6-api.json:452",
         "contracts/sdk-gate-6-api.json:453"
@@ -182,8 +182,8 @@
     },
     "Session.start": {
       "contract": [
-        "contracts/connect-events.md:28",
-        "contracts/connect-events.md:39",
+        "contracts/connect-events.md:63",
+        "contracts/connect-events.md:95",
         "contracts/openapi-canonical-http.json:604",
         "contracts/openapi-canonical-http.json:638",
         "contracts/connect-uctp.md:95"
@@ -226,7 +226,7 @@
     },
     "Session.upgrade": {
       "contract": [
-        "contracts/connect-uctp.md:229",
+        "contracts/connect-uctp.md:253",
         "contracts/sdk-gate-6-api.json:440",
         "contracts/openapi-canonical-http.json:260",
         "contracts/openapi-canonical-http.json:267"
@@ -257,7 +257,7 @@
     },
     "Session.end": {
       "contract": [
-        "contracts/connect-transitions.md:131",
+        "contracts/connect-transitions.md:150",
         "contracts/openapi-canonical-http.json:613",
         "contracts/openapi-canonical-http.json:620",
         "contracts/connect-records.md:3"
@@ -290,8 +290,8 @@
     "Participant.join": {
       "contract": [
         "contracts/connect-audiences.md:8",
-        "contracts/connect-uctp.md:219",
-        "contracts/connect-events.md:98",
+        "contracts/connect-uctp.md:243",
+        "contracts/connect-events.md:160",
         "contracts/openapi-canonical-http.json:645"
       ],
       "rules": [
@@ -325,9 +325,9 @@
     "Participant.leave": {
       "contract": [
         "contracts/connect-audiences.md:9",
-        "contracts/connect-uctp.md:229",
-        "contracts/connect-events.md:103",
-        "contracts/connect-transitions.md:338"
+        "contracts/connect-uctp.md:253",
+        "contracts/connect-events.md:165",
+        "contracts/connect-transitions.md:377"
       ],
       "rules": [
         "ORCH-SESSION-UPDATE/leave",
@@ -357,8 +357,8 @@
     },
     "Participant.take over": {
       "contract": [
-        "contracts/connect-transitions.md:49",
-        "contracts/connect-transitions.md:56",
+        "contracts/connect-transitions.md:61",
+        "contracts/connect-transitions.md:68",
         "contracts/connection-handoff.md:12",
         "contracts/connection-handoff.md:63"
       ],
@@ -388,24 +388,28 @@
     "Participant.hand off": {
       "contract": [
         "contracts/connect-transitions.md:35",
-        "contracts/connect-transitions.md:49",
-        "contracts/connect-transitions.md:56",
+        "contracts/connect-transitions.md:61",
+        "contracts/connect-transitions.md:68",
         "contracts/connection-handoff.md:63",
-        "contracts/connection-handoff.md:71"
+        "contracts/connection-handoff.md:71",
+        "contracts/connection-handoff.md:107"
       ],
       "rules": [
         "ORCH-HANDOFF/begin",
-        "ORCH-HANDOFF/begin-linked",
+        "ORCH-HANDOFF/begin-linked-heard",
+        "ORCH-HANDOFF/switch-lost",
         "ORCH-REPLACE/request-publish",
         "ORCH-NOTIFY/after-cut-no-drain",
         "ORCH-NOTIFY/after-cut-revoked",
         "ORCH-RETURN/begin",
-        "ORCH-RETURN/restored",
-        "ORCH-RETURN/refused",
+        "ORCH-RETURN/restored-with-agent",
+        "ORCH-RETURN/restored-remote-alone",
+        "ORCH-RETURN/refused-parties-present",
+        "ORCH-RETURN/refused-party-gone",
         "ORCH-RETURN/unknown"
       ],
       "boundary": "Consultation and return are separate commands. Handoff selects outgoing leave or authorized observation. Device replacement retains the Participant.",
-      "must": "Apply scoped roles and the speaking route together. Preserve unrelated Sessions and report retained, admitted and retired Connections.",
+      "must": "Apply scoped roles and the speaking route together. Preserve unrelated Sessions and report retained, admitted and retired Connections. Out of a private consultation, require that the consultant was heard there. End the Session when a submitted switch cannot be accounted for.",
       "reject": "Attempt to unmute an outgoing observer or publish after a stale Conversation revision. Neither may restore speaking rights.",
       "wire": [
         "session.handoff",
@@ -424,7 +428,7 @@
     },
     "Connection.establish": {
       "contract": [
-        "contracts/connect-uctp.md:224",
+        "contracts/connect-uctp.md:248",
         "contracts/connect-transitions.md:21",
         "contracts/native-lifecycle-profile.md:25",
         "contracts/native-lifecycle-profile.md:73"
@@ -482,7 +486,7 @@
         "contracts/native-codec-profile.md:31",
         "contracts/native-codec-profile.md:40",
         "contracts/webrtc-ice-restart.md:111",
-        "contracts/connect-transitions.md:128"
+        "contracts/connect-transitions.md:147"
       ],
       "rules": [
         "ORCH-RENEGOTIATE/request",
@@ -521,8 +525,8 @@
       "contract": [
         "contracts/uctp-gate-6-requirements.json:6027",
         "contracts/uctp-gate-6-requirements.json:5691",
-        "contracts/connect-events.md:98",
-        "contracts/connect-transitions.md:130"
+        "contracts/connect-events.md:160",
+        "contracts/connect-transitions.md:149"
       ],
       "rules": [
         "ORCH-END/connection.end",
@@ -548,7 +552,7 @@
       "contract": [
         "contracts/native-lifecycle-profile.md:9",
         "contracts/native-lifecycle-profile.md:47",
-        "contracts/connect-audiences.md:56",
+        "contracts/connect-audiences.md:66",
         "contracts/atomic-media-subscriptions.md:22"
       ],
       "rules": [
@@ -866,26 +870,26 @@
   "sources": {
     "contracts/agent-observations-profile.md": "2d84787fcaca83b23b154d377654f3eac8134142d00369d41c1fd320408e445b",
     "contracts/application-http-dispatch.json": "264d07876264c0f8048d96cc1caf10749e7c57f0b3e85c66e33f85e56f569cc7",
-    "contracts/atomic-media-subscriptions.md": "853291c3381463c883125d1074ceee1975bfd512b6a8b4590ae0902542c27ea2",
-    "contracts/connect-audiences.md": "cbf1c844f6db5c9ee5dc4230a9d67f55cbc20063f50945dda093ca67182670af",
-    "contracts/connect-control-v1.md": "faa8fc35679a6cade063b9c4c5a5d36926d0bb4586334c8ea570bbfcda4539f7",
-    "contracts/connect-events.md": "a7ff5e3067abe8936652dcf2db02bbd30ef13d549c41757f0c4eb8ee765cfcee",
+    "contracts/atomic-media-subscriptions.md": "823fbe7ce6385571f8902011b9320cf6b112b3f0c924d012205467eb52640a1a",
+    "contracts/connect-audiences.md": "85e2a3997f560e09dac99278339eb70623e368902aabc4a7d9d94342f498ff87",
+    "contracts/connect-control-v1.md": "58ed3f3552f84c4f5a8d0212a52137883797637fb05a5a6107f63132618ba0e9",
+    "contracts/connect-events.md": "c0050bea064eec824be4be6da105f5f147effe9998eddeb7c0b058d10211cfc0",
     "contracts/connect-media-v2.md": "79d582e875d1c13b58903bc0c38d081c145b4b0d777656e2a1acc80302619de1",
     "contracts/connect-media-vp8-v1.md": "1a7665a3fb49447eb755b160b872af6c0f8b9a341e51d573778167fbd866aff3",
-    "contracts/connect-operations.md": "cd7d7f1cd332579422908c71e35cbe9e69a938fc660747e5f662fe130b33eae2",
+    "contracts/connect-operations.md": "ba6d21a2cc3c505809aaab85ea758f9fbe6290389e8d3e2d994ce52517e5f3cc",
     "contracts/connect-records.md": "fa2e6354b24e3e8f1454b5696cba7766fc8bfc9c946102c2de4a0a2e611af5ca",
     "contracts/connect-task-access-v1.md": "0a1ece5af39804024d2ec1537e00bef9dac88fd7ac3632dc7f4af82410a3fe74",
     "contracts/connect-task-v1.md": "7eba70da25b02fd23b0b9d57343c3b990dce0d60defa256f9de23d9a88dc4b67",
-    "contracts/connect-transitions.md": "940aec53d3077dbd302841f4f42995d536718ba5eb29a410cd42691ec9031c78",
-    "contracts/connect-uctp.md": "70a5ed7e25a40c271506b3724a473a489e3f94dd666cd8d2a6c6e632e7e6ecf0",
-    "contracts/connection-handoff.md": "12c2dcdea40863383d046ead820f3c356c5cea426dbf55b14e2d2f62d6d5cbe0",
+    "contracts/connect-transitions.md": "ce682aa3f0fdd265b9a0e0f4f97fecda616e3acb8ef936c9cd5e78834540ed31",
+    "contracts/connect-uctp.md": "8d043c209ee53ef323f50f5eb22346c9cbc4558d7eb39ec308925cdcd2e2a449",
+    "contracts/connection-handoff.md": "eae57accd345c091cf313e479a4ce405872b467d421c015b3f261f605f0af966",
     "contracts/connectors/contribution-kit-v2.md": "5eab195268f1dbc38a7b789272ced9d1a7babf7514a3b4385965514e6fbb86e8",
     "contracts/connectors/host-context-v1.md": "5843fb02d0311b08f9ef739221cc9d913d66f33ff530d4a2aec90a35bc9e97cf",
     "contracts/connectors/live-fixture-v1.md": "6adf674cdda4f92c4ac020dbd487d61af890bcab312b731c14382b5c2d1223d7",
     "contracts/connectors/profile-v1.md": "0cc7164f396d995fbaff47aa004e93bab70ba9aa66933fdfb0b7f4d7b8540d0b",
     "contracts/connectors/profile-v2.md": "1d41e56eec64952f19d6960812e815863f4b8b3c5a0f4047f47b3402592db0ac",
     "contracts/contact-pairing-v1.md": "0c1e9c675ba1d69052328ca7fef920f52799be035441a6a0f1f640ab351b3089",
-    "contracts/device-replacement.md": "aa4f9f1d75d2491f4f11087081fa92cf20edee4b9e4f90d987d5cdd188175a1a",
+    "contracts/device-replacement.md": "d5a863cfcd77f33064ed185e4375eb21fc860927f889620e8257b67d7be73e7f",
     "contracts/fixtures/problem-status-kinds.json": "d1564c6164cdda0aacf6eb1ae46dec699a485fad28c40daee7bc91b9ae665ae4",
     "contracts/fixtures/artifact_append.json": "689a4ba0edd37f0b943e8b97d79b574958fa7dfd0960a536cb0d8703ca7c9a6d",
     "contracts/fixtures/artifact_begin.json": "02633b3e41e461875a3691aff18c2bf90369dc7e5d08de43452838fbf8366e5e",
@@ -988,13 +992,13 @@
     "contracts/native-media-profile.md": "d3812b50bafe714f3f48753149c1419a767460364d07c52085169afd17f6aa17",
     "contracts/native-requests-profile.md": "0367f12278b498f2b056d73e5a1f56a83cc25dc201a8870567948f0e0c37586f",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
-    "contracts/openapi-application-http.json": "209ca87ffeb56f9fa239b487c1cdd8805d9565629fbdf93f589753e4f4a88e32",
+    "contracts/openapi-application-http.json": "400cd726b03e00591c75bba6e36a04733bb7fdce70ec68782f27fd7f182ffdbf",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
     "contracts/openapi-canonical-http.json": "4b305f218e7cdfda07394a56d0d563db97daae8f6c0543e9e65d8efba30582a0",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
-    "contracts/openapi-conversations.json": "91c85900303ff4dca6cc41941dc7366fc06284af8f134057dba4b93fcb032d0c",
+    "contracts/openapi-conversations.json": "0a4aa641eafa68aa6496b4cae057930ad9b5b216df75eb90395f19a156e5b66e",
     "contracts/openapi-enrollment.json": "ad188b86f94575a6f3d9d5b087e645abe7332717604d63c25ac120d35609b268",
-    "contracts/openapi-events.json": "6ce539e5bc319bde8f4b1096844f78ebc9afc634a2d0f83c4dce23b8159f9f5b",
+    "contracts/openapi-events.json": "9bc161c9ac819d2ad859068d4f2817d21d00d637bbdebc847169396505cacc6e",
     "contracts/openapi-incoming-contacts.json": "a741e7059fca8a00803a10e8f3b09a77d4361dff7a9ee56c840a4fcde773eb64",
     "contracts/openapi-membership.json": "e1666be68b0043bd57b83dda1d7034f2c96d9e78e5eee36f060cf0f54c5d38e8",
     "contracts/openapi-messages.json": "4225442b07fe26eec866cb21381cc3d9bd181c29527e06e4c193108e3c91f5f9",
@@ -1005,7 +1009,7 @@
     "contracts/openapi-record-mutations.json": "31e79a18676ac0a0f54cf53b5d8ca293b3def6d1826964f5e5b29e251f0b1809",
     "contracts/openapi-routing.json": "e7552260fde3611599353f2e5313592fd37b425045355a60465c8dab567ad800",
     "contracts/openapi-session-decisions.json": "ceaaf8c6023ad04f3a121008f3212a47f7708f1eec07004f9054bd49348f3acb",
-    "contracts/private-consultation.md": "df0a40802a4c563f801dfaa3289eb6cd91794f1130aa3fd5eac1d0d3129d572d",
+    "contracts/private-consultation.md": "639bd0cdd34bf5fa3a8c1196976eefbeb112ef891980a961b5d3e52b726f0817",
     "contracts/schemas/enrollment-1.schema.json": "b116122966377a3ccba7d8f664df7d935746a41f8059f838612cb92a0bd8bfee",
     "contracts/schemas/native-activation-cut-1.schema.json": "a121c7007996a7c59c782ef4d34910424a5c2c4dc484b68a290b2bafdb1b5f3c",
     "contracts/schemas/replacement-decoder-readiness-1.schema.json": "c4d0162d286d6af8c617d2ba991a6b19729dceae54f9127fa0126f93131e622a",
@@ -1032,11 +1036,11 @@
     "contracts/uctp-vectors/operation-transitions.json": "e50a6fdaefd9a92905785b73fa0e3f7eafc3a1bad4e922c9a120f720279cd8fb",
     "contracts/webrtc-ice-restart.md": "f4e0d00a6b58757e5090b946db39e092198a411d345087503d8b95323ffce2d4",
     "contracts/webrtc-public-video-precut-bridge.md": "2107e6ea77bc5659509e47f966036b74e1ae3e597e071e2d539e624ae6c43356",
-    "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
+    "contracts/webrtc-public-video.md": "a306e16ef51fd4a44d1ce180106a6c47f66b1248711e1ab35e71c69bde486857",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "batch_checks_sha256": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
-  "journal_sha256": "f8e50a6743f0ea06cf28f08fa1e72986d7844293f1ce590bec43e2b5df8f1511",
+  "batch_checks_sha256": "11c2121c23d203e69ecbc84bf3ed0632d695f75084e8023638414a99114b0c73",
+  "journal_sha256": "c7c97b8b1bf057b3d38f22a93f68b1c0cee6eb365f5c0978fbb22b9c8275193e",
   "transactions_sha256": "ba73175d7ba4980a5781a79a4a776b46bcfdca1b7e1977ff80988f18de8a1dc9",
   "related_rule_flows": {
     "Participant.join": [
@@ -1060,6 +1064,6 @@
       "handoff"
     ]
   },
-  "model_sha256": "d36c93f433a8e2867c32e855167fa273b649bff82e15499f01a9f14d80657ee8",
-  "superseded_sha256": "60b8c8b0ac684487284d380e3b5210b3df2e716d20ea2247c4cadb50e5ed4c17"
+  "model_sha256": "e9c1be72f9920820cbc06572bf99f150260486a311be903933287f9c6eabcbc7",
+  "superseded_sha256": "ca009166376750ce285af23aaac598454d392319fe49e0f45535e6acd2f4ab32"
 }

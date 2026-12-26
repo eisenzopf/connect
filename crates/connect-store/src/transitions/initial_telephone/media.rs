@@ -32,6 +32,7 @@ pub struct InitialTelephoneMediaOrigin {
     codec: String,
     observation: String,
 }
+#[derive(Clone)]
 pub struct InitialTelephoneAnswerRecorded {
     pub media: Option<Arc<InitialTelephoneMediaOrigin>>,
     pub problem: Option<String>,
@@ -318,7 +319,24 @@ impl Store {
         &self,
         capture: &InitialTelephoneAnswerCapture,
     ) -> Result<InitialTelephoneAnswerRecorded> {
-        self.record_initial_telephone_answer_with_mode(capture, false)
+        self.record_initial_telephone_answer_with_mode(capture, false, &|| true)
+    }
+    /// The same single pass, for the caller that holds back the ACK. It calls
+    /// `stored` as soon as the journal has the answer of a public call, before
+    /// the Session is asked to accept it. An ending Session lets that command
+    /// wait for the end of the call, and the call needs its ACK to end.
+    /// `stored` can run more than once, and not at all for a private call.
+    ///
+    /// `stored` answers whether the Session is still to be asked. A caller
+    /// that is already ending the call answers no: the answer stays stored
+    /// and unaccepted, and nothing waits behind the command that ends the
+    /// Session.
+    pub fn record_initial_telephone_answer_then(
+        &self,
+        capture: &InitialTelephoneAnswerCapture,
+        stored: &dyn Fn() -> bool,
+    ) -> Result<InitialTelephoneAnswerRecorded> {
+        self.record_initial_telephone_answer_with_mode(capture, false, stored)
     }
     /// Persist an actual answer and its own current consent for the original
     /// private SIP reservation. This does not accept public Session presence,
@@ -330,13 +348,18 @@ impl Store {
         if !capture.signal.origin().source.is_private_candidate() {
             return Err(Error::forbidden());
         }
-        self.record_initial_telephone_answer_with_mode(capture, true)
+        self.record_initial_telephone_answer_with_mode(capture, true, &|| true)
     }
     fn record_initial_telephone_answer_with_mode(
         &self,
         capture: &InitialTelephoneAnswerCapture,
         private: bool,
+        stored: &dyn Fn() -> bool,
     ) -> Result<InitialTelephoneAnswerRecorded> {
+        let unasked = || InitialTelephoneAnswerRecorded {
+            media: None,
+            problem: Some("call-ending".into()),
+        };
         let signal = &capture.signal;
         let origin = signal.origin();
         let held = self.stable_authority(
@@ -383,6 +406,9 @@ impl Store {
                     tx.commit().map_err(|_| Error::storage())?;
                     drop(c);
                     drop(held);
+                    if !stored() {
+                        return Ok(unasked());
+                    }
                     return self.public_answer(capture, media, revision);
                 }
             }
@@ -445,7 +471,12 @@ impl Store {
             drop(c);
             drop(held);
             return match topology {
-                Some(revision) => self.public_answer(capture, media, revision),
+                Some(revision) => {
+                    if !stored() {
+                        return Ok(unasked());
+                    }
+                    self.public_answer(capture, media, revision)
+                }
                 None => Ok(InitialTelephoneAnswerRecorded {
                     media: None,
                     problem: Some("authority-unavailable".into()),
@@ -489,6 +520,9 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             drop(c);
             drop(held);
+            if !stored() {
+                return Ok(unasked());
+            }
             return self.public_answer(capture, media, revision);
         }
         let notices = self.authority_writer_boundary.operation_mark()?;
@@ -1317,7 +1351,11 @@ impl Store {
         if !self.authority_covers(&held, &current_scopes(&tx, original, true)?) {
             return Err(Error::forbidden());
         }
-        let details = json!({"kind":"owned-runtime-absent","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"generation":1});
+        let mut details = json!({"kind":"owned-runtime-absent","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"generation":1});
+        // Only a refusal that was received makes an unanswered dial `failed`.
+        if let Some(status) = absent.refused().filter(|s| (300..700).contains(s)) {
+            details["refused"] = json!(status);
+        }
         if let Some(root) = sip::parent(&tx, &original.record)? {
             if sip::outstanding(&tx, &root)? {
                 sip::commit_if(

@@ -99,7 +99,7 @@ pub mod statement_probe;
 mod transition;
 mod transition_capacity;
 pub use transition::TransitionJournal;
-pub use transition_capacity::TransitionCapacity;
+pub use transition_capacity::{SessionCharge, SessionPromise, TransitionCapacity};
 
 pub mod blocks;
 pub mod call_records;
@@ -164,8 +164,8 @@ pub use membership::{
     MAX_PENDING_INVITATIONS,
 };
 pub use operations::{
-    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
-    Status,
+    Accept, AcceptIntent, Accepted, Attempt, Close, OperationLink, OperationRecord, Outcome,
+    PurgeReport, Status, MAX_ATTEMPTS,
 };
 pub use schema::{
     installation_fingerprint, installation_verifier, InstallationVerifier, PERIOD_TABLES, TABLES,

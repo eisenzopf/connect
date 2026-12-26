@@ -109,6 +109,7 @@ impl Totals {
         let mandatory = self
             .charged
             .checked_sub(self.covered)
+            .and_then(|held| held.checked_add(self.sessions.promised.rows))
             .ok_or(durable::Error::Storage)?;
         let available = limit
             .checked_sub(usage.events)

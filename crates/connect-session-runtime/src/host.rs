@@ -34,7 +34,8 @@ impl Effect {
             | Effect::ArmDrain { .. }
             | Effect::RetireReceiver { .. }
             | Effect::FenceSenders { .. }
-            | Effect::FenceRoutes { .. } => Lane::Media,
+            | Effect::FenceRoutes { .. }
+            | Effect::Consultation { .. } => Lane::Media,
             Effect::Runnable { .. } => Lane::Owner,
             Effect::RecordIntent { .. }
             | Effect::ReleaseReservation { .. }

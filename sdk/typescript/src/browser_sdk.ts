@@ -312,6 +312,8 @@ export interface BrowserOperationSnapshot {
     /** Original replacement reservation recorded; not allocation or media readiness. */
     readonly replacementPrepared?: boolean;
     readonly problem?: Json;
+    /** Present only for a telephone call that the server lost in a restart. */
+    readonly custody?: "held" | "released";
 }
 export interface BrowserCompletion<T> {
     readonly snapshot: BrowserOperationSnapshot;
@@ -1361,7 +1363,8 @@ class State {
                         "present",
                         "left",
                         "removed",
-                    ].includes(String(d.state))
+                    ].includes(String(d.state)) ||
+                    !["undefined", "boolean"].includes(typeof d.alone)
                 )
                     this.malformed();
                 const id = d.session_id + ":" + d.participant_id;
@@ -1555,6 +1558,9 @@ export class BrowserOperation<T> {
                 ...(value.problem === undefined
                     ? {}
                     : { problem: copy(value.problem) }),
+                ...(value.custody === undefined
+                    ? {}
+                    : { custody: value.custody as "held" | "released" }),
             });
         if (value.state === "preparing" && this.#receiveReservation !== undefined &&
             value.webrtc_video_receive_reservation === undefined)
@@ -1765,6 +1771,52 @@ export class BrowserOperation<T> {
         return this.decide(
             browserOperationKinds.operation_reconcile,
             { outcome: input.outcome, evidence_id: input.evidenceId },
+            options,
+        );
+    }
+    /** End what the server still holds for a telephone call that it lost in a
+     * restart. The recorded outcome stays and nothing is sent to the phone. */
+    releaseLostCall(
+        input: {
+            /** The revision of the call that this decision was made for. */
+            readonly expectedRevision: number;
+            /** What the caller knows about the call, 1 to 512 bytes. */
+            readonly attestation: string;
+            /** The call was dialled without a ring limit. */
+            readonly withoutRingLimit?: boolean;
+        },
+        options: BrowserSdkMutationOptions,
+    ): Promise<BrowserOperation<BrowserDecisionReceipt>> {
+        if (this.reference.command === codecCommand)
+            throw new BrowserSdkError("unsupported", "not-submitted");
+        fields(
+            input,
+            ["expectedRevision", "attestation", "withoutRingLimit"],
+            invalid,
+        );
+        if (
+            !Number.isSafeInteger(input.expectedRevision) ||
+            input.expectedRevision < 0 ||
+            typeof input.attestation !== "string" ||
+            !input.attestation ||
+            new TextEncoder().encode(input.attestation).length > 512 ||
+            /[\x00-\x1f\x7f-\x9f]/u.test(input.attestation) ||
+            (input.withoutRingLimit !== undefined &&
+                typeof input.withoutRingLimit !== "boolean")
+        )
+            invalid();
+        return this.decide(
+            browserOperationKinds.operation_reconcile,
+            {
+                outcome: "unresolved",
+                release: {
+                    expected_revision: input.expectedRevision,
+                    attestation: input.attestation,
+                    ...(input.withoutRingLimit
+                        ? { without_ring_limit: true }
+                        : {}),
+                },
+            },
             options,
         );
     }
@@ -2392,7 +2444,10 @@ export class BrowserSdkClient {
                 );
                 if (
                     result.target !== captured.operation_id ||
-                    result.evidenceId !== captured.evidence_id
+                    // The server names the attestation that it stored.
+                    (captured.outcome === "unresolved"
+                        ? result.disposition !== "custody_released"
+                        : result.evidenceId !== captured.evidence_id)
                 )
                     bad();
             }

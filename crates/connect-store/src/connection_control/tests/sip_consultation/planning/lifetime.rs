@@ -79,6 +79,22 @@ impl Scene {
             .unwrap();
         receipt
     }
+    /// The recorded switch, and the seal that its audio was let in with.
+    pub(super) fn captured_and_sealed(
+        &self,
+    ) -> (
+        crate::NativeConsultationApplied,
+        Arc<crate::NativePrivateConsultationSeal>,
+    ) {
+        let plan = self.plan();
+        let (attempt, read) = self.start(plan.clone());
+        let store = &self.f.store;
+        let seal = store.seal_native_private_consultation(&attempt, &read);
+        drop(read);
+        let receipt = self.capture_application(attempt, &plan);
+        store.record_native_consultation_applied(&receipt).unwrap();
+        (receipt, seal.unwrap())
+    }
     fn current(&self) -> Result<Option<active::Established>> {
         let c = self.f.store.connection()?;
         active::current(&self.f.store, &c, self.root.record_id())
@@ -86,7 +102,7 @@ impl Scene {
 }
 
 #[test]
-fn private_sip_lifetime_requires_recorded_application_decoded_audio_and_original_quarantine() {
+fn private_sip_lifetime_requires_recorded_application_and_original_quarantine() {
     let s = Scene::with_controller(Some("sip-lifetime-observed"));
     assert!(s.current().unwrap().is_none());
     let receipt = s.applied();
@@ -95,16 +111,7 @@ fn private_sip_lifetime_requires_recorded_application_decoded_audio_and_original
     s.f.store
         .record_native_consultation_applied(&receipt)
         .unwrap();
-    assert!(s.f.store.complete_native_consultation(&receipt).is_err());
-    assert_eq!(s.f.count("confirmed_private_lifetimes"), 0);
-    s.f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    let done =
-        s.f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+    let done = s.f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(done.state, OperationState::Completed);
     let result: connect_protocol::transitions::TransitionCompletion =
         serde_json::from_value(done.result.unwrap()).unwrap();
@@ -144,21 +151,14 @@ fn private_sip_lifetime_outlives_separate_execution_credential_without_reopening
             let s = Scene::with_controller(Some("sip-lifetime-ended-controller"));
             let receipt = s.captured();
             if !before_completion {
-                s.f.store
-                    .complete_native_consultation(&receipt)
-                    .unwrap()
-                    .unwrap();
+                s.f.store.complete_native_consultation(&receipt).unwrap();
             }
             if revoke {
                 s.f.revoke_key(&s.root.credential);
             } else {
                 s.restrict(&s.root.credential, true);
             }
-            let done =
-                s.f.store
-                    .complete_native_consultation(&receipt)
-                    .unwrap()
-                    .unwrap();
+            let done = s.f.store.complete_native_consultation(&receipt).unwrap();
             assert_eq!(done.state, OperationState::Completed);
             assert!(s.current().unwrap().is_some());
             assert!(s.read().is_err());
@@ -199,10 +199,7 @@ fn private_sip_sealed_lifetime_rechecks_current_physical_and_private_recipient_a
     for fault in 0..12 {
         let s = Scene::with_controller(Some("sip-lifetime-current-physical"));
         let receipt = s.captured();
-        s.f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        s.f.store.complete_native_consultation(&receipt).unwrap();
         assert!(s.current().unwrap().is_some());
         match fault {
             0 => s.f.revoke_key(&s.policy.endpoint_credential_id),
@@ -224,7 +221,6 @@ fn private_sip_sealed_lifetime_rechecks_current_physical_and_private_recipient_a
             s.f.store
                 .complete_native_consultation(&receipt)
                 .unwrap()
-                .unwrap()
                 .state,
             OperationState::Completed
         );
@@ -237,10 +233,7 @@ fn private_sip_lifetime_refuses_foreign_root_public_kind_and_public_sibling_in_c
 {
     let s = Scene::with_controller(Some("sip-lifetime-captured-binding"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     let c = s.f.store.connection().unwrap();
     let (selection,audience): (String,String) = c.query_row("SELECT selection_json,audience_json FROM confirmed_private_lifetimes WHERE operation_record_id=?1", [s.root.record_id()], |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     let original: serde_json::Value = serde_json::from_str(&selection).unwrap();
@@ -297,10 +290,7 @@ fn private_sip_lifetime_refuses_foreign_root_public_kind_and_public_sibling_in_c
 fn private_sip_lifetime_backup_preserves_capture_and_refuses_new_runtime_authority() {
     let s = Scene::with_controller(Some("sip-lifetime-backup"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     let backup = s.f._dir.path().join("private-sip-lifetime.sqlite3");
     let recorded = s.f.store.backup(&backup).unwrap();
     assert_eq!(recorded.schema, crate::SCHEMA_VERSION);
@@ -328,7 +318,7 @@ fn private_sip_lifetime_backup_preserves_capture_and_refuses_new_runtime_authori
 }
 
 #[test]
-fn private_sip_lifetime_sql_checks_typed_binding_even_when_attempt_and_lifetime_json_match() {
+fn private_sip_audio_checks_typed_binding_even_when_attempt_and_lifetime_json_match() {
     for fault in 0..8 {
         let s = Scene::with_controller(Some("sip-lifetime-sql-binding"));
         let mut selected = s.read().unwrap().selection().snapshot();
@@ -374,20 +364,15 @@ fn private_sip_lifetime_sql_checks_typed_binding_even_when_attempt_and_lifetime_
             );
         }
         let completed = s.f.store.complete_native_consultation(&receipt);
-        if fault == 7 {
-            assert_eq!(completed.unwrap().unwrap().state, OperationState::Completed);
-        } else {
-            assert!(completed.is_err(), "fault {fault}");
-        }
-        assert_eq!(
-            s.f.count("confirmed_private_lifetimes"),
-            u64::from(fault == 7)
-        );
+        // The switch happened, with or without a sound. A binding that doesn't
+        // match the actual call still gives nobody its audio.
+        assert_eq!(completed.unwrap().state, OperationState::Completed);
+        assert_eq!(s.packets().is_ok(), fault >= 6, "fault {fault}");
     }
 }
 
 #[test]
-fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confirmation() {
+fn installed_private_sip_epochs_keep_independent_live_rights_after_the_recorded_switch() {
     let s = Scene::with_controller(Some("private-installed-checked-pair"));
     let store = &s.f.store;
     let _watch = store.start_media_authorization_watcher().unwrap();
@@ -420,23 +405,26 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
     assert!(store
         .install_confirmed_sip_private_audio(&request, &seal)
         .is_err());
-    let staged = store
-        .stage_sip_private_audio(&request, &seal, &read)
-        .unwrap()
-        .into_binding(());
+    // Core selects the private audio ports synchronously. That cut must not
+    // wait for, or fail on, the connection that storage work is holding.
+    let staged = {
+        let _sql = store.connection().unwrap();
+        store
+            .stage_sip_private_audio(&request, &seal, &read)
+            .expect("held SQL refused the prepared private phone route")
+            .into_binding(())
+    };
     assert!(staged.expires_at() <= s.root.request().expires_at);
     drop(read);
 
     let applied = s.capture_application(attempt, &plan);
+    // The recorded switch is enough. Neither the answer to the consultation nor
+    // a first sound is waited for.
     store.record_native_consultation_applied(&applied).unwrap();
     assert!(store
         .install_confirmed_sip_private_audio(&request, &seal)
-        .is_err());
-    store.record_native_consultation_decoded(&applied).unwrap();
-    store
-        .complete_native_consultation(&applied)
-        .unwrap()
-        .unwrap();
+        .is_ok());
+    store.complete_native_consultation(&applied).unwrap();
     let installed = store
         .install_confirmed_sip_private_audio(&request, &seal)
         .unwrap()

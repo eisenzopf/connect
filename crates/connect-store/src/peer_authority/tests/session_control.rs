@@ -68,6 +68,7 @@ fn installed() -> (Fixture, Request, Arc<connect_durable::Durable>) {
 #[test]
 fn session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt() {
     let (f, command, _writer) = installed();
+    let before = recorded(&f.store.connection().unwrap());
     let mut admission = f.request.clone();
     admission.command = PeerCommand::Binding;
     let binding = f.admit(&admission).unwrap();
@@ -101,16 +102,7 @@ fn session_control_requires_exact_current_owned_peer_proof_and_replays_one_recei
         .is_err());
     // The admission is not a committed decision. Its journal, replay,
     // projection and exact delivery are exercised by membership_journal.
-    assert!(!f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=?1)",
-            [&command.operation_id],
-            |r| r.get::<_, bool>(0)
-        )
-        .unwrap());
+    assert_eq!(recorded(&f.store.connection().unwrap()), before);
 }
 
 #[test]
@@ -158,6 +150,74 @@ fn identity_invitation_peer_proof_seals_original_reference_and_current_projectio
         .store
         .admit_runtime_session(&f.user, &by_pid, Some(&proof))
         .is_err());
+}
+
+/// The Session owner refuses the repeat as `invalid-request`. Admission must
+/// let it get there only for a caller who may invite everyone named.
+#[test]
+fn a_repeated_invitee_passes_signed_admission_only_with_authority_over_every_name() {
+    let (f, mut command, _writer) = installed();
+    let members = f
+        .store
+        .membership_snapshot(&f.user, &command.conversation_id)
+        .unwrap()
+        .participants;
+    let own = members
+        .iter()
+        .find(|m| m.identity_id == f.identity)
+        .unwrap();
+    let target = members
+        .iter()
+        .find(|m| m.identity_id != f.identity)
+        .unwrap();
+    let twice = [target.identity_id.clone(), target.participant_id.clone()];
+    let name = |command: &mut Request, names: &[String]| {
+        if let Action::Invite { participants, .. } = &mut command.action {
+            *participants = names.to_vec();
+        }
+        command.normalize().unwrap();
+    };
+    name(&mut command, &twice);
+    let mut signed = f.request.clone();
+    signed.command = PeerCommand::SessionControl(command.clone());
+    let proof = f.admit(&signed).unwrap();
+    let admitted = f
+        .store
+        .admit_runtime_session(&f.user, &command, Some(&proof))
+        .unwrap();
+    assert_eq!(admitted.resolved_request(&command).unwrap(), command);
+    drop((admitted, proof));
+
+    let outsider = f.store.create_identity("outsider").unwrap().id;
+    for extra in [&own.identity_id, &own.participant_id, &outsider] {
+        name(
+            &mut command,
+            &[twice[0].clone(), twice[1].clone(), extra.clone()],
+        );
+        signed.command = PeerCommand::SessionControl(command.clone());
+        assert!(matches!(f.admit(&signed), Err(e) if e.code == "forbidden"));
+    }
+
+    for refused in ["session.invite", "recipient"] {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        if refused == "recipient" {
+            scope.recipients = vec![f.identity.clone()];
+        } else {
+            scope.operations.retain(|held| held != refused);
+        }
+        let limited = f
+            .store
+            .issue(&f.identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        name(&mut command, &twice);
+        signed.credentials = vec![f.user.clone(), limited];
+        signed.command = PeerCommand::SessionControl(command.clone());
+        assert!(
+            matches!(f.admit(&signed), Err(e) if e.code == "forbidden"),
+            "{refused}"
+        );
+    }
 }
 
 #[cfg(feature = "test-support")]

@@ -314,6 +314,18 @@ impl Reads<'_> {
         read(self.sql, self.installation, effect.0)
     }
 
+    /// Every telephone dial that may have rung a phone, answered ones
+    /// included. An unfinished move may already have a confirmed dial.
+    pub fn telephone_dials(&self) -> Result<Vec<EffectRecord>> {
+        let mut rows: Vec<_> = self
+            .moves
+            .ok_or(Error::Storage)?
+            .telephone_dials()
+            .collect();
+        rows.sort_unstable_by_key(|r| r.effect);
+        Ok(rows)
+    }
+
     /// Recover Submitting and Unknown attempts from the ordered owner.
     /// Only a mixed installation can also have non-journal attempts.
     pub fn unfinished_effects(&self) -> Result<Vec<EffectRecord>> {

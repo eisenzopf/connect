@@ -92,7 +92,7 @@ pub(super) fn read(
         } => {
             authorized_conversation(c, actor, conversation_id)?;
             crate::audience::require(c, actor, conversation_id, ContentKind::Call, call_id)?;
-            Outcome::Call(crate::voice::get(c, conversation_id, call_id)?)
+            Outcome::Call(crate::voice::status(c, conversation_id, call_id)?)
         }
         Operation::SessionGet {
             conversation_id,

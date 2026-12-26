@@ -9,7 +9,9 @@ pub(crate) use established::handoff_cut::{
     HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts,
 };
 pub(crate) use established::CutRoutes;
-pub(crate) use established::EstablishedSipPeer;
+pub(crate) use established::{
+    attach_credential_keys, attach_physical_bindings, same_origin, EstablishedSipPeer,
+};
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
@@ -28,9 +30,10 @@ pub use assistant::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
     AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, NativeAssistantContextRead,
+    AssistantProviderMediaRoute, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    NativeAssistantContextRead,
 };
 mod consultation;
 mod consultation_successor;
@@ -39,14 +42,17 @@ mod consultation_origin;
 pub use consultation_origin::ConsultationMediaOrigin;
 pub(crate) mod consultation_sip;
 use admission::NativeMediaAdmission;
+pub(crate) use consultation_sip::is_phone;
 pub use consultation_sip::{SipAudienceOrigin, SipAudienceRead};
 pub use handoff::{NativeSessionOwner, NativeSessionReservation};
 mod handoff;
 mod handoff_lifetime;
+pub(crate) use handoff_lifetime::handed_phone_pair;
 mod lifetime_snapshot;
 pub use lifetime_snapshot::{NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp};
 mod replacement;
 pub(crate) use replacement::NativeReplacementPacketFacts;
+mod lease_rule;
 mod registry;
 mod replacement_activation;
 mod runtime_successor;
@@ -54,16 +60,18 @@ pub use runtime_successor::NativePrivateReplacement;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
-use session_offer::{
-    attach_private_keys, held_occupant, held_slot, installed_roster, receiver_revision,
-    require_private_scope,
-};
+pub(in crate::peer_authority) use session_offer::session_owned;
 pub(crate) use session_offer::{
-    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    appearance, connection_participant, held_by, held_connection, held_port_ended, held_port_live,
     hidden_preparation,
 };
+use session_offer::{
+    attach_audience_keys, attach_private_key, attach_private_keys, held_occupant, held_slot,
+    installed_roster, receiver_revision, require_private_scope, require_signal_scope,
+};
 pub use session_offer::{
-    ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+    AnsweredOffer, ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime,
+    SessionOfferLease,
 };
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;
@@ -248,6 +256,18 @@ impl NativeMediaRead {
             source: self._source_live.as_ref().map(|lease| lease.packet_epoch()),
         })
     }
+    /// Epoch for silence the server itself sends to a connection that is only
+    /// being prepared for a handoff. Refused for every other read.
+    pub fn handoff_silence_epoch(&self) -> Result<HandoffSilenceEpoch> {
+        if !self.target.handoff_preparation || self.source.is_some() {
+            return Err(Error::forbidden());
+        }
+        let route = self._live.as_ref().ok_or_else(Error::forbidden)?;
+        Ok(HandoffSilenceEpoch {
+            route: route.packet_epoch(),
+            session: self.target.session_lifetime.clone(),
+        })
+    }
     /// Bind this published pair to the exact original source admission. All
     /// comparisons are immutable facts/atomic currentness; no SQL or OS calls.
     pub fn bound_to_original_source(
@@ -372,6 +392,21 @@ pub struct NativeMediaSnapshotEpoch {
     route: crate::media_authorization::Epoch,
     source: Option<crate::media_authorization::Epoch>,
     source_may_publish: bool,
+}
+/// The receiver of the server's own silence publishes nothing, so this epoch
+/// asks nothing of its role: a handoff can prepare a person who is still an
+/// observer. It cannot stand in for `NativeMediaSnapshotEpoch`, which guards
+/// media from a person, phone or assistant. Any new publication of the route
+/// ends it, as does the end of the connection or Session.
+#[derive(Clone)]
+pub struct HandoffSilenceEpoch {
+    session: SessionLifetime,
+    route: crate::media_authorization::Epoch,
+}
+impl HandoffSilenceEpoch {
+    pub fn current(&self) -> bool {
+        self.route.current() && self.session.current()
+    }
 }
 impl NativeMediaSnapshotEpoch {
     pub fn current(&self) -> bool {
@@ -764,7 +799,7 @@ fn facts_for_without_connection_dependency_in(
         // The handoff may read its own ports again after a busy switch. Its
         // caller has checked that exact attempt. No other may be unfinished.
         if let Some(own) = own_unpublished_handoff {
-            handoff_lifetime::require_no_other(store, c, origin, own)?;
+            handoff_lifetime::require_no_other(store, c, origin, Some(own))?;
         }
         return active.facts();
     }
@@ -1185,7 +1220,7 @@ impl Store {
                 if to.handoff_preparation || from.handoff_preparation {
                     return Err(Error::forbidden());
                 }
-                require_private_scope(&owner, target, source)?;
+                require_signal_scope(c, &owner, target, source)?;
                 require_pair_recipient_ceilings(&receiver, &sender, &to, &from)?;
                 scopes.extend(dependencies);
                 (

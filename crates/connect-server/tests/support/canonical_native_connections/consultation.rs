@@ -2,6 +2,8 @@
 use super::*;
 #[path = "consultation/capabilities.rs"]
 mod capabilities;
+#[path = "consultation/early.rs"]
+mod early;
 #[path = "consultation/evidence.rs"]
 mod evidence;
 #[path = "consultation/record_erasure.rs"]
@@ -184,9 +186,24 @@ async fn production_private_consultation_switches_actual_audio_without_leaking_t
     private_candidate_case(true, false, false, false, false, None).await;
 }
 #[tokio::test]
-async fn production_private_consultation_remote_eof_records_interruption_without_inventing_a_continuing_call(
-) {
+async fn production_private_consultation_completes_for_the_pair_when_the_customer_hangs_up_at_once()
+{
     private_candidate_case(true, true, false, false, false, None).await;
+}
+#[tokio::test]
+async fn production_private_consultation_keeps_its_audio_after_the_customer_hangs_up() {
+    private_candidate_case_with_auxiliary_checks(
+        true,
+        true,
+        false,
+        false,
+        false,
+        None,
+        false,
+        false,
+        Some(Auxiliary::LateRemoteEof),
+    )
+    .await;
 }
 #[tokio::test]
 async fn production_private_consultation_unconfigured_hold_fails_before_audience_io_and_preserves_public_audio(
@@ -300,6 +317,10 @@ async fn production_private_capability_delivery_uses_only_actual_private_connect
 }
 #[derive(Clone, Copy)]
 enum Auxiliary {
+    /// The customer hangs up after the private pair has heard each other.
+    LateRemoteEof,
+    /// Something happens right after the switch, before any private sound.
+    Early(early::Case),
     Capability(&'static str),
     Dtmf(&'static str),
     Sdk(&'static str),
@@ -323,6 +344,88 @@ async fn production_private_dtmf_excludes_remote_and_same_participant_public_pee
         )
         .await;
     }
+}
+/// The Session's revision, once the change before it has let go of the Store.
+async fn settled_revision(f: &Fixture, cid: &str) -> u64 {
+    let store = &f.server.store;
+    let key = store.authenticate(&f.client.credential).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match store.session_view(&key.credential_id, cid, "native-session") {
+            Ok(session) => return session.topology_revision,
+            Err(error) if matches!(error.code.as_str(), "authority-busy" | "forbidden") => {
+                assert!(tokio::time::Instant::now() < deadline, "{error}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+/// Someone who is in the call while two others talk in private, without a
+/// connection of their own.
+async fn joined_as_observer(
+    f: &Fixture,
+    host: &mut CanonicalClient,
+    cid: &str,
+) -> (CanonicalClient, String) {
+    let identity = f.server.durable_identity("record-observer").await.id;
+    let room = host
+        .list_conversations(Default::default())
+        .await
+        .unwrap()
+        .conversations
+        .into_iter()
+        .find(|room| room.id == cid)
+        .unwrap();
+    let added = host
+        .participant_change(
+            cid,
+            "record-observer-member",
+            Some(room.revision),
+            payload(
+                "conversation.participant.add",
+                json!({"identity_id":identity,"kind":"human","role":"observer"}),
+            ),
+        )
+        .await
+        .unwrap();
+    let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
+    else {
+        panic!()
+    };
+    let capabilities = json!({"audio":["g.711-mu","g.711-a"]});
+    let request = |operation: &str, revision, action| Request {
+        operation_id: operation.into(),
+        conversation_id: cid.into(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: Some(revision),
+        action,
+    };
+    host.session_command(request(
+        "invite-record-observer",
+        settled_revision(f, cid).await,
+        Action::Invite {
+            participants: vec![participant.participant_id],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: capabilities.clone(),
+        },
+    ))
+    .await
+    .unwrap();
+    let config = party_with_capabilities(f, &identity, 103, true, vec!["audio".into()]);
+    let key = config.credential.clone();
+    let mut client = CanonicalClient::open(config).await.unwrap();
+    client
+        .session_command(request(
+            "accept-record-observer",
+            settled_revision(f, cid).await,
+            Action::Accept { capabilities },
+        ))
+        .await
+        .unwrap();
+    (client, key)
 }
 async fn private_candidate_case_with_auxiliary_checks(
     apply: bool,
@@ -383,6 +486,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     // and membership epoch. A later join cannot widen a signed offer's audience.
     let mut session = codecs::open_voice_session(&f, dtmf_algorithm.is_some()).await;
     let cid = session.cid.clone();
+    let customer = session.config.credential.clone();
     let room = session
         .target
         .list_conversations(Default::default())
@@ -720,7 +824,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     );
     assert!(durable.effects.is_empty());
     // A signed, completed result must agree with the exact original offer
-    // and its confirmed effect. An answer alone cannot establish readiness.
+    // and its one confirmed attempt. An answer alone cannot establish readiness.
     let private_actor = f
         .server
         .store
@@ -740,12 +844,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     assert_eq!(offer.connection_id.as_deref(), Some("private-consultant"));
     assert_eq!(offer.result.unwrap(), signed["result"]);
     assert_eq!(signed["result"]["stream_revision"], 2);
-    assert_eq!(offer.effects.len(), 1);
-    assert_eq!(
-        offer.effects[0].state,
-        connect_protocol::transitions::EffectState::Confirmed
-    );
-    assert_eq!(offer.effects[0].attempt, 1);
+    evidence::offered_once(&f, "private-consultant-offer");
     assert_eq!(evidence::reservations(&f, "private-consultant-offer"), 1);
     let remote_snapshot_key = f
         .server
@@ -872,31 +971,86 @@ async fn private_candidate_case_with_auxiliary_checks(
         )
         .await;
         assert_eq!(applied.record_id, origin.record_id());
+        if let Some(Auxiliary::Early(case)) = auxiliary {
+            let private = f.server.store.authenticate(&private_config.credential);
+            let customer = f.server.store.authenticate(&customer);
+            early::Scene {
+                f,
+                probes,
+                cid,
+                handles: [ph, th, sh],
+                record: origin.record_id().into(),
+                issuer: credential.id.clone(),
+                operation: command.operation_id.clone(),
+                consultant: private.unwrap().credential_id,
+                customer: customer.unwrap().credential_id,
+            }
+            .run(case)
+            .await;
+            return;
+        }
         if lose_remote {
+            use connect_protocol::transitions::OperationState;
+            // The pair's audio follows the recorded switch. The customer's
+            // departure takes nothing back, before or after a first sound.
+            if matches!(auxiliary, Some(Auxiliary::LateRemoteEof)) {
+                assert_audio_reaches_other_participant(&mut probes, ph, &[th], 90000).await;
+                probes.swap(0, 1);
+                assert_audio_reaches_other_participant(&mut probes, th, &[ph], 91000).await;
+                probes.swap(0, 1);
+                observe_control(
+                    &f,
+                    &credential.id,
+                    &command.operation_id,
+                    ControlNeed::State(OperationState::Completed),
+                    Duration::from_secs(5),
+                )
+                .await;
+            }
             probes[2].close();
-            let lost = observe_control(
+            // Only the customer's own connection ends. The consultation stays
+            // open: the agent and the consultant hear each other.
+            wait_slots(&f, 3).await;
+            assert_audio_reaches_other_participant(&mut probes, ph, &[th], 83000).await;
+            probes.swap(0, 1);
+            assert_audio_reaches_other_participant(&mut probes, th, &[ph], 84000).await;
+            probes.swap(0, 1);
+            let settled = observe_control(
                 &f,
                 &credential.id,
                 &command.operation_id,
-                ControlNeed::State(connect_protocol::transitions::OperationState::Unknown),
+                ControlNeed::State(OperationState::Completed),
                 Duration::from_secs(5),
             )
             .await;
-            assert_eq!(lost.record_id, origin.record_id());
-            assert_eq!(lost.effects.len(), 1);
+            assert_eq!(settled.record_id, origin.record_id());
+            assert_eq!(settled.effects.len(), 1);
             assert_eq!(
-                lost.effects[0].state,
+                settled.effects[0].state,
                 connect_protocol::transitions::EffectState::Confirmed
             );
-            wait_slots(&f, 2).await;
-            evidence::attempt(&f, origin.record_id(), evidence::Observation::RemoteEnded);
+            evidence::attempt(&f, origin.record_id(), evidence::Observation::Decoded);
+            wait_slots(&f, 3).await;
             if return_to_public {
                 let operator = f.server.store.authenticate(&f.admin).unwrap();
-                f.server.store.revoke(&operator, &credential.id).unwrap();
+                // The caller's own withdrawal may still hold the authority. A
+                // busy refusal changed nothing and asks for the same command.
+                let until = tokio::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    match f.server.store.revoke(&operator, &credential.id) {
+                        Err(busy)
+                            if busy.code == "authority-busy"
+                                && tokio::time::Instant::now() < until =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(5)).await
+                        }
+                        done => break done.unwrap(),
+                    }
+                }
                 if let Some(probe) = &sdk_probe {
                     probe.revoked(&f).await;
                 }
-                let returned = perform_return_with_sdk(
+                perform_return_with_sdk(
                     &f,
                     &cid,
                     origin.record_id(),
@@ -906,11 +1060,6 @@ async fn private_candidate_case_with_auxiliary_checks(
                     sdk_probe.as_ref().map(|p| p.reference()),
                 )
                 .await;
-                evidence::cancelled(
-                    &f,
-                    origin.record_id(),
-                    returned["record_id"].as_str().unwrap(),
-                );
             }
 
             probes[1]
@@ -1059,6 +1208,11 @@ async fn private_candidate_case_with_auxiliary_checks(
             assert_audio_reaches_other_participant(&mut probes, th, &[sh], 89000).await;
             probes.swap(0, 1);
         }
+        let observer = if verify_records {
+            Some(joined_as_observer(&f, &mut probes[1], &cid).await)
+        } else {
+            None
+        };
         probes[1]
             .session_command(Request {
                 operation_id: "end-private-audience-session".into(),
@@ -1087,7 +1241,8 @@ async fn private_candidate_case_with_auxiliary_checks(
         if let Some(probe) = sdk_probe {
             probe.close().await;
         }
-        let replay = if verify_records {
+        let replay = if let Some((client, key)) = observer {
+            client.shutdown().await.unwrap();
             Some(
                 record_erasure::verify(
                     &f,
@@ -1096,6 +1251,7 @@ async fn private_candidate_case_with_auxiliary_checks(
                     &participant.participant_id,
                     &private_config.credential,
                     &remote_snapshot_key,
+                    &key,
                 )
                 .await,
             )
@@ -1319,6 +1475,19 @@ pub(crate) mod groups;
 #[path = "consultation/provider.rs"]
 mod provider;
 #[tokio::test]
+async fn production_private_ai_automatic_handoff_gives_the_caller_to_the_ai_and_keeps_the_private_part(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticHandoff),
+    )
+    .await;
+}
+#[tokio::test]
 async fn production_private_ai_automatic_signed_consult_uses_public_snapshot_reference_and_returns()
 {
     private_candidate_case(
@@ -1340,6 +1509,44 @@ async fn production_private_ai_automatic_jobs_close_provider_before_server_autho
         false,
         false,
         Some(provider::Case::AutomaticServerShutdown),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_saves_the_provider_close_after_three_busy_seconds(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(Some(3))),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_saves_the_provider_close_after_seven_busy_seconds(
+) {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(Some(7))),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_automatic_shutdown_past_a_busy_database_claims_no_provider_close() {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::AutomaticServerShutdownWhileBusy(None)),
     )
     .await;
 }
@@ -1521,6 +1728,18 @@ async fn production_private_ai_uses_fresh_provider_context_and_actual_bidirectio
         false,
         false,
         Some(provider::Case::Return),
+    )
+    .await;
+}
+#[tokio::test]
+async fn production_private_ai_audio_continues_while_the_writer_or_sql_is_held() {
+    private_candidate_case(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(provider::Case::StorageHeld),
     )
     .await;
 }

@@ -377,6 +377,20 @@ python3 -B scripts/check-contract-master.py --strict
 python3 -B scripts/probe-contract-alignment.py
 ```
 
+Two more checks compare the reviewed files with the source text:
+
+```sh
+python3 -B scripts/check-source-ref-texts.py
+python3 -B scripts/check-chart-callers.py
+```
+
+The first one reports every `file:line` reference that no longer names the line
+that was reviewed. Move such a reference with `scripts/reanchor-source-refs.py`,
+or review the new line, and only then record it with `--accept`. The second one
+reports each v3 event and generated runtime type that no server code uses and
+that `docs/developer/connect-chart-callers.json` does not list with a reason. A
+rule without a caller is not proven, however many tests run the chart itself.
+
 The master self-test checks coverage, source fingerprints, JSON pointers and deliberately broken mappings. It runs `scripts/check-contract-fields.py` to exercise schema examples, counterexamples and dispatch samples. These structural checks cannot qualify live encoders or transport behavior. The strict check
 also rejects unresolved findings and missing qualification. The final probe uses
 the Gate 6 verification environment with jsonschema. It compares current source

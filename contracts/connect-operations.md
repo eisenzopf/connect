@@ -76,6 +76,45 @@ status reference. It proves local acceptance only. Commit local changes,
 receipts, audience and intended effects together before dispatch. Authorize
 query, replay, cancel and reconcile under current grants before disclosing
 existence or results. A stored receipt cannot restore revoked access.
+The same holds for a new command: whether the caller may give it (its
+permission, its membership, the recipients its credential reaches and the
+connections it names) is decided before any refusal that depends on the state of
+the call. A caller without that right is answered `forbidden` and never
+`conflict`, on every transport. A caller with it is told of a waiting operation
+as `conflict` on every transport, and of a stale revision as `conflict` over
+HTTP. The signed protocol compares the revision at admission, where every
+refusal is `forbidden`, so there such a caller learns less and never more.
+
+## Effects of an operation
+
+`effects` of an operation record lists what the operation attempted outside the
+server, in the order the attempts began: empty until something was sent, then one
+entry per attempt with its saved state (`submitting`, `confirmed`, `failed`,
+`unknown`). A retried attempt adds an entry; the record keeps the first and the
+latest 63. The list is the same in the reply that ended the operation, in a later
+status read and after a restart. A retired operation shows none. One gap: a
+device replacement that was dispatched and not yet answered shows no entry in a
+live read; its entry appears with the answer and in every stored read.
+
+An entry's `id` is stable for the installation and names nothing: it cannot be
+turned into a key or a neighbour's id without the installation's secret.
+`correlation_key` is the operation's record ID. An entry never carries a provider
+reference (a SIP Call-ID, a number, an address, an account) or an idempotency key.
+
+`provider` is one of this closed list and nothing else:
+
+| `provider` | Attempt |
+| --- | --- |
+| `native-offer` | the signal of a `connection.offer` |
+| `native-replacement-prepare` | the preparation of a `connection.replace` in records written before the Session owned them |
+| `native-replacement-commit` | the switch of a `connection.replace` |
+| `native-handoff` | the switch of a `session.handoff` |
+| `native-consultation` | the switch of a `session.consult` or `session.consult.return` |
+| `native-stream` | a change to a connection's streams: update, end, subscribe, unsubscribe, reconcile, capabilities, data and key tones |
+| `native-session-end` | the release of a `session.end` |
+| `telephone` | a telephone call placed or changed for the operation |
+| `assistant` | a call to an assistant provider |
+| `transcription` | a call to a transcription provider |
 
 ## Signed transport retry
 
@@ -95,13 +134,37 @@ uncertain transport failure rather than generating a new mutation ID.
 | ready | committing, cancelled, failed, interrupted |
 | committing | completed, failed, interrupted, unknown |
 | interrupted | preparing (proven safe), completed, cancelled, failed, unknown |
-| unknown | completed, cancelled, failed after attributed reconciliation |
+| unknown | same terminal state only |
 | completed / cancelled / failed | same terminal state only |
 
-`failed` requires known failure. A possibly submitted effect without a definitive
-outcome is `unknown`. Retain conflicting reservations across interruption and
-uncertainty until safe reconciliation. Cancel and reconcile have independent
+`failed` requires known failure. A cancellation or deadline after a possible submission leaves the
+operation open while its exact confirmation can still arrive. When none can arrive it finishes as
+`unknown`. That finish is final: a later observation is evidence and does not change the state.
+A dial that the server itself ended frees what it held at once. It is `failed` only if the far
+end's refusal was received or an answer was recorded; otherwise it is `unknown`. This is not the
+release of a call lost in a restart.
+Retain conflicting reservations across interruption and uncertainty until safe reconciliation or
+an [early release](#reservations-of-an-unknown-operation). Cancel and reconcile have independent
 mutation IDs. Neither rewrites the target operation's intent or digest.
+
+A backup is another copy of the installation, and the original may still be running.
+A copy never submits, cancels or ends an effect that another copy accepted. An
+effect still queued in the backup becomes `unknown` in the copy and releases its
+reservation there, because the copy never submitted it. An effect already submitted
+in the backup keeps its reservation until a provider read shows that it ended, or,
+where no read exists, until an attested release. A provider read is allowed because
+it changes nothing at the provider.
+
+The original and its copies share one provider account. Only the installation that
+holds the account may search for incoming calls, register for them, or adopt one. A new
+installation holds it. A backup, a restore and a plain copy do not. They refuse an
+incoming call as temporarily unavailable before anything is stored or anyone is
+invited, and never end it. An operator can record in a stopped copy that it takes over,
+stating that the original is stopped for good. Nothing else, no timeout included,
+transfers the account. The copy then takes calls that ring from that moment. It may
+also end a call that another copy accepted, once per provider read that starts after the
+end was requested and finds the call live. The read counts for ten seconds. The copy
+still never submits what another copy queued.
 
 ## External effects
 
@@ -153,9 +216,9 @@ these changes.
   `cancelled`.
 - The operation reached `unknown`. Wake both readiness and completion
   waiters to read the original again. If the authorized read still reports
-  `unknown`, keep waiting within the original budget. The outcome remains
-  unresolved until attributed reconciliation. Do not release reservations
-  or repeat the attempted effect.
+  `unknown`, keep waiting within the original budget. Attributed reconciliation
+  can add evidence; a finished `unknown` keeps its state. Do not repeat the effect.
+  Only an [early release](#reservations-of-an-unknown-operation) frees a reservation here.
 - The original replacement preparation became observable or a pre-cut keyframe
   was recorded. The state and revision can stay unchanged. Read the authorized
   preparation or video fact again before acting on the notice.
@@ -168,6 +231,24 @@ disconnect the affected waiter. Bound the wait by actual leases, authorization
 expiry and request deadlines. On expiry perform only a permitted final read
 or return uncertainty. No periodic status reads or retry ticks. A local wait
 timeout never cancels a durable operation.
+
+**The agent is back with the remote.** When a private consultation loses somebody,
+the server gives the call back and nobody asked for it. The agent's own clients then
+get one more kind of `operation.updated` without `in_reply_to`. It names the original
+consult operation, carries its `record_id`, and adds this object to the payload.
+
+- `consultation.state` is `returning`.
+- `consultation.connection_id` is the agent's connection that hears the remote again.
+- `consultation.remote_continuing` says whether the remote is still connected.
+
+It settles nothing: the consult operation keeps its state and revision, and no waiter
+wakes. Show it to the person at once, because the remote may hear their next word.
+Only the agent's own identity gets it, and only with `session.consult` or a permission
+to read the Session. Nobody else learns of the private consultation. It may arrive
+again when the remote has come or gone since. Nothing orders its arrival against the
+restored audio. If no client of the agent was connected, the first one that comes back
+gets it. A client that did not get it learns the same from the Session's streams and from
+the consult operation.
 
 **A refused journal write.** The server keeps the original and its selected
 result when the installation writer refuses to record a settled offer or end.
@@ -194,6 +275,18 @@ credential or peer loses authority. A receiver that did not negotiate
 `connect/publication-receipt/1` cannot confirm, so only the count and time limits
 apply to it. No other notice, readiness message or status read may use this
 exception.
+
+**Asking a carrier about a phone call.** The owner approved a second exception
+on December 24, 2026. Some carriers, such as Twilio, agree to no SIP session
+interval, so a phone that vanished would stay unnoticed. For a connected phone
+call at such a carrier, Connect may ask the carrier about every 15 minutes
+whether the call still exists. It asks with one SIP refresh inside that call,
+from that call's own timer. The answers 408 and 481 end the call. After no answer
+Connect asks once more, some minutes later, and a second silence ends the call.
+Any other answer leaves it running. A refusal such as 491 or 503 waits for the
+next question, about 15 minutes later. Asking stops when the call ends. It writes
+nothing unless the call ends. Silence on the audio path is no reason to ask or to
+end. No other check may use this exception.
 
 ## Runtime ownership and journal checkpoints
 
@@ -245,7 +338,7 @@ execution, release an uncertain sibling attempt or revive a retired route.
 Cancel and reconcile receipts preserve `target_operation_id`, `state_at_decision`,
 disposition and any evidence ID. Their own status reference uses the recorded
 decision scope. Authorize before returning an already-settled refusal. Never
-fall back to a different target owner after denial or an absent match.
+fall back to a different target owner after denial or an absent match. A provider request already under way at a cancellation may finish within its own limit, at most five seconds.
 
 **Authority.** Authorize at admission. Reserve bounded capacity for work and
 promised deliveries. Stamp affected grants, epochs, expiries and revisions.
@@ -256,7 +349,7 @@ queued delivery on revocation. A genuine withdrawal stays fenced through storage
 failure. Acknowledge durable withdrawal only on commit. Only a proven rollback
 of a tentative restriction permits restoring independently revalidated current
 authority. Never revive retired grants. Every later physical use, disclosure
-or distinct decision still requires its own current authority and deadline.
+or distinct decision still requires its own current authority and deadline. A call's membership facts draw on the same journal and receipt limits as every other write: a new invitation, a role change, an upgrade and a renegotiation are refused `capacity-exceeded` before they are saved when their room is missing, and an invitation reserves the room for its answers, its departures and its end, which are never refused for room. A device move or handoff admitted at a nearly full journal may pass the limit by the rows of its one confirmation fact; new calls, messages and tasks are refused from then on. Lifecycle facts (joined, started, left) are counted and never refused; they are bounded by admitted device attaches.
 
 **Recovery.** Verify installation epoch, exclusive ownership and supported
 versions. Rebuild from retained journal facts in installation sequence, or
@@ -300,3 +393,67 @@ original and its outcome before removing access to any answer. Preserve the
 original ID and digest after restart. Identical retries return gone, while
 changed intent conflicts. Account for payloads in the proof. Retirement
 removes access to the answer and does not claim physical erasure.
+
+## Ringing time of outgoing calls
+
+Every initial SIP INVITE carries exactly one `Expires` header. This holds for a
+device move to a phone, a first call from an invitation, a consultation call and
+a Session's own SIP leg. The value is the smaller of the time left to the
+operation's deadline and 180 seconds. The 180 seconds are a working default,
+defined once as `LONGEST_RING` in `crates/connect-store/src/ringing.rs`.
+
+The number is fixed before the first INVITE is sent, and that INVITE states it
+unchanged. For a first call and a consultation call it is fixed when the call is
+recorded. If the preparation takes time, the phone's limit can therefore end a
+little after the server's own deadline. A retry after a 401, 407 or 422 states the
+seconds still left and does not start again. A UDP repeat is byte for byte the
+same request, so its value does not count down.
+
+The value is for the case where the server dies while the phone rings: a phone
+that follows RFC 3261 then ends the ringing by itself. While the server runs, its
+own deadline and CANCEL still apply. **Known gap:** `Expires` does not end a call
+that was answered. If the server dies after the answer, nothing hangs that call up.
+
+## Reservations of an unknown operation
+
+Three things may free a reservation earlier, while the operation stays `unknown`: the
+captured closure of the exact original leg, once the server has read a clear live
+topology; a named person's custody release, when the server has itself checked the
+facts that make it safe; or the server's own release of an unanswered telephone dial,
+described below. Only one of these frees a reservation here. None of them changes the
+outcome, so waiters keep waiting.
+
+- A closure frees the claim of a consultation whose media switch was never submitted and
+  that finished before its provider's end was known.
+  The topology is then the one before it, and what it left behind is its own provider
+  or telephone leg. The end of another leg, a deadline or a restart is no evidence.
+- A submitted switch keeps its reservation. The end of a leg does not show who controls
+  the call.
+- A release applies to one claim, which is a record and its generation. It never frees
+  the claim of a movement that began later.
+- The custody release is not available for these reservations yet.
+- The server itself may end the custody of an `unknown` telephone dial of an ended runtime
+  when the journal records no answer, the ring limit its INVITE carried has passed with
+  twice the SIP transaction timeout, and the dial was made by this copy of the
+  installation. No answer to a dial is acknowledged before it is recorded. The server
+  records the release as its own decision, sends nothing and leaves the outcome `unknown`.
+  It frees the connection slot and the hold of that dial, and never the Session claim of a
+  submitted media switch. A dial with a recorded answer, without a recorded ring limit or
+  from another copy needs a named person. This holds for a telephone dial only. For a
+  consultation, handoff or return, a deadline or a restart is still no evidence.
+  This rule is off for a trunk until that trunk has been checked for it.
+
+### A committed change that cannot be shown
+
+A Session change can commit while the live roster that shows it never reaches
+its readers. Before the answer, end every presence that the new roster would
+have ended or narrowed. Grant nothing that only the new roster would have
+given. Everybody else keeps established audio. Without a roster to compare,
+or when the Session itself has ended, everybody in the Session loses presence.
+
+When nobody can say whether the change committed, treat it as committed for
+taking a right away and as not committed for giving one. No later roster
+restores a presence ended in this way. That person returns only through a fresh
+Conversation membership, or after a restart has recovered the Session from the
+journal. Ordinary contention cannot lead here: a busy writer refuses the change
+before it commits, and that refusal is a proven rollback.

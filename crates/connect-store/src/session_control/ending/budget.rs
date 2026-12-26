@@ -29,6 +29,33 @@ struct Totals {
     covered: u64,
     offers: HashMap<durable::OpKey, offers::Offer>,
     replacements: HashMap<durable::OpKey, Replacement>,
+    sessions: Sessions,
+}
+
+/// The membership journal's share. Its saved rows are in `addressed`.
+#[derive(Clone, Copy, Default)]
+struct Sessions {
+    /// Rows and receipts that live Sessions may still write unasked.
+    promised: durable::SessionPromise,
+    /// Receipts that Session commands keep.
+    kept: u64,
+}
+
+impl Sessions {
+    fn apply(self, charge: &durable::SessionCharge) -> Option<Self> {
+        let moved = |now: u64, before: u64, after: u64| now.checked_add(after)?.checked_sub(before);
+        Some(Self {
+            promised: durable::SessionPromise {
+                rows: moved(self.promised.rows, charge.before.rows, charge.after.rows)?,
+                receipts: moved(
+                    self.promised.receipts,
+                    charge.before.receipts,
+                    charge.after.receipts,
+                )?,
+            },
+            kept: self.kept.checked_add(charge.receipts)?,
+        })
+    }
 }
 
 impl Totals {
@@ -66,8 +93,12 @@ pub(crate) fn pending(c: &Connection) -> (u64, u64) {
     crate::authority_facts::active_owner(c).map_or((0, 0), |o| {
         let book = o.facts().session_budget().totals();
         (
-            book.charged.saturating_add(book.addressed),
-            book.application_receipts,
+            book.charged
+                .saturating_add(book.addressed)
+                .saturating_add(book.sessions.promised.rows),
+            book.application_receipts
+                .saturating_add(book.sessions.kept)
+                .saturating_add(book.sessions.promised.receipts),
         )
     })
 }
@@ -116,6 +147,32 @@ struct Memory {
 }
 
 impl Store {
+    /// A committed membership batch that was not charged in its own
+    /// transaction: every command but a new invitation, and each Session
+    /// recovered after a restart. These only give promises back or use
+    /// them, so they are never refused.
+    pub fn adjust_session_capacity(&self, charge: &durable::SessionCharge) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let mut t = owner.facts().session_budget().totals();
+        t.sessions = t.sessions.apply(charge).ok_or_else(Error::storage)?;
+        t.ordinary = Default::default();
+        Ok(())
+    }
+
+    /// The membership journal's part of the installation's counts: saved and
+    /// promised rows, then kept and promised receipts.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn session_capacity_for_test(&self) -> (u64, u64, u64, u64) {
+        let owner = self.require_runtime_owner().unwrap();
+        let t = owner.facts().session_budget().totals();
+        (
+            t.addressed,
+            t.sessions.promised.rows,
+            t.sessions.kept,
+            t.sessions.promised.receipts,
+        )
+    }
+
     /// Bound once when opening a runtime installation.
     pub fn session_capacity(
         &self,
@@ -272,12 +329,91 @@ impl durable::TransitionCapacity for Limits {
         }
     }
 
+    fn charge_session(
+        &self,
+        c: &Connection,
+        charge: &durable::SessionCharge,
+    ) -> durable::Result<()> {
+        let _owner = self.owner()?;
+        // The resident counts, already current inside this writer's
+        // transaction. Only a new invitation is compared with the limits.
+        let (events, receipts) = if charge.admission {
+            self.book.activate(c).map_err(|_| durable::Error::Storage)?
+        } else {
+            (0, 0)
+        };
+        let mut t = self.book.lock()?;
+        let next = t.sessions.apply(charge).ok_or(durable::Error::Busy)?;
+        if charge.admission {
+            let sum = |parts: &[u64]| parts.iter().try_fold(0u64, |n, part| n.checked_add(*part));
+            let mandatory = t.charged.checked_sub(t.covered);
+            let rows = mandatory.and_then(|held| {
+                sum(&[events, t.addressed, held, next.promised.rows, charge.rows])
+            });
+            let kept = sum(&[
+                receipts,
+                t.application_receipts,
+                next.kept,
+                next.promised.receipts,
+            ]);
+            if rows.is_none_or(|n| n > self.journal) || kept.is_none_or(|n| n > self.receipts) {
+                return Err(durable::Error::Busy);
+            }
+        }
+        t.sessions = next;
+        // Permits handed out earlier did not know this batch.
+        t.ordinary = Default::default();
+        Ok(())
+    }
+
+    fn rollback_session(&self, charge: &durable::SessionCharge) {
+        let mut t = self.book.totals();
+        let s = &mut t.sessions;
+        // Exactly what this job's charge applied, taken back. This runs in
+        // the ordered writer with the ledger held, so a pair that does not
+        // fit must not panic: keep the larger count, which refuses sooner
+        // and never overbooks, and let the next restart recount the journal.
+        let back = |now: u64, before: u64, after: u64| {
+            now.checked_add(before).and_then(|n| n.checked_sub(after))
+        };
+        let rows = back(s.promised.rows, charge.before.rows, charge.after.rows);
+        let receipts = back(
+            s.promised.receipts,
+            charge.before.receipts,
+            charge.after.receipts,
+        );
+        let kept = s.kept.checked_sub(charge.receipts);
+        if rows.is_none() || receipts.is_none() || kept.is_none() {
+            tracing::error!(
+                ?charge,
+                promised_rows = s.promised.rows,
+                promised_receipts = s.promised.receipts,
+                kept = s.kept,
+                "A Session's capacity charge could not be taken back exactly; the ledger keeps the larger count until the next restart recounts the journal"
+            );
+        }
+        s.promised.rows = rows.unwrap_or(s.promised.rows);
+        s.promised.receipts = receipts.unwrap_or(s.promised.receipts);
+        s.kept = kept.unwrap_or(s.kept);
+        t.ordinary = Default::default();
+    }
+
     fn record_deliveries(&self, rows: u64) -> durable::Result<()> {
         let mut totals = self.book.lock()?;
         totals.addressed = totals
             .addressed
             .checked_add(rows)
             .ok_or(durable::Error::Storage)?;
+        Ok(())
+    }
+    fn record_session_deliveries(&self, rows: u64) -> durable::Result<()> {
+        let mut totals = self.book.lock()?;
+        totals.addressed = totals
+            .addressed
+            .checked_add(rows)
+            .ok_or(durable::Error::Storage)?;
+        // Permits handed out before these rows arrived are void.
+        totals.ordinary = Default::default();
         Ok(())
     }
     fn rollback_deliveries(&self, rows: u64) {

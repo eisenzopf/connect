@@ -193,7 +193,17 @@ impl Session {
 }
 
 impl Session {
+    /// Until when an offer made in time still holds a Session whose reconnect
+    /// time ran out. Completing the offer does not end this: the first audio
+    /// follows it.
     pub fn pending_offer_deadline(&self) -> Option<u64> {
         self.offers.as_ref()?.pending_until(self.now)
+    }
+
+    pub(crate) fn device_offer_deadline(&self, connection: &ConnectionId) -> Option<u64> {
+        let runtime = RuntimeConnectionId::new(connection.as_str()).ok()?;
+        self.offers
+            .as_ref()?
+            .device_pending_until(&runtime, self.now)
     }
 }

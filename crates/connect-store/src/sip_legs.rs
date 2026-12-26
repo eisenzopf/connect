@@ -64,7 +64,10 @@ pub(crate) fn status(c: &Connection, conversation_id: &str, id: &str) -> Result<
     if row.leg.conversation_id != conversation_id {
         return Err(Error::forbidden());
     }
-    Ok(row.leg)
+    Ok(SipLeg {
+        custody: row.custody(),
+        ..row.leg
+    })
 }
 fn require_dial_authority(actor: &Actor, session: &Session) -> Result<()> {
     if actor.identity_id != session.initiator_id

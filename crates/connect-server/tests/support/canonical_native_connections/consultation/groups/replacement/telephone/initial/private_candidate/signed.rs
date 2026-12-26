@@ -42,6 +42,14 @@ fn attempts(f: &Fixture, operation: &str, record: &str, restore: bool) -> Vec<Va
             assert_eq!(data["origin"]["restore"], restore);
             assert_eq!(data["origin"]["session"], "native-session");
             let p = &data["progress"];
+            if data["change"] == "decoded" {
+                // The consultation was complete at its switch. Its first sound
+                // changes neither its state nor its revision, so that fact has
+                // no progress and is bound to the original by its origin.
+                assert!(!restore && p.is_null(), "{data}");
+                assert_eq!(data["origin"]["id"], record);
+                return data["change"].take();
+            }
             assert_eq!(p["record"], record);
             assert_eq!(p["operation"], operation);
             assert_eq!(p["command"], command);

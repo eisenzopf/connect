@@ -1,5 +1,4 @@
 use super::*;
-use crate::changed_rows::Changed as _;
 use crate::{Route, SmsGrant, SmsGrantSnapshot, VoiceAction, VoiceRoute};
 use connect_connector_api::lifecycle::*;
 use connect_protocol::messages::{MessageAudience, MessageDraft};
@@ -92,23 +91,29 @@ fn job_state(f: &Fixture, id: &str) -> String {
         .state
 }
 fn voice_route(f: &Fixture, cid: &str, id: &str) -> VoiceRoute {
+    voice_route_as(f, &f.admin, &f.identity, cid, id)
+}
+fn voice_route_as(f: &Fixture, key: &str, identity: &str, cid: &str, id: &str) -> VoiceRoute {
     let route = VoiceRoute {
         id: id.into(),
         conversation_id: cid.into(),
-        identity_id: f.identity.clone(),
+        identity_id: identity.into(),
         assistant_id: uuid::Uuid::new_v4().to_string(),
         phone_number_id: uuid::Uuid::new_v4().to_string(),
         destinations: vec!["+12025550101".into()],
         enabled: true,
     };
-    f.store.configure_voice_route(&f.admin, &route).unwrap();
+    f.store.configure_voice_route(key, &route).unwrap();
     route
 }
 fn call(f: &Fixture, cid: &str, route: &VoiceRoute, id: &str) -> String {
+    call_as(f, &f.admin, cid, route, id)
+}
+fn call_as(f: &Fixture, key: &str, cid: &str, route: &VoiceRoute, id: &str) -> String {
     let Outcome::Call(call) = f
         .store
         .execute(
-            &f.admin,
+            key,
             &Operation::CallStart {
                 request_id: id.into(),
                 conversation_id: cid.into(),
@@ -248,7 +253,7 @@ fn copied_provider_job_cannot_switch_the_persisted_route_at_completion() {
 
 #[test]
 fn voice_claim_dispatch_completion_and_recovery_wait_for_delivery() {
-    for action in ["claim", "dispatch", "finish", "recover"] {
+    for action in ["claim", "finish", "recover"] {
         let f = Fixture::new();
         let cid = conversation(&f, &f.admin, "conversation", vec![]);
         let route = voice_route(&f, &cid, "voice");
@@ -262,9 +267,6 @@ fn voice_claim_dispatch_completion_and_recovery_wait_for_delivery() {
             "claim" => peer
                 .claim_voice_job()
                 .map(|j| assert_eq!(j.unwrap().action, VoiceAction::Start)),
-            "dispatch" => peer
-                .begin_voice_dispatch(job.as_ref().unwrap())
-                .map(|a| assert!(a.is_some())),
             "finish" => peer.finish_voice_job(
                 job.as_ref().unwrap(),
                 "ended",
@@ -283,6 +285,50 @@ fn voice_claim_dispatch_completion_and_recovery_wait_for_delivery() {
             }
         );
     }
+}
+
+/// Admission of the provider request is held in memory, so it writes nothing
+/// and shares a delivery's authority. It waits for a change of the
+/// Conversation, and such a change waits until the request is over.
+#[test]
+fn voice_dispatch_waits_for_a_change_but_not_for_a_delivery() {
+    let f = Fixture::new();
+    let cid = conversation(&f, &f.admin, "conversation", vec![]);
+    let route = voice_route(&f, &cid, "voice");
+    let id = call(&f, &cid, &route, "call");
+    let job = f.store.claim_voice_job().unwrap().unwrap();
+    let change = [AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap()];
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+
+    let writer = f.store.try_acquire_authority(&change).unwrap();
+    assert_eq!(
+        f.store.begin_voice_dispatch(&job).err().unwrap().code,
+        "authority-busy"
+    );
+    drop(writer);
+
+    let read = f
+        .store
+        .read_authority(
+            &f.user,
+            Some(&cid),
+            &AuthorityWait::new(Duration::from_secs(1)),
+        )
+        .unwrap();
+    let dispatch = f.peer().begin_voice_dispatch(&job).unwrap().unwrap();
+    assert!(
+        f.store.begin_voice_dispatch(&job).unwrap().is_none(),
+        "one job admitted two provider requests"
+    );
+    drop(read);
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert!(
+        f.store.try_acquire_authority(&change).is_err(),
+        "the Conversation changed during the provider request"
+    );
+    drop(dispatch);
+    assert!(f.store.try_acquire_authority(&change).is_ok());
+    assert_eq!(call_state(&f, &cid, &id), "starting");
 }
 
 #[test]
@@ -320,7 +366,7 @@ fn raw_voice_results_cannot_reopen_terminal_state_or_rebind_an_owned_remote_effe
 }
 
 #[test]
-fn a_different_time_eligible_voice_candidate_refuses_uncovered_transaction_then_retries() {
+fn a_voice_candidate_that_arrives_during_the_wait_is_left_for_the_next_claim() {
     let f = Fixture::new();
     let b = conversation(&f, &f.admin, "b", vec![]);
     let rb = voice_route(&f, &b, "voice-b");
@@ -329,40 +375,45 @@ fn a_different_time_eligible_voice_candidate_refuses_uncovered_transaction_then_
     f.store
         .finish_voice_job(&job, "in-progress", Some("owned-b"), None, None)
         .unwrap();
-    let a = conversation(&f, &f.admin, "a", vec![]);
-    let ra = voice_route(&f, &a, "voice-a");
-    let aid = call(&f, &a, &ra, "call-a");
-    let due = crate::now() + 3;
-    f.store
-        .connection()
+    // Another person, whose call the delivery below does not hold up.
+    let other = f.store.create_identity("other").unwrap().id;
+    let key = f
+        .store
+        .issue(&other, Scope::operator(), crate::now() + 300)
         .unwrap()
-        .execute(
-            "UPDATE voice_calls SET next_poll=?2 WHERE id=?1",
-            rusqlite::params![bid, due],
-        )
-        .changed();
+        .id;
+    let a = conversation(&f, &key, "a", vec![]);
+    let ra = voice_route_as(&f, &key, &other, &a, "voice-a");
+
+    f.store.request_voice_observation(&bid).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    let read = f
+        .store
+        .read_authority(
+            &f.user,
+            Some(&b),
+            &AuthorityWait::new(Duration::from_secs(1)),
+        )
+        .unwrap();
     let peer = f.peer();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        crate::authority_admission::runtime::pause_next_admission(entered_tx, release_rx);
-        peer.claim_voice_job()
-    });
-    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    while crate::now() < due {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    release_tx.send(()).unwrap();
-    assert_eq!(
-        worker.join().unwrap().err().unwrap().code,
-        "authority-unavailable"
-    );
+    let worker = std::thread::spawn(move || peer.claim_voice_job());
+    waiting(&f.store, &f.scope(AuthorityMode::Write));
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    // A new call goes before a status poll. The waiting worker was admitted
+    // for conversation b, so it must not take this one.
+    let aid = call_as(&f, &key, &a, &ra, "call-a");
+    let started = Store::inspect_snapshot(f.store.path()).unwrap();
+    drop(read);
+    let polled = worker.join().unwrap().unwrap().unwrap();
+    assert_eq!(polled.call.id, bid);
+    assert_eq!(polled.action, VoiceAction::Poll);
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), started);
+
     let next = f.store.claim_voice_job().unwrap().unwrap();
-    assert_eq!(next.call.id, bid);
-    assert_eq!(next.action, VoiceAction::Poll);
-    assert_eq!(call_state(&f, &a, &aid), "pending");
+    assert_eq!(next.call.id, aid);
+    assert_eq!(next.action, VoiceAction::Start);
+    assert!(f.store.claim_voice_job().unwrap().is_none());
+    assert_eq!(call_state(&f, &b, &bid), "in-progress");
 }
 
 fn enrollment(cid: &str, id: &str, sender: &str) -> SmsGrant {
@@ -548,7 +599,6 @@ fn voice_route_admin_cannot_cross_tenant_even_with_wildcard_recipients() {
 fn sip_claim_preparation_dispatch_result_and_recovery_wait_for_delivery() {
     for action in [
         "claim",
-        "prepare",
         "dispatch",
         "finish",
         "recover",
@@ -562,6 +612,7 @@ fn sip_claim_preparation_dispatch_result_and_recovery_wait_for_delivery() {
             .issue(&other, Scope::operator(), crate::now() + 600)
             .unwrap();
         let cid = conversation(&f, &f.admin, "conversation", vec![other.clone()]);
+        let _host = f.store.session_host_for_test();
         let Outcome::Session(session) = f
             .store
             .execute(
@@ -607,16 +658,46 @@ fn sip_claim_preparation_dispatch_result_and_recovery_wait_for_delivery() {
         } else {
             Some(f.store.claim_sip_leg_job().unwrap().unwrap())
         };
-        if matches!(action, "end" | "cancel-observation") {
-            f.store
-                .prepare_sip_leg(job.as_ref().unwrap(), "physical-sip")
+        if matches!(action, "finish" | "end" | "cancel-observation") {
+            // Preparing the line is a note in memory. It neither waits for a
+            // delivery nor writes anything.
+            let read = f
+                .store
+                .read_authority(
+                    &f.user,
+                    Some(&cid),
+                    &AuthorityWait::new(Duration::from_secs(1)),
+                )
                 .unwrap();
+            let before = Store::inspect_snapshot(f.store.path()).unwrap();
+            let job = job.as_ref().unwrap();
+            f.peer().prepare_sip_leg(job, "physical-sip").unwrap();
+            assert_eq!(
+                f.store
+                    .prepare_sip_leg(job, "another-line")
+                    .unwrap_err()
+                    .code,
+                "conflict"
+            );
+            assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+            drop(read);
+        }
+        if action == "finish" {
+            // Only a dispatched call can become active.
+            let job = job.as_ref().unwrap();
+            assert_eq!(
+                f.store
+                    .finish_sip_leg_job(job, "active", None)
+                    .unwrap_err()
+                    .code,
+                "forbidden"
+            );
+            assert!(f.store.sip_dispatch_allowed(job).unwrap());
         }
         wait_read(&f, &cid, move |peer| match action {
             "claim" => peer
                 .claim_sip_leg_job()
                 .map(|j| assert_eq!(j.unwrap().action, crate::SipLegAction::Start)),
-            "prepare" => peer.prepare_sip_leg(job.as_ref().unwrap(), "physical-sip"),
             "dispatch" => peer
                 .sip_dispatch_allowed(job.as_ref().unwrap())
                 .map(|admitted| assert!(admitted)),

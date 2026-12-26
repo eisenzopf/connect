@@ -114,15 +114,6 @@ pub(super) fn observe() -> &'static Planners {
             .with_test_writer()
             .with_ansi(false)
             .with_filter(targets);
-        // Native custody ends once per connection. Select only the four lifetime
-        // exit events, and print structural fields from those events.
-        let native_lifetimes =
-            NativeLifetimes.with_filter(tracing_subscriber::filter::filter_fn(|meta| {
-                meta.target() == "connect_service::canonical_native"
-                    && *meta.level() == tracing::Level::DEBUG
-                    && meta.fields().field("connection").is_some()
-                    && meta.fields().field("stage").is_none()
-            }));
         let store_errors =
             StoreRefusals::default().with_filter(tracing_subscriber::filter::filter_fn(|meta| {
                 meta.target() == "connect_service::packet_refusal"
@@ -135,7 +126,6 @@ pub(super) fn observe() -> &'static Planners {
             tracing_subscriber::registry()
                 .with(events)
                 .with(diagnostics)
-                .with(native_lifetimes)
                 .with(store_errors),
         )
         .unwrap();
@@ -363,63 +353,5 @@ impl<S: Subscriber> Layer<S> for StoreRefusals {
                 fields.caller, fields.code
             );
         }
-    }
-}
-
-fn closed_physical_routes() -> &'static Mutex<BTreeSet<String>> {
-    static CLOSED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
-    CLOSED.get_or_init(Mutex::default)
-}
-
-pub(super) fn observed_physical_close(connection: &str) -> bool {
-    closed_physical_routes()
-        .lock()
-        .unwrap()
-        .contains(connection)
-}
-
-struct NativeLifetimes;
-
-#[derive(Default)]
-struct NativeLifetimeFields(BTreeMap<&'static str, String>);
-
-impl Visit for NativeLifetimeFields {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if matches!(
-            field.name(),
-            "message" | "connection" | "stopped" | "physical_closed" | "route_live" | "code"
-        ) {
-            self.0.insert(field.name(), format!("{value:?}"));
-        }
-    }
-}
-
-impl<S: Subscriber> Layer<S> for NativeLifetimes {
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut fields = NativeLifetimeFields::default();
-        event.record(&mut fields);
-        if fields
-            .0
-            .get("physical_closed")
-            .is_some_and(|closed| closed == "true")
-            && fields
-                .0
-                .get("stopped")
-                .is_some_and(|stopped| stopped == "false")
-        {
-            let connection = fields
-                .0
-                .get("connection")
-                .expect("physical close has a connection");
-            closed_physical_routes()
-                .lock()
-                .unwrap()
-                .insert(connection.clone());
-            super::successive_reserved_stale::observed(
-                connection,
-                super::successive_reserved_stale::PHYSICAL_CLOSED,
-            );
-        }
-        eprintln!("native-custodian-lifetime {}", serde_json::json!(fields.0));
     }
 }

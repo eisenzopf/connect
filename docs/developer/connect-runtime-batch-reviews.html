@@ -6468,7 +6468,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -6505,7 +6505,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -6525,8 +6525,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -7368,7 +7368,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -7405,7 +7405,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -7425,8 +7425,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -7999,7 +7999,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -8036,7 +8036,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -8056,8 +8056,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -8867,7 +8867,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -8904,7 +8904,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -8924,8 +8924,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -9501,7 +9501,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -9538,7 +9538,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -9558,8 +9558,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -10361,7 +10361,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -10398,7 +10398,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -10418,8 +10418,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -10919,7 +10919,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -10956,7 +10956,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -11455,7 +11455,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -11492,7 +11492,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -11853,7 +11853,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -11890,7 +11890,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -12379,7 +12379,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -12416,7 +12416,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -12758,7 +12758,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -12795,7 +12795,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -13151,7 +13151,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -13188,7 +13188,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -13373,7 +13373,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -13688,7 +13688,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1219" title="allocation_stop_settles_while_the_last_route_writer_is_queued">RTEST-1219</a>
@@ -15289,7 +15289,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -15337,7 +15337,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -15355,8 +15355,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -16018,7 +16018,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -16066,7 +16066,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -16084,8 +16084,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -16505,7 +16505,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -16553,7 +16553,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -16571,8 +16571,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -17213,7 +17213,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -17261,7 +17261,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -17279,8 +17279,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -17731,7 +17731,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -17779,7 +17779,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -17797,8 +17797,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -18433,7 +18433,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -18481,7 +18481,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -18499,8 +18499,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -18882,7 +18882,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -18930,7 +18930,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -19250,7 +19250,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -19298,7 +19298,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -19535,7 +19535,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -19583,7 +19583,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -19893,7 +19893,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -19941,7 +19941,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -20161,7 +20161,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -20209,7 +20209,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -20462,7 +20462,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -20510,7 +20510,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -20653,7 +20653,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -20907,7 +20907,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1197" title="a_last_native_appearance_keeps_its_lease_until_the_departure_writer_can_enter">RTEST-1197</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -22334,7 +22334,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -22848,7 +22848,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -23153,7 +23153,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -23571,7 +23571,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -23890,7 +23890,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -24302,7 +24302,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -24507,7 +24507,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -24853,7 +24853,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -25048,7 +25048,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -25388,7 +25388,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -25572,7 +25572,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -25859,7 +25859,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -33875,7 +33875,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -33925,7 +33925,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -33950,8 +33950,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -34787,7 +34787,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -34837,7 +34837,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -34862,8 +34862,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -35357,7 +35357,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -35407,7 +35407,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -35432,8 +35432,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -36198,7 +36198,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -36248,7 +36248,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -36273,8 +36273,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -36827,7 +36827,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -36877,7 +36877,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -36902,8 +36902,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -37662,7 +37662,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -37712,7 +37712,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -37737,8 +37737,8 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 <a href="validation/proof.html#RTEST-1309" title="connector_media_checks_real_sip_and_vapi_adapters_without_conflating_native_hosts">RTEST-1309</a>
 <a href="validation/proof.html#RTEST-1310" title="fresh_and_retained_returns_record_once_before_retirement">RTEST-1310</a>
-<a href="validation/proof.html#RTEST-1311" title="original_return_capture_stays_owned_through_temporary_recording_pressure">RTEST-1311</a>
-<a href="validation/proof.html#RTEST-1312" title="return_recording_stops_on_runtime_stop_or_permanent_refusal">RTEST-1312</a>
+<a href="validation/proof.html#RTEST-1311" title="an_outcome_is_kept_through_temporary_recording_pressure">RTEST-1311</a>
+<a href="validation/proof.html#RTEST-1312" title="a_stopping_server_asks_again_and_then_gives_up_within_its_drain">RTEST-1312</a>
 <a href="validation/proof.html#RTEST-1313" title="mounted_native_roster_excludes_retired_and_foreign_ports_without_sql">RTEST-1313</a>
 <a href="validation/proof.html#RTEST-1314" title="native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention">RTEST-1314</a>
 <a href="validation/proof.html#RTEST-1315" title="native_return_changed_primary_context_revision_and_original_epoch_refuse_before_reservation">RTEST-1315</a>
@@ -38214,7 +38214,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -38264,7 +38264,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -38685,7 +38685,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -38735,7 +38735,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -39060,7 +39060,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -39110,7 +39110,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -39522,7 +39522,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -39572,7 +39572,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -39882,7 +39882,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -39932,7 +39932,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -40271,7 +40271,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -40321,7 +40321,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -40529,7 +40529,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -40856,7 +40856,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -42659,7 +42659,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -43328,7 +43328,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -43736,7 +43736,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -44446,7 +44446,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -44872,7 +44872,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -45576,7 +45576,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -45987,7 +45987,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -46408,7 +46408,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -46741,7 +46741,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -47153,7 +47153,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -47480,7 +47480,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -47823,7 +47823,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -48063,7 +48063,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -48305,7 +48305,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1202" title="staging_does_not_invent_a_signal_for_an_unattributed_miss">RTEST-1202</a>
 <a href="validation/proof.html#RTEST-1203" title="occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant">RTEST-1203</a>
 <a href="validation/proof.html#RTEST-1204" title="latest_cut_follows_lineage_and_uncertainty_blocks_older_authority">RTEST-1204</a>
-<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay">RTEST-1205</a>
+<a href="validation/proof.html#RTEST-1205" title="confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay">RTEST-1205</a>
 <a href="validation/proof.html#RTEST-1206" title="private_predecessor_requires_the_first_admitted_connection_in_this_session">RTEST-1206</a>
 <a href="validation/proof.html#RTEST-1207" title="successor_presence_requires_the_same_pair_and_exact_primary_incarnation">RTEST-1207</a>
 <a href="validation/proof.html#RTEST-1208" title="mounted_private_floor_withdraws_on_observed_return_without_sql">RTEST-1208</a>
@@ -79640,7 +79640,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -79786,7 +79786,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs">crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs">crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs">crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs</a>
-<a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs">crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs</a>
+<span>crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs · removed by 5cdfb63f5 · PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option &quot;Only these three cases&quot;, recorded 2026-12-26T01:24:53Z.</span>
 <a href="../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs">crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs</a>
 <a href="../../crates/connect-server/tests/support/sdk_handles/invitations.rs">crates/connect-server/tests/support/sdk_handles/invitations.rs</a>
 <a href="../../crates/connect-server/tests/support/sdk_handles/journal.rs">crates/connect-server/tests/support/sdk_handles/journal.rs</a>
@@ -80617,7 +80617,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -81168,7 +81168,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -81314,7 +81314,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs">crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs">crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs">crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs</a>
-<a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs">crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs</a>
+<span>crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs · removed by 5cdfb63f5 · PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option &quot;Only these three cases&quot;, recorded 2026-12-26T01:24:53Z.</span>
 <a href="../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs">crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs</a>
 <a href="../../crates/connect-server/tests/support/sdk_handles/invitations.rs">crates/connect-server/tests/support/sdk_handles/invitations.rs</a>
 <a href="../../crates/connect-server/tests/support/sdk_handles/journal.rs">crates/connect-server/tests/support/sdk_handles/journal.rs</a>
@@ -81998,7 +81998,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -82569,7 +82569,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -82715,7 +82715,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs">crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs">crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs">crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs</a>
-<a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs">crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs</a>
+<span>crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs · removed by 5cdfb63f5 · PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option &quot;Only these three cases&quot;, recorded 2026-12-26T01:24:53Z.</span>
 <a href="../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs">crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs</a>
 <a href="../../crates/connect-server/tests/support/sdk_handles/invitations.rs">crates/connect-server/tests/support/sdk_handles/invitations.rs</a>
 <a href="../../crates/connect-server/tests/support/sdk_handles/journal.rs">crates/connect-server/tests/support/sdk_handles/journal.rs</a>
@@ -83387,7 +83387,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -83885,7 +83885,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -84400,7 +84400,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -84759,7 +84759,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -85269,7 +85269,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -85617,7 +85617,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -86052,7 +86052,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
 <a href="validation/proof.html#RTEST-1283" title="resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry">RTEST-1283</a>
 <a href="validation/proof.html#RTEST-787" title="a_contended_installation_is_busy_and_never_forbidden">RTEST-787</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -86753,7 +86753,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-server/tests/support/sdk_handles/invitations.rs">crates/connect-server/tests/support/sdk_handles/invitations.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs">crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs">crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs</a>
-<a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs">crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs</a>
+<span>crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs · removed by 5cdfb63f5 · PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option &quot;Only these three cases&quot;, recorded 2026-12-26T01:24:53Z.</span>
 <a href="../../crates/connect-store/src/connection_control/tests/observation_routes.rs">crates/connect-store/src/connection_control/tests/observation_routes.rs</a>
 </details></article>
 <article><h3>independent_sdk42 · <strong class="pending">pending</strong></h3><p>Both departure fixtures now hold a sibling media lease during a refused write. RTEST-1051 moved to the installed SIP server and checks reader epochs, lost acknowledgement, late old-device loss and withdrawal. The independent dormant-route case covers both retained receive directions. 15 of 134 assigned checks have matching passes.</p><p><b>Follow-up</b> Confirm the moved test runs in the telephone binary and both cleanup paths survive replay. Check the three-way decision race, fixture assertions, and all four public SDK result surfaces.</p><div class="refs">
@@ -87175,7 +87175,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-server/tests/support/sdk_handles/invitations.rs">crates/connect-server/tests/support/sdk_handles/invitations.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs">crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs">crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs</a>
-<a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs">crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs</a>
+<span>crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs · removed by 5cdfb63f5 · PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option &quot;Only these three cases&quot;, recorded 2026-12-26T01:24:53Z.</span>
 </details></article>
 <article><h3>independent_sdk41 · <strong class="blocked">blocked</strong></h3><p>Three original replacement cases still use a retired coordinator. The new owner checks add durable rollback, direction changes and late loss. They do not hold a sibling lease across both cleanup phases or pin the selected physical SIP reader while metadata and the projection writer are busy. 15 of 129 assigned checks have matching passes.</p><p><b>Follow-up</b> Reproduce authority contention at allocation-only and not-submitted cleanup, prove unchanged custody until retry, and exercise the mounted telephone programme through uncertain and confirmed settlement. Keep the baseline-to-owner crosswalk explicit.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-034" title="Server and SDK qualification is still open">ALIGN-034</a>
@@ -87329,7 +87329,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../docs/developer/connect-session-fixture-ports.json">docs/developer/connect-session-fixture-ports.json</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs">crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs">crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs</a>
-<a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs">crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs</a>
+<span>crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs · removed by 5cdfb63f5 · PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option &quot;Only these three cases&quot;, recorded 2026-12-26T01:24:53Z.</span>
 <a href="../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs">crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs</a>
 <a href="../../crates/connect-service/src/session_runtime/replace/tests/telephone_handoff.rs">crates/connect-service/src/session_runtime/replace/tests/telephone_handoff.rs</a>
 </details></article>
@@ -87657,7 +87657,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs">crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs">crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs</a>
 <a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs">crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs</a>
-<a href="../../crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs">crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs</a>
+<span>crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs · removed by 5cdfb63f5 · PR 19, accepted by both validators. Ruled by the independent validator, 2026-12-26. Covered by decision card cmsg_01RHnd6RbRaSeBK2YzAXqPskRzjCCrh8Z6pGWw11BYkyvC, option &quot;Only these three cases&quot;, recorded 2026-12-26T01:24:53Z.</span>
 <a href="../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs">crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs</a>
 <a href="../../crates/connect-store/src/session_presence_tests/projection.rs">crates/connect-store/src/session_presence_tests/projection.rs</a>
 <a href="../../crates/connect-server/tests/support/sdk_handles/invitations.rs">crates/connect-server/tests/support/sdk_handles/invitations.rs</a>
@@ -97863,7 +97863,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -98374,7 +98374,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -98691,7 +98691,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -99116,7 +99116,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -99454,7 +99454,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -99873,7 +99873,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -100118,7 +100118,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -100441,7 +100441,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -100653,7 +100653,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -100971,7 +100971,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -101173,7 +101173,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>
@@ -101456,7 +101456,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1280" title="private_commit_cancellation_beats_a_simultaneous_core_release">RTEST-1280</a>
 <a href="validation/proof.html#RTEST-1281" title="private_activation_holds_original_writer_through_busy_lease_observation">RTEST-1281</a>
 <a href="validation/proof.html#RTEST-1282" title="original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry">RTEST-1282</a>
-<a href="validation/proof.html#RTEST-1284" title="original_native_ready_publication_rejects_read_before_observing_a_core_result">RTEST-1284</a>
+<a href="validation/proof.html#RTEST-1284" title="only_signed_committed_dispatch_binds_media_and_retirement_fences_reads">RTEST-1284</a>
 <a href="validation/proof.html#RTEST-1285" title="native_offer_activation_preserves_sibling_media_readers_and_commits_once">RTEST-1285</a>
 <a href="validation/proof.html#RTEST-1286" title="stopped_target_needs_roster_absence_after_its_own_end">RTEST-1286</a>
 <a href="validation/proof.html#RTEST-1287" title="stopped_target_with_no_roster_observation_fails_at_the_original_deadline">RTEST-1287</a>

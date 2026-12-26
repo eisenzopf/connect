@@ -3,18 +3,32 @@
 use super::*;
 use std::sync::Weak;
 mod custody;
+mod ending;
 pub use custody::{
     NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
     NativeConsultationReturnLease, NativeConsultationReturnPreparation,
 };
+pub use ending::{ConsultationEndApplied, ConsultationEndAttempt};
+
+/// Who gives the caller back to the call.
+#[derive(Clone)]
+pub(crate) enum Restorer {
+    /// Somebody's own return, checked against their rights at every step.
+    Command { credential: String, digest: String },
+    /// The server, because the agent or the consultant is gone. It acts for
+    /// nobody and only takes rights away. Everyone who will hear something
+    /// again is still checked for the right they have at that moment.
+    Server,
+}
 
 #[derive(Clone)]
 pub struct NativeConsultationReturnOrigin {
     pub(crate) owner: Weak<crate::InstallationOwnership>,
     pub(crate) runtime: String,
     pub(crate) record: String,
-    pub(crate) credential: String,
-    pub(crate) digest: String,
+    pub(crate) by: Restorer,
+    /// The signed request of a command. For the server it only names the
+    /// place and the last moment, and is never admitted as an operation.
     pub(crate) request: TransitionRequest,
 }
 impl std::fmt::Debug for NativeConsultationReturnOrigin {
@@ -38,15 +52,18 @@ impl NativeConsultationReturnOrigin {
             _ => "",
         }
     }
-    pub(crate) fn require(&self, store: &Store, c: &Connection) -> Result<Actor> {
-        Ok(self.require_issued(store, c)?.0)
+    pub(crate) fn server(&self) -> bool {
+        matches!(self.by, Restorer::Server)
     }
-
-    pub(crate) fn require_issued(
-        &self,
-        store: &Store,
-        c: &Connection,
-    ) -> Result<(Actor, rows::Saved, Option<private_execution::IssuedReturn>)> {
+    /// The credential and digest of a command. The server's own end has none
+    /// and can't pass where an operation is required.
+    pub(crate) fn command(&self) -> Result<(&str, &str)> {
+        match &self.by {
+            Restorer::Command { credential, digest } => Ok((credential, digest)),
+            Restorer::Server => Err(Error::forbidden()),
+        }
+    }
+    fn require_owner(&self, store: &Store) -> Result<()> {
         let owner = store.require_runtime_owner()?;
         if self.runtime != store.runtime_epoch()
             || !self
@@ -57,13 +74,67 @@ impl NativeConsultationReturnOrigin {
         {
             return Err(Error::forbidden());
         }
-        let actor = actor_from_connection(c, &self.credential)?;
+        Ok(())
+    }
+    /// Who acts, if anybody does. The server's end needs a private audience
+    /// that is still there, which `target` checks.
+    pub(crate) fn require(&self, store: &Store, c: &Connection) -> Result<Option<Actor>> {
+        if self.server() {
+            self.require_owner(store)?;
+            target(c, store, self.consultation_record_id())?;
+            return Ok(None);
+        }
+        Ok(Some(self.require_issued(store, c)?.0))
+    }
+
+    /// The consulted connection and everyone the consultation selected, from
+    /// its own signed record.
+    pub(crate) fn captured(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<(String, serde_json::Value)> {
+        if self.server() {
+            let context = target(c, store, self.consultation_record_id())?;
+            return Ok((context.candidate, context.selection));
+        }
+        let (candidate, json) = match private_execution::issued_return(c, &self.record)? {
+            Some(a) => {
+                if a.target.source != self.consultation_record_id() || a.runtime != self.runtime {
+                    return Err(Error::forbidden());
+                }
+                (a.candidate, a.target.context.clone())
+            }
+            None => c
+                .query_row(
+                    "SELECT l.connection_id,n.context_selection_json FROM issued_native_returns n
+                 JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id
+                 WHERE n.operation_record_id=?1",
+                    [&self.record],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| Error::storage())?,
+        };
+        Ok((
+            candidate,
+            serde_json::from_str(&json).map_err(|_| Error::storage())?,
+        ))
+    }
+
+    pub(crate) fn require_issued(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<(Actor, rows::Saved, Option<private_execution::IssuedReturn>)> {
+        self.require_owner(store)?;
+        let (credential, digest) = self.command()?;
+        let actor = actor_from_connection(c, credential)?;
         actor.require("session.consult.return")?;
         let row = rows::by_record(c, &self.record)?;
         if !matches!(
             row.record.state,
             OperationState::Accepted | OperationState::Preparing
-        ) || row.digest != self.digest
+        ) || row.digest != digest
             || rows::request(&row)? != self.request
         {
             return Err(Error::forbidden());
@@ -72,12 +143,12 @@ impl NativeConsultationReturnOrigin {
         let exact = match &issued {
             Some(a) => a.target.source == self.consultation_record_id()
                 && a.runtime == self.runtime
-                && a.credential == self.credential
-                && a.digest == self.digest,
+                && a.credential == credential
+                && a.digest == digest,
             None => c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM issued_native_returns WHERE operation_record_id=?1
                  AND consultation_record_id=?2 AND runtime_epoch=?3 AND credential_id=?4 AND original_digest=?5)",
-                params![self.record,self.consultation_record_id(),self.runtime,self.credential,self.digest],
+                params![self.record,self.consultation_record_id(),self.runtime,credential,digest],
                 |r|r.get(0),
             ).map_err(|_|Error::storage())?,
         };
@@ -122,8 +193,10 @@ impl Store {
             owner: Arc::downgrade(&owner),
             runtime: self.runtime_epoch().into(),
             record: row.record.record_id,
-            digest: row.digest,
-            credential: credential.into(),
+            by: Restorer::Command {
+                credential: credential.into(),
+                digest: row.digest,
+            },
             request,
         };
         origin.require(self, &c)?;
@@ -354,7 +427,13 @@ pub(super) fn recovery_disposition(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<OperationState>> {
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+        || crate::runtime_membership::topology::attempts::reporter::awaited(
+            c,
+            &row.record.record_id,
+        )?
+    {
         return Ok(None);
     }
     let (started, runtime) = match private_execution::issued_return(c, &row.record.record_id)? {
@@ -384,11 +463,12 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
         if !crate::transitions::private_execution::owns(c, &row.record.record_id)? {
             c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
         }
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(row.record.state),
             "UPDATE operations SET state=?2 WHERE record_id=?1",
             params![row.record.record_id, next.as_str()],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         custody::touch(c, &row.record.record_id, store)?;
         workers::invalidate(c, &row.record.record_id)?;
         return Ok(true);

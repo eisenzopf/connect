@@ -6,7 +6,7 @@ use connect_store::{NativeConsultationRead, NativeHandoffRead, NativeMediaRead, 
 pub(crate) enum AudienceRead {
     Consult(
         Arc<NativeConsultationRead>,
-        Option<Arc<connect_store::NativePrivateConsultationSeal>>,
+        Arc<connect_store::NativePrivateConsultationSeal>,
     ),
     Return(Arc<NativeReturnRead>),
     Handoff(Arc<NativeHandoffRead>),
@@ -30,7 +30,7 @@ impl AudienceRead {
         match self {
             Self::Consult(r, _) => r.sip(id),
             Self::Return(r) => r.sip(id),
-            Self::Handoff(_) => None,
+            Self::Handoff(r) => r.sip(id),
         }
     }
     fn sip_receive(
@@ -41,7 +41,7 @@ impl AudienceRead {
         match self {
             Self::Consult(r, _) => r.sip_receive(native, sip),
             Self::Return(r) => r.sip_receive(native, sip),
-            _ => None,
+            Self::Handoff(r) => r.sip_receive(native, sip),
         }
     }
     fn sip_send(
@@ -52,8 +52,12 @@ impl AudienceRead {
         match self {
             Self::Consult(r, _) => r.sip_send(sip, native),
             Self::Return(r) => r.sip_send(sip, native),
-            _ => None,
+            Self::Handoff(r) => r.sip_send(sip, native),
         }
+    }
+    /// A handoff of devices alone never waits for the telephone registry.
+    fn has_phones(&self) -> bool {
+        !matches!(self, Self::Handoff(r) if !r.keeps_phone())
     }
     fn media(&self, target: &str, source: Option<&str>) -> Option<&NativeMediaRead> {
         match self {
@@ -64,6 +68,16 @@ impl AudienceRead {
     }
 }
 use rvoip_core::staged_streams::audience::AudioAudiencePlan;
+
+/// Core publishes video inside an audience change only for a device replacement,
+/// and that is the one step there that can fail after the change has begun. A
+/// plan without one therefore changed nothing whenever Core returns an error.
+pub(crate) fn changes_nothing_on_error(plan: &AudioAudiencePlan) -> connect_protocol::Result<()> {
+    if plan.replacement_request().is_some() {
+        return Err(connect_protocol::Error::forbidden());
+    }
+    Ok(())
+}
 
 pub(crate) struct AudienceInvocation {
     pub policy: Arc<Policy>,
@@ -78,17 +92,15 @@ impl AudienceInvocation {
         source: &str,
         intent: &MediaControlIntent<'_>,
     ) -> ControlResult<Arc<connect_store::SipAudienceRead>> {
-        let MediaControlIntent::AudioAudience { plan } = intent else {
-            return Err(StreamControlError::Authority);
-        };
-        if !self.read.current()
-            || self.cancel.is_cancelled()
-            || !self.plan.same_intent(plan)
-            || !matches!(
-                self.read,
-                AudienceRead::Consult(..) | AudienceRead::Return(_)
+        let plan = match (intent, &self.read) {
+            (
+                MediaControlIntent::AudioAudience { plan },
+                AudienceRead::Consult(..) | AudienceRead::Return(_),
             )
-        {
+            | (MediaControlIntent::Handoff { plan }, AudienceRead::Handoff(_)) => *plan,
+            _ => return Err(StreamControlError::Authority),
+        };
+        if !self.read.current() || self.cancel.is_cancelled() || !self.plan.same_intent(plan) {
             return Err(StreamControlError::Authority);
         }
         let private = plan.request().private_connections.contains(connection);
@@ -102,7 +114,8 @@ impl AudienceInvocation {
                 private && changed.is_none()
             }
             AudienceRead::Consult(..) | AudienceRead::Return(_) => !private && changed.is_none(),
-            AudienceRead::Handoff(_) => false,
+            // The kept caller is in the new audience and hears someone new.
+            AudienceRead::Handoff(_) => private && changed.is_some(),
         };
         if !allowed {
             return Err(StreamControlError::Authority);
@@ -141,10 +154,10 @@ impl MediaAuthorityLease for HeldAudience {
     }
     fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
         let i = &self.invocation;
-        let sip = if matches!(&i.read, AudienceRead::Handoff(_)) {
-            None
-        } else {
+        let sip = if i.read.has_phones() {
             i.policy.sip_audience_target(&source.connection)?
+        } else {
+            None
         };
         if let Some(leg) = sip {
             let (phone, target) = i
@@ -184,10 +197,10 @@ impl MediaAuthorityLease for HeldAudience {
         source: &rvoip_core::staged_streams::MediaParticipantSource,
     ) -> ControlResult<Box<MediaOwner>> {
         let i = &self.invocation;
-        let sip = if matches!(&i.read, AudienceRead::Handoff(_)) {
-            None
-        } else {
+        let sip = if i.read.has_phones() {
             i.policy.sip_audience_target(&source.connection)?
+        } else {
+            None
         };
         if let Some(leg) = sip {
             let (phone, target) = i
@@ -276,6 +289,39 @@ impl Policy {
             _ => return Err(StreamControlError::Authority),
         }
         Ok(Some(()))
+    }
+    /// The phone's side of a finished handoff. A device answers `None`.
+    pub(crate) fn observe_phone_handoff_commit(
+        &self,
+        connection: &rvoip_core::ids::ConnectionId,
+        commit: &rvoip_core::staged_streams::audience::AudioAudienceCommit,
+        previous: Option<u64>,
+    ) -> ControlResult<Option<()>> {
+        let Some(leg) = self.sip_audience_target(connection)? else {
+            return Ok(None);
+        };
+        let previous = previous.ok_or(StreamControlError::Authority)?;
+        match &leg {
+            SipAudienceLeg::Initial(leg) => leg.observe_commit(commit, previous)?,
+            SipAudienceLeg::Established(leg) => {
+                let (before, after) = commit.revisions_for(&leg.controller()?)?;
+                if before != previous || before.checked_add(1) != Some(after) {
+                    return Err(StreamControlError::Authority);
+                }
+                leg.observe_audience(commit)?;
+            }
+        }
+        Ok(Some(()))
+    }
+    /// The Store's name for a party of a switch, on a device or on a phone.
+    pub(crate) fn scene_connection_id(
+        &self,
+        id: &rvoip_core::ids::ConnectionId,
+    ) -> ControlResult<String> {
+        if let Some(leg) = self.sip_audience_target(id)? {
+            return leg.source_id();
+        }
+        Ok(self.entry(id)?.origin.connection_id().to_owned())
     }
     pub(super) fn consultation_control(
         &self,

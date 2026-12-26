@@ -152,6 +152,7 @@ fn operation_admission_leases_effects_cancel_and_reconcile_wait_for_delivery() {
                 target_operation_id: "one".into(),
                 outcome: ReconcileOutcome::Cancelled,
                 evidence_id: evidence,
+                release: None,
             },
         )
     });

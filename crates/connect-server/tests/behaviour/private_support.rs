@@ -119,6 +119,17 @@ pub(crate) struct Desk {
     pub(crate) key: String,
     pub(crate) controller: connect_client::canonical::CanonicalHttpClient,
 }
+/// A consulted person's leg that the server has answered, and that the person
+/// has not. It is muted, and the consultation waits for it.
+pub(crate) struct Offered {
+    consult: TransitionCommand,
+    pub(crate) record: String,
+    pub(crate) connection: String,
+    handle: u16,
+    operation: String,
+    callback: rvoip_uctp::v2::Envelope,
+    scope: connect_client::canonical::CommandScope,
+}
 /// One private connection admitted for one consultation.
 pub(crate) struct Leg {
     pub(crate) consult: TransitionCommand,
@@ -126,6 +137,20 @@ pub(crate) struct Leg {
     pub(crate) connection: String,
     pub(crate) handle: u16,
     pub(crate) policy: Value,
+}
+
+impl Offered {
+    /// The consulted person's device accepts, whatever became of the request.
+    pub(crate) async fn answer(
+        &self,
+        candidate: &mut CanonicalClient,
+    ) -> connect_client::Result<String> {
+        let reply = replace_support::answer_for(&self.callback, &pcmu_capabilities());
+        let reply = serde_json::from_value(reply).unwrap();
+        candidate
+            .answer_connection_offer(&self.callback, reply, &self.scope)
+            .await
+    }
 }
 
 impl Desk {
@@ -189,6 +214,7 @@ impl Desk {
             "stream.subscribe".into(),
             "stream.unsubscribe".into(),
             "session.handoff".into(),
+            "connection.end".into(),
         ]);
         let (config, endpoint) = canonical_native_connections::provision_native_party(
             &call.f,
@@ -226,20 +252,7 @@ impl Desk {
             .await
             .unwrap();
 
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.extend([
-            "session.consult".into(),
-            "session.consult.return".into(),
-            "session.handoff".into(),
-            "operation.cancel".into(),
-        ]);
-        let key = store
-            .issue(
-                &call.f.client.identity_id,
-                scope,
-                chrono::Utc::now().timestamp() + 600,
-            )
-            .unwrap();
+        let key = Self::own_key(call);
         let controller = http_as(&call.f, &key.token).await;
         let desk = Self {
             primary,
@@ -252,6 +265,41 @@ impl Desk {
         };
         (desk, candidate)
     }
+    /// A key of the agent that may only ask for private talks and end them.
+    pub(crate) fn own_key(call: &Call) -> connect_store::IssuedCredential {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.extend([
+            "session.consult".into(),
+            "session.consult.return".into(),
+            "session.handoff".into(),
+            "operation.cancel".into(),
+        ]);
+        let until = chrono::Utc::now().timestamp() + 600;
+        let store = &call.f.server.store;
+        store
+            .issue(&call.f.client.identity_id, scope, until)
+            .unwrap()
+    }
+    /// Remove the consulted person from the Conversation.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn remove_consulted(&mut self, call: &Call) {
+        let snapshot = self
+            .controller
+            .conversation_snapshot(&call.cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap();
+        self.controller
+            .participant_change(
+                &call.cid,
+                "remove-consultant",
+                Some(snapshot.revision),
+                serde_json::from_value(json!({"type":"conversation.participant.remove",
+                    "payload":{"participant_id":self.target,"reason":"removed mid-call"}}))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
     /// Ask for a private consultation and admit the consulted person's leg.
     pub(crate) async fn consult(
         &mut self,
@@ -260,11 +308,13 @@ impl Desk {
         operation: &str,
         connection: &str,
     ) -> Leg {
-        let cid = call.cid.clone();
-        let store = call.f.server.store.clone();
-        let consult = TransitionCommand {
+        let offered = self.offer(call, candidate, operation, connection).await;
+        self.join(call, candidate, offered).await
+    }
+    async fn request(&self, call: &Call, operation: &str) -> TransitionCommand {
+        TransitionCommand {
             operation_id: operation.into(),
-            conversation_id: cid.clone(),
+            conversation_id: call.cid.clone(),
             session_id: SESSION.into(),
             connection_id: Some(PRIMARY.into()),
             expected_revision: replace_support::topology_revision(call).await,
@@ -274,7 +324,28 @@ impl Desk {
                 hold_treatment: HoldTreatment::Silence,
             },
             payload_extensions: Default::default(),
-        };
+        }
+    }
+    /// Ask first with a deadline in `seconds`. The HTTP request that follows
+    /// repeats this one and keeps its deadline.
+    pub(crate) async fn limit(&self, call: &Call, operation: &str, seconds: i64) {
+        let until = chrono::Utc::now().timestamp() + seconds;
+        let request = self.request(call, operation).await.with_expiry(until);
+        let store = &call.f.server.store;
+        store.admit_transition(&self.key, request).unwrap();
+    }
+    /// Ask for a private consultation, and stop before the consulted person's
+    /// leg is ready.
+    pub(crate) async fn offer(
+        &mut self,
+        call: &Call,
+        candidate: &mut CanonicalClient,
+        operation: &str,
+        connection: &str,
+    ) -> Offered {
+        let cid = call.cid.clone();
+        let store = call.f.server.store.clone();
+        let consult = self.request(call, operation).await;
         self.controller.transition(consult.clone()).await.unwrap();
         let origin = store
             .native_consultation_origin(&self.key, consult.clone())
@@ -317,37 +388,56 @@ impl Desk {
             .unwrap() as u16;
         let callback = control(candidate).await.unwrap();
         assert_eq!(callback.kind(), "connection.offer");
-        let reply = replace_support::answer_for(&callback, &pcmu_capabilities());
-        candidate
-            .answer_connection_offer(&callback, serde_json::from_value(reply).unwrap(), &offered)
-            .await
-            .unwrap();
+        Offered {
+            record: origin.record_id().to_owned(),
+            consult,
+            connection: connection.into(),
+            handle,
+            operation: offer_operation,
+            callback,
+            scope: offered,
+        }
+    }
+    /// The consulted person accepts, and the agent's request goes on.
+    pub(crate) async fn join(
+        &mut self,
+        call: &Call,
+        candidate: &mut CanonicalClient,
+        offered: Offered,
+    ) -> Leg {
+        let cid = call.cid.clone();
+        offered.answer(candidate).await.unwrap();
         let mut own = http_as(&call.f, &self.config.credential).await;
         wait_state(
             (&call.f, &self.identity),
             &mut own,
             &cid,
             None,
-            &offer_operation,
+            &offered.operation,
             &["completed"],
             Duration::from_secs(10),
         )
         .await;
         let policy = own
-            .operation_get(&offer_operation, replace_support::scope(&cid, None, None))
+            .operation_get(&offered.operation, replace_support::scope(&cid, None, None))
             .await
             .unwrap();
         let policy = serde_json::to_value(policy).unwrap()["record_id"].clone();
+        let consult = offered.consult;
         self.controller.transition(consult.clone()).await.unwrap();
         Leg {
-            record: origin.record_id().to_owned(),
+            record: offered.record,
             consult,
-            connection: connection.into(),
-            handle,
+            connection: offered.connection,
+            handle: offered.handle,
             policy,
         }
     }
     pub(crate) async fn settled(&mut self, call: &Call, operation: &str) {
+        self.ended(call, operation, "completed").await;
+    }
+    /// Wait until `operation` ends in exactly `state`.
+    pub(crate) async fn ended(&mut self, call: &Call, operation: &str, state: &str) -> Value {
         let owner = call.f.client.identity_id.clone();
         wait_state(
             (&call.f, &owner),
@@ -355,12 +445,43 @@ impl Desk {
             &call.cid,
             Some(PRIMARY),
             operation,
-            &["completed"],
+            &[state],
             Duration::from_secs(20),
         )
-        .await;
+        .await
+    }
+    /// The agent cancels `operation`, off the threads that carry audio.
+    pub(crate) async fn cancel(&self, call: &Call, operation: &str) {
+        let (store, key, operation) = (
+            call.f.server.store.clone(),
+            self.key.clone(),
+            operation.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let action = connect_protocol::transitions::OperationAction::Cancel {
+                operation_id: format!("cancel-{operation}"),
+                target_operation_id: operation,
+                reason: None,
+            };
+            store.execute_operation_action(&key, action).unwrap();
+        })
+        .await
+        .unwrap();
     }
     pub(crate) async fn give_back(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.ask_back(call, leg, operation).await;
+        self.settled(call, operation).await;
+    }
+    pub(crate) async fn ask_back(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.try_back(call, leg, operation).await.unwrap();
+    }
+    /// Ask for the call back, which may be refused.
+    pub(crate) async fn try_back(
+        &mut self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> Result<(), String> {
         let command = TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
@@ -370,10 +491,23 @@ impl Desk {
             },
             ..leg.consult.clone()
         };
-        self.controller.transition(command).await.unwrap();
-        self.settled(call, operation).await;
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
     }
     pub(crate) async fn hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.ask_hand_off(call, leg, operation).await;
+        self.settled(call, operation).await;
+    }
+    pub(crate) async fn ask_hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
+        self.try_hand_off(call, leg, operation).await.unwrap();
+    }
+    /// Ask to hand the call to the consulted person, which may be refused.
+    pub(crate) async fn try_hand_off(
+        &mut self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> Result<(), String> {
         let command = TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
@@ -392,7 +526,7 @@ impl Desk {
             ]),
             ..leg.consult.clone()
         };
-        self.controller.transition(command).await.unwrap();
-        self.settled(call, operation).await;
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
     }
 }

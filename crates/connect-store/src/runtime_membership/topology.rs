@@ -50,7 +50,10 @@ impl CancelledConsultation {
         let parent = result["consultation_record_id"]
             .as_str()
             .ok_or_else(Error::storage)?;
-        if completed::settled(tx, parent)?.is_some() {
+        // A finished parent keeps its result, `unknown` included.
+        if completed::settled(tx, parent)?.is_some()
+            || attempts::control::finished_unknown(tx, parent)?
+        {
             return Ok(None);
         }
         let (id, digest, owner, previous, state, participant, epoch, principal) = tx.query_row(
@@ -422,6 +425,12 @@ impl Store {
                     ) {
                         return Err(Error::forbidden());
                     }
+                    if attempts::control::finished_unknown(tx, &record.record_id)? {
+                        return Err(Error::new(
+                            "conflict",
+                            "The operation already finished as unknown",
+                        ));
+                    }
                     let (digest, result) = outcome.ok_or_else(Error::storage)?;
                     Some(ConfirmedControl {
                         cancellation: CancelledConsultation::capture(tx, record, &result)?,
@@ -498,15 +507,19 @@ impl Store {
             }
             group.push(parent.fact.clone());
         }
-        let deliveries = group[1..]
+        let deliveries: u64 = group[1..]
             .iter()
             .map(|fact| fact.deliveries.len() as u64)
             .sum();
+        // The Session's own fact is counted row for row like every other
+        // membership fact. The switch it records has happened, so it asks
+        // for no room here and cannot be refused for it.
         let debit = owner.facts().session_budget().movement(
             tx,
             self.limits.journal_events,
             deliveries,
             closed.as_ref().map_or(0, completed::Pending::released),
+            staged.fact.deliveries.len() as u64,
         )?;
         staged
             .journal

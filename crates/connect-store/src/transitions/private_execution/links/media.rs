@@ -184,14 +184,15 @@ impl Registration {
             || root.tombstoned
             || op.record_id != record
             || op.command_type != "session.consult"
-            || op.cancel_requested
-            || !matches!(
+            || !(matches!(
                 op.state,
                 OperationState::Preparing
                     | OperationState::Ready
                     | OperationState::Committing
                     | OperationState::Completed
-            )
+            ) && !op.cancel_requested
+                // The caller separately checks that a recorded switch stands.
+                || self.applied && op.state != OperationState::Cancelled)
             || plan.attempt != attempt
             || plan.effect != effect
             || plan.digest != digest
@@ -243,16 +244,11 @@ fn checked_registration(
 ) -> Result<(String, Registration)> {
     let (origin, issued, leg) = state.links.binding(record).ok_or_else(Error::forbidden)?;
     let attempt = state.attempt(record);
-    let returned = state
-        .returning
-        .get(record)
-        .and_then(|id| state.attempt(id))
-        .is_some_and(|a| a.applied.is_some());
     if issued != runtime
         || origin.id != record
         || origin.restore
         || attempt.is_some_and(|a| a.origin != *origin || a.runtime != issued)
-        || returned
+        || state.returned(record)
         || state.providers.get(record).is_some_and(|p| p.unavailable())
     {
         return Err(Error::forbidden());
@@ -262,7 +258,9 @@ fn checked_registration(
         Registration {
             candidate: leg.clone(),
             digest: origin.hash.clone(),
-            active: attempt.filter(|a| a.started).and_then(|a| a.plan.clone()),
+            active: attempt
+                .filter(|a| a.submitted())
+                .and_then(|a| a.plan.clone()),
             applied: attempt.is_some_and(|a| a.applied.is_some()),
         },
     ))
@@ -281,6 +279,9 @@ pub(crate) fn session_invitation(
         let Some((origin, _)) = state.links.issued_candidate(connection) else {
             return Ok(None);
         };
+        if state.shut_off.contains(&origin.id) {
+            return Err(Error::forbidden());
+        }
         let (session, registration) = checked_registration(&state, &origin.id, runtime)?;
         if registration.candidate.connection != connection || registration.candidate.offer.is_none()
         {
@@ -387,10 +388,13 @@ fn mounted_private_floor_withdraws_on_observed_return_without_sql() {
         plan: None,
         remote: None,
         started: true,
+        unchanged: false,
+        handed_out: Default::default(),
         uncertain: true,
         applied: None,
         decoded: false,
         failure: None,
+        ended: None,
         events: vec![],
     };
     index

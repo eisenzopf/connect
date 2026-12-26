@@ -13,7 +13,7 @@ impl NativePrivateConsultationSeal {
     ) -> Result<Arc<Self>> {
         self.require_original(store, c, owner)?;
         let mut next = self.clone();
-        let selected = active::current_installed(store, c, self.record_id())?;
+        let selected = active::current_switched(store, c, self.record_id())?;
         for origin in origins {
             if !self.depends_on_connection(origin.connection_id())
                 && !selected.as_ref().is_some_and(|scene| {

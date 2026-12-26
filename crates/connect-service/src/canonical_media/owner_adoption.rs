@@ -8,7 +8,9 @@ use crate::{
 use connect_protocol::{Error, Result};
 use connect_session_runtime::{AttachmentState, ConnectionId as AttachmentId, Session};
 use rvoip_core::{
-    orchestrator::participant_control::ParticipantRuntimeEvent, relationships::BindingState,
+    orchestrator::participant_control::ParticipantRuntimeEvent,
+    relationships::BindingState,
+    staged_streams::{audience::AudioAudienceCommit, StreamController},
 };
 use tokio::sync::broadcast;
 
@@ -16,6 +18,43 @@ pub(super) struct Successor {
     pub(super) entry: Arc<Connection>,
     pub(super) id: AttachmentId,
     retained: std::sync::OnceLock<Arc<crate::session_runtime::publications::RetainedReceiver>>,
+}
+
+/// Tell one uninvolved person's own transport about the completed switch, and
+/// record the revision that their own streams have now. They hear and send
+/// what they did before. Nothing on their side takes the move back.
+pub(super) fn observe_other(runtime: &Runtime, id: &ConnectionId, publication: &Publication) {
+    let observe = || -> Result<()> {
+        let commit = publication.handle.audience().commit();
+        runtime
+            .observe_native_audio_audience_commit(id, commit)
+            .map_err(|_| Error::forbidden())?;
+        let controller = runtime.connection_media_controller(id)?;
+        let (before, after) = commit
+            .revisions_for(&controller)
+            .map_err(|_| Error::forbidden())?;
+        let entry = runtime
+            .media
+            .entries
+            .lock()
+            .map_err(|_| Error::storage())?
+            .get(id)
+            .cloned()
+            .ok_or_else(Error::forbidden)?;
+        if entry.origin.session_offer_live().is_some() {
+            let gates = crate::canonical_runtime::changed_gates(commit, id)?;
+            entry.origin.observe_other_move(before, after, gates)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = observe() {
+        if runtime.native_connection_live(id) {
+            tracing::error!(
+                code = error.code,
+                "A completed move left another person's stream revision behind"
+            );
+        }
+    }
 }
 
 impl Prepared {
@@ -275,6 +314,13 @@ impl Successor {
                 }
                 continue;
             }
+            if publication.others_before.contains_key(id) {
+                if !publication.kept(id) {
+                    return Err(Error::forbidden());
+                }
+                observe_other(runtime, id, publication);
+                continue;
+            }
             if id != &publication.observed.replaced {
                 runtime
                     .observe_native_audio_audience_commit(id, commit)
@@ -302,6 +348,7 @@ impl Successor {
                                 &controller,
                                 before,
                                 after,
+                                crate::canonical_runtime::changed_gates(commit, id)?,
                             ),
                         )
                         .map_err(|_| Error::forbidden())?;
@@ -312,6 +359,11 @@ impl Successor {
             return Err(Error::forbidden());
         }
         let started = root.started.get().ok_or_else(Error::forbidden)?;
+        // A missing description leaves the new device's streams unlisted. It
+        // never refuses a move whose media already changed over.
+        if let Err(error) = self.describe_streams(&started.controller, commit, &root.candidate) {
+            tracing::debug!(?error, "Replacement streams have no complete description");
+        }
         // Prepare the target-specific writer before taking the registry lock.
         // The pending observer is the one already attached to the transport.
         // Scope mismatch refuses adoption while Start still owns teardown.
@@ -355,7 +407,14 @@ impl Successor {
         }
         transfer_custody(
             || {
-                started.lifecycle.activate(entry.clone())?;
+                let activate = || started.lifecycle.activate(entry.clone());
+                #[cfg(feature = "test-support")]
+                runtime
+                    .media
+                    .probe_lifecycle_registry_for_test(&root.operation, &root.candidate, activate)
+                    .unwrap_or_else(activate)?;
+                #[cfg(not(feature = "test-support"))]
+                activate()?;
                 // The RTC adapter owns its original driver. A native target
                 // still needs a worker after the signed preparation ends.
                 if !matches!(
@@ -612,6 +671,26 @@ impl Successor {
             runtime.media.remove_private_rtp_member(target);
         }
         true
+    }
+
+    /// The new device's streams, exactly as this cut installed them. They stay
+    /// unpublished until the journal confirms the same revision.
+    fn describe_streams(
+        &self,
+        controller: &StreamController,
+        commit: &AudioAudienceCommit,
+        candidate: &ConnectionId,
+    ) -> Result<()> {
+        let revision = controller.revision();
+        let bindings = controller.active_bindings();
+        if controller.revision() != revision {
+            return Err(Error::storage());
+        }
+        self.entry.origin.prepare_successor_streams(
+            revision,
+            &crate::canonical_native_streams::codec_bindings(&bindings)?,
+            &crate::canonical_runtime::changed_gates(commit, candidate)?,
+        )
     }
 
     /// Under the owning shard. No SQL, Core callbacks or transport calls.

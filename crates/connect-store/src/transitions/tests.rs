@@ -640,6 +640,7 @@ fn backup_after_submit_is_unknown_reserved_and_never_automatically_submitted_aga
                 target_operation_id: "one".into(),
                 outcome: ReconcileOutcome::Failed,
                 evidence_id: evidence,
+                release: None,
             },
         )
         .unwrap();
@@ -725,7 +726,8 @@ fn confirmed_creation_requires_explicit_compensation_before_cancel_reconciliatio
                     operation_id: "bad-settle".into(),
                     target_operation_id: "one".into(),
                     outcome: ReconcileOutcome::Cancelled,
-                    evidence_id: evidence
+                    evidence_id: evidence,
+                    release: None
                 }
             )
             .unwrap_err()
@@ -780,6 +782,7 @@ fn confirmed_creation_requires_explicit_compensation_before_cancel_reconciliatio
                 target_operation_id: "one".into(),
                 outcome: ReconcileOutcome::Cancelled,
                 evidence_id: evidence,
+                release: None,
             },
         )
         .unwrap();
@@ -884,6 +887,7 @@ fn full_effect_budget_keeps_a_separate_bounded_compensation_lane() {
                 target_operation_id: "full".into(),
                 outcome: ReconcileOutcome::Cancelled,
                 evidence_id: evidence,
+                release: None,
             },
         )
         .unwrap();
@@ -1093,6 +1097,7 @@ fn failure_reconcile(evidence_id: String) -> OperationAction {
         target_operation_id: "crash-operation".into(),
         outcome: ReconcileOutcome::Failed,
         evidence_id,
+        release: None,
     }
 }
 fn facts(store: &Store, filter: &str, value: &str) -> u64 {
@@ -1251,6 +1256,7 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
                                 target_operation_id: "native-consultation".into(),
                                 outcome,
                                 evidence_id: "absence-proof".into(),
+                                release: None,
                             },
                         )
                         .unwrap_err()
@@ -1281,7 +1287,13 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
             assert_eq!(named(&restored, "late-cancel"), 1, "{stage}");
             assert_eq!(
                 decision.result.unwrap()["disposition"],
-                "reconciliation_required",
+                // Before the crash the original could still report. Afterwards
+                // nobody can.
+                if kept {
+                    "cancel_requested"
+                } else {
+                    "reconciliation_required"
+                },
                 "{stage}"
             );
             assert_eq!(get().unwrap().state, OperationState::Unknown, "{stage}");

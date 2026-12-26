@@ -6,7 +6,10 @@ use crate::transitions::rows::Saved;
 use connect_durable::session_journal::SUBJECT_NATIVE_CONTROL;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::transitions::private_execution as private;
+use crate::transitions::{
+    consultation_owner::{self, Moment},
+    private_execution as private,
+};
 mod bridge;
 mod evidence;
 mod finished;
@@ -47,7 +50,16 @@ pub(crate) struct Decision {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Change {
     Admit(Admission),
-    Settle { problem: Option<serde_json::Value> },
+    Settle {
+        problem: Option<serde_json::Value>,
+        /// The media engine proved that the submitted switch changed nothing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_applied: bool,
+        /// The result of a consultation whose switch is recorded, but whose
+        /// completion was not. The server stopped in between.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switched: Option<serde_json::Value>,
+    },
     Decision(Decision),
     Evidence(evidence::Observation),
 }
@@ -197,6 +209,7 @@ struct Original {
     revision: u64,
     cancelled: bool,
     problem: Option<serde_json::Value>,
+    result: Option<serde_json::Value>,
     events: Vec<(u64, String)>,
 }
 #[derive(Default)]
@@ -256,6 +269,36 @@ pub(crate) fn state(owner: &InstallationOwnership, id: &str) -> Result<Option<Op
     Ok(state.state(id))
 }
 
+/// The outcome of a submitted effect is still to be reported. Only journal
+/// facts decide this, so replay selects the same state.
+pub(crate) fn reporting(c: &Connection, id: &str) -> Result<bool> {
+    Ok(get(c, id)?.is_some_and(|a| a.started)
+        || private::physical(c, id)?.is_some_and(|a| a.reporting))
+}
+
+/// This original was cancelled or stopped, and what it started has yet to
+/// report its end. It may not be used for anything new.
+pub(crate) fn ending(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| s.state(id))? == Some(OperationState::Preparing))
+}
+
+/// `unknown` is this original's final result, not only what can be read now.
+pub(crate) fn finished_unknown(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| s.state(id))? == Some(OperationState::Unknown))
+}
+
+/// A cancelled original without a final result.
+pub(crate) fn cancelling(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| {
+        s.originals.get(id).map(|o| {
+            o.cancelled
+                && !o.progress.state.terminal()
+                && o.progress.state != OperationState::Unknown
+        })
+    })?
+    .unwrap_or(false))
+}
+
 impl Original {
     fn parent(&self) -> Parent {
         Parent {
@@ -300,10 +343,11 @@ impl Original {
                 created_at: self.created,
                 updated_at: self.updated,
                 cancel_requested: self.cancelled,
-                result: None,
+                result: self.result.clone(),
                 problem: self.problem.clone(),
                 effects: vec![],
                 causal_event_ids: vec![],
+                custody: None,
                 events_omitted: 0,
             },
             tenant: a.tenant.clone(),
@@ -361,13 +405,14 @@ impl Original {
 impl State {
     #[cfg(test)]
     fn prepare(&self, data: &Control, attempt: Option<&Attempt>) -> Result<Update> {
-        self.prepare_step(data, attempt, None)
+        self.prepare_step(data, attempt, None, None)
     }
     fn prepare_step(
         &self,
         data: &Control,
         attempt: Option<&Attempt>,
         private: Option<private::Physical>,
+        standing: Option<private::standing::Standing>,
     ) -> Result<Update> {
         if (attempt.is_some() && data.progress.command != "session.handoff")
             || (private.is_some() && data.progress.command == "session.handoff")
@@ -457,7 +502,7 @@ impl State {
                     return Err(Error::storage());
                 }
                 crate::transitions::handoff_control::select_admission(
-                    &request, a, &p.issuer, data.at,
+                    &request, a, &p.issuer, data.at, standing,
                 )?;
                 for (kind, key, generation) in &a.resources {
                     if *generation == 0
@@ -480,6 +525,7 @@ impl State {
                     revision: 1,
                     cancelled: false,
                     problem: None,
+                    result: None,
                     events: vec![],
                 }
             }
@@ -502,7 +548,28 @@ impl State {
                             released: false,
                         });
                     }
-                    Change::Settle { problem } => {
+                    Change::Settle {
+                        problem,
+                        not_applied,
+                        switched,
+                    } => {
+                        // Only a submitted switch without a result can have
+                        // been proved to change nothing.
+                        if *not_applied
+                            && (private.is_some()
+                                || !attempt.is_some_and(|a| a.started && a.observed.is_none()))
+                        {
+                            return Err(Error::storage());
+                        }
+                        if switched.is_some()
+                            && (p.command != "session.consult"
+                                || *not_applied
+                                || problem.is_some()
+                                || !private.is_some_and(|v| v.switched))
+                        {
+                            return Err(Error::storage());
+                        }
+                        let started = started && !not_applied;
                         if base.progress.state.terminal()
                             || base.progress.state == OperationState::Unknown
                             || (started && problem.is_some())
@@ -510,8 +577,21 @@ impl State {
                             return Err(Error::storage());
                         }
                         result.problem = problem.clone();
-                        if started {
+                        result.result = switched.clone();
+                        if switched.is_some() {
+                            OperationState::Completed
+                        } else if p.state == OperationState::Preparing
+                            && base.progress.state == OperationState::Accepted
+                            && attempt.is_none()
+                            && private.is_some_and(|v| v.provider_only)
+                        {
+                            // It stopped before its media switch. Its provider
+                            // still has to report its own end.
+                            OperationState::Preparing
+                        } else if started {
                             OperationState::Unknown
+                        } else if base.cancelled {
+                            OperationState::Cancelled
                         } else {
                             OperationState::Failed
                         }
@@ -581,6 +661,8 @@ impl State {
                         } = cancel_outcome(
                             base.progress.state,
                             started,
+                            attempt.is_some_and(|a| a.started)
+                                || private.is_some_and(|v| v.reporting),
                             d.result["target_operation_id"] == p.operation,
                         )?;
                         let state = chosen.as_str();
@@ -589,7 +671,8 @@ impl State {
                         {
                             return Err(Error::storage());
                         }
-                        abort_original = abort;
+                        // One request holds the only abort privilege.
+                        abort_original = abort && !base.cancelled;
                         result.cancelled = true;
                         chosen
                     }
@@ -710,6 +793,7 @@ impl State {
             d,
             attempts.get(&p.record).map(Arc::as_ref),
             private.physical(&p.record),
+            None,
         )?;
         if change.added {
             private.restore_parent(c, &change.original.parent(), entry.seq)?;
@@ -899,25 +983,53 @@ pub(crate) fn decision(c: &Connection, id: &str) -> Result<Option<(String, Strin
         })
     })
 }
+/// The movement that holds one resource, and the generation it was given.
+pub(crate) struct Claim {
+    pub(crate) record: String,
+    pub(crate) generation: u64,
+    pub(crate) state: OperationState,
+    /// The operation stays `unknown`, but this claim is used up.
+    pub(crate) released: bool,
+}
 pub(crate) fn reservation(
     c: &Connection,
     tenant: &str,
     kind: &str,
     key: &str,
-) -> Result<Option<(String, u64, String)>> {
-    let Some((id, generation, state)) = read(c, |s| {
+) -> Result<Option<Claim>> {
+    let Some((record, generation, state)) = read(c, |s| {
         let (id, generation) = s.resources.get(&(tenant.into(), kind.into(), key.into()))?;
         Some((id.clone(), *generation, s.originals.get(id)?.progress.state))
     })?
     else {
         return Ok(None);
     };
-    let state = if super::super::settled(c, &id)?.is_some() {
+    let state = if super::super::settled(c, &record)?.is_some() {
         OperationState::Completed
     } else {
         state
     };
-    Ok(Some((id, generation, state.as_str().into())))
+    let released = claim_released(c, &record, state)?;
+    Ok(Some(Claim {
+        record,
+        generation,
+        state,
+        released,
+    }))
+}
+/// The one rule that gives back a claim whose operation finished `unknown`.
+/// It is asked for the exact record that holds the resource now, so evidence
+/// about an older movement cannot reach the claim of a newer one.
+///
+/// Its media switch was never submitted, so the topology is the one before
+/// it. What it left behind was the consultant's own provider or telephone
+/// leg, and the journal holds the end of that exact original. A switch that
+/// was submitted keeps its claim: the end of a leg does not show who controls
+/// the call.
+/// A handoff has no such leg of its own, so nothing here gives it back.
+fn claim_released(c: &Connection, record: &str, state: OperationState) -> Result<bool> {
+    Ok(state == OperationState::Unknown
+        && private::physical(c, record)?.is_some_and(|physical| !physical.spent))
 }
 pub(crate) fn completed(owner: &InstallationOwnership, id: &str) {
     if let Some(index) = owner.memberships.2 .2 .0.get() {
@@ -935,9 +1047,12 @@ pub(crate) fn open(c: &Connection) -> Result<Vec<String>> {
             s.open
                 .iter()
                 .filter(|id| {
-                    s.originals
-                        .get(*id)
-                        .is_some_and(|o| o.progress.state == OperationState::Accepted)
+                    s.originals.get(*id).is_some_and(|o| {
+                        matches!(
+                            o.progress.state,
+                            OperationState::Accepted | OperationState::Preparing
+                        )
+                    })
                 })
                 .cloned()
                 .collect(),
@@ -950,18 +1065,57 @@ pub(crate) struct Pending {
     update: Update,
     fact: Fact,
     owner: Arc<InstallationOwnership>,
+    session: Option<consultation_owner::Decision>,
 }
+/// The consultation that a return or a handoff being admitted names.
+fn consultation(d: &Control) -> Result<Option<String>> {
+    let Change::Admit(a) = &d.change else {
+        return Ok(None);
+    };
+    let intent: serde_json::Value = serde_json::from_str(&a.intent).map_err(err)?;
+    let named = match d.progress.command.as_str() {
+        "session.consult.return" => &intent["intent"]["consultation_record_id"],
+        "session.handoff" => &intent["payload_extensions"]["consultation_record_id"],
+        _ => return Ok(None),
+    };
+    Ok(named.as_str().filter(|id| !id.is_empty()).map(Into::into))
+}
+
+/// The switch of this consultation is recorded, and its completion is not.
+pub(crate) fn completing(c: &Connection, id: &str) -> Result<bool> {
+    Ok(parent(c, id)?.is_some_and(|o| !o.progress.state.terminal())
+        && super::super::settled(c, id)?.is_none()
+        && private::physical(c, id)?.is_some_and(|p| p.switched))
+}
+
 fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
     let owner = store.require_runtime_owner()?;
     let ledger = ledger(&owner)?;
     let prior = get(c, &d.progress.record)?;
     let physical = private::physical(c, &d.progress.record)?;
-    let update =
-        ledger
-            .controls
-            .read()
-            .map_err(err)?
-            .prepare_step(&d, prior.as_deref(), physical)?;
+    let named = consultation(&d)?;
+    // The completion of a switch moves the Session to its next revision. A
+    // return that was admitted at the old one could never be completed.
+    if d.progress.command == "session.consult.return" {
+        if let Some(id) = &named {
+            if completing(c, id)? {
+                return Err(Error::new(
+                    "not-ready",
+                    "The private consultation is still being recorded",
+                ));
+            }
+        }
+    }
+    let standing = named
+        .map(|id| private::standing::named(c, &id))
+        .transpose()?
+        .flatten();
+    let update = ledger.controls.read().map_err(err)?.prepare_step(
+        &d,
+        prior.as_deref(),
+        physical,
+        standing,
+    )?;
     let signed = Signed {
         seal: d.sign(&ledger.signer)?,
         data: d,
@@ -1001,11 +1155,49 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
                 .authority_writer_boundary
                 .stage_handoff_control(&p.record)?;
         }
+        // An unclear return or handoff ends the private pair it came from.
+        if matches!(&signed.data.change, Change::Settle { .. })
+            && p.state == OperationState::Unknown
+        {
+            let parent = update.original.parent();
+            let source = match &parent.admission.returning {
+                Some(returning) => Some(returning.target.source.clone()),
+                None if p.command == "session.handoff" => {
+                    super::occupancy::consulted(&parent.admission.intent)?
+                }
+                None => None,
+            };
+            if let Some(source) = source {
+                store.authority_writer_boundary.stage_handoff_attempt(
+                    &p.session,
+                    &p.record,
+                    false,
+                    Some(&source),
+                )?;
+            }
+        }
     }
+    let moment = match (&signed.data.change, p.state) {
+        (Change::Admit(_), _) => Some(Moment::Admitted),
+        (Change::Settle { .. } | Change::Decision(_), OperationState::Cancelled) => {
+            Some(Moment::Ended { cancelled: true })
+        }
+        (Change::Settle { .. }, OperationState::Failed) => Some(Moment::Ended { cancelled: false }),
+        // A target that may have been submitted keeps its own answer.
+        _ => None,
+    };
+    let session = moment
+        .map(|moment| {
+            let admission = &update.original.admission;
+            consultation_owner::Decision::of(c, &owner, p, admission, moment)
+        })
+        .transpose()?
+        .flatten();
     Ok(Pending {
         update,
         fact,
         owner,
+        session,
     })
 }
 pub(crate) fn admit(
@@ -1059,9 +1251,13 @@ pub(crate) struct Cancellation {
 
 /// Evaluate both the request and the strongest proof available to the
 /// installed custodian. A local fence cannot certify remote non-application.
+/// `reporting` says that the owner of the submitted effect has not reported its
+/// outcome yet: a media switch it started, or a captured provider that is the
+/// only effect left. The original then stays open for that report.
 pub(crate) fn cancel_outcome(
     original: OperationState,
     submitted: bool,
+    reporting: bool,
     correlated: bool,
 ) -> Result<Cancellation> {
     use connect_orchestration::{
@@ -1099,6 +1295,13 @@ pub(crate) fn cancel_outcome(
         if pending.operation_effect != Phase::Cancelling {
             return Err(Error::storage());
         }
+        if reporting && submitted && request.effects == [Effect::AdapterAbortOriginal] {
+            return Ok(Cancellation {
+                state: OperationState::Preparing,
+                disposition: "cancel_requested",
+                abort: true,
+            });
+        }
         let (answer, abort) = match request.effects {
             [] if !submitted => (Event::EffectCompletionNotApplied, false),
             [Effect::AdapterAbortOriginal] if submitted => (Event::EffectCompletionUnknown, true),
@@ -1127,18 +1330,21 @@ pub(crate) fn cancel_outcome(
 #[test]
 fn cancellation_needs_the_original_and_never_certifies_an_uncertain_effect() {
     use OperationState::*;
-    for (prior, submitted, expected, abort) in [
-        (Accepted, false, Cancelled, false),
-        (Preparing, true, Unknown, true),
-        (Unknown, true, Unknown, false),
-        (Unknown, false, Unknown, false),
+    for (prior, submitted, reporting, expected, abort) in [
+        (Accepted, false, false, Cancelled, false),
+        (Preparing, false, false, Cancelled, false),
+        (Preparing, true, false, Unknown, true),
+        (Preparing, true, true, Preparing, true),
+        (Unknown, true, false, Unknown, false),
+        (Unknown, true, true, Unknown, false),
+        (Unknown, false, false, Unknown, false),
     ] {
-        assert!(cancel_outcome(prior, submitted, false).is_err());
-        let result = cancel_outcome(prior, submitted, true).unwrap();
+        assert!(cancel_outcome(prior, submitted, reporting, false).is_err());
+        let result = cancel_outcome(prior, submitted, reporting, true).unwrap();
         assert_eq!((result.state, result.abort), (expected, abort));
     }
     for settled in [Cancelled, Completed, Failed] {
-        assert!(cancel_outcome(settled, true, true).is_err());
+        assert!(cancel_outcome(settled, true, false, true).is_err());
     }
 }
 
@@ -1149,11 +1355,44 @@ pub(crate) fn settle(
     problem: Option<serde_json::Value>,
     receipt: Option<Decision>,
 ) -> Result<Pending> {
+    let wait = receipt.is_none() && private::awaits_provider(c, store, &row.record.record_id)?;
+    settle_as(store, c, row, problem, receipt, wait, false)
+}
+/// The submitted media switch is proved to have changed nothing.
+pub(crate) fn not_applied(
+    store: &Store,
+    c: &Connection,
+    row: &Saved,
+    problem: serde_json::Value,
+) -> Result<Pending> {
+    settle_as(store, c, row, Some(problem), None, false, true)
+}
+/// The provider's owner gave up without observing the provider's end.
+pub(crate) fn abandon(store: &Store, c: &Connection, row: &Saved) -> Result<Pending> {
+    settle_as(store, c, row, None, None, false, false)
+}
+fn settle_as(
+    store: &Store,
+    c: &Connection,
+    row: &Saved,
+    problem: Option<serde_json::Value>,
+    receipt: Option<Decision>,
+    wait: bool,
+    not_applied: bool,
+) -> Result<Pending> {
     let id = &row.record.record_id;
     let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
     let mut p = base.progress.clone();
-    let started = get(c, id)?.is_some_and(|a| a.started)
-        || private::physical(c, id)?.is_some_and(|a| a.spent);
+    // What the journal knows about the switch counts, also when the server
+    // stopped before it could say that the consultation is complete.
+    let switched = if receipt.is_none() && !not_applied && !row.record.state.terminal() {
+        crate::transitions::switched_result(c, row)?
+    } else {
+        None
+    };
+    let started = !not_applied
+        && (get(c, id)?.is_some_and(|a| a.started)
+            || private::physical(c, id)?.is_some_and(|a| a.spent));
     p.previous = row.record.revision;
     p.state = if row.record.state.terminal() {
         if receipt.is_none() {
@@ -1161,16 +1400,28 @@ pub(crate) fn settle(
         }
         p.previous = 0;
         OperationState::Completed
+    } else if switched.is_some() {
+        OperationState::Completed
+    } else if receipt.is_some() && row.record.state != OperationState::Unknown && reporting(c, id)?
+    {
+        OperationState::Preparing
+    } else if wait && base.progress.state == OperationState::Accepted {
+        OperationState::Preparing
     } else if started || row.record.state == OperationState::Unknown {
         OperationState::Unknown
-    } else if receipt.is_some() {
+    } else if receipt.is_some() || base.cancelled {
         OperationState::Cancelled
     } else {
         OperationState::Failed
     };
     p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
     let (tenant, actor, room) = base.scope;
-    let change = receipt.map_or(Change::Settle { problem }, Change::Decision);
+    let settle = Change::Settle {
+        problem: problem.filter(|_| switched.is_none()),
+        not_applied,
+        switched,
+    };
+    let change = receipt.map_or(settle, Change::Decision);
     stage(
         store,
         c,
@@ -1217,6 +1468,7 @@ impl Pending {
             store.limits.journal_events,
             self.fact.deliveries.len().try_into().map_err(err)?,
             u64::from(self.update.released),
+            0,
         )?;
         writer
             .append_application(&tx, &self.fact)
@@ -1240,7 +1492,16 @@ impl Pending {
         {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(err)?;
+        if let Some(session) = &self.session {
+            session.decide()?;
+        }
+        if tx.commit().is_err() {
+            drop((controls, returning));
+            if let Some(session) = &self.session {
+                session.failed(present(store, &self.fact));
+            }
+            return Err(Error::storage());
+        }
         debit.committed();
         if let Some(receipt) = receipt {
             receipt.committed();
@@ -1255,8 +1516,35 @@ impl Pending {
             restore.publish();
         }
         controls.publish(self.update);
+        drop(controls);
+        if let Some(session) = &self.session {
+            session.kept();
+        }
         Ok(())
     }
+}
+
+/// Whether a failed commit left its entry in the journal after all.
+fn present(store: &Store, fact: &Fact) -> Result<bool> {
+    let Phase::Immediate { mutation_id, .. } = &fact.phase else {
+        return Err(Error::storage());
+    };
+    // The caller still holds the writer's own connection.
+    crate::database::Database::file(&store.path)
+        .reader(crate::authority_fences::DEFAULT_WAIT)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM durable_journal_facts
+             WHERE tenant_k=?1 AND actor_k=?2 AND subject_kind=?3 AND subject_k=?4 AND mutation_id=?5)",
+            params![
+                fact.tenant_k,
+                fact.actor_k,
+                fact.subject_kind,
+                fact.subject_k,
+                mutation_id
+            ],
+            |r| r.get(0),
+        )
+        .map_err(err)
 }
 
 impl Pending {
@@ -1275,12 +1563,14 @@ impl Pending {
         row.record.state = p.state;
         row.record.updated_at = next.updated;
         row.record.problem = next.problem.clone();
+        row.record.result = next.result.clone();
         row.worker = None;
         row.runtime = None;
         row.lease_until = None;
         for effect in &mut row.record.effects {
             if effect.state != EffectState::Confirmed {
-                effect.state = if p.state == OperationState::Unknown {
+                // A never-started effect is over, whatever the parent waits for.
+                effect.state = if p.state == OperationState::Unknown && effect.attempt > 0 {
                     EffectState::Unknown
                 } else {
                     EffectState::Cancelled
@@ -1360,6 +1650,38 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn a_handoff_from_an_ended_consultation_is_refused_before_it_is_saved() {
+        use private::standing::{Floor, Standing};
+        let mut d = admission();
+        let Change::Admit(a) = &mut d.change else {
+            unreachable!()
+        };
+        let mut value: serde_json::Value = serde_json::from_str(&a.intent).unwrap();
+        value["payload_extensions"] = serde_json::json!({"consultation_record_id":"opr_consult"});
+        (d.progress.original_digest, a.intent) = crate::transitions::digest(&value).unwrap();
+        let state = State::default();
+        let from = |standing: Option<Floor>, heard| {
+            let standing = standing.map(|floor| Standing { floor, heard });
+            state.prepare_step(&d, None, None, standing).is_ok()
+        };
+        assert_eq!(consultation(&d).unwrap().as_deref(), Some("opr_consult"));
+        assert!(from(Some(Floor::Private), true));
+        // Nobody has heard the person who would take the call.
+        assert!(!from(Some(Floor::Private), false));
+        for ended in [
+            Floor::Public,
+            Floor::Reserving,
+            Floor::Preparing,
+            Floor::Publishing,
+            Floor::Uncertain,
+            Floor::Restoring,
+        ] {
+            assert!(!from(Some(ended), true), "{ended:?}");
+        }
+        // An entry that is already in the journal always opens again.
+        assert!(from(None, false));
+    }
     fn cancel(d: &mut Control) {
         let (digest, intent) =
             crate::transitions::digest(&serde_json::json!({"target_operation_id":"a"})).unwrap();
@@ -1428,12 +1750,16 @@ mod tests {
         let observed = Some(private::Physical {
             steps: 2,
             spent: true,
+            reporting: false,
+            provider_only: false,
+            unchanged: false,
+            switched: false,
         });
-        assert!(state.prepare_step(&d, None, observed).is_err());
+        assert!(state.prepare_step(&d, None, observed, None).is_err());
         d.progress.previous = 3;
         d.progress.revision = 4;
         assert!(
-            state.prepare_step(&d, None, observed).is_err(),
+            state.prepare_step(&d, None, observed, None).is_err(),
             "private submission cannot be labelled unsent"
         );
         d.progress.state = OperationState::Unknown;
@@ -1441,7 +1767,7 @@ mod tests {
             unreachable!()
         };
         decision.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
-        let update = state.prepare_step(&d, None, observed).unwrap();
+        let update = state.prepare_step(&d, None, observed, None).unwrap();
         assert!(!update.released && update.abort_original);
         state.publish(update);
         assert!(state.open.contains("opr_a"));
@@ -1519,11 +1845,11 @@ mod tests {
                 cut
             };
             let members = |id: &str| {
-                let Lookup::Mounted(group) = occupancy::members(&c, runtime, "s", id).unwrap()
+                let Lookup::Mounted(last) = occupancy::last_audience(&c, runtime, "s", id).unwrap()
                 else {
                     panic!("unexpected historical audience")
                 };
-                group
+                last.map(|(_, group)| group).unwrap_or_default()
             };
             publish(&attempt);
             assert!(find(runtime, "s", "incumbent", None).is_none());
@@ -1582,17 +1908,72 @@ mod tests {
         d.progress.previous = 3;
         d.progress.revision = 4;
         assert!(s.prepare(&d, Some(&attempt)).is_err());
+        // The switch it started has not been reported. Neither "not applied"
+        // nor "unknown" may be written before that.
         d.progress.state = OperationState::Unknown;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        d.progress.state = OperationState::Preparing;
         let Change::Decision(ref mut v) = d.change else {
             unreachable!()
         };
-        v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
+        v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"preparing","disposition":"cancel_requested"});
         let update = s.prepare(&d, Some(&attempt)).unwrap();
         assert!(!update.released && update.abort_original);
         s.publish(update);
         assert!(s.open.contains("opr_a"));
         assert!(s.originals["opr_a"].cancelled);
+        assert_eq!(
+            s.originals["opr_a"].progress.state,
+            OperationState::Preparing
+        );
+        // A second request with another ID finds the first one. It stops nothing again.
+        let Change::Decision(ref mut v) = d.change else {
+            unreachable!()
+        };
+        v.record.push_str("_second");
+        v.operation.push_str("-second");
+        d.progress.previous = 4;
+        d.progress.revision = 5;
+        let update = s.prepare(&d, Some(&attempt)).unwrap();
+        assert!(!update.released && !update.abort_original);
+        s.publish(update);
+        // A proof that nothing changed needs a submitted switch without a result.
+        d.progress.previous = 5;
+        d.progress.revision = 6;
+        d.progress.state = OperationState::Cancelled;
+        d.change = Change::Settle {
+            problem: None,
+            not_applied: true,
+            switched: None,
+        };
+        assert!(s.prepare(&d, Some(&attempt)).unwrap().released);
+        assert!(s.prepare(&d, None).is_err());
+        let mut other = attempt.clone();
+        other.started = false;
+        assert!(s.prepare(&d, Some(&other)).is_err());
+        other.started = true;
+        other.observed = Some("{}".into());
+        assert!(s.prepare(&d, Some(&other)).is_err());
+        d.progress.state = OperationState::Unknown;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        // Once nobody can report it, the original finishes unknown. That is final.
+        d.change = Change::Settle {
+            problem: None,
+            not_applied: false,
+            switched: None,
+        };
+        d.progress.previous = 5;
+        d.progress.revision = 6;
+        d.progress.state = OperationState::Cancelled;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        d.progress.state = OperationState::Unknown;
+        let update = s.prepare(&d, Some(&attempt)).unwrap();
+        assert!(!update.released && !update.abort_original);
+        s.publish(update);
         assert_eq!(s.originals["opr_a"].progress.state, OperationState::Unknown);
+        d.progress.previous = 6;
+        d.progress.revision = 7;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
     }
 
     #[test]

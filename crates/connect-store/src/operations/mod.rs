@@ -1,5 +1,8 @@
 //! Shared operation engine. The outer transaction belongs to either the ordinary
 //! control request or its task ledger; no nested handler commits underneath it.
+/// What an operation's writer charges to the durable budget.
+pub(crate) use crate::authority_writer_boundary::occupancy as budget;
+pub(crate) use budget::{update_operation, Prior};
 pub(crate) mod application;
 mod mutations;
 pub(crate) mod namespace;
@@ -325,14 +328,14 @@ fn execute_context(
     }
     if matches!(
         operation,
-        Operation::SipDial { .. } | Operation::SipEnd { .. }
+        Operation::SipDial { .. } | Operation::SipEnd { .. } | Operation::SipRelease { .. }
     ) {
         current_actor(c, actor)?;
         return crate::sip_legs::stage(c, store, actor, operation, resources, &digest, context);
     }
     if matches!(
         operation,
-        Operation::CallStart { .. } | Operation::CallEnd { .. }
+        Operation::CallStart { .. } | Operation::CallEnd { .. } | Operation::CallRelease { .. }
     ) {
         current_actor(c, actor)?;
         return crate::voice::journal::stage(

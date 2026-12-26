@@ -314,7 +314,7 @@ impl Shared {
                         }
                         let reconciliation=tokio::select! {biased;_=stopping.cancelled()=>break ErrorKind::Cancelled,result=reconciliations.offer(&mut peer,&owned_native,&owned_slots,&frame)=>result};
                         match reconciliation {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
-                        let reply_id=frame.scope(crate::canonical::Scope::Reply);
+                        let reply_id=crate::canonical::exchange::reply_to(&frame);
                         let pending_list = if late.iter().any(|pending|reply_id==Some(pending.exchange.id.as_str())) {
                             &mut late
                         } else { &mut active };

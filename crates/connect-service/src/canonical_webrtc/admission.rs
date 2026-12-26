@@ -153,7 +153,7 @@ impl Runtime {
         tokio::select! { biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
             _=operation_stop.cancelled()=>return Err(Error::forbidden()),
-            _=pending::revoked(&self.media, &entry)=>return Err(Error::forbidden()),
+            _=pending::withdrawn(&entry.origin)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=attempt.closed()=>return Err(Error::new("closed","Original RTC owner retired during resource preparation")),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","RTC resource deadline")),
@@ -236,7 +236,7 @@ impl Runtime {
         };
         invocation.check(&self.media).map_err(denied)?;
         if let OfferAttempt::Session(operation) = &lease {
-            if handoff_preparation || owned.transport.is_none() {
+            if owned.transport.is_none() {
                 return Err(Error::forbidden());
             }
             operation.committing()?;
@@ -357,7 +357,7 @@ impl Runtime {
             bindings,
         };
         ready
-            .commit(credential, &invocation, &lease, owned.transport.as_ref())
+            .commit(&invocation, &lease, owned.transport.as_ref())
             .await?;
         // All newly acquired readers disappear here, before idle monitoring.
         drop(invocation);

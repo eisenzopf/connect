@@ -203,6 +203,12 @@ For an uncertain effect, trusted composition explicitly calls
 This rechecks current route, conversation and credential authority before
 calling `message_status`, then checks policy again when committing. Status is an
 observation of the original effect, not permission for another task operation.
+Once a provider reference is recorded, a status answer or callback must name it.
+One without it is refused and the recorded state stays.
+`Worker::request_reconciliation` asks the running worker for one pass of the same
+check over at most 64 uncertain sends whose connector declares `MessageStatus`.
+The server calls it on `SIGUSR1`; no timer does. See
+[the operator steps](operations/README.md#request-a-message-status-check-on-unix).
 The ordinary task reply boundary decides current task assignment; an answer after
 task cancellation or expiry stays unassigned communication with its source IDs. It never
 resets the effect to pending or calls send. Reconciliation can admit the retained

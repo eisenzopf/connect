@@ -305,6 +305,47 @@ async fn one_session_reinvite_writes_one_fact_and_one_audience_without_the_old_t
         .any(|r| r.recipient_k == 2 && r.membership_epoch == Some(1)));
 }
 
+/// Signed admission leaves a repeated person to this owner. It answers
+/// `invalid-request` only after it knows that the caller may invite.
+#[tokio::test]
+async fn a_repeated_invitee_is_an_invalid_request_only_for_a_caller_who_may_invite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("session.sqlite"));
+    let d = room();
+    let twice = || invite(&["id2", "pid2"]);
+    let opening = w
+        .execute(
+            admission(&d, 1, true),
+            req("twice", None, twice()),
+            || true,
+            |_, _| panic!("published a refused opening"),
+        )
+        .await;
+    assert!(matches!(opening, Err(Refusal::InvalidRequest)));
+    // The refused opening left nothing behind that blocks a correct one. More
+    // people can be invited once the first has accepted.
+    let invited = req("create", None, invite(&["pid3"]));
+    let accepted = req("accept", Some(0), accept());
+    for (admitted, request) in [
+        (admission(&d, 1, true), invited),
+        (admission(&d, 3, false), accepted),
+    ] {
+        let applied = w.execute(admitted, request, || true, |_, _| {}).await;
+        assert!(matches!(applied, Ok(Outcome::Applied { .. })));
+    }
+    for (caller, expected) in [(1, "invalid-request"), (3, "forbidden")] {
+        let refused = w
+            .execute(
+                admission(&d, caller, false),
+                req("again", Some(1), twice()),
+                || true,
+                |_, _| panic!("published a refused invitation"),
+            )
+            .await;
+        assert_eq!(refused.unwrap_err().code(), expected);
+    }
+}
+
 #[tokio::test]
 async fn revoke_at_writer_rolls_back_before_publication_and_same_original_can_retry() {
     let tmp = tempfile::tempdir().unwrap();
@@ -566,6 +607,11 @@ async fn storage_failure_resolves_only_the_exact_committed_original() {
         assert_eq!(
             posts.load(Ordering::Acquire),
             matches!(evidence, Committed) as usize
+        );
+        // Only an outcome that stays unclear ends anybody's audio.
+        assert_eq!(
+            w.host.silenced.load(Ordering::Acquire),
+            matches!(evidence, WrongEpoch | WrongSequence) as usize
         );
     }
 }
@@ -911,6 +957,77 @@ async fn multi_page_recovery_folds_only_the_named_session_with_gaps_in_sequence(
         ),
         1
     );
+}
+
+/// Every change the call's capacity ledger is told of, in order.
+pub(super) fn ledger(w: &Writer) -> Arc<std::sync::Mutex<Vec<connect_durable::SessionCharge>>> {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    w.views
+        .set_ledger(move |charge| log.lock().unwrap().push(*charge));
+    seen
+}
+
+/// ALIGN-050. A call that ends because its connections went away, with no
+/// command, gives back everything it still held of the installation's room.
+#[tokio::test]
+async fn a_call_that_ends_by_itself_gives_its_room_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("session.sqlite"));
+    let seen = ledger(&w);
+    let d = room();
+    first(&w, &d).await;
+    // The invitation asked for its room in its own write.
+    assert!(seen.lock().unwrap().is_empty());
+    w.views
+        .project_lifecycle("call", 0, "failed", 1_765_432_100_500, Some("media-lost"))
+        .unwrap();
+    let told = seen.lock().unwrap().clone();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(!told[0].admission);
+    assert_eq!((told[0].rows, told[0].receipts), (0, 0));
+    // An answer and a departure for three invited, a departure for the
+    // caller, and the end.
+    assert_eq!(told[0].before.receipts, 8);
+    assert!(told[0].before.rows >= 8);
+    assert_eq!(told[0].after, Default::default());
+    // Told once: the state does not change again.
+    w.views
+        .project_lifecycle("call", 1, "failed", 1_765_432_100_600, Some("media-lost"))
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// ALIGN-050. Somebody whose access is withdrawn during a call no longer
+/// holds room for an answer or a departure.
+#[tokio::test]
+async fn a_withdrawn_member_gives_their_share_of_the_room_back() {
+    use connect_session_runtime::membership::RevocationCause;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("session.sqlite"));
+    let seen = ledger(&w);
+    let d = room();
+    first(&w, &d).await;
+    w.withdraw(
+        &d,
+        &Original {
+            id: OriginalId::new("binding-close").unwrap(),
+            digest: "original".into(),
+        },
+        &IdentityId::new("id2").unwrap(),
+        RevocationCause::IdentityRevoked,
+        1_765_432_100_100,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let told = seen.lock().unwrap().clone();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0].rows, told[0].receipts), (0, 0));
+    assert_eq!(told[0].before.receipts, 8);
+    // The answer and the departure of the one who was invited.
+    assert_eq!(told[0].after.receipts, 6);
+    assert!(told[0].after.rows < told[0].before.rows);
 }
 
 #[path = "races.rs"]

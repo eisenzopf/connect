@@ -360,6 +360,14 @@ impl Writer {
         let delivery = self.delivery.clone();
         let host = self.host.clone();
         let views = self.views.clone();
+        // The physical cut comes before this receipt. Whoever may no longer
+        // hear the others lost that route already. What is left to lose here
+        // is a role, and with it every grant under it.
+        let loss = host::Loss::new(
+            &host,
+            &movement.effect.session,
+            views.foresee_topology(&dir, k, &movement.effect, at),
+        );
         let finish = Box::new(move |result: connect_protocol::Result<Option<i64>>| {
             let _published = host.publication();
             let _permit = permit;
@@ -370,9 +378,11 @@ impl Writer {
                 Err(error) => {
                     dir.propagation_failed.store(true, MemoryOrder::Release);
                     let _ = owner.finish_membership(&stamp, tick(clock), MembershipWrite::Unknown);
+                    loss.silence(false);
                     return Err(error);
                 }
             };
+            let mut unshown = (disposition == MembershipWrite::Committed).then_some(false);
             let result = (|| {
                 let settled = owner.finish_membership(&stamp, tick(clock), disposition)?;
                 let Some(seq) = sequence else { return Ok(()) };
@@ -380,16 +390,25 @@ impl Writer {
                 grants.committed(&decision.releases);
                 let publish = views
                     .topology(&dir, k, &movement.effect, seq, at)
-                    .and_then(|_| host.publish(&views, &dir, k));
+                    .and_then(|_| {
+                        unshown = Some(true);
+                        #[cfg(test)]
+                        loss.assert_foreseen(&views, &dir, k);
+                        host.publish(&views, &dir, k)
+                    });
                 host.dispatch(slot, decision);
                 if publish.is_ok() {
+                    unshown = None;
                     delivery.transfer_departure(&movement.effect)?;
                     delivery.signal(&movement.effect.session);
                 }
                 publish
             })();
             if result.is_err() {
-                dir.propagation_failed.store(true, MemoryOrder::Release)
+                dir.propagation_failed.store(true, MemoryOrder::Release);
+                if let Some(projected) = unshown {
+                    loss.silence(projected);
+                }
             }
             result.map_err(host::refused)
         });
@@ -417,7 +436,7 @@ impl Server {
 
 #[cfg(test)]
 mod movement_tests {
-    use super::super::tests::{accept, admission, first, req, room, slot, writer};
+    use super::super::tests::{accept, admission, first, ledger, req, room, slot, writer};
     use super::*;
     use connect_session_runtime::membership::{close, Revocation};
 
@@ -614,5 +633,48 @@ mod movement_tests {
         }
         assert!(stage(&w, &d, || true).is_err());
         assert_eq!(w.views.session("call").unwrap().topology_revision, 1);
+    }
+
+    /// ALIGN-050. An agent who leaves in a handoff no longer holds room for
+    /// a departure.
+    #[tokio::test]
+    async fn an_agent_who_leaves_in_a_handoff_gives_their_room_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&tmp.path().join("session.sqlite"));
+        let seen = ledger(&w);
+        let d = room();
+        accepted(&w, &d).await;
+        let before = seen.lock().unwrap().len();
+        w.views
+            .topology(
+                &d,
+                101,
+                &ConfirmedTopology {
+                    session: "call".into(),
+                    conversation: "room".into(),
+                    issuer: "id1".into(),
+                    record: "handoff".into(),
+                    control: None,
+                    base: 1,
+                    handoff: Some(connect_store::ConfirmedHandoff {
+                        retirements: Vec::new(),
+                        conversation_revision: None,
+                        incoming: "pid2".into(),
+                        epoch: 1,
+                        role: "participant".into(),
+                        outgoing: "pid1".into(),
+                        prior_epoch: 1,
+                        leave: true,
+                    }),
+                },
+                99,
+                1_765_432_100_500,
+            )
+            .unwrap();
+        let told = seen.lock().unwrap()[before..].to_vec();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0].rows, told[0].receipts), (0, 0));
+        assert_eq!(told[0].after.receipts + 1, told[0].before.receipts);
+        assert!(told[0].after.rows < told[0].before.rows);
     }
 }

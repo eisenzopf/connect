@@ -53,7 +53,7 @@ if(config.signalDrainMs!==undefined||config.ignoreTermination){setInterval(()=>{
 if(config.mode==='hang-close')setInterval(()=>{},1000);
 const key=reference=>({operationId:reference.operation_id,command:reference.command,scope:{conversationId:reference.scope.conversation_id??null,sessionId:reference.scope.session_id??null,connectionId:reference.scope.connection_id??null}});
 const reference=(id,command,scope={},continuation)=>({schema:'connect-operation-reference/1',operation_id:id,command,scope,...(continuation?{continuation}:{})});
-let count=0;const eventReaders=new Map(),readerWaits=new Map();let coalesced;let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
+let earlyReturn=false;let count=0;const eventReaders=new Map(),readerWaits=new Map();let coalesced;let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
 const conn=(a,rev=null)=>({id:a.connection_id??a.reference.scope.connection_id,conversationId:a.conversation_id??a.reference.scope.conversation_id,sessionId:a.session_id??a.reference.scope.session_id,receiptStreamRevision:rev});
 const binding=()=>({parameters:{id:'audio',medium:'audio',direction:'sendrecv',codec:{name:'pcmu'},streamLocalId:1},streamGeneration:1,connectionGeneration:1});
 createInterface({input:process.stdin}).on('line',line=>{
@@ -177,6 +177,10 @@ createInterface({input:process.stdin}).on('line',line=>{
   const continuation=handoff?{kind:'handoff',retained_connection_id:i.retain,source_participant:i.from_participant,target_participant:i.to,candidate:i.candidate,role:i.role,outgoing:i.outgoing}:{kind:'replacement',retained_connection_id:i.retain,target:i.target};
   result={Ok:reference(i.mutation.operation_id,handoff?'session.handoff':'connection.replace',scope,continuation)};
  }
+ else if(a.type==='consultation_return'&&config.mode==='return-not-ready'&&!earlyReturn){
+  // The server's answer to a return sent before the consultation's completion is recorded.
+  earlyReturn=true;result={Err:{kind:'application',certainty:'refused',operation:{operationId:a.mutation.operation_id,command:'session.consult.return',scope:{conversationId:a.reference.scope.conversation_id,sessionId:a.reference.scope.session_id,connectionId:a.reference.scope.connection_id}},problem:{code:503,category:'state',reason:'temporarily_unavailable'},observation:null}};
+ }
  else if(a.type==='consultation_return')result={Ok:reference(a.mutation.operation_id,'session.consult.return',a.reference.scope,{kind:'consultation-return',retained_connection_id:a.reference.continuation.retained_connection_id,consultation_record_id:a.reference.continuation.record_id??'record-original'})};
  else if(a.type==='conversation_create')result={Ok:reference(a.mutation.operation_id,'conversation.create')};
  else if(a.type==='conversation_close')result={Ok:reference(a.mutation.operation_id,'conversation.close',{conversation_id:a.conversation_id})};
@@ -222,7 +226,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  }
  else if(a.type==='conversation_refresh')result={Ok:{id:a.conversation_id,closed:false,revision:1,participants:[]}};
  else {
-   const snap={key:key(a.reference),state:config.state??'completed',revision:1,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:null};
+   const snap={key:key(a.reference),state:config.state??'completed',revision:1,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:null,...(config.custody===undefined?{}:{custody:config.custody})};
    if(config.mode==='anonymous-status')snap.recordId=null;
    if(a.kind==='session_codec_reconcile')snap.recordId=config.codec?.recordId??'record-aggregate';
    if(a.action.type==='wait') {
@@ -260,7 +264,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       actual={connection:conn(a),connectionGeneration:1,streamRevision:2,outcome};
      }else if(a.kind==='stream_subscribe'||a.kind==='stream_unsubscribe')actual={connection:conn(a),connectionGeneration:1,streamRevision:2,resourcesChanged:true,bindings:config.capture==='unavailable'?null:config.capture==='empty'?[]:[binding()]};
      result={Ok:{snapshot:snap,value:actual}};
-   } else if(['cancel','reconcile'].includes(a.action.type))result={Ok:reference(a.action.mutation.operation_id,'operation.'+a.action.type,Object.fromEntries(Object.entries(a.reference.scope).filter(([key])=>key!=='connection_id')))};
+   } else if(['cancel','reconcile','release_lost_call'].includes(a.action.type))result={Ok:reference(a.action.mutation.operation_id,'operation.'+(a.action.type==='cancel'?'cancel':'reconcile'),Object.fromEntries(Object.entries(a.reference.scope).filter(([key])=>key!=='connection_id')))};
    else result={Ok:snap};
  }
  if(config.mode==='admin-conflict'&&a.type==='administrative_provision'&&a.command.alias==='changed')result={Err:{kind:'conflict',certainty:'refused',operation:null,problem:null,observation:null}};

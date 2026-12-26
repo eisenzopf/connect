@@ -26,7 +26,79 @@ fn rows(value: &Value, fields: &[&str]) -> bool {
         .is_some_and(|array| array.iter().all(|row| only(row, fields)))
 }
 
+/// The server gave the call back after a private consultation. The typed SDK has
+/// no reader for this news. It settles nothing, so nobody waits for it either.
+fn returning(frame: &Envelope) -> bool {
+    let original = frame.original();
+    let p = &original["payload"];
+    frame.kind() == "operation.updated"
+        && frame.scope(Scope::Reply).is_none()
+        && frame.expected_revision().is_none()
+        && only(
+            original,
+            &[
+                "v",
+                "type",
+                "id",
+                "ts",
+                "cid",
+                "sid",
+                "operation_id",
+                "payload",
+                "signature",
+            ],
+        )
+        && only(
+            p,
+            &[
+                "operation_id",
+                "record_id",
+                "state",
+                "revision",
+                "consultation",
+            ],
+        )
+        && only(
+            &p["consultation"],
+            &["state", "connection_id", "remote_continuing"],
+        )
+        && p["consultation"]["state"] == "returning"
+}
+
+/// Somebody answered an invitation of this client. The application learns it from
+/// the Session and its events, so the typed SDK has no reader for this news.
+fn answered(frame: &Envelope) -> bool {
+    let fields: &[&str] = match frame.kind() {
+        "session.accept" => &["by", "capabilities_answer"],
+        "session.reject" => &["by", "reason_code", "reason"],
+        _ => return false,
+    };
+    frame.scope(Scope::Conversation).is_some()
+        && frame.scope(Scope::Session).is_some()
+        && frame.scope(Scope::Operation).is_some()
+        && frame.scope(Scope::Reply).is_some()
+        && only(
+            frame.original(),
+            &[
+                "v",
+                "type",
+                "id",
+                "ts",
+                "cid",
+                "sid",
+                "operation_id",
+                "in_reply_to",
+                "payload",
+                "signature",
+            ],
+        )
+        && only(&frame.original()["payload"], fields)
+}
+
 pub(super) fn consumed(frame: &Envelope) -> bool {
+    if returning(frame) || answered(frame) {
+        return true;
+    }
     if frame.scope(Scope::Reply).is_some()
         || frame.scope(Scope::Operation).is_some()
         || frame.expected_revision().is_some()
@@ -87,6 +159,14 @@ pub(super) fn consumed(frame: &Envelope) -> bool {
                         "joined_at",
                     ],
                 )
+        }
+        (None, "session.participant.left") => only(p, &["participant_id", "left_at", "reason"]),
+        // The end and its record are journal facts. The SDK reads those facts;
+        // these copies only tell a direct reader sooner.
+        (None, "session.ended") => only(p, &["ended_at", "by", "reason_code", "reason"]),
+        (None, "recording.vcon-ready") => {
+            only(p, &["vcon_handle", "encrypted", "signed_by"])
+                && only(&p["vcon_handle"], &["uuid", "revision"])
         }
         (None, "session.started") => {
             only(

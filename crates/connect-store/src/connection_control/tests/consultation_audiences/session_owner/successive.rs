@@ -13,8 +13,17 @@ fn rust_session_owner_successor_revocation_of_detached_initiator_fences_admissio
     assert!(successive(Challenge::RevokeInitiator).is_none());
 }
 
+/// The asking speaker's own Connection was once a private invitation. Only the
+/// handoff that gave them the call makes them public, so their return depends
+/// on it.
+#[test]
+fn rust_session_owner_successor_returns_to_the_caller_it_took_over() {
+    assert!(successive(Challenge::Return).is_none());
+}
+
 enum Challenge {
     Complete,
+    Return,
     RevokeInitiator,
     Restart,
     RestartUnpinned,
@@ -22,7 +31,14 @@ enum Challenge {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RetirementPoint {
+    /// The candidate ends.
     Prepared,
+    /// Only the caller ends.
+    Caller,
+    /// Only the current agent ends.
+    Agent,
+    /// The requester's grant is revoked. Nobody disconnects.
+    Requester,
     Cancelled,
     Started,
     Confirmed,
@@ -95,6 +111,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
             2,
             vec![
                 "session.consult",
+                "session.consult.return",
                 "session.observation",
                 "operation.cancel",
                 "operation.observe",
@@ -329,11 +346,17 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     assert!(f.store.try_native_connection_current(b).unwrap());
+    assert!(
+        !crate::transitions::private_execution::floor::returned_after(
+            &f.store.connection().unwrap(),
+            r.connection_id(),
+            &prior_record
+        )
+        .unwrap(),
+        "this private talk has not returned"
+    );
     observe();
     // Service promotes the confirmed reciprocal and unary private routes before
     // enrolling the next owner. Both members keep their exact physical origin.
@@ -387,6 +410,19 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     let held_sql = f.store.connection().unwrap();
     assert!(installed.iter().all(|route| route.admit().is_ok()));
     drop(held_sql);
+    if matches!(challenge, Challenge::Return) {
+        drop(installed);
+        returned(&f, origin.record_id(), [b, r, &d]);
+        assert!(
+            crate::transitions::private_execution::floor::returned_after(
+                &f.store.connection().unwrap(),
+                r.connection_id(),
+                &prior_record
+            )
+            .unwrap()
+        );
+        return None;
+    }
     if let Challenge::ReservedRetirement(started) = challenge {
         reserved_retirement(
             &f,
@@ -568,9 +604,111 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     None
 }
 
+/// Return the second talk. Its ports are the asking speaker, the caller and the
+/// newly invited colleague.
+fn returned(f: &Fixture, consultation: &str, ports: [&Arc<NativeMediaOrigin>; 3]) {
+    use super::super::consultation_returns;
+    let sources = ports.map(Arc::clone);
+    let [speaker, caller, invited] = &sources;
+    let command = TransitionCommand {
+        operation_id: "return-successor".into(),
+        conversation_id: f.cid.clone(),
+        session_id: "session".into(),
+        connection_id: Some(speaker.connection_id().into()),
+        expected_revision: f.runtime_session().session.topology_revision,
+        intent: TransitionIntent::ConsultReturn {
+            consultation_record_id: consultation.into(),
+            retained_connid: caller.connection_id().into(),
+        },
+        payload_extensions: Default::default(),
+    };
+    f.store
+        .admit_transition_command(&f.keys[2], command.clone())
+        .unwrap();
+    let origin = f
+        .store
+        .native_consultation_return_origin(&f.keys[2], command)
+        .unwrap();
+    let plan = consultation_returns::return_plan(f, &origin, &sources);
+    let read = f
+        .store
+        .try_native_return_read(&origin, &sources, &[])
+        .unwrap();
+    let lease = f
+        .store
+        .prepare_native_consultation_return(read, plan.clone())
+        .unwrap()
+        .unwrap();
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, held) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    let audio =
+        std::collections::BTreeSet::from([
+            crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+        ]);
+    let route = |target: &Arc<NativeMediaOrigin>, source: Option<&Arc<NativeMediaOrigin>>| {
+        crate::NativeEstablishedRouteRequest {
+            target: target.clone(),
+            footprint: crate::EstablishedRtpFootprint {
+                target: audio.clone(),
+                source: source.map(|_| audio.clone()),
+            },
+            source: source.cloned(),
+        }
+    };
+    for refused in [route(speaker, Some(invited)), route(invited, Some(caller))] {
+        assert!(f
+            .store
+            .stage_native_private_return_rtp(&held, vec![refused])
+            .is_err());
+    }
+    let routes = f
+        .store
+        .stage_native_private_return_rtp(
+            &held,
+            vec![
+                route(speaker, None),
+                route(speaker, Some(caller)),
+                route(caller, Some(speaker)),
+            ],
+        )
+        .expect("the handoff made the asking speaker public")
+        .into_iter()
+        .map(|permit| permit.into_binding(()))
+        .collect::<Vec<_>>();
+    drop(held);
+    let observed = consultation_returns::observation(&plan);
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    f.store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    assert!(routes.iter().all(|route| route.admit().is_ok()));
+}
+
 #[test]
 fn rust_session_owner_reserved_stale_candidate_settles_only_the_exact_unstarted_effect() {
     assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Prepared)).is_none());
+}
+
+#[test]
+fn rust_session_owner_reserved_handoff_ends_with_the_caller() {
+    assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Caller)).is_none());
+}
+
+#[test]
+fn rust_session_owner_reserved_handoff_ends_with_the_current_agent() {
+    assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Agent)).is_none());
+}
+
+#[test]
+fn rust_session_owner_reserved_handoff_ends_with_the_requesters_permission() {
+    assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Requester)).is_none());
 }
 
 #[test]
@@ -588,39 +726,79 @@ fn rust_session_owner_reserved_stale_candidate_preserves_a_confirmed_original() 
     assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Confirmed)).is_none());
 }
 
+/// A handoff that is reserved on the Session's owner and has not started.
+pub(super) struct Reserved {
+    /// The current agent, the caller and the candidate.
+    pub(super) legs: [Arc<NativeMediaOrigin>; 3],
+    pub(super) command: TransitionCommand,
+    origin: crate::NativeHandoffOrigin,
+    plan: Value,
+    pub(super) lease: crate::NativeHandoffLease,
+    owner: Arc<crate::NativeSessionOwner>,
+}
+
+impl Reserved {
+    pub(super) fn new(
+        f: &Fixture,
+        consultation: &str,
+        chosen: &[Arc<NativeMediaOrigin>; 3],
+        requester: usize,
+        wait: &crate::AuthorityWait,
+    ) -> Self {
+        let owner = enroll(f, "session", consultation, chosen);
+        let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
+        let command = handoff_command(f, consultation, &legs);
+        admit_owned_handoff_by(f, &command, requester);
+        let origin = f
+            .store
+            .owned_native_handoff_origin(&f.keys[requester], command.clone(), wait)
+            .unwrap();
+        let disposition = connect_protocol::transitions::OutgoingDisposition::Observe;
+        let plan = super::super::handoff_custody::plan_with(
+            f,
+            &legs,
+            &origin,
+            disposition,
+            owner.receiver_revisions_for_test(),
+            false,
+        );
+        let authority = owner.planning_read(&f.store, &origin, &legs, wait).unwrap();
+        let lease = f
+            .store
+            .prepare_owned_native_handoff(authority, plan.clone(), &owner)
+            .unwrap()
+            .unwrap();
+        Self {
+            legs,
+            command,
+            origin,
+            plan,
+            lease,
+            owner,
+        }
+    }
+}
+
 fn reserved_retirement(
     f: &Fixture,
     consultation: &str,
     chosen: [Arc<NativeMediaOrigin>; 3],
     point: RetirementPoint,
 ) {
-    use connect_protocol::transitions::{
-        EffectState, OperationAction, OperationState, OutgoingDisposition,
-    };
-    let owner = enroll(f, "session", consultation, &chosen);
-    let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
-    let command = handoff_command(f, consultation, &legs);
-    admit_owned_handoff_by(f, &command, 2);
+    use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
-    let origin = f
-        .store
-        .owned_native_handoff_origin(&f.keys[2], command.clone(), &wait)
-        .unwrap();
-    let plan = super::super::handoff_custody::plan(f, &legs, &origin, OutgoingDisposition::Observe);
-    let authority = owner
-        .planning_read(&f.store, &origin, &legs, &wait)
-        .unwrap();
-    let lease = f
-        .store
-        .prepare_owned_native_handoff(authority, plan.clone(), &owner)
-        .unwrap()
-        .unwrap();
+    let Reserved {
+        legs,
+        command,
+        origin,
+        plan,
+        lease,
+        owner,
+    } = Reserved::new(f, consultation, &chosen, 2, &wait);
     let (_, _, effect) = lease.attempt_binding();
     assert!(
-        !f.store
-            .refuse_retired_native_handoff_candidate(&lease)
-            .unwrap(),
-        "live candidate was refused"
+        !f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),
+        "an intact reservation was refused"
     );
     if point == RetirementPoint::Cancelled {
         f.store
@@ -666,20 +844,48 @@ fn reserved_retirement(
     } else {
         assert!(live.unwrap());
     }
-    f.retire_offer(&chosen[1]);
-    match f.store.try_native_connection_current(&chosen[1]) {
-        Ok(live) => assert!(!live),
-        Err(e) => assert!(matches!(e.code.as_str(), "forbidden" | "handoff-pending")),
+    let mut key = f.keys[2].clone();
+    if point == RetirementPoint::Requester {
+        // A second grant of the same person can still read the original.
+        let current = f.store.revalidate(&key).unwrap();
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("session.handoff".into());
+        let fresh = f
+            .store
+            .issue(&current.identity_id, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        let admin = f.store.revalidate(&f.admin).unwrap();
+        f.store.revoke(&admin, &key).unwrap();
+        key = fresh;
+    } else {
+        let ended = match point {
+            RetirementPoint::Caller => &chosen[2],
+            RetirementPoint::Agent => &chosen[0],
+            _ => &chosen[1],
+        };
+        f.retire_offer(ended);
+        match f.store.try_native_connection_current(ended) {
+            Ok(live) => assert!(!live),
+            Err(e) => assert!(matches!(e.code.as_str(), "forbidden" | "handoff-pending")),
+        }
+        // The generic preflight write may only fail an original before its reservation.
+        assert!(!f
+            .store
+            .fail_native_handoff_preflight(&key, command.clone(), "forbidden")
+            .unwrap());
     }
-    // The generic preflight write may only fail an original before its reservation.
-    assert!(!f
-        .store
-        .fail_native_handoff_preflight(&f.keys[2], command.clone(), "forbidden")
-        .unwrap());
+    let withdrawn = matches!(
+        point,
+        RetirementPoint::Prepared
+            | RetirementPoint::Caller
+            | RetirementPoint::Agent
+            | RetirementPoint::Requester
+    );
     let get = || {
         f.store
             .execute_operation_action(
-                &f.keys[2],
+                &key,
                 OperationAction::Get {
                     operation_id: command.operation_id.clone(),
                 },
@@ -687,16 +893,12 @@ fn reserved_retirement(
             .unwrap()
     };
     assert_eq!(
-        f.store
-            .refuse_retired_native_handoff_candidate(&lease)
-            .unwrap(),
-        point == RetirementPoint::Prepared
+        f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),
+        withdrawn
     );
     let settled = get();
     assert!(
-        !f.store
-            .refuse_retired_native_handoff_candidate(&lease)
-            .unwrap(),
+        !f.store.refuse_withdrawn_native_handoff(&lease).unwrap(),
         "same sealed result executed twice"
     );
     assert_eq!(get().revision, settled.revision);
@@ -704,13 +906,13 @@ fn reserved_retirement(
     assert_eq!(settled.effects.len(), 1);
     assert_eq!(settled.effects[0].id, effect);
     let (state, effect_state, attempts) = match point {
-        RetirementPoint::Prepared => {
+        _ if withdrawn => {
             assert_eq!(settled.problem.unwrap()["code"], "forbidden");
             (OperationState::Failed, EffectState::Cancelled, 0)
         }
         RetirementPoint::Cancelled => (OperationState::Cancelled, EffectState::Cancelled, 0),
         RetirementPoint::Started => (OperationState::Preparing, EffectState::Submitting, 1),
-        RetirementPoint::Confirmed => (OperationState::Completed, EffectState::Confirmed, 1),
+        _ => (OperationState::Completed, EffectState::Confirmed, 1),
     };
     assert_eq!(settled.state, state);
     assert_eq!(

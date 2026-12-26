@@ -61,6 +61,44 @@ fn movement(db: &rusqlite::Connection, operation: &str) -> Vec<Value> {
     .collect()
 }
 
+/// Calls and consultations belong to the running Store, not to an old table.
+fn live_row<T>(
+    f: &Fixture,
+    sql: &str,
+    params: impl rusqlite::Params,
+    read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> T {
+    f.server
+        .store
+        .with_committed_sql_reader_for_test(|c| c.query_row(sql, params, read))
+        .unwrap()
+        .unwrap()
+}
+/// Send digits as an application does: the same operation again while the
+/// server is only busy. A permission refresh may hold the database for a moment.
+/// Every other answer is returned at once.
+async fn tone(
+    client: &mut CanonicalClient,
+    scope: CommandScope,
+    digits: &str,
+    duration_ms: u32,
+    method: &str,
+) -> connect_client::Result<rvoip_uctp::v2::payloads::OperationUpdated> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let sent = client
+            .send_native_dtmf(scope.clone(), digits, duration_ms, method)
+            .await;
+        match sent {
+            Err(connect_client::ClientError::Application(e))
+                if e.code == "authority-busy" && tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            answer => return answer,
+        }
+    }
+}
 fn submitting_move(db: &rusqlite::Connection, call: &str) -> bool {
     let steps = movement(db, "production-telephone-replacement");
     matches!(steps.as_slice(), [root, dial]
@@ -94,12 +132,76 @@ struct PeerSip {
     info_responses: tokio::sync::watch::Receiver<Vec<(u32, String)>>,
     reject_info: Arc<std::sync::atomic::AtomicBool>,
     reject_refresh: Arc<std::sync::atomic::AtomicBool>,
+    /// The phone has lost its network: a BYE reaches the wire and nobody answers.
+    unreachable: Arc<std::sync::atomic::AtomicBool>,
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// The first INVITE of a phone that rings, for [`PeerSip::answer`].
+    ringing: Arc<Mutex<Option<(rvoip_sip_core::prelude::Request, std::net::SocketAddr)>>>,
+    /// The phone was picked up as the CANCEL arrived: it sends no 487.
+    picked_up: Arc<std::sync::atomic::AtomicBool>,
+    /// Every ACK must find the answer of its dial in the journal.
+    acks_need_record: Arc<std::sync::atomic::AtomicBool>,
     media: UdpSocket,
     media_target: Arc<Mutex<Option<std::net::SocketAddr>>>,
     task: tokio::task::JoinHandle<()>,
 }
+/// Contact and the audio that this phone accepts.
+fn with_audio_answer(
+    response: &mut rvoip_sip_core::prelude::Response,
+    address: std::net::SocketAddr,
+    media_port: u16,
+    pt: u8,
+) {
+    let codec = if pt == 0 { "PCMU" } else { "PCMA" };
+    response.headers.push(rvoip_sip_core::TypedHeader::Contact(
+        format!("<sip:peer@{address}>").parse().unwrap(),
+    ));
+    response
+        .headers
+        .push(rvoip_sip_core::TypedHeader::ContentType(
+            rvoip_sip_core::types::ContentType::sdp(),
+        ));
+    response.body=format!("v=0\r\no=canonical-telephone 1 1 IN IP4 127.0.0.1\r\ns=canonical-telephone\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {media_port} RTP/AVP {pt} 101\r\na=rtpmap:{pt} {codec}/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=sendrecv\r\n").into();
+    response
+        .headers
+        .retain(|h| !matches!(h, rvoip_sip_core::TypedHeader::ContentLength(_)));
+    response
+        .headers
+        .push(rvoip_sip_core::TypedHeader::ContentLength(
+            rvoip_sip_core::types::ContentLength::new(response.body.len() as u32),
+        ));
+}
 impl PeerSip {
+    /// Pick up the ringing phone. Again with the same tag, it repeats its 200.
+    async fn answer(&self, tag: &str) {
+        let (invite, from) = self
+            .ringing
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("no ringing call");
+        let mut response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
+            &invite,
+            StatusCode::Ok,
+        );
+        if let Some(rvoip_sip_core::TypedHeader::To(to)) = response
+            .headers
+            .iter_mut()
+            .find(|h| matches!(h, rvoip_sip_core::TypedHeader::To(_)))
+        {
+            to.set_tag(tag);
+        }
+        let media = self.media.local_addr().unwrap().port();
+        with_audio_answer(&mut response, self.address, media, 0);
+        self.socket
+            .send_to(&Message::Response(response).to_bytes(), from)
+            .await
+            .unwrap();
+    }
+    fn count(&self, method: Method) -> usize {
+        let methods = self.methods.lock().unwrap();
+        methods.iter().filter(|seen| **seen == method).count()
+    }
     async fn new() -> Self {
         Self::with_audio(None).await
     }
@@ -132,6 +234,14 @@ impl PeerSip {
         let changed = method_seen.clone();
         let reject_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reject = reject_refresh.clone();
+        let unreachable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lost = unreachable.clone();
+        let ringing = Arc::new(Mutex::new(None));
+        let rung = ringing.clone();
+        let picked_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let crossed = picked_up.clone();
+        let acks_need_record = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let recorded_first = acks_need_record.clone();
         let task = tokio::spawn(async move {
             let mut data = [0; 16384];
             let mut original = None;
@@ -145,7 +255,9 @@ impl PeerSip {
                     Message::Response(response) => {
                         if let Some(value) = response.raw_header_value(&HeaderName::CSeq) {
                             let mut fields = value.split_whitespace();
-                            if let (Some(sequence), Some("INFO")) = (fields.next(), fields.next()) {
+                            if let (Some(sequence), Some("INFO" | "BYE")) =
+                                (fields.next(), fields.next())
+                            {
                                 responses_seen.send_modify(|responses| {
                                     assert!(responses.len() < 256);
                                     responses.push((
@@ -158,6 +270,21 @@ impl PeerSip {
                         continue;
                     }
                 };
+                if request.method() == Method::Ack
+                    && recorded_first.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    let path = recorded.lock().unwrap().clone().unwrap();
+                    let db = rusqlite::Connection::open_with_flags(
+                        path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        initial::journal::answers(&db, &request.call_id().unwrap().value()),
+                        1,
+                        "an answer was acknowledged before it was recorded"
+                    );
+                }
                 seen.lock().unwrap().push(request.method());
                 changed.notify_one();
                 let mut response = match request.method() {
@@ -203,6 +330,7 @@ impl PeerSip {
                             );
                             assert_eq!(request.uri.user.as_deref(), Some(expected_user.as_str()));
                             original = Some(request.clone());
+                            *rung.lock().unwrap() = Some((request.clone(), from));
                         }
                         assert_eq!(request.uri.host_port(), address.to_string());
                         captured
@@ -248,6 +376,7 @@ impl PeerSip {
                             },
                         )
                     }
+                    Method::Bye if lost.load(std::sync::atomic::Ordering::Acquire) => continue,
                     Method::Cancel | Method::Bye => {
                         rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                             &request,
@@ -262,7 +391,6 @@ impl PeerSip {
                     && response.status == StatusCode::Ok
                 {
                     let pt = payload.unwrap();
-                    let codec = if pt == 0 { "PCMU" } else { "PCMA" };
                     let port = std::str::from_utf8(&request.body)
                         .unwrap()
                         .lines()
@@ -296,28 +424,14 @@ impl PeerSip {
                         initial_uri,
                     });
                     drop(observed_dialog);
-                    response.headers.push(rvoip_sip_core::TypedHeader::Contact(
-                        format!("<sip:peer@{address}>").parse().unwrap(),
-                    ));
-                    response
-                        .headers
-                        .push(rvoip_sip_core::TypedHeader::ContentType(
-                            rvoip_sip_core::types::ContentType::sdp(),
-                        ));
-                    response.body=format!("v=0\r\no=canonical-telephone 1 1 IN IP4 127.0.0.1\r\ns=canonical-telephone\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {media_port} RTP/AVP {pt} 101\r\na=rtpmap:{pt} {codec}/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=sendrecv\r\n").into();
-                    response
-                        .headers
-                        .retain(|h| !matches!(h, rvoip_sip_core::TypedHeader::ContentLength(_)));
-                    response
-                        .headers
-                        .push(rvoip_sip_core::TypedHeader::ContentLength(
-                            rvoip_sip_core::types::ContentLength::new(response.body.len() as u32),
-                        ));
+                    with_audio_answer(&mut response, address, media_port, pt);
                 }
                 wire.send_to(&Message::Response(response).to_bytes(), from)
                     .await
                     .unwrap();
-                if request.method() == Method::Cancel {
+                if request.method() == Method::Cancel
+                    && !crossed.load(std::sync::atomic::Ordering::Acquire)
+                {
                     let response =
                         rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                             original.as_ref().unwrap(),
@@ -343,7 +457,11 @@ impl PeerSip {
             info_responses,
             reject_info,
             reject_refresh,
+            unreachable,
             ledger,
+            ringing,
+            picked_up,
+            acks_need_record,
             media,
             media_target,
             task,
@@ -969,6 +1087,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         (
             (endpoint_id, route_key, owner),
             connect_server::canonical_telephone::CanonicalTelephoneConfig {
+                carrier_networks: Default::default(),
                 media_bind_ip: None,
                 advertised: None,
                 media_public_ip: None,
@@ -977,6 +1096,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 media_port_end: 20063,
                 outbound: None,
                 initial: vec![],
+                unanswered_check: Vec::new(),
                 routes: vec![
                     connect_server::canonical_telephone::CanonicalTelephoneRoute {
                         credential_id: route.credential_id,

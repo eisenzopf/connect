@@ -121,15 +121,28 @@ Creation and export have separate ordered custody:
 Each reader is at most five seconds and clips to current source/context grants.
 Creation/export deadlines are persisted before possible IO. Expired workers,
 source loss, cancellation or uncertain IO cannot repeat the attempted phase.
-Current writers wait for an outstanding export reader. Uncertainty can be
+Current writers wait for an outstanding export reader. An `operation.cancel` of
+an initialization without a media preparation is not such a writer. It locks
+only as a reader of the owner and the Conversation, so it is recorded while the
+request continues. The write transaction orders it against other decisions and
+against the media preparation, and checks there that none has started. Only the
+request already under way continues, for at most its five seconds. Nothing
+private can be read or sent after it. If a revocation or an erasure is already waiting
+for that reader, the cancellation waits behind it for at most two seconds and
+can answer `authority-busy`. Nothing has changed then, and the same command may
+be sent again. Uncertainty can be
 recorded while retaining the actual opaque attempt for a later captured result;
 late observations remain recording-only. An uncertain root is not automatically
 restarted after a late creation acknowledgment.
 
 Generic context completion, transition workers, cleanup leases and operator
 attestations cannot complete this private initialization. Once provider creation
-may have reached the network, cancellation remains unknown until actual scoped
-termination or other required settlement is known. `record_private_provider_closed`
+may have reached the network, a cancellation is only requested: the original stays
+`preparing` with `cancel_requested` set, and the private context can no longer be
+read or exported. An observed end of the captured instance then settles it
+`cancelled`. If the owner cannot confirm the end within its cleanup limit, or the
+server restarts first, it finishes `unknown`, and a later close is evidence only.
+`record_private_provider_closed`
 and `record_private_provider_created_closed` are trusted **observations after
 actual termination**, not remote hangup commands. The Store never performs those
 network effects. A current separately authorized cancellation may settle a known
@@ -206,9 +219,9 @@ never authorizes opening or ending its transport.
 
 The installed bridge forwards20ms PCMU frames through the owned native peer,
 with a bounded eight-frame queue that discards stale complete frames. Native
-RTP timestamps follow elapsed monotonic time rather than packet counts. Silence
-frames maintain the native stream through provider speech pauses; skipped ticks
-cannot make later speech carry an old clock. Each current
+RTP timestamps count 20 ms frames and keep to elapsed monotonic time. Silence
+frames maintain the stream through provider speech pauses. After skipped ticks
+only one frame can carry the earlier clock; the next is on time. Each current
 provider media interval revalidates the initialized call, exact physical scene,
 Endpoint snapshot, context/delegate credentials, audience and all sealed history
 sources. Native candidate packet grants independently revalidate those facts and
@@ -257,8 +270,10 @@ blocked while that provisional floor is unsubmitted, preventing queued private
 input from being reclassified as public when the floor is removed. The candidate
 remains private. A captured preparation cannot cancel a possible native submission.
 Revoked execution credentials do not prevent narrow no-IO metadata settlement.
-Provider cleanup remains independently unknown until actual termination is
-recorded, including lease-expiry recovery.
+The original stays `preparing` while the provider's owner can still report its end,
+also after the lease or the deadline has passed. The recorded end settles it
+`failed`, or `cancelled` when that was requested. If the owner gives up or the
+server restarts first, it finishes `unknown` and a later end is evidence only.
 
 Provider PCM is buffered for at most 200 ms from the earliest received fragment,
 within 1280 bytes. Complete and partial expired frames are discarded; subsequent

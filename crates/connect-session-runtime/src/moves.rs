@@ -108,6 +108,8 @@ pub struct MoveRequest {
 pub enum TimerKind {
     Preparation,
     Drain,
+    /// A private consultation has to be switched by then.
+    Consultation,
 }
 
 /// The four device-change phases, plus terminal results.

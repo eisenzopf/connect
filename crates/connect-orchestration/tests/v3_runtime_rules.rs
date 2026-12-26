@@ -17,7 +17,7 @@ const SUPERSEDED: &str = include_str!("../../../orchestration/superseded-v2-rows
 const V2: &str = include_str!("../../../orchestration/history/v2.yaml");
 /// Reviewed digest of the superseded-row list. Adding, removing or editing a
 /// row changes it, so the list cannot grow without a reviewed test change.
-const SUPERSEDED_SHA256: &str = "60b8c8b0ac684487284d380e3b5210b3df2e716d20ea2247c4cadb50e5ed4c17";
+const SUPERSEDED_SHA256: &str = "cb9acc1ed0d1e06531b51747a5f25f3641598fb59296ed0375f9612ea29c8d06";
 
 fn chart() -> Json {
     serde_json::from_str(ACTIVE).unwrap()
@@ -84,8 +84,8 @@ fn no_transition_leaves_the_terminal_unknown_operation() {
         .contains(&Json::from("unknown")));
 
     // Structure: only V3 rows enter `unknown`, and no row that reads it
-    // assigns another Operation.effect. The only reader is the D7 re-hold,
-    // which changes Capacity.hold alone.
+    // assigns another Operation.effect. The readers are the D7 re-hold and the
+    // three lost call rows (ALIGN-029). They change Capacity.hold alone.
     let mut readers = Vec::new();
     for row in chart["transitions"].as_array().unwrap() {
         let id = row["id"].as_str().unwrap();
@@ -111,7 +111,16 @@ fn no_transition_leaves_the_terminal_unknown_operation() {
             );
         }
     }
-    assert_eq!(readers, ["ORCH-OPERATION/restart-unknown-kept"]);
+    assert_eq!(
+        readers,
+        [
+            "ORCH-OPERATION/restart-unknown-kept",
+            "ORCH-OPERATION/restart-unknown-released",
+            "ORCH-OPERATION/custody-release",
+            "ORCH-OPERATION/custody-release-copy",
+            "ORCH-OPERATION/custody-release-unanswered",
+        ]
+    );
 
     // Behavior: every row of every event whose source names Operation.effect,
     // fired from `unknown` with every guard satisfiable, leaves it unknown.
@@ -157,6 +166,59 @@ fn no_transition_leaves_the_terminal_unknown_operation() {
             .decide_typed(&state, event(name), &arguments, &facts)
             .unwrap();
         assert_eq!(decision.outcome, Outcome::OutOfState, "{name}");
+    }
+}
+
+/// The effect may have happened before the abort reached its executor. Then the
+/// exact confirmation finishes the operation, and nothing else can.
+#[test]
+fn a_cancelled_or_expired_operation_finishes_on_its_exact_confirmation() {
+    use connect_orchestration::{
+        typed::{
+            connection_selection::{step, Event, GuardValues, OperationEffect, State},
+            Refusal,
+        },
+        Effect,
+    };
+    let proved = GuardValues {
+        event_custody_matches_fact_custody: true,
+        event_applied_witness: true,
+        ..GuardValues::default()
+    };
+    for from in [OperationEffect::Cancelling, OperationEffect::Expiring] {
+        let state = State {
+            operation_effect: from,
+            ..State::default()
+        };
+        let (next, row) = step(state, Event::EffectCompletionApplied, &proved).unwrap();
+        assert_eq!(next.operation_effect, OperationEffect::Applied);
+        assert_eq!(row.effects, [Effect::JournalFinishOriginalOperation]);
+        for (guard, facts) in [
+            (
+                "correlated",
+                GuardValues {
+                    event_custody_matches_fact_custody: false,
+                    ..proved
+                },
+            ),
+            (
+                "appliedWitness",
+                GuardValues {
+                    event_applied_witness: false,
+                    ..proved
+                },
+            ),
+        ] {
+            assert_eq!(
+                step(state, Event::EffectCompletionApplied, &facts).unwrap_err(),
+                Refusal::GuardRejected(guard)
+            );
+        }
+        // Once finished, a late second answer changes nothing.
+        assert_eq!(
+            step(next, Event::EffectCompletionUnknown, &proved).unwrap_err(),
+            Refusal::OutOfState
+        );
     }
 }
 

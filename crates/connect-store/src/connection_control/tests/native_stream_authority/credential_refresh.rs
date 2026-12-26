@@ -21,7 +21,7 @@ fn setup() -> (
     (f, request, origin, next)
 }
 
-fn bind_successor(f: &Fixture, request: &mut PeerAuthorityRequest) -> String {
+pub(super) fn bind_successor(f: &Fixture, request: &mut PeerAuthorityRequest) -> String {
     let scope = f.store.revalidate(&f.keys[0]).unwrap().scope;
     bind_scoped_successor(f, request, 0, scope)
 }
@@ -70,7 +70,7 @@ pub(super) fn bind_scoped_successor(
     request.command = PeerCommand::Binding;
     next.id
 }
-fn admission(
+pub(super) fn admission(
     f: &Fixture,
     request: &PeerAuthorityRequest,
     origin: &Arc<crate::NativeMediaOrigin>,
@@ -757,4 +757,5 @@ fn credential_refresh_signal_only_epoch_does_not_need_or_restore_media_permissio
     assert!(f.store.try_native_connection_current(&renewed).is_err());
 }
 
+mod other_moves;
 mod session_codecs;

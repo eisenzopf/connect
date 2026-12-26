@@ -60,6 +60,7 @@ impl DurableBinding {
             .filter(|p| p.covers(&record_id));
         #[cfg(feature = "test-support")]
         let check = probe.clone().filter(|p| p.inject_refusal());
+        let ids = self.durable.ids().clone();
         let append = move |tx: &mut durable::Tx<'_>| {
             let withdrawn_cut = written == Finish::UnknownAfterCut;
             let finished = finish_in(tx, &handle, !effects.is_empty(), written)?;
@@ -77,7 +78,7 @@ impl DurableBinding {
                     _ => return Err(durable::Error::Invalid("expected a terminal outcome")),
                 }
             }
-            let mut view = record_of(&finished, &key, &record_id)?;
+            let mut view = record_of(&finished, &key, &record_id, &ids)?;
             if withdrawn_cut {
                 view.outcome = Some(Finish::UnknownAfterCut);
             }

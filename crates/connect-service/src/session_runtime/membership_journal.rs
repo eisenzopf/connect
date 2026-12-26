@@ -680,10 +680,11 @@ impl Writer {
                         retained.occurred_ms = at;
                         fact.occurred_ms = at;
                     }
-                    let (proposal, aggregate) = self
+                    let (mut proposal, aggregate) = self
                         .views
                         .stage(&retained, &body.request, &intent)
-                        .and_then(|proposal| {
+                        .and_then(|mut proposal| {
+                            proposal.widen(fact.deliveries.len());
                             check_policy(&proposal, &body.request, &intent)?;
                             if matches!(
                                 body.request.action,
@@ -847,6 +848,13 @@ impl Writer {
                     let occurred_ms = fact.occurred_ms;
                     let confirmed = stamp.clone();
                     let role_update = host.role_update(slot, &body.request.action);
+                    let loss = host::Loss::new(
+                        &host,
+                        &body.request.session_id,
+                        views.foresee(&directory, &[&proposal]),
+                    );
+                    let lost = loss.clone();
+                    let admission = proposal.admission();
                     receipt::submit(
                         self,
                         slot,
@@ -854,11 +862,15 @@ impl Writer {
                         fact,
                         aggregate,
                         prefix,
+                        loss,
+                        admission,
                         current,
                         move |slot, decision, seq| {
                             // The receipt owns this turn even if its caller disconnects.
                             let _invitation_turn = invitation_turn;
                             held.committed(&decision.releases);
+                            // Set while the Store lacks this change: do our views hold it?
+                            let mut unshown = Some(false);
                             let result = (|| {
                                 if let Some(task) = task {
                                     task.publish(seq).map_err(|_| Refusal::Unavailable)?;
@@ -867,7 +879,11 @@ impl Writer {
                                 if let Some(apply) = role_update {
                                     apply(decision.revision);
                                 }
+                                unshown = Some(true);
+                                #[cfg(test)]
+                                lost.assert_foreseen(&views, &directory, session_k);
                                 host.publish(&views, &directory, session_k)?;
+                                unshown = None;
                                 delivery.publish_end_departures(
                                     &body.request.session_id,
                                     departures,
@@ -886,6 +902,9 @@ impl Writer {
                                 directory
                                     .propagation_failed
                                     .store(true, MemoryOrder::Release);
+                                if let Some(projected) = unshown {
+                                    lost.silence(projected);
+                                }
                             }
                             drop(in_flight);
                             drop(host.publication());

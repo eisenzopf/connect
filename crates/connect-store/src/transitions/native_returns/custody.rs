@@ -22,6 +22,7 @@ pub struct NativeConsultationReturnLease {
 }
 pub struct NativeConsultationReturnAttempt {
     lease: Arc<NativeConsultationReturnLease>,
+    reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 pub struct NativeConsultationReturnApplied {
     owner: Weak<crate::InstallationOwnership>,
@@ -32,6 +33,7 @@ pub struct NativeConsultationReturnApplied {
     hash: String,
     observation: String,
     metadata: connect_protocol::native_audience::AudienceMetadata,
+    _reporter: Arc<crate::runtime_membership::topology::attempts::reporter::Reporter>,
 }
 impl std::fmt::Debug for NativeConsultationReturnLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,6 +69,17 @@ impl NativeConsultationReturnApplied {
     }
 }
 impl NativeConsultationReturnLease {
+    fn proof(&self) -> execution::NotApplied<'_> {
+        let origin = &self.selection.origin;
+        execution::NotApplied {
+            owner: &origin.owner,
+            runtime: &origin.runtime,
+            record: &origin.record,
+            attempt: &self.attempt,
+            effect: &self.effect,
+            digest: &self.hash,
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
@@ -78,6 +91,9 @@ impl NativeConsultationReturnLease {
     }
 }
 impl NativeConsultationReturnAttempt {
+    pub(crate) fn proof(&self) -> execution::NotApplied<'_> {
+        self.lease.proof()
+    }
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at
     }
@@ -95,39 +111,7 @@ impl NativeConsultationReturnAttempt {
         metadata: connect_protocol::native_audience::AudienceMetadata,
     ) -> Result<NativeConsultationReturnApplied> {
         let plan = self.lease.plan()?;
-        let revisions = plan["expected_receiver_revisions"]
-            .as_object()
-            .ok_or_else(invalid)?;
-        let observed = observation["receiver_revisions"]
-            .as_object()
-            .ok_or_else(invalid)?;
-        if observation["operation_id"] != plan["operation_id"]
-            || observation["audience_revision"].as_u64()
-                != plan["audience_revision"]
-                    .as_u64()
-                    .and_then(|r| r.checked_add(1))
-            || observation["restored"] != serde_json::json!(true)
-            || observation["departed_connections"] != plan["known_departed_connections"]
-            || !observation["participant_handoff"].is_null()
-            || !observation["participant_replacement"].is_null()
-            || observed.len() != revisions.len()
-            || revisions.iter().any(|(id, previous)| {
-                observed.get(id).and_then(|r| r.as_u64())
-                    != previous.as_u64().and_then(|r| r.checked_add(1))
-            })
-        {
-            return Err(conflict());
-        }
-        connect_protocol::native_audience::validate(
-            &metadata,
-            observation["receiver_revisions"]
-                .as_object()
-                .ok_or_else(invalid)?,
-        )?;
-        let encoded = crate::provisioning::canonical_json(&observation)?;
-        if encoded.len() > 32768 {
-            return Err(invalid());
-        }
+        let encoded = restored(&plan, &observation, &metadata)?;
         let origin = &self.lease.selection.origin;
         Ok(NativeConsultationReturnApplied {
             owner: origin.owner.clone(),
@@ -138,8 +122,51 @@ impl NativeConsultationReturnAttempt {
             hash: self.lease.hash.clone(),
             observation: encoded,
             metadata,
+            _reporter: self.reporter,
         })
     }
+}
+/// Core's own report that exactly this plan restored the audience, ready to be
+/// recorded.
+pub(super) fn restored(
+    plan: &serde_json::Value,
+    observation: &serde_json::Value,
+    metadata: &connect_protocol::native_audience::AudienceMetadata,
+) -> Result<String> {
+    let revisions = plan["expected_receiver_revisions"]
+        .as_object()
+        .ok_or_else(invalid)?;
+    let observed = observation["receiver_revisions"]
+        .as_object()
+        .ok_or_else(invalid)?;
+    if observation["operation_id"] != plan["operation_id"]
+        || observation["audience_revision"].as_u64()
+            != plan["audience_revision"]
+                .as_u64()
+                .and_then(|r| r.checked_add(1))
+        || observation["restored"] != serde_json::json!(true)
+        || observation["departed_connections"] != plan["known_departed_connections"]
+        || !observation["participant_handoff"].is_null()
+        || !observation["participant_replacement"].is_null()
+        || observed.len() != revisions.len()
+        || revisions.iter().any(|(id, previous)| {
+            observed.get(id).and_then(|r| r.as_u64())
+                != previous.as_u64().and_then(|r| r.checked_add(1))
+        })
+    {
+        return Err(conflict());
+    }
+    connect_protocol::native_audience::validate(
+        metadata,
+        observation["receiver_revisions"]
+            .as_object()
+            .ok_or_else(invalid)?,
+    )?;
+    let encoded = crate::provisioning::canonical_json(&observation)?;
+    if encoded.len() > 32768 {
+        return Err(invalid());
+    }
+    Ok(encoded)
 }
 fn bound(
     c: &Connection,
@@ -161,7 +188,7 @@ fn bound(
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4
              AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8
              AND o.lease_owner=?2 AND o.lease_expires_at=?9",
-            params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],
+            params![origin.record,lease.attempt,origin.runtime,origin.command()?.0,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],
             |r|r.get(0),
         ).optional().map_err(|_|Error::storage())?,
     };
@@ -214,6 +241,18 @@ fn return_begin_refused(stage: &'static str, error: &Error) {
         "Original native return begin deferred before effect");
 }
 impl Store {
+    /// The locks for recording what restored the call.
+    pub(crate) fn restoration_scopes(
+        &self,
+        c: &Connection,
+        origin: &NativeConsultationReturnOrigin,
+    ) -> Result<Vec<crate::AuthorityScope>> {
+        if origin.server() {
+            self.consultation_end_scopes(c, origin.consultation_record_id())
+        } else {
+            self.native_return_mutation_scopes(c, origin.record_id(), false)
+        }
+    }
     /// Exact SQL footprint for one original return. Identity policy facts keep
     /// Read; only affected Conversation metadata and enrolled dependents gain
     /// Write. This is never a reusable permission to restore media.
@@ -273,7 +312,7 @@ impl Store {
     /// excludes new readers while the original readers finish. Never wait
     /// on SQL under that reservation. The caller rechecks the full footprint
     /// in its transaction before it can stage any effect.
-    fn return_writer_authority<'a>(
+    pub(super) fn return_writer_authority<'a>(
         &'a self,
         c: crate::installation_ownership::ConnectionGuard<'a>,
         scopes: &[crate::AuthorityScope],
@@ -416,8 +455,9 @@ impl Store {
         if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
             return Err(Error::forbidden());
         }
-        selection.validate_plan(&tx, &plan)?;
+        selection.validate_plan(self, &tx, &plan)?;
         let origin = &selection.origin;
+        origin.command()?;
         let row = rows::by_record(&tx, &origin.record)?;
         // An existing reservation can outlive this control admission. Reuse
         // must obey the same original cutoff as creating the reservation.
@@ -456,7 +496,7 @@ impl Store {
             if old_plan != encoded
                 || old_selection != selected
                 || old_hash != hash
-                || credential != origin.credential
+                || credential != origin.command()?.0
             {
                 return Err(conflict());
             }
@@ -606,7 +646,7 @@ impl Store {
         if !read.current()
             || read.selection().snapshot() != lease.selection.snapshot()
             || read.origin().record_id() != lease.record_id()
-            || read.origin().credential != lease.selection.origin.credential
+            || read.origin().command()?.0 != lease.selection.origin.command()?.0
         {
             return Err(Error::forbidden());
         }
@@ -692,7 +732,7 @@ impl Store {
                 "The original native return attempt was already issued",
             ));
         }
-        lease.selection.validate_plan(&tx, &lease.plan()?)?;
+        lease.selection.validate_plan(self, &tx, &lease.plan()?)?;
         if row.record.state != OperationState::Preparing {
             return Err(conflict());
         }
@@ -708,12 +748,21 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
+        let reporter = crate::runtime_membership::topology::attempts::reporter::take(
+            &self.require_runtime_owner()?,
+            lease.record_id(),
+        )?;
+        let handed_out = execution::hand_out(&tx, lease.record_id())?;
         execution::commit(
             self,
             tx,
             execution::limit(pending, read.expires_at().min(lease.expires_at)),
         )?;
-        Ok(Some((NativeConsultationReturnAttempt { lease }, read)))
+        handed_out.done()?;
+        Ok(Some((
+            NativeConsultationReturnAttempt { lease, reporter },
+            read,
+        )))
     }
     /// An engine error after attempt admission is uncertainty, never permission
     /// to call Core again. The caller drops its bounded IO readers first.
@@ -771,6 +820,23 @@ impl Store {
             return execution::commit(self, tx, Some(pending));
         }
         Err(Error::storage())
+    }
+    /// The media engine was never entered for this return, or refused it before
+    /// its first effect. The consultation stays private and connected, and
+    /// another return may follow.
+    pub fn record_native_consultation_return_not_applied(
+        &self,
+        attempt: &NativeConsultationReturnAttempt,
+    ) -> Result<()> {
+        self.record_private_switch_not_applied(attempt.proof())
+    }
+    /// The begin of this return gave no attempt back, so nobody could enter the
+    /// media engine for it. The consultation stays private and connected.
+    pub fn settle_unentered_native_consultation_return(
+        &self,
+        lease: &NativeConsultationReturnLease,
+    ) -> Result<bool> {
+        self.settle_private_switch_never_entered(lease.proof())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.

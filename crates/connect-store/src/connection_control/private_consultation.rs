@@ -217,7 +217,9 @@ impl Store {
                     Some(primary),
                     origin.request().intent.retained(),
                 )?;
-                if !previous.is_some_and(|p| p.parent == floor.record && floor.candidate) {
+                if !previous
+                    .is_some_and(|p| p.parent.as_ref() == Some(&floor.record) && floor.candidate)
+                {
                     return Err(conflict());
                 }
             }
@@ -408,7 +410,14 @@ pub(crate) fn for_connection(
     connection: &str,
     purpose: Purpose,
 ) -> Result<Option<Context>> {
-    let floor = replacement_lineage::floor(c, connection)?;
+    // Media keeps refusing a talk that a handoff ended: only that handoff's own
+    // audience may carry it. Signals and presence follow the call as it is now.
+    let floor = match purpose {
+        Purpose::Signal | Purpose::Presence => replacement_lineage::open_floor(c, connection)?,
+        Purpose::Media | Purpose::CurrentMedia | Purpose::InstalledMedia => {
+            replacement_lineage::floor(c, connection)?
+        }
+    };
     let record = if let Some(floor) = floor {
         let sip = if crate::transitions::private_execution::floor::mounted(c, connection)? {
             crate::transitions::private_execution::links::binding(
@@ -460,7 +469,7 @@ pub(crate) fn registered_current(
             historical_registration(c, record)?
         };
     let established = match purpose {
-        Purpose::InstalledMedia => active::current_installed(store, c, record)?,
+        Purpose::InstalledMedia => active::current_switched(store, c, record)?,
         Purpose::Media | Purpose::CurrentMedia => active::current(store, c, record)?,
         Purpose::Signal | Purpose::Presence => active::current_for(store, c, record, purpose)?,
     };
@@ -577,11 +586,28 @@ fn historical_registration(c: &Connection, record: &str) -> Result<HistoricalReg
     Ok((candidate, kind, credential, digest, runtime, audience))
 }
 
-/// Historical private metadata never becomes visible through a later epoch.
+/// Historical private metadata never becomes visible through a later epoch or
+/// a later handoff. Use this for events and for a connection that ended.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    if !super::handoff_preparation::visible(c, actor, connection)? {
-        return Ok(false);
-    }
+    Ok(super::handoff_preparation::visible(c, actor, connection)?
+        && audience_visible(c, actor, connection)?)
+}
+
+/// Whether a list of the live connections may show this one now.
+pub(crate) fn listed(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+    Ok(super::handoff_preparation::visible(c, actor, connection)?
+        && audience_listed(c, actor, connection)?)
+}
+
+/// Only the private audience. It ends when a confirmed handoff made the person
+/// public. A device move keeps it, so a reader of the new connection must also
+/// pass this for every connection it replaced.
+pub(crate) fn audience_listed(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
+    use crate::transitions::private_execution::links;
+    Ok(audience_visible(c, actor, connection)? || links::handed_over(c, connection)?)
+}
+
+pub(crate) fn audience_visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
     let audience: Option<Vec<(String, String, u64)>> = if let Some(value) =
         crate::transitions::private_execution::links::audience(c, connection)?
     {
@@ -614,7 +640,7 @@ pub(crate) fn observation_allowed(
     if !super::handoff_preparation::observation_allowed(c, connection, selected)? {
         return Ok(false);
     }
-    let audience = replacement_lineage::floor(c, connection)?.map(|floor| floor.audience);
+    let audience = replacement_lineage::open_floor(c, connection)?.map(|floor| floor.audience);
     let Some(audience) = audience else {
         return Ok(true);
     };
@@ -646,6 +672,11 @@ pub(crate) fn observation_source_current(
 
 pub(crate) fn private_partner(c: &Connection, connection: &str) -> Result<Option<String>> {
     Ok(replacement_lineage::floor(c, connection)?.map(|floor| floor.partner))
+}
+
+/// Like `private_partner`, for a talk that is still going on.
+pub(crate) fn open_partner(c: &Connection, connection: &str) -> Result<Option<String>> {
+    Ok(replacement_lineage::open_floor(c, connection)?.map(|floor| floor.partner))
 }
 
 pub(crate) fn require_connection_context(c: &Connection, session: &str) -> Result<()> {

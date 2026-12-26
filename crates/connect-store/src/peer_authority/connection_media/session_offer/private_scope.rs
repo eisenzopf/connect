@@ -163,6 +163,45 @@ pub(in crate::peer_authority::connection_media) fn require_private_scope(
     Ok(())
 }
 
+/// A handoff knows only the people of its own time. When the agent who got the
+/// call asks somebody new in private, that open talk alone decides about their
+/// signals to each other, just as if no handoff had come before it.
+pub(in crate::peer_authority::connection_media) fn require_signal_scope(
+    c: &Connection,
+    owner: &InstallationOwnership,
+    target: &NativeMediaOrigin,
+    source: &NativeMediaOrigin,
+) -> Result<()> {
+    use crate::transitions::private_execution::floor;
+    let floors = (
+        floor::open(c, target.connection_id())?,
+        floor::open(c, source.connection_id())?,
+    );
+    let (Some(to), Some(from)) = floors else {
+        return require_private_scope(owner, target, source);
+    };
+    let (asked, asker) = if to.candidate {
+        (target, source)
+    } else {
+        (source, target)
+    };
+    if to.record != from.record
+        || to.candidate == from.candidate
+        || !slot(source).contains(&to.partner)
+        || !slot(target).contains(&from.partner)
+    {
+        return require_private_scope(owner, target, source);
+    }
+    let marker = asked
+        .session_active()
+        .and_then(|a| a.view.private_consultation.as_deref())
+        .map(|record| (record, asked));
+    match floor::partner(owner, &slot(asked), marker, None)? {
+        Some(partner) if slot(asker).contains(&partner) => Ok(()),
+        _ => Err(Error::forbidden()),
+    }
+}
+
 /// The commit that opens a consultation ends the installed routes it denies.
 pub(in crate::peer_authority::connection_media) fn attach_private_keys(
     target: &NativeMediaOrigin,
@@ -170,7 +209,34 @@ pub(in crate::peer_authority::connection_media) fn attach_private_keys(
     keys: &mut BTreeSet<Key>,
 ) {
     for origin in [target, source] {
-        let names = slot(origin);
-        keys.extend(names.iter().map(|id| Key::new("private-context", id, None)));
+        attach_private_key(origin, keys);
     }
+}
+
+/// A later handoff ends the routes that this one installed for anyone it
+/// leaves out of its own audience. The audio engine alone cannot: it brings
+/// back their old programme when a later private consultation returns.
+pub(in crate::peer_authority::connection_media) fn attach_audience_keys(
+    target: &NativeMediaOrigin,
+    source: &NativeMediaOrigin,
+    keys: &mut BTreeSet<Key>,
+) {
+    for origin in [target, source] {
+        let names = slot(origin);
+        keys.extend(
+            names
+                .iter()
+                .map(|id| Key::new("handoff-audience", id, None)),
+        );
+    }
+}
+
+/// The same for a pair whose other end is a phone. A phone cannot open a
+/// consultation, so only the signed end of the pair can close it this way.
+pub(in crate::peer_authority::connection_media) fn attach_private_key(
+    origin: &NativeMediaOrigin,
+    keys: &mut BTreeSet<Key>,
+) {
+    let names = slot(origin);
+    keys.extend(names.iter().map(|id| Key::new("private-context", id, None)));
 }

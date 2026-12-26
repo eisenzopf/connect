@@ -147,7 +147,6 @@ def scan():
 # Callback identities and responsibilities. An unclassified registration is a failure.
 HOOKS = {
     'connect_prior_slot_v1': (1, 'Reflect an imported connection state change or deletion in the mounted slot directory, including rollback.'),
-    'connect_occupancy_v1': (1, 'Account for outstanding events and receipts, including rollback.'),
     'connect_topology_at_v1': (34, 'Read the confirmed topology time for this installation.'),
     'connect_topology_state_v1': (34, 'Resolve the settled operation state.'),
     'connect_topology_result_v1': (34, 'Resolve the settled operation result.'),
@@ -458,6 +457,7 @@ def participant_schema(store, binding, digest):
             binding.index('membership::journal::parent_schema::install(&tx)?') <
             binding.index('authority_writer_boundary::schema::install(&tx)?'), 'Store installation order changed')
     adapter = re.search(r'const BASE: &str = include_str!\("\.\./\.\./\.\./(migrations/\w+\.sql)"\)',schema)[1]
+    append = re.search(r'const APPEND: &str = include_str!\("\.\./\.\./\.\./(migrations/\w+\.sql)"\)',schema)[1]
     adapted = set(re.findall(r'parent_schema::declarations\(\s*include_str!\(\s*"\.\./(migrations/\w+\.sql)"',binding))
     declarations = schema.split('fn declarations(')[1].split('fn bind_reads(')[0]
     clauses = [(json.loads(a), json.loads(b)) for a,b in
@@ -570,8 +570,13 @@ def participant_schema(store, binding, digest):
         def reference(target, name, marker):
             line=schema.count('\n',0,schema.index(marker))+1
             return target,dict(name=name,source=f'{path.relative_to(ROOT)}:{line}',generated=True)
+        require('if table == "journal" && action == "insert" {' in schema and
+                'c.execute_batch(APPEND)' in schema.split('programs().values()')[1],
+                'Review the journal guard and the final migration')
         result=[reference(target, f'connect_parent_v161_{target}_{action}', f'"{target}"')
-                for target,_ in sorted(mapped) for action in ['insert','update']]
+                for target,_ in sorted(mapped) for action in ['insert','update']
+                # The journal append states this check itself.
+                if (target,action)!=('journal','insert')]
         result.extend(reference('participants',name,name) for name in
                       ('connect_parent_v161_referenced','connect_parent_v161_owned'))
         # Compile the same creator, issuer and media owner guards as the Session checker.
@@ -587,7 +592,7 @@ def participant_schema(store, binding, digest):
         db.execute('RELEASE creator_guards')
         result.extend(incoming_parent_guards(db,schema,contact_tables,reference))
         return result
-    return adapter,prepare,install
+    return adapter,append,prepare,install
 
 
 def db_schema():
@@ -614,8 +619,10 @@ def db_schema():
         digest = hashlib.sha256()
         triggers,generated = {},[]
         if crate=='store':
-            final,prepare,install=participant_schema(store,binding,digest)
-            paths.append(final)
+            final,append,prepare,install=participant_schema(store,binding,digest)
+            # Later migrations run after the parent bindings and the append.
+            paths = ([p for p in paths if p < final] + [final,append]
+                     + [p for p in paths if p > final])
             prior=sqlite3.connect(':memory:')
             for name,arity in [('connect_session_source_v1',2),('connect_session_original_v1',5)]:
                 prior.create_function(name,arity,forbid)
@@ -623,16 +630,18 @@ def db_schema():
             src = base/path
             sql = src.read_text()
             digest.update(sql.encode())
-            if crate=='store' and path!=final:
+            if crate=='store' and path not in (final,append):
                 prior.executescript(sql)
                 sql=prepare(path,sql)
+            if crate=='store' and path==append:
+                # It replaces two programs, so it follows the generated guards.
+                generated=install(db,prior)
             db.executescript(sql)
             for decl in re.finditer(r'\bCREATE\s+TRIGGER\s+(?:IF NOT EXISTS\s+)?(\w+)',sql,re.I):
                 triggers[decl[1]] = f'{src.relative_to(ROOT)}:{sql.count(chr(10),0,decl.start())+1}'
         version = int(Path(paths[-1]).stem.split('_')[0])
         if crate=='store':
             require(int(re.search(r'const SCHEMA_VERSION: u32 = (\d+)',binding)[1])==version,'Stale Store version')
-            generated=install(db,prior)
             prior.close()
             expected = set(mapping['all_tables'])
         else:
@@ -706,7 +715,7 @@ def map_writes(scan, tables):
 # Even a single direct mutation on a historical relation is a regression.
 RETIRED_RUNTIME_WRITERS = {
     'native_consultation_joins', 'native_consultation_attempts', 'native_consultation_returns',
-    'agent_observation_contracts', 'connector_incoming', 'history_shares',
+    'agent_observation_contracts', 'connector_incoming', 'conversation_closure_facts', 'history_shares',
     'membership_invitations', 'message_attachments', 'native_data_messages',
     'native_data_recipients', 'receipt_preferences', 'task_claims',
     'task_effect_authority', 'task_effects', 'task_events', 'task_replies', 'task_requests',
@@ -714,7 +723,7 @@ RETIRED_RUNTIME_WRITERS = {
 
 def retired_writers(tables):
     empty = {k for k,v in tables.items() if not v['writes']}
-    # Historical declarations remain in schema 162. Their replacements own
+    # Historical declarations remain in schema 163. Their replacements own
     # journal facts. Reintroducing a writer or losing one elsewhere requires
     # a new ownership review.
     retired_signals = {'native_dtmf_recipients','native_dtmf_gateways',

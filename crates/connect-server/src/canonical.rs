@@ -268,6 +268,12 @@ impl RunningCanonicalServer {
     pub fn provider_voice_worker(&self) -> Option<&crate::canonical_provider_voice::Worker> {
         self.provider_voice.as_ref()
     }
+    #[cfg(unix)]
+    pub(crate) fn provider_message_worker(&self) -> Option<&crate::providers::Worker> {
+        self.provider_messages
+            .as_ref()
+            .and_then(|host| host.worker())
+    }
 
     /// Fixture observation only; startup and actual media use the production host.
     #[cfg(any(test, feature = "test-support"))]
@@ -440,6 +446,15 @@ impl RunningCanonicalServer {
         })
         .await?
         .context("Restore canonical service discovery")?;
+        // This server runs no worker for these two older kinds of call. It still
+        // says what the last start left open, so that a person can release it.
+        let calls = store.clone();
+        tokio::task::spawn_blocking(move || -> connect_protocol::Result<()> {
+            calls.recover_sip_legs()?;
+            calls.recover_voice_calls()
+        })
+        .await?
+        .context("Settle the calls of an earlier start")?;
         let ephemeral_bootstrap =
             if let Some((settings, signing_secret, certificate)) = ephemeral_bootstrap {
                 let store = store.clone();
@@ -571,6 +586,7 @@ impl RunningCanonicalServer {
             ),
             None => None,
         };
+        crate::restored_copy::report_unfinished(&store);
         let mut transport = quinn::TransportConfig::default();
         if config.webtransport.is_some() {
             // HTTP/3 owns control/QPACK streams plus the CONNECT and canonical

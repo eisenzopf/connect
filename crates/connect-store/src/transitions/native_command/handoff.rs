@@ -23,6 +23,15 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     source: &Value,
     leaving: bool,
 ) -> Result<bool> {
+    // Core confirmed the switch, so every leg was there for it. One that ended
+    // since, by leaving, a revocation or a lost connection, can't undo it.
+    if crate::peer_authority::is_phone(source) {
+        return Ok(basis.runtime == runtime
+            && basis.expected == request.expected_revision
+            && !leaving
+            && (Store::recorded_sip_live(c, source, runtime)?
+                || Store::recorded_sip_departure(c, source, runtime)?));
+    }
     let leg = Leg::deserialize(source).map_err(err)?;
     let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
     if !owner.current()
@@ -41,7 +50,6 @@ pub(in crate::transitions) fn confirms_handoff_leg(
         return Ok(false);
     }
     // The Session owner holds an ordinary public leg, which was never prepared.
-    // Leaving may end that leg before its role is recorded.
     if let Some(live) = crate::peer_authority::held_port_live(
         c,
         &request.session_id,
@@ -54,13 +62,12 @@ pub(in crate::transitions) fn confirms_handoff_leg(
             .members
             .get(leg.participant_id)
             .is_none_or(|(_, epoch)| *epoch == leg.membership_epoch);
-        let ended = leaving
-            && crate::peer_authority::held_port_ended(
-                c,
-                &request.session_id,
-                leg.connection_id,
-                leg.runtime_connection_id,
-            )?;
+        let ended = crate::peer_authority::held_port_ended(
+            c,
+            &request.session_id,
+            leg.connection_id,
+            leg.runtime_connection_id,
+        )?;
         return Ok(owner.current() && member && (live || ended));
     }
     let Some(prepared) = crate::connection_control::preparation::get(c, leg.connection_id)? else {
@@ -107,7 +114,7 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     }
     let rotations = index.rotations.read().map_err(err)?;
     let binding = rotations.settled(&media.parent)?;
-    Ok(owner.current() && leg.confirms(cmd, media, binding, runtime, leaving))
+    Ok(owner.current() && leg.confirms(cmd, media, binding, runtime, true))
 }
 
 pub(crate) struct VerifiedLeg {
@@ -203,7 +210,7 @@ impl Leg<'_> {
         media: &Media,
         binding: Option<&epochs::Epoch>,
         runtime: &str,
-        leaving: bool,
+        may_have_ended: bool,
     ) -> bool {
         let a = &cmd.base;
         let Source::Offer { endpoint, core, .. } = &a.source else {
@@ -246,9 +253,9 @@ impl Leg<'_> {
             return false;
         }
         if cmd.retired {
-            // Leave can physically retire the port before the role receipt.
-            // Only its own one-step tombstone can witness that race.
-            return leaving
+            // The port can end between the switch and its receipt. Only its
+            // own one-step tombstone can witness that race.
+            return may_have_ended
                 && self.generation.checked_add(1) == Some(media.generation)
                 && media.state == "retired"
                 && media.runtime.is_none()

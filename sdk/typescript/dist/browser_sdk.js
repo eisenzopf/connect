@@ -781,7 +781,8 @@ class State {
                         "present",
                         "left",
                         "removed",
-                    ].includes(String(d.state)))
+                    ].includes(String(d.state)) ||
+                    !["undefined", "boolean"].includes(typeof d.alone))
                     this.malformed();
                 const id = d.session_id + ":" + d.participant_id;
                 if (appearances.has(id))
@@ -944,6 +945,9 @@ export class BrowserOperation {
             ...(value.problem === undefined
                 ? {}
                 : { problem: copy(value.problem) }),
+            ...(value.custody === undefined
+                ? {}
+                : { custody: value.custody }),
         });
         if (value.state === "preparing" && this.#receiveReservation !== undefined &&
             value.webrtc_video_receive_reservation === undefined)
@@ -1097,6 +1101,32 @@ export class BrowserOperation {
             !identifier(input.evidenceId))
             invalid();
         return this.decide(browserOperationKinds.operation_reconcile, { outcome: input.outcome, evidence_id: input.evidenceId }, options);
+    }
+    /** End what the server still holds for a telephone call that it lost in a
+     * restart. The recorded outcome stays and nothing is sent to the phone. */
+    releaseLostCall(input, options) {
+        if (this.reference.command === codecCommand)
+            throw new BrowserSdkError("unsupported", "not-submitted");
+        fields(input, ["expectedRevision", "attestation", "withoutRingLimit"], invalid);
+        if (!Number.isSafeInteger(input.expectedRevision) ||
+            input.expectedRevision < 0 ||
+            typeof input.attestation !== "string" ||
+            !input.attestation ||
+            new TextEncoder().encode(input.attestation).length > 512 ||
+            /[\x00-\x1f\x7f-\x9f]/u.test(input.attestation) ||
+            (input.withoutRingLimit !== undefined &&
+                typeof input.withoutRingLimit !== "boolean"))
+            invalid();
+        return this.decide(browserOperationKinds.operation_reconcile, {
+            outcome: "unresolved",
+            release: {
+                expected_revision: input.expectedRevision,
+                attestation: input.attestation,
+                ...(input.withoutRingLimit
+                    ? { without_ring_limit: true }
+                    : {}),
+            },
+        }, options);
     }
     decide(kind, reconciliation, options) {
         fields(options, ["timeoutMs", "signal", "operationId"], invalid);
@@ -1534,7 +1564,10 @@ export class BrowserSdkClient {
                     bad();
                 const result = operationDecisionResult(update.payload.result, key, bad);
                 if (result.target !== captured.operation_id ||
-                    result.evidenceId !== captured.evidence_id)
+                    // The server names the attestation that it stored.
+                    (captured.outcome === "unresolved"
+                        ? result.disposition !== "custody_released"
+                        : result.evidenceId !== captured.evidence_id))
                     bad();
             }
             if (d.command.startsWith("conversation.participant.")) {

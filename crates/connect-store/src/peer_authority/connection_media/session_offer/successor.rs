@@ -96,6 +96,7 @@ impl SignedRole {
             view.connection.connection_id.clone(),
             self.original.old.clone(),
         ];
+        let mut joined = None;
         if let Some(previous) = owner
             .session_offers
             .lookup(&intent.session_id, &self.original.old)?
@@ -103,8 +104,17 @@ impl SignedRole {
             .and_then(|origin| origin.session_active())
         {
             slot.extend(previous.slot.iter().skip(1).cloned());
+            // A private leg was never offered to the others of the call.
+            let of = &previous.view.connection;
+            if previous.view.private_consultation.is_none()
+                && of.participant_id == view.connection.participant_id
+                && of.membership_epoch == view.connection.membership_epoch
+            {
+                joined = previous.joined;
+            }
         }
         let active = Arc::new(Active {
+            installation: Arc::downgrade(owner),
             record: record.into(),
             slot: slot.into(),
             ready_sequence: Default::default(),
@@ -128,6 +138,7 @@ impl SignedRole {
             revision_changed: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
+            streams: Default::default(),
             // A replacement's public snapshot is decoded by its own history.
             audience: Audience::Successor {
                 conversation: intent.conversation_id.clone(),
@@ -135,6 +146,7 @@ impl SignedRole {
                 subjects: member.subjects.into(),
                 epochs: member.memberships,
             },
+            joined,
             topology_floor: Default::default(),
             first_flow: Default::default(),
         });
@@ -152,6 +164,10 @@ impl Successor {
             active,
             original: self.original.clone(),
         }
+    }
+    /// Also before its publication, unlike [`Self::published`].
+    pub(super) fn active(&self) -> &Arc<Active> {
+        &self.active
     }
     pub(super) fn predecessor(&self) -> &str {
         &self.original.old
@@ -221,6 +237,28 @@ impl NativeMediaOrigin {
         (self.runtime_successor_current() == Some(true)
             && active.phase.load(Ordering::Acquire) == READY)
             .then_some(revision)
+    }
+
+    /// Keep the streams that the physical cut installed until its journaled
+    /// receipt confirms the same revision. Nobody can read them before that.
+    pub fn prepare_successor_streams(
+        &self,
+        revision: u64,
+        bindings: &[connect_protocol::native_streams::CodecBinding],
+        gates: &[connect_protocol::native_audience::AudienceStreamState],
+    ) -> Result<()> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return Err(Error::forbidden());
+        };
+        let active = &runtime.activated.active;
+        let _control = active.control.lock().map_err(|_| Error::storage())?;
+        if active.phase.load(Ordering::Acquire) != PENDING {
+            return Err(Error::forbidden());
+        }
+        let mut streams = active.streams()?;
+        streams.start(revision, self.generation(), bindings);
+        streams.audience(revision, revision, gates);
+        Ok(())
     }
 
     pub fn retire_runtime_successor(self: &Arc<Self>) {

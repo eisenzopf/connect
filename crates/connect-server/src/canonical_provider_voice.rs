@@ -240,6 +240,9 @@ impl Worker {
         for incoming in &ingress {
             store.configure_provider_voice_ingress(&role, incoming.clone())?;
         }
+        if !ingress.is_empty() && !store.takes_incoming_calls() {
+            crate::restored_copy::refuse(&service.readiness, "provider-voice-discovery");
+        }
         let pending = store.pending_provider_session_voice(&role)?;
         let host = Arc::new(Host {
             capacity: store.limits().connections,
@@ -832,6 +835,7 @@ async fn finish_end(
     if view.closed_at.is_some() {
         return Ok(());
     }
+    let mut read_first = false;
     let dispatch = match begin(
         store.clone(),
         role.clone(),
@@ -862,6 +866,12 @@ async fn finish_end(
             )
             .await?
         }
+        // This copy took over the provider account, but another copy accepted
+        // the call. Below, each end follows a read that found it live.
+        Err(error) if error.code == crate::restored_copy::REASON => {
+            read_first = true;
+            None
+        }
         other => other?,
     };
     let previously_issued = dispatch.is_none();
@@ -890,10 +900,32 @@ async fn finish_end(
             let (store, role, origin, profile) =
                 (store.clone(), role.clone(), origin.clone(), profile.clone());
             async move {
-                Ok(refresh(store, role, origin, profile)
-                    .await?
-                    .closed_at
-                    .is_some())
+                let view =
+                    refresh(store.clone(), role.clone(), origin.clone(), profile.clone()).await?;
+                if view.closed_at.is_some() || !read_first {
+                    return Ok(view.closed_at.is_some());
+                }
+                let end = begin(
+                    store.clone(),
+                    role,
+                    origin,
+                    profile.clone(),
+                    ActionKind::End,
+                );
+                match end.await {
+                    Ok(Some(dispatch)) => {
+                        Ok(
+                            attempt(store, dispatch, profile, CancellationToken::new(), false)
+                                .await?
+                                .closed_at
+                                .is_some(),
+                        )
+                    }
+                    Ok(None) => Ok(false),
+                    // The read did not find it live. The next one may.
+                    Err(error) if error.code == crate::restored_copy::REASON => Ok(false),
+                    Err(error) => Err(error),
+                }
             }
         },
     )
@@ -1153,6 +1185,9 @@ async fn scan_loop(
     loop {
         if stop.is_cancelled() {
             return Ok(());
+        }
+        if !store.takes_incoming_calls() {
+            tracing::warn!(ingress=%ingress.id,"Incoming provider calls not searched. {}",crate::restored_copy::NOTICE);
         }
         let s = store.clone();
         let r = role.clone();

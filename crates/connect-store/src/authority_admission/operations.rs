@@ -28,7 +28,13 @@ fn conversation(operation: &Operation) -> Option<&str> {
         | Operation::CallEnd {
             conversation_id, ..
         }
+        | Operation::CallRelease {
+            conversation_id, ..
+        }
         | Operation::SipEnd {
+            conversation_id, ..
+        }
+        | Operation::SipRelease {
             conversation_id, ..
         }
         | Operation::ArtifactDelete {

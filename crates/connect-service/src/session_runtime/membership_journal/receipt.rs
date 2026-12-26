@@ -18,6 +18,8 @@ struct Receipt<P> {
     facts: Arc<Vec<Fact>>,
     parent: usize,
     publish: Option<P>,
+    /// Taken unless the change was shown, or was certainly not saved.
+    loss: Option<Arc<host::Loss>>,
     reply: Option<oneshot::Sender<ResultReply>>,
 }
 
@@ -31,6 +33,16 @@ impl<P> Receipt<P> {
             .and_then(Result::ok)
             .unwrap_or(0)
     }
+
+    /// The writer may have saved this change, and nobody was told.
+    fn lost(&mut self) {
+        if self.sequence() > 0 {
+            if let Some(loss) = self.loss.take() {
+                // The views were not advanced, whatever the journal holds.
+                loss.silence(false);
+            }
+        }
+    }
 }
 
 impl<P> Drop for Receipt<P> {
@@ -41,6 +53,7 @@ impl<P> Drop for Receipt<P> {
                 tick(self.clock),
                 MembershipWrite::Unknown,
             );
+            self.lost();
         }
     }
 }
@@ -50,6 +63,11 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
         let result = self
             .runtime
             .finish_membership(&self.stamp, tick(self.clock), disposition);
+        if disposition == MembershipWrite::Unknown
+            || (disposition == MembershipWrite::Committed && !matches!(result, Ok(Some(_))))
+        {
+            self.lost();
+        }
         let Some(reply) = self.reply.take() else {
             return;
         };
@@ -178,6 +196,8 @@ pub(super) async fn submit(
     mut fact: Fact,
     aggregate: Option<Fact>,
     mut batch: Vec<Fact>,
+    loss: Arc<host::Loss>,
+    admission: Option<connect_durable::SessionCharge>,
     current: impl Fn() -> bool + Send + 'static,
     publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
 ) -> ResultReply {
@@ -185,7 +205,10 @@ pub(super) async fn submit(
         .sort_unstable_by_key(|delivery| delivery.recipient_k);
     batch.push(fact);
     batch.extend(aggregate);
-    submit_group(writer, slot, stamp, batch, None, current, publish).await
+    submit_group(
+        writer, slot, stamp, batch, None, loss, admission, current, publish,
+    )
+    .await
 }
 
 pub(super) async fn submit_group(
@@ -194,6 +217,8 @@ pub(super) async fn submit_group(
     stamp: MembershipStamp,
     batch: Vec<Fact>,
     join_witness: Option<[u8; 32]>,
+    loss: Arc<host::Loss>,
+    admission: Option<connect_durable::SessionCharge>,
     current: impl Fn() -> bool + Send + 'static,
     publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
 ) -> ResultReply {
@@ -217,6 +242,7 @@ pub(super) async fn submit_group(
         facts: facts.clone(),
         parent,
         publish: Some(publish),
+        loss: Some(loss),
         reply: Some(reply),
     };
     let journal = Arc::downgrade(&writer.journal);
@@ -225,6 +251,16 @@ pub(super) async fn submit_group(
         .journal
         .try_write_observed(
             move |tx| {
+                // A new invitation asks the installation for room for itself,
+                // its answers and its end, before anything is appended.
+                if let Some(mut charge) = admission {
+                    charge.rows = facts.iter().map(|f| f.deliveries.len() as u64).sum();
+                    tx.charge_session(charge).inspect_err(|error| {
+                        if matches!(error, Storage::Busy) {
+                            let _ = precommit.set(Err(Refusal::Capacity));
+                        }
+                    })?;
+                }
                 let appended = if let Some(witness) = join_witness {
                     tx.append_consultation_join(&facts, &witness)?
                 } else if facts.get(parent + 1).is_some_and(|f| {
@@ -290,6 +326,7 @@ pub(super) async fn lost_result(
             publish(slot, decision);
             Ok(())
         }),
+        loss: Some(host::Loss::new(&writer.host, "call", None)),
         reply: Some(reply),
     };
     receipt.observe(

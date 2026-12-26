@@ -307,36 +307,74 @@ fn native_consultation_origin_cannot_cross_kernels_or_cancelled_roots() {
         .is_err());
 }
 
+/// Whatever stopped the worker, an original that reached no engine ends with
+/// that reason. The issuer's credential may be gone by then.
+#[test]
+fn an_unstarted_consultation_ends_with_its_reason_after_its_credential_is_gone() {
+    let (f, _, command, origin) = fixture();
+    let record = origin.record_id();
+    let state = || {
+        let c = f.store.connection().unwrap();
+        crate::runtime_membership::topology::attempts::control::parent(&c, record)
+            .unwrap()
+            .unwrap()
+            .progress
+            .state
+    };
+    let fail = |record: &str, command: &TransitionCommand, code: &str| {
+        f.store
+            .fail_native_consultation_preflight(record, command, code)
+            .map_err(|error| error.code)
+    };
+    let mut other = command.clone();
+    other.operation_id = "another".into();
+    assert_eq!(fail(record, &other, "conflict"), Err("forbidden".into()));
+    assert_eq!(fail(record, &command, "Free text"), Err("forbidden".into()));
+    assert_eq!(state(), OperationState::Accepted);
+    f.revoke_key(&origin.credential);
+    // The issuer may list the same people in any order.
+    let mut command = command;
+    let TransitionIntent::Consult {
+        private_participants,
+        ..
+    } = &mut command.intent
+    else {
+        unreachable!()
+    };
+    private_participants.sort();
+    private_participants.reverse();
+    assert_eq!(fail(record, &command, "preflight-timeout"), Ok(true));
+    assert_eq!(state(), OperationState::Failed);
+    assert_eq!(fail(record, &command, "conflict"), Ok(false), "once only");
+}
+
 #[test]
 fn native_consultation_origin_and_native_metadata_do_not_keep_a_predecessor_runtime_alive() {
     let (f, sources, command, origin) = fixture();
-    let path = f.store.path().to_path_buf();
-    let Fixture { _dir, store, .. } = f;
-    drop(store);
-    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
-    assert!(successor
+    // The origin and the media metadata outlive the installation they name.
+    // They neither keep it open nor work in the next one.
+    let epoch = f.store.runtime_epoch().to_owned();
+    let successor = f.restart();
+    let store = &successor.store;
+    assert_ne!(store.runtime_epoch(), epoch);
+    assert!(store
         .try_native_consultation_read(
             &origin,
             &sources[1],
             &[sources[0].clone(), sources[2].clone()]
         )
         .is_err());
-    assert!(successor
+    let get = connect_protocol::transitions::OperationAction::Get {
+        operation_id: command.operation_id.clone(),
+    };
+    assert!(store
         .native_consultation_origin(&origin.credential, command)
         .is_err());
-    let c = successor.connection().unwrap();
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-            [origin.record_id()],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    drop(c);
-    drop(successor);
-    drop(_dir);
+    let original = store
+        .execute_operation_action(&origin.credential, get)
+        .unwrap();
+    assert_eq!(original.record_id, origin.record_id());
+    assert!(original.effects.is_empty());
 }
 
 #[test]

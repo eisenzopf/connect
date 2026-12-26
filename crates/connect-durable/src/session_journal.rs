@@ -100,6 +100,8 @@ pub(crate) fn seed(c: &Connection, keys: &mut crate::keys::Keys) -> Result<()> {
 /// Explicit Conversation close. The subject key is the Conversation, never
 /// one of its owned Sessions (7) or a Session lifecycle observation (8).
 pub const SUBJECT_CONVERSATION_CLOSE: i64 = 6;
+/// A Session's own membership fact: invite, answer, departure or end.
+pub const SUBJECT_SESSION: i64 = 7;
 /// A Session lifecycle observation. Replayed alongside completed movements.
 pub const SUBJECT_LIFECYCLE: i64 = 8;
 
@@ -190,6 +192,71 @@ pub const SUBJECT_TOPOLOGY_PROGRESS: i64 = 17;
 pub const SUBJECT_ICE: i64 = 18;
 pub const SUBJECT_ARTIFACT: i64 = 23;
 pub const SUBJECT_ARTIFACT_RANGE: i64 = 24;
+
+/// Whether a saved fact can take away content that a model was already given,
+/// such as a message or record in its context. Live audio to and from the model
+/// is rechecked around such a commit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GivenContent {
+    /// Adds something, or concerns no model context.
+    Kept,
+    /// Some facts of this kind can. Their own writer announces those.
+    Announced,
+    /// Always recheck. A kind that is not listed here is one of these.
+    MayBeLost,
+}
+
+pub fn given_content(subject_kind: i64) -> GivenContent {
+    use GivenContent::*;
+    match subject_kind {
+        // Sessions, their devices and their results.
+        7
+        | SUBJECT_LIFECYCLE
+        | SUBJECT_DECISION
+        | SUBJECT_EXPIRY
+        | SUBJECT_CODEC
+        | SUBJECT_MOVEMENT
+        | SUBJECT_DEVICE
+        | SUBJECT_RETENTION
+        | SUBJECT_SIGNAL
+        | SUBJECT_RECEIPT
+        | SUBJECT_TOPOLOGY_PROGRESS
+        | SUBJECT_ICE
+        | SUBJECT_DIRECTORY
+        | SUBJECT_INVITATION
+        | SUBJECT_NATIVE_ATTEMPT
+        | SUBJECT_PROTECTED_PARENT
+        | SUBJECT_NATIVE_CONTROL
+        | SUBJECT_NATIVE_COMMAND
+        | SUBJECT_CONNECTION_PREPARATION
+        | SUBJECT_RELEASE_CUSTODY
+        | SUBJECT_ASSISTANT_LIFECYCLE
+        | SUBJECT_NATIVE_DATA_WRITE
+        | SUBJECT_INCOMING_CONTACT
+        | SUBJECT_ROUTING
+        | SUBJECT_TELEPHONE => Kept,
+        // A message is never changed or removed. Tasks add to a context.
+        SUBJECT_MESSAGE
+        | SUBJECT_RECEIPT_STATE
+        | SUBJECT_WORK
+        | SUBJECT_TASK_EFFECT
+        | SUBJECT_PROVIDER_JOB
+        | SUBJECT_TASK_REPLY
+        | SUBJECT_TASK_GRANT
+        | SUBJECT_ARTIFACT_RANGE => Kept,
+        SUBJECT_ARTIFACT
+        | SUBJECT_MEMBERSHIP
+        | SUBJECT_ROLE_CHANGE
+        | SUBJECT_HISTORY_SOURCE
+        | SUBJECT_PROVISIONING
+        | SUBJECT_CREDENTIAL_GRANT
+        | SUBJECT_PRIVATE_CONSULTATION
+        | SUBJECT_PROVIDER_EFFECT => Announced,
+        // Redacted and deleted records, a new retention policy and a close.
+        _ => MayBeLost,
+    }
+}
+
 pub(crate) const PINNED_OPERATIONS: &str =
     "SELECT 1 FROM durable_journal_facts WHERE tenant_k=durable_operations.tenant_k
       AND subject_kind<>16 AND subject_kind=9 AND subject_k=durable_operations.op_k";
@@ -1082,17 +1149,21 @@ impl Tx<'_> {
         if self.sql.is_autocommit() {
             return self.poison(Error::Storage);
         }
-        let deliveries = facts
-            .iter()
-            .filter(|f| {
-                matches!(
-                    f.subject_kind,
-                    SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_INVITATION
-                )
-            })
-            .map(|f| f.deliveries.len() as u64)
-            .sum();
-        self.record_deliveries(deliveries)?;
+        let rows = |kinds: &[i64]| -> u64 {
+            facts
+                .iter()
+                .filter(|f| kinds.contains(&f.subject_kind))
+                .map(|f| f.deliveries.len() as u64)
+                .sum()
+        };
+        self.record_deliveries(rows(&[
+            SUBJECT_MOVEMENT,
+            SUBJECT_DEVICE,
+            SUBJECT_INVITATION,
+        ]))?;
+        // No permit paid for a call's own rows, so what was worked out
+        // before they arrived no longer holds.
+        self.record_session_deliveries(rows(&[SUBJECT_SESSION, SUBJECT_LIFECYCLE]))?;
         if let Some(store) = &self.live.originals.store {
             store.lock().map_err(|_| Error::Storage)?.check(
                 facts,

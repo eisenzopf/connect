@@ -472,6 +472,7 @@ async fn actual_canonical_quic_operation_get_cancel_reconcile_share_http_and_sdk
         target_operation_id: request.operation_id.clone(),
         outcome: ReconcileOutcome::Cancelled,
         evidence_id: evidence.clone(),
+        release: None,
     };
     let command = env(
         "operation.reconcile",

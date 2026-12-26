@@ -187,6 +187,9 @@ impl Tx<'_> {
         if before.cancelled_start() || self.movement.completed.contains_key(&op) {
             return Err(Error::Conflict("unmatched movement attempt"));
         }
+        if intent.provider == Provider::DeviceSignal && !before.row.command.signals_device() {
+            return Err(Error::Invalid("this command signals no device"));
+        }
         let seq = before.seq;
         let next = self.keys.effect.checked_add(1).ok_or(Error::Storage)?;
         if before.device.is_some() && before.active.is_some() {
@@ -339,6 +342,9 @@ impl Tx<'_> {
         row.revision += 1;
         row.updated_at = now_ms();
         row.finished_at = Some(row.updated_at);
+        // The flush accepts exactly this end for every attempt still open,
+        // so the caller's record already equals the committed one.
+        row.close_attempts(telephone::disposition(state));
         self.finished.push(row.clone());
         self.movement.completed.insert(
             op,

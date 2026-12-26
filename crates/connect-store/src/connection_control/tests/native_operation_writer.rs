@@ -181,6 +181,7 @@ fn installed_offer_cancel_replay_and_evidence_refusal_never_touch_legacy_decisio
                     target_operation_id: target.clone(),
                     outcome: ReconcileOutcome::Cancelled,
                     evidence_id: "unattributed".into(),
+                    release: None,
                 },
             )
             .unwrap_err()

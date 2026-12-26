@@ -30,6 +30,8 @@ pub(super) struct Current<'a> {
     cancelled: CancellationToken,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
+    /// The rights of everybody else who is carried along, still held.
+    proofs: &'a [NativeMediaRead],
 }
 
 impl<'a> Current<'a> {
@@ -38,6 +40,7 @@ impl<'a> Current<'a> {
         attempt: ManagedAttemptBinding<'a>,
         resources: &'a FinalResourceBank,
         pair: &'a Pair,
+        proofs: &'a [NativeMediaRead],
     ) -> ControlResult<Self> {
         let start = &invocation.started()?.start;
         if attempt.record != start.record
@@ -50,14 +53,14 @@ impl<'a> Current<'a> {
         let mut principals = BTreeMap::new();
         for id in resources.connections() {
             let principal = if id == &invocation.root.candidate {
-                &start.principal
+                start.principal.clone()
             } else if let Some(sip) = invocation.root.phone(id) {
-                &sip.phone.principal
+                sip.phone.principal.clone()
             } else {
-                &invocation.entry(id)?.principal
+                invocation.entry(id)?.principal.clone()
             };
             owners.insert(id.clone(), invocation.owner(id)?);
-            principals.insert(id.clone(), principal.clone());
+            principals.insert(id.clone(), principal);
         }
         let cancelled = invocation
             .root
@@ -73,6 +76,7 @@ impl<'a> Current<'a> {
             cancelled,
             owners,
             principals,
+            proofs,
         })
     }
 
@@ -111,6 +115,7 @@ impl<'a> Current<'a> {
                 .cancellation(),
             owners,
             principals,
+            proofs: &[],
         })
     }
     fn sip(&self) -> Option<&'a SipCurrentMediaRoute<'a>> {
@@ -125,6 +130,7 @@ impl<'a> Current<'a> {
                 (&invocation.root, start.target.presence_role == "observer")
             }
             Adapter::Telephone { invocation, route } => {
+                let now = chrono::Utc::now();
                 return attempt.record == self.attempt.record
                     && attempt.attempt_id == self.attempt.attempt_id
                     && attempt.effect_id == self.attempt.effect_id
@@ -132,6 +138,12 @@ impl<'a> Current<'a> {
                     && !self.cancelled.is_cancelled()
                     && route.is_current()
                     && invocation.current()
+                    // The phone line has its own route credential. Everybody
+                    // else answers with one that must not have expired.
+                    && self.principals.iter().all(|(id, principal)| {
+                        id == &invocation.bound.root.candidate
+                            || principal.expires_at.is_some_and(|expiry| now < expiry)
+                    });
             }
         };
         let now = chrono::Utc::now();
@@ -151,6 +163,8 @@ impl<'a> Current<'a> {
             && root.membership.current()
             && !root.endpoint.withdrawn()
             && root.edges.remote_current()
+            && (!root.moves_others() || root.edges.others().current())
+            && self.proofs.iter().all(NativeMediaRead::current)
             && (if observer { !root.publishes_video() } else { root.edges.local_current() })
             && root.video_selected()
             && !root.source.physical_retirement.peer_ended()
@@ -192,7 +206,7 @@ impl<'a> Current<'a> {
 
     fn media_member(&self, id: &ConnectionId) -> bool {
         match self.adapter {
-            Adapter::Native { invocation, .. } => invocation.root.native_media_member(id),
+            Adapter::Native { invocation, .. } => invocation.root.hearing_member(id),
             Adapter::Telephone { .. } => true,
         }
     }

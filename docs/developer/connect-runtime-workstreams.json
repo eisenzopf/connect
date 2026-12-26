@@ -42,7 +42,6 @@
       "TX-011"
     ],
     "checks": [
-      "RTEST-758",
       "RTEST-1009",
       "RTEST-1010",
       "RTEST-1011",
@@ -65,7 +64,6 @@
       "RTEST-287",
       "RTEST-302",
       "RTEST-633",
-      "RTEST-758",
       "RTEST-958"
     ]
   },
@@ -273,7 +271,6 @@
     "checks": [
       "RTEST-148",
       "RTEST-149",
-      "RTEST-758",
       "RTEST-958",
       "RTEST-1009",
       "RTEST-1012"

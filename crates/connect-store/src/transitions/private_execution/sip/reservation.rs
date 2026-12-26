@@ -92,7 +92,7 @@ pub(crate) fn slot(c: &Connection, record: &str) -> Result<Slot> {
         return Err(Error::forbidden());
     }
     let discarded = state.sip.discarded.contains(record);
-    let available = !discarded && child.is_none_or(|p| p.retired.is_none());
+    let available = !discarded && child.is_none_or(|p| !p.gone());
     Ok(Slot::Issued(Box::new(Issued {
         record: origin.id.clone(),
         digest: origin.hash.clone(),
@@ -160,7 +160,7 @@ pub(crate) fn unclaimed(c: &Connection, record: &str) -> Result<bool> {
     super::unclaimed(c, record)?.ok_or_else(Error::forbidden)
 }
 
-/// A retired telephone releases capacity, never its issued public name.
+/// A retired or released telephone returns capacity, never its issued public name.
 pub(crate) fn name_taken(owner: &InstallationOwnership, id: &str) -> Result<bool> {
     let index = owner
         .private_executions

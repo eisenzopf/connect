@@ -47,6 +47,10 @@ impl RunningServer {
     pub(crate) fn telephone_worker(&self) -> Option<&crate::voice::Worker> {
         self.voice.as_ref()
     }
+    #[cfg(unix)]
+    pub(crate) fn message_worker(&self) -> Option<&crate::providers::Worker> {
+        self.providers.as_ref()
+    }
     pub(crate) fn media_registrar(&self) -> Result<crate::media_lifecycle::MediaRegistrar> {
         Ok(self
             .media_lifecycle
@@ -277,6 +281,9 @@ impl RunningServer {
                 webrtc: config.webrtc.as_ref().map(|value| value.route.clone()),
             },
         )?;
+        if config.sip.is_some() && !store.takes_incoming_calls() {
+            crate::restored_copy::refuse(&readiness, "sip-incoming");
+        }
         let media_transports = crate::media_transports::MediaTransports::start(
             &config,
             &orchestrator,
@@ -379,6 +386,7 @@ impl RunningServer {
         } else {
             None
         };
+        crate::restored_copy::report_unfinished(&store);
         let providers = if providers {
             Some(crate::providers::Worker::start(service.clone()).await?)
         } else {

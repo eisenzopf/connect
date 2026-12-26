@@ -1513,7 +1513,7 @@
           "dtmf_contention_closes_the_registration_gap_without_retrying_storage_failure"
         ],
         [
-          "crates/connect-session-runtime/src/connection/signal.rs",
+          "crates/connect-orchestration/src/typed/signal.rs",
           "signal_rows_require_the_exact_live_binding_and_named_scope"
         ],
         [
@@ -2273,7 +2273,6 @@
         "RS-895",
         "RS-896",
         "RS-897",
-        "RS-898",
         "RS-223",
         "RS-227",
         "RS-236",
@@ -2514,10 +2513,6 @@
           "both_replacement_rules_require_published_engagement_before_reservation"
         ],
         [
-          "crates/connect-session-runtime/src/handoff/tests.rs",
-          "linked_and_standalone_handoffs_require_current_engagement"
-        ],
-        [
           "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
           "handoff_rejects_a_withdrawn_generation_at_cut_and_cannot_rebind_a_reserved_original"
         ],
@@ -2548,6 +2543,10 @@
         [
           "crates/connect-server/tests/behaviour/connection_replace.rs",
           "replace_without_permission_is_refused_and_call_is_untouched"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "a_device_without_listen_permission_cannot_take_over_the_call"
         ]
       ],
       "remaining": "The combined run refused two moves before restart and late target loss. Both passed in the small repeat. Reproduce and resolve the nondeterminism, retain duplex media through cut and verify cross-transport behavior."
@@ -4853,7 +4852,7 @@
         "RS-982",
         "RS-987",
         "RS-986",
-        "RS-985",
+        "RS-1608",
         "RS-1024",
         "RS-1025",
         "RS-1026",
@@ -5382,7 +5381,7 @@
         ],
         [
           "sdk/tests/test_python_readers.py",
-          "test_generic_session_matches_the_current_event_snapshot"
+          "test_session_result_and_event_snapshot_are_checked_as_different_shapes"
         ],
         [
           "sdk/tests/node_sdk.test.mjs",
@@ -6725,8 +6724,12 @@
           "native_cost_never_counts_a_write_bearing_cte_as_a_read"
         ],
         [
-          "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/native_finish.rs",
-          "installed_webrtc_finish_bounds_each_append_and_rolls_back_crossed_ready"
+          "crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/sql.rs",
+          "ordinary_offer_reads_during_admission_and_not_during_media_or_publication"
+        ],
+        [
+          "crates/connect-store/src/connection_control/tests/native_wire/session_dispatch/browser.rs",
+          "every_withdrawal_ends_the_answered_offer"
         ],
         [
           "crates/connect-store/src/connection_control/tests/native_stream_authority/signal_fixture/native_finish.rs",
@@ -8789,7 +8792,7 @@
         "RS-1085",
         "RS-1203",
         "RS-1204",
-        "RS-1205",
+        "RS-1606",
         "RS-1201",
         "RS-1202",
         "RS-066",
@@ -10813,6 +10816,10 @@
         [
           "crates/connect-server/tests/behaviour/telephone.rs",
           "restart_after_transfer_keeps_the_result_ends_the_phone_call_and_the_natives_rejoin"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/credential_refresh.rs",
+          "production_private_credential_rotation_preserves_pair_return_and_exact_revocation"
         ]
       ],
       "remaining": "Run public route and SDK cases on each supported profile and retain independent evidence."
@@ -13756,7 +13763,7 @@
           "handoff_leave_accepts_only_its_own_single_generation_retirement"
         ],
         [
-          "crates/connect-session-runtime/src/handoff/tests.rs",
+          "crates/connect-session-runtime/tests/transfer_traces.rs",
           "linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once"
         ],
         [
@@ -14037,7 +14044,7 @@
         ],
         [
           "crates/connect-store/src/runtime_membership/topology/attempts/occupancy.rs",
-          "confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay"
+          "confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay"
         ],
         [
           "crates/connect-store/src/runtime_membership/topology/completed.rs",
@@ -14156,8 +14163,8 @@
           "a_contended_installation_is_busy_and_never_forbidden"
         ],
         [
-          "crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs",
-          "original_native_ready_publication_rejects_read_before_observing_a_core_result"
+          "crates/connect-store/src/connection_control/tests/native_wire/session_dispatch.rs",
+          "only_signed_committed_dispatch_binds_media_and_retirement_fences_reads"
         ],
         [
           "crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs",
@@ -14232,12 +14239,16 @@
           "fresh_and_retained_returns_record_once_before_retirement"
         ],
         [
-          "crates/connect-service/src/canonical_consultation_return.rs",
-          "original_return_capture_stays_owned_through_temporary_recording_pressure"
+          "crates/connect-service/src/canonical_recording.rs",
+          "an_outcome_is_kept_through_temporary_recording_pressure"
         ],
         [
-          "crates/connect-service/src/canonical_consultation_return.rs",
-          "return_recording_stops_on_runtime_stop_or_permanent_refusal"
+          "crates/connect-service/src/canonical_recording.rs",
+          "a_stopping_server_asks_again_and_then_gives_up_within_its_drain"
+        ],
+        [
+          "crates/connect-service/src/canonical_recording.rs",
+          "a_definite_refusal_is_not_repeated"
         ],
         [
           "crates/connect-store/src/connection_control/tests/consultation_returns.rs",
@@ -14382,6 +14393,46 @@
         [
           "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs",
           "replacement_projection_consumes_only_a_waiting_revision_and_exact_predecessor"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups.rs",
+          "production_disjoint_private_consultations_preserve_each_others_audio_and_return_independently"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups.rs",
+          "production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs",
+          "production_handoff_retries_its_own_switch_after_a_busy_session_model"
+        ],
+        [
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "a_phone_account_without_listen_permission_is_never_dialled"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_after_a_direct_handoff"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_beside_an_observer"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_after_a_consulted_handoff"
+        ],
+        [
+          "crates/connect-server/tests/behaviour_consult_after_handoff.rs",
+          "ask_return_ask_and_hand_over_after_the_consulting_agent_left"
+        ],
+        [
+          "crates/connect-session-runtime/tests/model.rs",
+          "a_late_cut_outcome_keeps_a_later_topology_and_switches_once"
+        ],
+        [
+          "crates/connect-session-runtime/tests/model.rs",
+          "physical_publication_advances_topology_once_without_rewriting_the_original"
         ]
       ],
       "remaining": "Qualify decoded continuity, withheld acknowledgements and rollback across the approved device and transport profiles."
@@ -16624,18 +16675,14 @@
       "runner": "cargo",
       "modules": {
         "RTEST-001": "",
-        "RTEST-002": "transitions::tests::decision_journal",
         "RTEST-044": "",
         "RTEST-055": "",
-        "RTEST-155": "transitions::tests::decision_journal",
         "RTEST-177": ""
       },
       "cases": {
         "RTEST-001": "Passed",
-        "RTEST-002": "Passed",
         "RTEST-044": "Passed",
         "RTEST-055": "Passed",
-        "RTEST-155": "Passed",
         "RTEST-177": "Passed"
       },
       "inputs_sha256": "1e6d0f35e89e158ddc67102eaca53651191be24afcad482c76b888215e25cd8d",
@@ -17400,20 +17447,20 @@
       "scope": "Local macOS arm64 · Dec 21 · durable126 · exact selectors",
       "runner": "cargo",
       "modules": {
-        "RTEST-067": "connection::signal::tests",
         "RTEST-070": "membership::lifecycle::tests",
         "RTEST-264": "",
         "RTEST-265": "handoff::tests",
         "RTEST-348": "idle",
-        "RTEST-464": "membership::lifecycle::staging::tests"
+        "RTEST-464": "membership::lifecycle::staging::tests",
+        "RTEST-067": "connection::signal::tests"
       },
       "cases": {
-        "RTEST-067": "Passed",
         "RTEST-070": "Passed",
         "RTEST-264": "Passed",
         "RTEST-265": "Passed",
         "RTEST-348": "Passed",
-        "RTEST-464": "Passed"
+        "RTEST-464": "Passed",
+        "RTEST-067": "Passed"
       },
       "inputs_sha256": "ab9e07ebd411b7ea79a75a55f0acdac0179a990fd26f560d12a1322eb6bb4749",
       "log_sha256": "97d3d79c6cd859d8cdc9c3cb613f422f6b0325487c7011c950302473c0f693ac",
@@ -17558,8 +17605,7 @@
         "RTEST-342": "test_python_readers.TypedPythonReaders",
         "RTEST-343": "test_python_readers.TypedPythonReaders",
         "RTEST-344": "test_python_readers.TypedPythonReaders",
-        "RTEST-345": "test_python_readers.TypedPythonReaders",
-        "RTEST-346": "test_python_readers.TypedPythonReaders"
+        "RTEST-345": "test_python_readers.TypedPythonReaders"
       },
       "cases": {
         "RTEST-106": "Passed",
@@ -17567,8 +17613,7 @@
         "RTEST-342": "Passed",
         "RTEST-343": "Passed",
         "RTEST-344": "Passed",
-        "RTEST-345": "Passed",
-        "RTEST-346": "Passed"
+        "RTEST-345": "Passed"
       },
       "inputs_sha256": "7404f8a9943ccba92f8232f3bf85f868d1fab3c82dd31e9877becd6c04f54265",
       "log_sha256": "ec818039ed85c066ac96d1f0f43382a460e33f55400d975f9228fb1b8529c208",
@@ -17862,7 +17907,6 @@
         "RTEST-635": "Passed",
         "RTEST-612": "Passed",
         "RTEST-641": "Passed",
-        "RTEST-624": "Passed",
         "RTEST-625": "Passed",
         "RTEST-568": "Passed",
         "RTEST-569": "Passed",
@@ -18166,7 +18210,6 @@
         "RTEST-635": "transitions::handoff_control::fences::tests",
         "RTEST-612": "transitions::native_command::writes::tests",
         "RTEST-641": "connection_control::tests::native_stream_authority::signal_fixture::native_finish",
-        "RTEST-624": "connection_control::tests::native_stream_authority::signal_fixture::native_finish",
         "RTEST-625": "connection_control::tests::native_stream_authority::signal_fixture::native_finish",
         "RTEST-568": "transitions::native_command::tests",
         "RTEST-569": "transitions::native_command::tests",
@@ -18804,7 +18847,6 @@
         "RTEST-1202": "Unrun",
         "RTEST-1203": "Passed",
         "RTEST-1204": "Passed",
-        "RTEST-1205": "Passed",
         "RTEST-1206": "Passed",
         "RTEST-1207": "Passed",
         "RTEST-1208": "Passed",
@@ -18869,7 +18911,6 @@
         "RTEST-1281": "Passed",
         "RTEST-1282": "Passed",
         "RTEST-1283": "Unrun",
-        "RTEST-1284": "Passed",
         "RTEST-1285": "Passed",
         "RTEST-1286": "Unrun",
         "RTEST-1287": "Unrun",
@@ -19171,7 +19212,6 @@
         "RTEST-1202": "canonical_native_streams::subscription_resources::staging_tests",
         "RTEST-1203": "runtime_membership::topology::attempts::control::tests",
         "RTEST-1204": "runtime_membership::topology::attempts::occupancy::tests",
-        "RTEST-1205": "runtime_membership::topology::attempts::occupancy::tests",
         "RTEST-1206": "runtime_membership::topology::completed::tests",
         "RTEST-1207": "peer_authority::connection_media::handoff_lifetime::private_floor",
         "RTEST-1208": "transitions::private_execution::links::media",
@@ -19236,7 +19276,6 @@
         "RTEST-1281": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1282": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1283": "canonical_native_streams::selection::refusal_codes",
-        "RTEST-1284": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1285": "connection_control::tests::native_wire::webrtc_continuation",
         "RTEST-1286": "canonical_media::owner_adoption::tests",
         "RTEST-1287": "canonical_media::owner_adoption::tests",
@@ -19835,8 +19874,8 @@
       },
       "modules": {
         "RTEST-1310": "canonical_consultation_return::return_recording_tests",
-        "RTEST-1311": "canonical_consultation_return::return_recording_tests",
-        "RTEST-1312": "canonical_consultation_return::return_recording_tests"
+        "RTEST-1311": "canonical_recording::tests",
+        "RTEST-1312": "canonical_recording::tests"
       },
       "inputs_sha256": "414896aba388f74fd745dd2d402a78005afb540f2a02c2803d719ebef5cb7a14",
       "log_sha256": null,
@@ -20263,6 +20302,102 @@
       "inputs_sha256": "125008377e25825c5761864058c2c1a1c55796d1ae2b22704dc2736f415838fa",
       "log_sha256": null,
       "logs": []
+    },
+    "private_consultation_server": {
+      "runner": "cargo",
+      "scope": "Needs --features test-support. A plain run leaves these tests out without a warning · awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-1398": "Unrun",
+        "RTEST-1399": "Unrun",
+        "RTEST-1400": "Unrun",
+        "RTEST-1401": "Unrun"
+      },
+      "integration_target": "gate6_canonical_runtime",
+      "modules": {
+        "RTEST-1398": "canonical_native_connections::consultation::groups",
+        "RTEST-1399": "canonical_native_connections::consultation::groups",
+        "RTEST-1400": "canonical_native_connections::consultation::groups::credential_refresh",
+        "RTEST-1401": "canonical_native_connections::consultation::groups::handoff"
+      },
+      "inputs_sha256": "036fcf3debdb513ac04f2448cc660180850c2f9d92f9e5429fc0de254ebee523",
+      "log_sha256": null,
+      "logs": []
+    },
+    "listen_permission_device": {
+      "runner": "cargo",
+      "scope": "Awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-1402": "Unrun"
+      },
+      "integration_target": "behaviour_connection_replace",
+      "modules": {
+        "RTEST-1402": "connection_replace"
+      },
+      "inputs_sha256": "dab3b90557adacbfe4e9c1aaece2d9dbedc85bce18a7a9648238b006899901ee",
+      "log_sha256": null,
+      "logs": []
+    },
+    "listen_permission_telephone": {
+      "runner": "cargo",
+      "scope": "Awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-1403": "Unrun"
+      },
+      "integration_target": "behaviour_telephone",
+      "modules": {
+        "RTEST-1403": "telephone"
+      },
+      "inputs_sha256": "414896aba388f74fd745dd2d402a78005afb540f2a02c2803d719ebef5cb7a14",
+      "log_sha256": null,
+      "logs": []
+    },
+    "python_result_shapes": {
+      "runner": "unittest",
+      "scope": "Test renamed on Dec 22 · awaiting current run · exact selectors",
+      "cases": {
+        "RTEST-346": "Unrun"
+      },
+      "modules": {
+        "RTEST-346": "test_python_readers.TypedPythonReaders"
+      },
+      "inputs_sha256": "bb9efb6187a63b3b1632f5157565ef6f0a55472c35fac97a9f71e9a5db58752c",
+      "log_sha256": null,
+      "logs": []
+    },
+    "successors": {
+      "runner": "cargo",
+      "scope": "No run yet · successors of removed tests, named Dec 26 · exact selectors",
+      "cases": {
+        "RTEST-1284": "Unrun",
+        "RTEST-1404": "Unrun",
+        "RTEST-1405": "Unrun",
+        "RTEST-1406": "Unrun",
+        "RTEST-1407": "Unrun",
+        "RTEST-1408": "Unrun",
+        "RTEST-1409": "Unrun",
+        "RTEST-1410": "Unrun",
+        "RTEST-1411": "Unrun",
+        "RTEST-1412": "Unrun",
+        "RTEST-1205": "Unrun",
+        "RTEST-002": "Unrun",
+        "RTEST-155": "Unrun"
+      },
+      "modules": {
+        "RTEST-1284": "connection_control::tests::native_wire::session_dispatch",
+        "RTEST-1404": "connection_control::tests::native_wire::session_dispatch::sql",
+        "RTEST-1405": "connection_control::tests::native_wire::session_dispatch::browser",
+        "RTEST-1406": "canonical_recording::tests",
+        "RTEST-1407": "",
+        "RTEST-1408": "",
+        "RTEST-1409": "",
+        "RTEST-1410": "",
+        "RTEST-1411": "",
+        "RTEST-1412": "",
+        "RTEST-1205": "runtime_membership::topology::attempts::occupancy::tests",
+        "RTEST-002": "transitions::tests::decision_journal",
+        "RTEST-155": "transitions::tests::decision_journal"
+      },
+      "inputs_sha256": "fd7a6be584d93d000275fe5e2f2ed5660203995cced0dd61e2ed380ddbcff4f2"
     }
   },
   "unchanged_inputs": {

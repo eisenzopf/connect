@@ -31,7 +31,7 @@ impl crate::Service {
 /// Shared by runtime supervisors and authenticated health responses.
 #[derive(Default)]
 pub struct OperationalReadiness {
-    components: Mutex<BTreeMap<&'static str, ComponentReadiness>>,
+    components: Mutex<BTreeMap<std::borrow::Cow<'static, str>, ComponentReadiness>>,
     fatal: CancellationToken,
     media: Mutex<Option<MediaSnapshot>>,
     resources: Mutex<BTreeMap<connect_protocol::ResourcePoolKind, Weak<ResourceObserver>>>,
@@ -110,9 +110,35 @@ impl OperationalReadiness {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(
-                component,
+                component.into(),
                 ComponentReadiness {
                     component: component.into(),
+                    state,
+                    reason: reason.into(),
+                    observed_at: chrono::Utc::now().timestamp(),
+                    configured: true,
+                },
+            );
+    }
+    /// The same for one named instance of a component, shown as
+    /// `component:instance`. The instance is a name from the configuration,
+    /// such as a trunk's route reference, and never private data.
+    pub fn set_instance(
+        &self,
+        component: &'static str,
+        instance: &str,
+        state: ReadinessState,
+        reason: &'static str,
+    ) {
+        let instance: String = instance.chars().take(96).collect();
+        let name = format!("{component}:{instance}");
+        self.components
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                name.clone().into(),
+                ComponentReadiness {
+                    component: name,
                     state,
                     reason: reason.into(),
                     observed_at: chrono::Utc::now().timestamp(),
@@ -127,11 +153,28 @@ impl OperationalReadiness {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(
-                component,
+                component.into(),
                 ComponentReadiness {
                     component: component.into(),
                     state: ReadinessState::Unavailable,
                     reason: "not-configured".into(),
+                    observed_at: chrono::Utc::now().timestamp(),
+                    configured: false,
+                },
+            );
+    }
+    /// Work that this installation deliberately refuses. The reason stays
+    /// visible, but everything else is unaffected, so the aggregate is too.
+    pub fn refused(&self, component: &'static str, reason: &'static str) {
+        self.components
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                component.into(),
+                ComponentReadiness {
+                    component: component.into(),
+                    state: ReadinessState::Degraded,
+                    reason: reason.into(),
                     observed_at: chrono::Utc::now().timestamp(),
                     configured: false,
                 },

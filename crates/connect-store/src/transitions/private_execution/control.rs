@@ -165,7 +165,7 @@ pub(crate) fn issued_return(c: &Connection, id: &str) -> Result<Option<IssuedRet
         || original.runtime != a.runtime
         || issued != a.runtime
         || leg.audience != target.audience
-        || (a.started && state.returning.get(&target.source) != Some(&a.origin.id))
+        || (a.submitted() && state.returning.get(&target.source) != Some(&a.origin.id))
     {
         return Err(Error::forbidden());
     }
@@ -176,7 +176,7 @@ pub(crate) fn issued_return(c: &Connection, id: &str) -> Result<Option<IssuedRet
         runtime: a.runtime.clone(),
         digest: a.origin.hash.clone(),
         plan: a.plan.clone(),
-        started: a.started,
+        started: a.submitted(),
         applied: a.applied.clone(),
     }))
 }
@@ -238,12 +238,35 @@ pub(crate) fn prepare_parent<'a>(
 pub(crate) struct Physical {
     pub(crate) steps: u64,
     pub(crate) spent: bool,
+    /// The effect's owner has yet to report how it ended: the media switch
+    /// this attempt started, or the captured provider when no attempt exists.
+    pub(crate) reporting: bool,
+    /// No media switch was submitted, and the captured provider still exists.
+    pub(crate) provider_only: bool,
+    /// The submitted media switch is proved to have changed nothing.
+    pub(crate) unchanged: bool,
+    /// The switch of a consultation is recorded.
+    pub(crate) switched: bool,
 }
 impl Attempt {
+    /// A switch that is proved to have changed nothing counts as never made.
+    /// The attempt itself is used up and cannot begin again.
+    pub(super) fn submitted(&self) -> bool {
+        self.started && !self.unchanged
+    }
+    /// The journal says that this consultation's switch happened. Whatever is
+    /// recorded after that, or was doubted before it, doesn't undo it.
+    pub(super) fn switched(&self) -> bool {
+        self.applied.is_some() && !self.origin.restore
+    }
     fn physical(&self) -> Physical {
         Physical {
             steps: self.events.len() as u64,
-            spent: self.started || self.uncertain,
+            spent: self.submitted() || self.uncertain,
+            reporting: self.submitted() && (!self.uncertain || self.switched()),
+            provider_only: false,
+            unchanged: self.unchanged,
+            switched: self.switched(),
         }
     }
 }
@@ -308,12 +331,65 @@ fn find(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {
         .or_else(|| s.records.get(id))
         .cloned())
 }
+/// The begin of this original is about to give its caller the attempt.
+pub(crate) struct HandOut(Arc<AtomicBool>);
+impl HandOut {
+    /// Call after the commit and before the attempt leaves the Store.
+    pub(crate) fn done(self) -> Result<()> {
+        #[cfg(test)]
+        if LOSE_ANSWER.take() {
+            return Err(Error::storage());
+        }
+        self.0.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+pub(crate) fn hand_out(c: &Connection, id: &str) -> Result<HandOut> {
+    let attempt = find(c, id)?.ok_or_else(Error::storage)?;
+    Ok(HandOut(attempt.handed_out.clone()))
+}
+#[cfg(test)]
+thread_local! {
+    /// The next begin on this thread is saved, and its caller gets an error.
+    pub(crate) static LOSE_ANSWER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// The issued attempt that this proof names, and no other.
+pub(super) fn exact(c: &Connection, proof: &unchanged::Proof<'_>) -> Result<Arc<Attempt>> {
+    find(c, proof.record)?
+        .filter(|a| {
+            a.runtime == proof.runtime
+                && a.plan.as_ref().is_some_and(|p| {
+                    p.attempt == proof.attempt
+                        && p.effect == proof.effect
+                        && p.digest == proof.digest
+                })
+        })
+        .ok_or_else(Error::forbidden)
+}
 pub(crate) fn physical(c: &Connection, id: &str) -> Result<Option<Physical>> {
     Ok(combine(
         find(c, id)?.map(|a| a.physical()),
         provider::find(c, id)?.as_deref(),
         sip::outstanding(c, id)?,
     ))
+}
+/// This original has reserved its provider and prepared no media switch.
+/// Nobody's audience depends on it yet.
+pub(crate) fn initializing(c: &Connection, id: &str) -> Result<bool> {
+    Ok(find(c, id)?.is_none() && provider::find(c, id)?.is_some() && !sip::outstanding(c, id)?)
+}
+/// Only the captured provider is left of this original, and its owner is here
+/// to report how it ended.
+pub(crate) fn awaits_provider(c: &Connection, store: &Store, id: &str) -> Result<bool> {
+    Ok(physical(c, id)?.is_some_and(|p| p.provider_only)
+        && provider::owned(c, id)?
+        && control::parent(c, id)?
+            .is_some_and(|original| original.admission.runtime == store.runtime_epoch()))
+}
+/// A cancelled or stopped original that only waits for that report. Until then
+/// nothing settles it, so reading its status needs no writer.
+pub(crate) fn provider_ending(c: &Connection, store: &Store, id: &str) -> Result<bool> {
+    Ok(control::ending(c, id)? && awaits_provider(c, store, id)?)
 }
 fn combine(
     attempt: Option<Physical>,
@@ -323,6 +399,10 @@ fn combine(
     let attempt = if sip_spent {
         Some(Physical {
             spent: true,
+            reporting: false,
+            provider_only: false,
+            unchanged: attempt.is_some_and(|a| a.unchanged),
+            switched: attempt.is_some_and(|a| a.switched),
             steps: attempt.map_or(0, |a| a.steps),
         })
     } else {
@@ -332,9 +412,15 @@ fn combine(
     let mut p = attempt.unwrap_or(Physical {
         steps: 0,
         spent: false,
+        reporting: false,
+        provider_only: false,
+        unchanged: false,
+        switched: false,
     });
+    p.provider_only = !p.spent && v.closing();
+    p.reporting |= p.provider_only;
     p.steps += v.events.len() as u64;
-    p.spent |= v.spent();
+    p.spent |= v.outstanding();
     Some(p)
 }
 
@@ -345,6 +431,7 @@ pub(crate) fn hydrate(
     row: &mut crate::transitions::rows::Saved,
 ) -> Result<Vec<(u64, String)>> {
     let record = &mut row.record;
+    let ending = record.state == OperationState::Preparing;
     let mut events = Vec::new();
     if let Some(provider) = provider::find(c, &record.record_id)? {
         row.native_provider = true;
@@ -354,8 +441,16 @@ pub(crate) fn hydrate(
             .checked_add(events.len() as u64)
             .ok_or_else(Error::storage)?;
         record.updated_at = record.updated_at.max(provider.updated);
-        if record.state == OperationState::Accepted {
-            record.state = provider.state()
+        // A requested cancellation leaves the original preparing until the
+        // provider's owner reports its end.
+        if matches!(
+            record.state,
+            OperationState::Accepted | OperationState::Preparing
+        ) {
+            record.state = match provider.state() {
+                OperationState::Accepted => record.state,
+                state => state,
+            }
         }
     }
     let Some(a) = find(c, &record.record_id)? else {
@@ -380,27 +475,29 @@ pub(crate) fn hydrate(
             record.state,
             OperationState::Accepted | OperationState::Preparing
         ) {
-            if a.uncertain || a.failure.is_some() {
+            if a.uncertain && !a.switched() {
                 record.state = OperationState::Unknown;
-                record.problem = a.failure.as_ref().map(|reason| {
-                    serde_json::json!({
-                    "code":"native-consultation-interrupted","reason":reason})
-                });
+                record.problem = None;
             } else {
                 record.state = OperationState::Preparing;
-                row.worker = Some(p.attempt.clone());
-                row.lease_until = Some(p.until);
-                row.runtime = Some(p.worker.clone());
+                if a.submitted() || !(ending || a.unchanged) {
+                    row.worker = Some(p.attempt.clone());
+                    row.lease_until = Some(p.until);
+                    row.runtime = Some(p.worker.clone());
+                }
             }
         }
         row.generation = 1;
         let state = if a.applied.is_some() {
             EffectState::Confirmed
-        } else if !a.started && (record.state.terminal() || record.state == OperationState::Unknown)
+        } else if !a.started
+            && (ending || record.state.terminal() || record.state == OperationState::Unknown)
         {
             EffectState::Cancelled
         } else if !a.started {
             EffectState::Prepared
+        } else if a.unchanged {
+            EffectState::Failed
         } else if record.state == OperationState::Unknown {
             EffectState::Unknown
         } else {
@@ -430,18 +527,43 @@ pub(crate) fn hydrate(
 
 pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
     let p = &parent.progress;
+    if matches!(
+        e.change,
+        Change::Ended(_) | Change::Decoded | Change::Failure(_)
+    ) && e.progress.is_none()
+    {
+        // The consultation's own operation may be long completed or unknown.
+        // What became of the talk after its switch, and its first sound, change
+        // neither its state nor its revision.
+        if p.command != "session.consult" || origin_for(parent) != e.origin || e.progress.is_some()
+        {
+            return Err(Error::storage());
+        }
+        return dispatch(parent, e, previous);
+    }
     let prior = parent.revision + previous.map_or(0, |a| a.events.len() as u64);
     if !matches!(
         p.command.as_str(),
         "session.consult" | "session.consult.return"
     ) || p.state.terminal()
         || origin_for(parent) != e.origin
-        || !matches!(p.state, OperationState::Accepted | OperationState::Unknown)
-        || (p.state == OperationState::Unknown
-            && !matches!(
+        || !match p.state {
+            OperationState::Accepted => true,
+            // A cancelled original takes only the report of what it started.
+            OperationState::Preparing => matches!(
+                &e.change,
+                Change::Applied(_)
+                    | Change::NotApplied
+                    | Change::Failure(_)
+                    | Change::Decoded
+                    | Change::Uncertain
+            ),
+            OperationState::Unknown => matches!(
                 &e.change,
                 Change::Applied(_) | Change::Failure(_) | Change::Decoded
-            ))
+            ),
+            _ => false,
+        }
         || matches!(&e.change, Change::Return { .. })
         || matches!(&e.change,Change::Prepare{runtime,expires,plan,..} if runtime!=&parent.admission.runtime || plan.until>*expires || plan.until>parent.admission.expires)
         || matches!(&e.change,Change::Restore(plan) if plan.until>parent.admission.expires)
@@ -474,10 +596,13 @@ pub(super) fn basis(
     let mut p = parent.progress.clone();
     p.previous = parent.revision + previous.map_or(0, |a| a.events.len() as u64);
     p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
-    p.state = if matches!(change, Change::Failure(_) | Change::Uncertain)
+    p.state = if matches!(change, Change::Uncertain)
         || p.state == OperationState::Unknown
-        || previous.is_some_and(|a| a.uncertain || a.failure.is_some())
-    {
+        || previous.is_some_and(|a| {
+            a.uncertain
+                && !a.switched()
+                && (a.origin.restore || !matches!(change, Change::Applied(_)))
+        }) {
         OperationState::Unknown
     } else {
         OperationState::Preparing
@@ -496,10 +621,15 @@ pub(super) fn origin(parent: &Parent) -> Origin {
 /// label, or uncertainty observation may grant a second publication.
 fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
     use crate::transitions::handoff_control::chart::select;
-    use connect_orchestration::typed::connection_selection::{
-        Event, GuardValues, SessionConsultation as Floor,
-    };
+    use connect_orchestration::typed::connection_selection::{Event, GuardValues};
+    let from = standing::attempt(previous);
+    // The journal records what happened to the audio. Whether somebody was
+    // gone by then is for the live Session, which chose the row that
+    // followed. All rows of one answer record the same.
     let mut grant = GuardValues {
+        fact_parties_present: true,
+        fact_consultant_present: true,
+        fact_not_remote_alone: true,
         event_custody_matches_fact_custody: origin_for(parent) == e.origin,
         event_now: Some(e.at.try_into().map_err(err)?),
         ..GuardValues::default()
@@ -508,7 +638,7 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
         Change::Prepare { .. } => {
             grant.event_applied_witness = parent.revision > 0 && previous.is_none();
             select(
-                Floor::Reserving,
+                from,
                 Event::ConsultReserved,
                 grant,
                 &["adapter.preparePrivateLeg"],
@@ -525,7 +655,7 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
                 a.origin == e.origin && !a.started && a.runtime == parent.admission.runtime
             });
             select(
-                Floor::Preparing,
+                from,
                 Event::ConsultPrepared,
                 grant,
                 &["core.publishPrivateGraph"],
@@ -534,44 +664,64 @@ fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result
         Change::Uncertain => {
             if e.origin.restore {
                 select(
-                    Floor::Restoring,
+                    from,
                     Event::ReturnUnknown,
                     grant,
                     &["executor.reconcileOriginalCut"],
                 )?;
             } else {
                 select(
-                    Floor::Publishing,
+                    from,
                     Event::ConsultUnknown,
                     grant,
                     &["executor.reconcileOriginalCut"],
                 )?;
             }
         }
+        Change::NotApplied => {
+            grant.event_definitely_not_applied =
+                previous.is_some_and(|a| a.submitted() && a.applied.is_none());
+            // The Store discards the consultant's leg when this original ends.
+            let (event, effect) = if e.origin.restore {
+                (Event::ReturnRefusedPartiesPresent, "journal.settleOriginal")
+            } else {
+                (Event::ConsultRefused, "adapter.discardCandidate")
+            };
+            select(from, event, grant, &[effect])?;
+        }
         Change::Applied(v) => {
             grant.event_applied_witness = previous
-                .is_some_and(|a| a.started && a.applied.is_none() && a.origin == e.origin)
+                .is_some_and(|a| a.submitted() && a.applied.is_none() && a.origin == e.origin)
                 && json(v)?.is_object();
             if e.origin.restore {
                 select(
-                    Floor::Restoring,
-                    Event::ReturnApplied,
+                    from,
+                    Event::ReturnAppliedWithAgent,
                     grant,
                     &["adapter.joinPrivateCandidate", "journal.recordReturn"],
                 )?;
             } else {
-                let state = if previous.is_some_and(|a| a.uncertain) {
-                    Floor::Uncertain
-                } else {
-                    Floor::Publishing
-                };
                 select(
-                    state,
-                    Event::ConsultApplied,
+                    from,
+                    Event::ConsultAppliedPartiesPresent,
                     grant,
                     &["journal.recordConsult"],
                 )?;
             }
+        }
+        Change::Ended(end) => {
+            // Shutting the device off is never recorded, so the hold is ended
+            // from the state in which Core restores the call.
+            if from != standing::Floor::Private {
+                return Err(Error::storage());
+            }
+            grant.event_applied_witness = json(&end.observation)?.is_object();
+            select(
+                standing::Floor::Lifting,
+                Event::ConsultHoldEnded,
+                grant,
+                &["journal.recordConsultEnded"],
+            )?;
         }
         _ => (),
     }

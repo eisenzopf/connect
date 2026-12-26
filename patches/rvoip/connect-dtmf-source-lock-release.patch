@@ -1,0 +1,763 @@
+diff --git a/crates/foundation/rvoip-core/src/dtmf.rs b/crates/foundation/rvoip-core/src/dtmf.rs
+index c470191..c03f951 100644
+--- a/crates/foundation/rvoip-core/src/dtmf.rs
++++ b/crates/foundation/rvoip-core/src/dtmf.rs
+@@ -7,10 +7,29 @@ pub use rvoip_media_core::relay::controller::dtmf_transmitter::{
+ 
+ // The transport custody contract lives below Core so SIP and WebRTC share it.
+ pub use rvoip_media_core::dtmf_authority::{
+-    with_dtmf_write_authority, DenyDtmfWriteAuthority, DtmfIoFence, DtmfIoPoll, DtmfWriteAuthority,
+-    DtmfWriteError, DtmfWriteLease, DtmfWriteScope, DTMF_WRITE_DEADLINE,
++    with_dtmf_write_authority, DenyDtmfWriteAuthority, DtmfIoFence, DtmfIoPoll, DtmfRelease,
++    DtmfWriteAuthority, DtmfWriteError, DtmfWriteLease, DtmfWriteScope, DTMF_WRITE_DEADLINE,
+ };
+ 
++/// The locks that refused a fence's last poll. This holds no lock and grants
++/// nothing; it only tells the write when polling every guard again can help.
++#[derive(Default)]
++pub struct DtmfReleaseWait(
++    std::sync::Mutex<Option<crate::staged_streams::metadata_release::Refused>>,
++);
++impl DtmfReleaseWait {
++    pub fn poll(&self, fence: impl FnOnce() -> DtmfIoPoll) -> DtmfIoPoll {
++        let (result, refused) = crate::staged_streams::metadata_release::recording(fence);
++        *self.0.lock().unwrap_or_else(|p| p.into_inner()) =
++            (result.is_pending() && !refused.is_empty()).then_some(refused);
++        result
++    }
++    pub fn released(&self) -> Option<DtmfRelease> {
++        let refused = self.0.lock().unwrap_or_else(|p| p.into_inner()).take()?;
++        Some(Box::pin(refused.released()))
++    }
++}
++
+ pub use rvoip_media_core::telephone_event::*;
+ 
+ pub use crate::orchestrator::dtmf_routing::*;
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing.rs
+index 781be42..a182f1c 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing.rs
+@@ -3,7 +3,8 @@
+ use super::*;
+ use crate::dtmf::{
+     validate_dtmf_sequence, DtmfInfoWriteAuthority, DtmfInfoWriteScope, DtmfIoFence, DtmfIoPoll,
+-    DtmfNativeWriteAuthority, DtmfNativeWriteScope, DtmfSourceKind, DtmfSourceObservation,
++    DtmfNativeWriteAuthority, DtmfNativeWriteScope, DtmfRelease, DtmfReleaseWait, DtmfSourceKind,
++    DtmfSourceObservation,
+     DtmfWriteAuthority, DtmfWriteError, DtmfWriteLease, DtmfWriteScope,
+     DEFAULT_DTMF_INTER_DIGIT_MS, MAX_DTMF_OPERATION_MS,
+ };
+@@ -254,7 +255,14 @@ impl DtmfRoute {
+             if Instant::now() >= deadline {
+                 return Err(DtmfWriteError::DeadlineBeforeWrite);
+             }
+-            match self.check_current() {
++            let (current, refused) =
++                crate::staged_streams::metadata_release::recording(|| self.check_current());
++            match current {
++                Err(DtmfWriteError::NotReady) if !refused.is_empty() => tokio::select! {biased;
++                    _=cancel.cancelled()=>return Err(DtmfWriteError::Refused),
++                    _=tokio::time::sleep_until(deadline)=>return Err(DtmfWriteError::DeadlineBeforeWrite),
++                    _=refused.released()=>{},
++                },
+                 Err(DtmfWriteError::NotReady) => tokio::select! {biased;
+                     _=cancel.cancelled()=>return Err(DtmfWriteError::Refused),
+                     _=tokio::time::sleep_until(deadline)=>return Err(DtmfWriteError::DeadlineBeforeWrite),
+@@ -351,6 +359,7 @@ impl DtmfRoute {
+     }
+ }
+ struct IoFence {
++    busy: DtmfReleaseWait,
+     route: DtmfRoute,
+     submitted: Arc<AtomicBool>,
+     deadline: Instant,
+@@ -361,15 +370,21 @@ impl DtmfIoFence for IoFence {
+         if self.cancel.is_cancelled() || Instant::now() >= self.deadline {
+             return Poll::Ready(Err(DtmfWriteError::DeadlineBeforeWrite));
+         }
+-        match self.route.poll_bound(&mut || {
+-            self.submitted.store(true, Ordering::Release);
+-            io()
+-        }) {
+-            // The shared IO driver retries with its existing5ms probe. Pending
+-            // releases every synchronous lock and has performed no socket IO.
+-            Poll::Ready(Err(DtmfWriteError::NotReady)) => Poll::Pending,
+-            result => result,
+-        }
++        // Pending releases every synchronous lock and has performed no socket
++        // IO. The shared IO driver polls again after the refusing lock's
++        // release; a refusal without one keeps the driver's existing 5ms probe.
++        self.busy.poll(|| {
++            match self.route.poll_bound(&mut || {
++                self.submitted.store(true, Ordering::Release);
++                io()
++            }) {
++                Poll::Ready(Err(DtmfWriteError::NotReady)) => Poll::Pending,
++                result => result,
++            }
++        })
++    }
++    fn released(&self) -> Option<DtmfRelease> {
++        self.busy.released()
+     }
+ }
+ struct WritePolicy {
+@@ -410,6 +425,7 @@ impl DtmfWriteAuthority for WritePolicy {
+                 !token.is_cancelled() && Instant::now() < deadline && route.may_still_be_current()
+             })
+             .with_fence(Arc::new(IoFence {
++                busy: Default::default(),
+                 route: self.route.clone(),
+                 submitted: self.submitted.clone(),
+                 deadline: self.deadline,
+@@ -449,6 +465,7 @@ impl DtmfInfoWriteAuthority for WritePolicy {
+                 !token.is_cancelled() && Instant::now() < deadline && route.may_still_be_current()
+             })
+             .with_fence(Arc::new(IoFence {
++                busy: Default::default(),
+                 route: self.route.clone(),
+                 submitted: self.submitted.clone(),
+                 deadline: self.deadline,
+@@ -494,6 +511,7 @@ impl DtmfNativeWriteAuthority for WritePolicy {
+                 !token.is_cancelled() && Instant::now() < deadline && route.may_still_be_current()
+             })
+             .with_fence(Arc::new(IoFence {
++                busy: Default::default(),
+                 route: self.route.clone(),
+                 submitted: self.submitted.clone(),
+                 deadline: self.deadline,
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs
+index fc4a828..774ee91 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs
+@@ -239,10 +239,16 @@ impl std::fmt::Debug for ReceivedDtmfDisclosure {
+         f.write_str("ReceivedDtmfDisclosure(redacted)")
+     }
+ }
+-struct DtmfAudienceFence(crate::staged_streams::capability_disclosure::SceneDtmfAudience);
++struct DtmfAudienceFence(
++    crate::staged_streams::capability_disclosure::SceneDtmfAudience,
++    crate::dtmf::DtmfReleaseWait,
++);
+ impl crate::dtmf::DtmfIoFence for DtmfAudienceFence {
+     fn poll(&self, io: &mut dyn FnMut() -> crate::dtmf::DtmfIoPoll) -> crate::dtmf::DtmfIoPoll {
+-        self.0.poll(io)
++        self.1.poll(|| self.0.poll(io))
++    }
++    fn released(&self) -> Option<crate::dtmf::DtmfRelease> {
++        self.1.released()
+     }
+ }
+ impl Orchestrator {
+@@ -383,11 +389,12 @@ impl Orchestrator {
+             .staged
+             .as_ref()
+             .ok_or(ParticipantControlError::Unsupported)?;
+-        Ok(Arc::new(DtmfAudienceFence(if received {
++        let audience = if received {
+             scene.received_native_dtmf_audience(&source.scene, recipient)?
+         } else {
+             scene.native_dtmf_audience(&source.scene, recipient)?
+-        })))
++        };
++        Ok(Arc::new(DtmfAudienceFence(audience, Default::default())))
+     }
+ 
+     /// Bind the actual managed SIP recipient controller/principal to this
+@@ -443,11 +450,8 @@ impl Orchestrator {
+             .staged
+             .as_ref()
+             .ok_or(ParticipantControlError::Unsupported)?;
+-        Ok(Arc::new(DtmfAudienceFence(scene.sip_dtmf_audience(
+-            &source.scene,
+-            recipient,
+-            controller,
+-            principal,
+-        )?)))
++        let audience =
++            scene.sip_dtmf_audience(&source.scene, recipient, controller, principal)?;
++        Ok(Arc::new(DtmfAudienceFence(audience, Default::default())))
+     }
+ }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index 47ef33b..92af5f1 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -5636,6 +5636,8 @@ pub(crate) mod signal;
+ mod capability_declaration;
+ pub(crate) mod capability_disclosure;
+ mod dtmf_source;
++#[cfg(feature = "test-support")]
++pub use dtmf_source::DtmfSourceLockForTest;
+ mod readiness_observation;
+ 
+ pub mod endpoint_preparation;
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/dtmf_source.rs b/crates/foundation/rvoip-core/src/staged_streams/dtmf_source.rs
+index 9a08b22..89d905d 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/dtmf_source.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/dtmf_source.rs
+@@ -2,7 +2,7 @@
+ //! supplies no signal or media permission; the host must own that separately.
+ use super::*;
+ use rvoip_media_core::dtmf_authority::{DtmfIoPoll, DtmfWriteError};
+-use std::task::Poll;
++use std::{sync::TryLockError, task::Poll};
+ impl StreamController {
+     /// Serialize a bounded signal IO poll with this controller's stream,
+     /// credential and physical audio-port retirement/rebind commits. No guard
+@@ -16,11 +16,17 @@ impl StreamController {
+         io: &mut dyn FnMut() -> DtmfIoPoll,
+     ) -> DtmfIoPoll {
+         let refuse = || Poll::Ready(Err(DtmfWriteError::Refused));
+-        let Ok(state) = self.state.try_lock() else {
+-            return Poll::Ready(Err(DtmfWriteError::NotReady));
++        // NotReady means only that another holder has this lock now. A source
++        // that ended, changed or was poisoned is refused.
++        let state = match self.state.try_lock() {
++            Ok(state) => state,
++            Err(TryLockError::WouldBlock) => return Poll::Ready(Err(DtmfWriteError::NotReady)),
++            Err(TryLockError::Poisoned(_)) => return refuse(),
+         };
+-        let Ok(credential) = self.credential.try_lock() else {
+-            return Poll::Ready(Err(DtmfWriteError::NotReady));
++        let credential = match self.credential.try_lock() {
++            Ok(credential) => credential,
++            Err(TryLockError::WouldBlock) => return Poll::Ready(Err(DtmfWriteError::NotReady)),
++            Err(TryLockError::Poisoned(_)) => return refuse(),
+         };
+         if self.shutdown.is_cancelled()
+             || state.closed
+@@ -54,8 +60,10 @@ impl StreamController {
+             {
+                 return refuse();
+             }
+-            let Ok(guard) = port.state.try_lock() else {
+-                return Poll::Ready(Err(DtmfWriteError::NotReady));
++            let guard = match port.state.try_lock() {
++                Ok(guard) => guard,
++                Err(TryLockError::WouldBlock) => return Poll::Ready(Err(DtmfWriteError::NotReady)),
++                Err(TryLockError::Poisoned(_)) => return refuse(),
+             };
+             if guard.status != PortStatus::Active {
+                 return refuse();
+@@ -67,4 +75,44 @@ impl StreamController {
+         }
+         io()
+     }
++
++    /// Hold one of this controller's three source locks while `held` runs.
++    #[cfg(feature = "test-support")]
++    pub fn with_dtmf_source_lock_for_test<T>(
++        &self,
++        lock: DtmfSourceLockForTest,
++        held: impl FnOnce() -> T,
++    ) -> T {
++        match lock {
++            DtmfSourceLockForTest::Controller => {
++                let _held = self.state.lock().unwrap();
++                held()
++            }
++            DtmfSourceLockForTest::Credential => {
++                let _held = self.credential.lock().unwrap();
++                held()
++            }
++            DtmfSourceLockForTest::Port => {
++                let port = {
++                    let state = self.state.lock().unwrap();
++                    state
++                        .active
++                        .values()
++                        .find(|p| p.binding.negotiated.requested.medium == Medium::Audio)
++                        .expect("an active audio port")
++                        .clone()
++                };
++                let _held = port.state.lock().unwrap();
++                held()
++            }
++        }
++    }
++}
++/// The controller-owned locks around a signal's source.
++#[cfg(feature = "test-support")]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum DtmfSourceLockForTest {
++    Controller,
++    Credential,
++    Port,
+ }
+diff --git a/crates/media/media-core/Cargo.toml b/crates/media/media-core/Cargo.toml
+index a4fb8a4..7251161 100644
+--- a/crates/media/media-core/Cargo.toml
++++ b/crates/media/media-core/Cargo.toml
+@@ -103,6 +103,7 @@ amr = ["amr-nb", "amr-wb"]
+ all-codecs = ["pcmu", "pcma", "g729", "opus", "amr"]
+ 
+ [dev-dependencies]
++tokio = { workspace = true, features = ["full", "test-util"] }
+ serial_test = "3.0"
+ tempfile = "3.8"
+ criterion = { workspace = true }
+diff --git a/crates/media/media-core/src/dtmf_authority.rs b/crates/media/media-core/src/dtmf_authority.rs
+index b2d8681..25a052d 100644
+--- a/crates/media/media-core/src/dtmf_authority.rs
++++ b/crates/media/media-core/src/dtmf_authority.rs
+@@ -46,8 +46,16 @@ pub enum DtmfWriteError {
+ /// lets a Core owner serialize a socket poll with synchronous retirement,
+ /// without holding a non-Send mutex guard across suspension.
+ pub type DtmfIoPoll = std::task::Poll<Result<(), DtmfWriteError>>;
++/// Resolves after a lock that refused a fence poll has been released.
++pub type DtmfRelease = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+ pub trait DtmfIoFence: Send + Sync {
+     fn poll(&self, io: &mut dyn FnMut() -> DtmfIoPoll) -> DtmfIoPoll;
++    /// The release that can change the last `poll`, when that poll returned
++    /// Pending because of a held lock. Take it once. A release is a reason to
++    /// poll every fence again, never a permission.
++    fn released(&self) -> Option<DtmfRelease> {
++        None
++    }
+ }
+ fn poll_fences(
+     fences: &[std::sync::Arc<dyn DtmfIoFence>],
+@@ -181,15 +189,44 @@ where
+     let mut write = Box::pin(write);
+     let mut value = None;
+     let mut io_polled = false;
++    // A fence refused by a held lock is polled again only after that lock's own
++    // release. The lease may have ended since the probe below last checked it,
++    // so it is checked again right before every such retry.
++    let still = &lease.current;
++    let mut releases: Vec<DtmfRelease> = Vec::new();
+     let mut fenced = Box::pin(std::future::poll_fn(|cx| {
+-        poll_fences(&fences, &mut || {
+-            io_polled = true;
+-            write.as_mut().poll(cx).map(|result| {
+-                result
+-                    .map(|result| value = Some(result))
+-                    .map_err(|_| DtmfWriteError::OutcomeUnknown)
+-            })
+-        })
++        // One lap may use a release that came while its waiter was armed. More
++        // laps yield, so the deadline and the lease are checked in between.
++        for _ in 0..2 {
++            if !releases.is_empty() {
++                if !releases.iter_mut().any(|r| r.as_mut().poll(cx).is_ready()) {
++                    return std::task::Poll::Pending;
++                }
++                releases.clear();
++                if !still() {
++                    return std::task::Poll::Ready(Err(DtmfWriteError::Refused));
++                }
++            }
++            let mut reached_io = false;
++            let result = poll_fences(&fences, &mut || {
++                io_polled = true;
++                reached_io = true;
++                write.as_mut().poll(cx).map(|result| {
++                    result
++                        .map(|result| value = Some(result))
++                        .map_err(|_| DtmfWriteError::OutcomeUnknown)
++                })
++            });
++            releases.extend(fences.iter().filter_map(|fence| fence.released()));
++            if reached_io || result.is_ready() {
++                releases.clear();
++            }
++            if releases.is_empty() {
++                return result;
++            }
++        }
++        cx.waker().wake_by_ref();
++        std::task::Poll::Pending
+     }));
+     let mut probe = tokio::time::interval(Duration::from_millis(5));
+     probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+@@ -544,3 +581,110 @@ mod poll_fence_tests {
+         assert!(!held.load(Ordering::Acquire));
+     }
+ }
++
++#[cfg(test)]
++mod release_tests {
++    use super::*;
++    use std::{
++        sync::{
++            atomic::{AtomicBool, AtomicUsize, Ordering},
++            Arc,
++        },
++        task::Poll,
++    };
++    /// A fence whose lock is held until `free` and announces that release.
++    #[derive(Clone)]
++    struct Held {
++        free: Arc<AtomicBool>,
++        polls: Arc<AtomicUsize>,
++        released: Arc<tokio::sync::Semaphore>,
++    }
++    impl DtmfIoFence for Held {
++        fn poll(&self, io: &mut dyn FnMut() -> DtmfIoPoll) -> DtmfIoPoll {
++            self.polls.fetch_add(1, Ordering::AcqRel);
++            if self.free.load(Ordering::Acquire) {
++                io()
++            } else {
++                Poll::Pending
++            }
++        }
++        fn released(&self) -> Option<DtmfRelease> {
++            if self.free.load(Ordering::Acquire) {
++                return None;
++            }
++            let released = self.released.clone();
++            Some(Box::pin(async move {
++                released.acquire().await.unwrap().forget();
++            }))
++        }
++    }
++    #[tokio::test]
++    async fn busy_fence_is_polled_again_after_its_release_and_never_by_a_timer() {
++        for release in [true, false] {
++            let held = Held {
++                free: Arc::new(AtomicBool::new(false)),
++                polls: Arc::new(AtomicUsize::new(0)),
++                released: Arc::new(tokio::sync::Semaphore::new(0)),
++            };
++            let until = Instant::now() + Duration::from_secs(1);
++            let lease = DtmfWriteLease::new((), until, || true)
++                .with_fence(Arc::new(held.clone()))
++                .unwrap();
++            let writes = AtomicUsize::new(0);
++            let write = with_dtmf_write_lease(lease, until, async {
++                writes.fetch_add(1, Ordering::AcqRel);
++                Ok::<(), ()>(())
++            });
++            tokio::pin!(write);
++            tokio::select! { biased;
++                r = &mut write => panic!("ended while held: {r:?}"),
++                _ = tokio::time::sleep(Duration::from_millis(60)) => {}
++            }
++            assert_eq!(held.polls.load(Ordering::Acquire), 1, "no timed retry");
++            if release {
++                held.free.store(true, Ordering::Release);
++                held.released.add_permits(1);
++                assert_eq!(write.await, Ok(()));
++                assert_eq!(held.polls.load(Ordering::Acquire), 2);
++            } else {
++                assert_eq!(write.await, Err(DtmfWriteError::DeadlineBeforeWrite));
++                assert_eq!(held.polls.load(Ordering::Acquire), 1);
++            }
++            assert_eq!(writes.load(Ordering::Acquire), usize::from(release));
++        }
++    }
++
++    /// The right to send ends at 11 ms and the lock is released at 12 ms. The
++    /// lease was last probed at 10 ms, and nothing may go out before 15 ms.
++    #[tokio::test(start_paused = true)]
++    async fn a_right_that_ended_just_before_the_release_sends_nothing() {
++        let held = Held {
++            free: Arc::new(AtomicBool::new(false)),
++            polls: Arc::new(AtomicUsize::new(0)),
++            released: Arc::new(tokio::sync::Semaphore::new(0)),
++        };
++        let start = Instant::now();
++        let until = start + Duration::from_millis(100);
++        let right = Arc::new(AtomicBool::new(true));
++        let current = right.clone();
++        let lease = DtmfWriteLease::new((), until, move || current.load(Ordering::Acquire))
++            .with_fence(Arc::new(held.clone()))
++            .unwrap();
++        let writes = AtomicUsize::new(0);
++        let write = with_dtmf_write_lease(lease, until, async {
++            writes.fetch_add(1, Ordering::AcqRel);
++            Ok::<(), ()>(())
++        });
++        let end = async {
++            tokio::time::sleep_until(start + Duration::from_millis(11)).await;
++            right.store(false, Ordering::Release);
++            tokio::time::sleep_until(start + Duration::from_millis(12)).await;
++            held.free.store(true, Ordering::Release);
++            held.released.add_permits(1);
++        };
++        let (result, ()) = tokio::join!(write, end);
++        assert_eq!(result, Err(DtmfWriteError::Refused));
++        assert_eq!(writes.load(Ordering::Acquire), 0);
++        assert_eq!(start.elapsed(), Duration::from_millis(12));
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/native_flow.rs b/crates/uctp/rvoip-uctp/src/native_flow.rs
+index 801bcbf..5f3f529 100644
+--- a/crates/uctp/rvoip-uctp/src/native_flow.rs
++++ b/crates/uctp/rvoip-uctp/src/native_flow.rs
+@@ -5,7 +5,7 @@ use rvoip_core::{ids::StreamId, staged_streams::*, stream_lifecycle::*};
+ use std::time::Duration;
+ use std::{
+     collections::BTreeMap,
+-    sync::{Arc, Mutex},
++    sync::{Arc, Mutex, MutexGuard, TryLockError},
+ };
+ use tokio::{sync::Notify, time::Instant};
+ use tokio_util::sync::CancellationToken;
+@@ -28,9 +28,34 @@ struct State {
+     quality_generation: u64,
+     quality_epoch: CancellationToken,
+ }
++/// One change of epoch or confirmation. It excludes every signal write, and a
++/// signal refused by it is told when it ends. Packets take only `state`.
++struct Change<'a> {
++    state: MutexGuard<'a, State>,
++    signal: metadata_release::ReleaseGuard<'a, Option<u64>>,
++}
++impl std::ops::Deref for Change<'_> {
++    type Target = State;
++    fn deref(&self) -> &State {
++        &self.state
++    }
++}
++impl std::ops::DerefMut for Change<'_> {
++    fn deref_mut(&mut self) -> &mut State {
++        &mut self.state
++    }
++}
++impl Drop for Change<'_> {
++    fn drop(&mut self) {
++        *self.signal = self.state.confirmed_revision;
++    }
++}
+ pub(crate) struct NativeFlow {
+     video_epochs: video_epochs::Registry,
+     state: Mutex<State>,
++    // The confirmed revision for signal writes, always locked before `state`.
++    // A signal write holds it instead of the lock that every packet takes.
++    signal: metadata_release::ReleaseMutex<Option<u64>>,
+     lifetime: CancellationToken,
+     pub(crate) changed: Notify,
+     pub(crate) subscription_changed: Arc<rvoip_core::staged_streams::subscription_plan::SelectionChangeSignal>,
+@@ -93,6 +118,7 @@ impl NativeFlow {
+                 quality_generation: 1,
+                 quality_epoch: lifetime.child_token(),
+             }),
++            signal: metadata_release::ReleaseMutex::new(None),
+             lifetime,
+             changed: Notify::new(),
+             subscription_changed: Arc::new(rvoip_core::staged_streams::subscription_plan::SelectionChangeSignal::default()),
+@@ -101,6 +127,11 @@ impl NativeFlow {
+     pub(crate) fn current(&self) -> bool {
+         !self.lifetime.is_cancelled()
+     }
++    fn change(&self) -> Change<'_> {
++        let signal = self.signal.lock().unwrap_or_else(|p| p.into_inner());
++        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
++        Change { state, signal }
++    }
+     pub(crate) fn epoch(&self) -> CancellationToken {
+         self.state
+             .lock()
+@@ -109,7 +140,7 @@ impl NativeFlow {
+             .child_token()
+     }
+     pub(crate) fn preparing(&self, ports: &[PortPreparation]) -> ControlResult<()> {
+-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
++        let mut s = self.change();
+         // A candidate invalidates queued observations conservatively. Real IO
+         // already in progress retains its actual grant through sink abortion.
+         s.epoch.cancel();
+@@ -145,7 +176,7 @@ impl NativeFlow {
+         Ok(())
+     }
+     pub(crate) fn confirmed(&self, revision: u64, offer: &str) {
+-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
++        let mut s = self.change();
+         s.epoch.cancel();
+         s.epoch = self.lifetime.child_token();
+         reset_quality(&mut s);
+@@ -158,7 +189,7 @@ impl NativeFlow {
+     // Gate controls change no wire bindings. Confirmation remains valid only
+     // when it covered the exact prior revision of this retained controller.
+     pub(crate) fn controlled_revision(&self, previous: u64, revision: u64) {
+-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
++        let mut s = self.change();
+         s.epoch.cancel();
+         s.epoch = self.lifetime.child_token();
+         reset_quality(&mut s);
+@@ -202,14 +233,27 @@ impl NativeFlow {
+         io: &mut dyn FnMut() -> rvoip_core::dtmf::DtmfIoPoll,
+     ) -> rvoip_core::dtmf::DtmfIoPoll {
+         use rvoip_core::dtmf::DtmfWriteError;
+-        let Ok(state) = self.state.try_lock() else {
+-            return std::task::Poll::Ready(Err(DtmfWriteError::NotReady));
++        // NotReady means only that another holder has this lock now.
++        let confirmed = match self.signal.try_lock() {
++            Ok(confirmed) => confirmed,
++            Err(TryLockError::WouldBlock) => {
++                return std::task::Poll::Ready(Err(DtmfWriteError::NotReady))
++            }
++            Err(TryLockError::Poisoned(_)) => {
++                return std::task::Poll::Ready(Err(DtmfWriteError::Refused))
++            }
+         };
+-        if !self.current() || epoch.is_cancelled() || state.confirmed_revision != Some(revision) {
++        if !self.current() || epoch.is_cancelled() || *confirmed != Some(revision) {
+             return std::task::Poll::Ready(Err(DtmfWriteError::Refused));
+         }
+         io()
+     }
++    /// Hold only this flow's signal lock while `held` runs.
++    #[cfg(feature = "test-support")]
++    pub(crate) fn with_signal_lock_for_test<T>(&self, held: impl FnOnce() -> T) -> T {
++        let _held = self.signal.lock().unwrap();
++        held()
++    }
+     pub(crate) fn received(&self, port: &AdapterMediaPort) {
+         self.record(port, true);
+     }
+@@ -384,7 +428,7 @@ impl NativeFlow {
+         })
+     }
+     pub(crate) fn terminal(&self) {
+-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
++        let mut s = self.change();
+         reset_quality(&mut s);
+         s.epoch.cancel();
+         s.epoch = self.lifetime.child_token();
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_dtmf.rs b/crates/uctp/rvoip-uctp/src/v2/native_dtmf.rs
+index e7d1dd7..02a6eaa 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/native_dtmf.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_dtmf.rs
+@@ -154,6 +154,23 @@ impl NativeDtmfObservation {
+             std::task::Poll::Pending => Err(DtmfWriteError::NotReady),
+         }
+     }
++    /// Hold one source lock while `held` runs: `None` is the flow's signal lock.
++    #[cfg(feature = "test-support")]
++    pub fn with_source_lock_for_test<T>(
++        &self,
++        lock: Option<rvoip_core::staged_streams::DtmfSourceLockForTest>,
++        held: impl FnOnce() -> T,
++    ) -> T {
++        let origin = self.origin.as_ref().expect("a bound source");
++        match lock {
++            None => origin.flow.upgrade().unwrap().with_signal_lock_for_test(held),
++            Some(lock) => origin
++                .controller
++                .upgrade()
++                .unwrap()
++                .with_dtmf_source_lock_for_test(lock, held),
++        }
++    }
+     pub(crate) fn bind_origin(
+         &mut self,
+         adapter: std::sync::Weak<dyn rvoip_core::adapter::ConnectionAdapter>,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_dtmf_egress.rs b/crates/uctp/rvoip-uctp/src/v2/native_dtmf_egress.rs
+index f636493..7decbe9 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/native_dtmf_egress.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_dtmf_egress.rs
+@@ -124,6 +124,7 @@ impl NativeLifecycleFence for DeliveryFence {
+     }
+ }
+ struct CoreTargetFence {
++    busy: rvoip_core::dtmf::DtmfReleaseWait,
+     controller: Weak<StreamController>,
+     flow: Weak<NativeFlow>,
+     recipient: rvoip_core::dtmf::DtmfNativeRecipient,
+@@ -144,27 +145,32 @@ impl rvoip_core::dtmf::DtmfIoFence for CoreTargetFence {
+         let (Some(c), Some(f)) = (self.controller.upgrade(), self.flow.upgrade()) else {
+             return refuse();
+         };
+-        let result =
+-            f.poll_dtmf_source_io(self.recipient.stream_revision, &self.epoch, &mut || {
+-                c.poll_dtmf_source_io(
+-                    &self.recipient.principal,
+-                    self.recipient.stream_revision,
+-                    self.recipient.credential_revision,
+-                    &self.recipient.audio_bindings,
+-                    &mut || {
+-                        if self.origin.cancellation().is_cancelled()
+-                            || Instant::now() >= self.deadline
+-                        {
+-                            return refuse();
+-                        }
+-                        io()
+-                    },
+-                )
+-            });
+-        match result {
+-            std::task::Poll::Ready(Err(DtmfWriteError::NotReady)) => std::task::Poll::Pending,
+-            result => result,
+-        }
++        self.busy.poll(|| {
++            let result =
++                f.poll_dtmf_source_io(self.recipient.stream_revision, &self.epoch, &mut || {
++                    c.poll_dtmf_source_io(
++                        &self.recipient.principal,
++                        self.recipient.stream_revision,
++                        self.recipient.credential_revision,
++                        &self.recipient.audio_bindings,
++                        &mut || {
++                            if self.origin.cancellation().is_cancelled()
++                                || Instant::now() >= self.deadline
++                            {
++                                return refuse();
++                            }
++                            io()
++                        },
++                    )
++                });
++            match result {
++                std::task::Poll::Ready(Err(DtmfWriteError::NotReady)) => std::task::Poll::Pending,
++                result => result,
++            }
++        })
++    }
++    fn released(&self) -> Option<rvoip_core::dtmf::DtmfRelease> {
++        self.busy.released()
+     }
+ }
+ /// Owns one active bounded write, not a permission snapshot. Drop/cancel stops
+@@ -387,6 +393,7 @@ impl NativeDtmfRegistration {
+             touched: std::sync::atomic::AtomicBool::new(false),
+         });
+         let fence = Arc::new(CoreTargetFence {
++            busy: Default::default(),
+             controller: Arc::downgrade(&c),
+             flow: Arc::downgrade(&flow),
+             recipient: recipient.clone(),
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/dtmf_route.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/dtmf_route.rs
+index 2cf856a..f52b9b7 100644
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/dtmf_route.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/dtmf_route.rs
+@@ -660,6 +660,36 @@ async fn new_native_offer_epoch_invalidates_old_dtmf_metadata_before_next_info_w
+     r.stop().await;
+ }
+ #[tokio::test]
++async fn source_changed_after_route_preparation_and_before_the_first_write_sends_nothing() {
++    for change in ["key", "permission", "retired", "new offer"] {
++        let mut r = RouteRig::new("quic").await;
++        let o = r.observation("1", 100, "info").await;
++        let p = SignalPolicy::new(&r, &o);
++        let core = r.scene.native.core.orch.clone();
++        let route = o.prepare_core_route(&core, r.target.clone()).unwrap();
++        match change {
++            "key" => r.scene.grants.0.write().await.key.revoked = true,
++            "permission" => {
++                r.scene.grants.0.write().await.dtmf_allowed.remove(&r.scene.id);
++            }
++            "retired" => r.scene.controller().retire(),
++            _ => {
++                let offer = lifecycle_offer(&r.scene, 0, 1, "sendonly");
++                let (_, callback) = r.scene.prepared(offer).await;
++                r.scene.confirm(&callback).await;
++                r.scene.wait(2).await;
++            }
++        }
++        let deadline = Instant::now() + Duration::from_secs(1);
++        let result = core
++            .route_dtmf(&route, p, CancellationToken::new(), deadline)
++            .await;
++        assert_eq!(result, Err(DtmfWriteError::Refused), "{change}");
++        r.peer.no_info(Duration::from_millis(150)).await;
++        r.stop().await;
++    }
++}
++#[tokio::test]
+ async fn sealed_native_observation_cannot_bind_to_a_foreign_core_or_recipient_alias() {
+     let mut r = RouteRig::new("quic").await;
+     let o = r.observation("1", 100, "info").await;

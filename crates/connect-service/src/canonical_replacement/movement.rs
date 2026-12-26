@@ -553,6 +553,11 @@ impl Runtime {
                 return Err(error);
             }
         }
+        // The private audience moved with the agent, and the wait for its first
+        // sound ended with the old one.
+        if let Some(successor) = handle.private_successor() {
+            self.listen_for_private_sound(successor.audience().operation_id());
+        }
         tracing::debug!(target:"connect_service::canonical_replacement", connection=%outcome.admitted,
             stage="installed-inactive", elapsed_us=commit_began.elapsed().as_micros() as u64,
             "Replacement commit phase observed");

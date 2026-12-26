@@ -9,7 +9,7 @@ use crate::session_runtime::durable_sink::{
 use connect_session_runtime::capacity::{CapacityLedger, Units};
 use std::sync::Arc;
 
-const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+pub(in crate::session_runtime) const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
 /// Native fixture with a single conversation. Use the registered movement
 /// projection so recovery must write the addressed terminal in the ledger.
@@ -105,7 +105,7 @@ fn open(path: &std::path::Path, epoch: u64) -> Arc<durable::Durable> {
 
 /// The journal writer of a real start: its append checks rooms, identities
 /// and members through this Store's installed owner, not through SQL rows.
-fn open_bound(
+pub(in crate::session_runtime) fn open_bound(
     path: &std::path::Path,
     epoch: u64,
     world: &crate::session_runtime::durable_open::TestStore,
@@ -144,7 +144,7 @@ fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> Ac
     accept_in(sink, operation, expires_at, "cnv", 7, "idn", scope)
 }
 
-fn accept_in(
+pub(in crate::session_runtime) fn accept_in(
     sink: &DurableBinding,
     operation: &str,
     expires_at: Option<i64>,

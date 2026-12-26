@@ -313,16 +313,20 @@ fn current_admission(
         Some(d) => d.closed || !d.current(),
         None => crate::membership::journal::room(c, &r.conversation_id)?.closed,
     };
-    if revision != r.expected_revision
-        && revision != super::consultation_source::admission_revision(c, actor, r, store)?
-    {
-        return Err(conflict());
-    }
+    // Whether the caller may ask at all is decided before anything about the
+    // call's state is told: a refusal for state is held back until every
+    // check of membership, recipients and ownership below has passed. Both
+    // transports admit through here, so neither can answer `conflict` to a
+    // caller the other answers `forbidden`.
+    let mut held_back = (revision != r.expected_revision
+        && revision != super::consultation_source::admission_revision(c, actor, r, store)?)
+    .then(conflict);
     if closed || !["active", "accepted", "ready"].contains(&state.as_str()) {
         return Err(Error::forbidden());
     }
     if matches!(r.intent, TransitionIntent::ConsultReturn { .. }) {
-        return return_admission(c, actor, r, store, prior);
+        let sources = return_admission(c, actor, r, store, prior)?;
+        return held_back.map_or(Ok(sources), Err);
     }
     let mut sources = Sources {
         members: BTreeMap::new(),
@@ -368,7 +372,9 @@ fn current_admission(
                 r.connection_id.as_deref(),
                 r.intent.retained(),
             )?;
-            let consumed_floor = predecessor.as_ref().map(|prior| prior.parent.as_str());
+            let consumed_floor = predecessor
+                .as_ref()
+                .and_then(|prior| prior.parent.as_deref());
             use super::private_execution::floor;
             let ids = || {
                 [r.connection_id.as_deref(), Some(r.intent.retained())]
@@ -413,10 +419,12 @@ fn current_admission(
                     {
                         let same:bool=c.query_row("SELECT operation_id=?2 AND owner_id=?3 FROM private_execution_operations WHERE record_id=?1",params![floor.record,r.operation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
                         if !same && consumed_floor != Some(floor.record.as_str()) {
-                            return Err(Error::new(
+                            held_back.get_or_insert_with(|| {
+                                Error::new(
                             "conflict",
                             "An existing private context requires an authorized return or decision",
-                        ));
+                        )
+                            });
                         }
                     }
                 }
@@ -441,10 +449,12 @@ fn current_admission(
                 conflict
             };
             if conflict {
-                return Err(Error::new(
-                    "conflict",
-                    "An existing private context requires an authorized return or decision",
-                ));
+                held_back.get_or_insert_with(|| {
+                    Error::new(
+                        "conflict",
+                        "An existing private context requires an authorized return or decision",
+                    )
+                });
             }
             // The held remote can never become a member of its own excluded
             // consultation audience. An explicit primary must be private.
@@ -483,17 +493,23 @@ fn current_admission(
             if source.as_ref().is_some_and(|pid| pid != source_participant) {
                 return Err(Error::forbidden());
             }
-            let present = crate::runtime_membership::adapters::roster(c, &r.session_id)?
-                .iter()
-                .any(|m| &m.participant == source_participant);
-            if !present {
-                return Err(Error::forbidden());
-            }
+            let role = crate::runtime_membership::adapters::roster(c, &r.session_id)?
+                .into_iter()
+                .find(|m| &m.participant == source_participant)
+                .ok_or_else(Error::forbidden)?
+                .role;
             if *role_scope == RoleScope::Conversation {
                 let revision = crate::membership::provisioned_revision(c, &r.conversation_id)?;
                 if Some(revision) != *expected_conversation_revision {
-                    return Err(conflict());
+                    held_back.get_or_insert_with(conflict);
                 }
+                crate::membership::require_handoff_roles(
+                    c,
+                    actor,
+                    &r.conversation_id,
+                    source_participant,
+                    (target_participant, &role),
+                )?;
             }
         }
         TransitionIntent::Replace { endpoint_id, .. } => {
@@ -519,7 +535,7 @@ fn current_admission(
             _ => (),
         }
     }
-    Ok(sources)
+    held_back.map_or(Ok(sources), Err)
 }
 pub(super) fn intent_birth_rows(c: &Connection, record: &str, sources: &Sources) -> Result<String> {
     let mut rows = Vec::new();
@@ -750,7 +766,10 @@ pub(super) fn execution_at_revision(
     if !row.ledger || row.tombstoned {
         return Err(Error::forbidden());
     }
-    if row.record.expires_at.is_none_or(|v| v <= crate::now()) || row.record.cancel_requested {
+    if row.record.expires_at.is_none_or(|v| v <= crate::now())
+        || row.record.cancel_requested
+        || native_control::ending(c, &row.record.record_id)?
+    {
         return Err(Error::forbidden());
     }
     if row.initial_telephone {
@@ -847,6 +866,58 @@ pub(super) fn local_result(
 }
 
 /// Known departed slots are metadata, never substitute media grants.
+/// Whether the caller is a party of this consultation: a current member
+/// who reaches every member of the talk, and either the one who asked for it
+/// or the owner of its primary connection. The same conditions the admission
+/// of a return applies below, for the cases where no return can be admitted.
+fn returning_party(
+    c: &Connection,
+    actor: &Actor,
+    r: &TransitionRequest,
+    record: &str,
+) -> Result<bool> {
+    use crate::runtime_membership::topology::attempts::control;
+    let Some(parent) = control::parent(c, record)? else {
+        return Ok(false);
+    };
+    let asked = &parent.progress;
+    if asked.command != "session.consult"
+        || asked.conversation != r.conversation_id
+        || asked.session != r.session_id
+    {
+        return Ok(false);
+    }
+    let Some(admitted) = control::admission(c, record)? else {
+        return Ok(false);
+    };
+    let Ok(own) = crate::audience::member(c, &actor.identity_id, &r.conversation_id, true) else {
+        return Ok(false);
+    };
+    if admitted
+        .members
+        .values()
+        .any(|(identity, _)| !actor.permits_recipient(identity))
+        || admitted.members.get(&own.participant_id)
+            != Some(&(actor.identity_id.clone(), own.membership_epoch))
+    {
+        return Ok(false);
+    }
+    if actor.identity_id == asked.issuer {
+        return Ok(true);
+    }
+    let Some(pair) = super::private_execution::links::applied_lifetime(c, record, false)? else {
+        return Ok(false);
+    };
+    let selected: serde_json::Value =
+        serde_json::from_str(&pair.selection).map_err(|_| Error::storage())?;
+    Ok(selected["private"]
+        .as_array()
+        .and_then(|ports| ports.iter().find(|v| v["connection_id"] == pair.primary))
+        .and_then(|v| v["participant_id"].as_str())
+        .and_then(|participant| admitted.members.get(participant))
+        .is_some_and(|(identity, _)| identity == &actor.identity_id))
+}
+
 fn return_admission(
     c: &Connection,
     actor: &Actor,
@@ -861,7 +932,19 @@ fn return_admission(
     else {
         return Err(Error::forbidden());
     };
-    let target = super::native_returns::target(c, store, consultation_record_id)?;
+    let target = match super::native_returns::target(c, store, consultation_record_id) {
+        Ok(target) => target,
+        // That the talk is over, or was never applied, is its state: told
+        // to a party of the talk, and to nobody else who holds its record ID.
+        Err(state) if matches!(state.code.as_str(), "conflict" | "reconciliation-required") => {
+            return Err(if returning_party(c, actor, r, consultation_record_id)? {
+                state
+            } else {
+                Error::forbidden()
+            });
+        }
+        Err(refused) => return Err(refused),
+    };
     if target.conversation != r.conversation_id
         || target.session != r.session_id
         || r.connection_id.as_deref() != Some(target.primary.as_str())

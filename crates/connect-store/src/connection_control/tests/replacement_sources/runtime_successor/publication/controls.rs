@@ -182,6 +182,56 @@ async fn subscriptions_use_the_moved_peer_epoch_and_connection_generation() {
     assert_eq!(origin.successor_stream_revision(), Some(6));
 }
 
+/// The server refreshes a listener's subscription by itself when a publisher
+/// changes. A device that joined by a move keeps that after its own subscribe.
+#[tokio::test]
+async fn automatic_refresh_continues_on_a_device_that_joined_by_a_move() {
+    let mut s = scene();
+    let draft = Move::accepted(&mut s).await;
+    let writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    let store = &s.f.store;
+    assert!(
+        store.try_native_reconciliation_read(&origin).is_err(),
+        "a refresh needs an explicit subscription to continue"
+    );
+    let proof = grant(&s, &request(&s, Command::Subscribe))
+        .unwrap()
+        .unwrap();
+    let control = store.prepare_session_control(&proof).unwrap();
+    let mut slot = control.reserve(store, &proof).unwrap();
+    let issued = Attempt::begin(&writer, &control).await;
+    issued.dispatch(&mut slot, &control).unwrap();
+    let observed = SelectionObservation {
+        command_type: Command::Subscribe,
+        connection_id: s.connection.connection_id.clone(),
+        connection_generation: 2,
+        expected_revision: 5,
+        stream_revision: 5,
+        resources_changed: false,
+        stream_bindings: None,
+    };
+    let (row, mut receipt) = issued.finish(&observed, false).await;
+    slot.publish(&control, &mut receipt, &row).unwrap();
+    drop((slot, proof));
+
+    let source = store.try_native_reconciliation_read(&origin).unwrap();
+    assert_eq!(source.stream_revision(), 5);
+    store
+        .prepare_session_reconciliation(
+            &origin,
+            &source,
+            "refresh-after-move",
+            json!({"streams":[],"sources":[],"resources_changed":true}),
+        )
+        .unwrap();
+    origin.retire_runtime_successor();
+    assert!(store.try_native_reconciliation_read(&origin).is_err());
+}
+
 #[tokio::test]
 async fn readmission_of_the_same_publisher_cannot_reuse_the_original_selection_ceiling() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};

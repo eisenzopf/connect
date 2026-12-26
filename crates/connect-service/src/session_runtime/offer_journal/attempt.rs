@@ -52,6 +52,11 @@ impl Attempt {
             .map_err(|_| Error::forbidden())
     }
 
+    /// The device signal this attempt issued, once its receipt committed.
+    pub(super) fn issued_effect(&self) -> Option<durable::EffectKey> {
+        self.issued.get().map(|issued| issued.effect)
+    }
+
     pub(super) fn acknowledged(&self) -> bool {
         self.acknowledged.load(Ordering::Acquire)
     }

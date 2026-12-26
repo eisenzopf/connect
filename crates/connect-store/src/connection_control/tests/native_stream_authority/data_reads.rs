@@ -88,6 +88,38 @@ fn native_data_read_requires_one_begun_original_message_and_has_no_writer_effect
     assert_eq!(read.media().target().connection.participant_id, d.f.pids[1]);
     assert_eq!(d.f.count("native_data_writes"), before);
 }
+/// Withdrawing Data leaves the people connected. A message in delivery and
+/// the next one both stop, whoever lost the right.
+#[test]
+fn native_data_read_ends_when_data_is_withdrawn_while_both_people_stay_connected() {
+    for lost in ["session", "offer", "sender", "receiver"] {
+        let d = fixture(1, true);
+        let (_, proof) = d.begin();
+        drop(proof);
+        let read = d.fresh().unwrap();
+        assert!(read.current());
+        publish_session(&d.f, |r| match lost {
+            "session" => r.session.media.retain(|medium| medium != "data"),
+            "offer" => {
+                let offered = r.session.capabilities_offer.as_mut().unwrap();
+                offered.as_object_mut().unwrap().remove("data").unwrap();
+            }
+            person => {
+                let person = if person == "sender" {
+                    &d.source
+                } else {
+                    &d.target
+                };
+                let answer = accepted(r, person.participant_id());
+                answer.as_object_mut().unwrap().remove("data").unwrap();
+            }
+        });
+        assert!(!read.current(), "{lost}");
+        assert!(read.media().current(), "{lost} also ended the connection");
+        drop(read);
+        assert!(d.fresh().is_err(), "{lost}");
+    }
+}
 #[test]
 fn native_data_read_connection_creation_does_not_grant_subscription_permission() {
     let d = fixture(1, false);
@@ -167,7 +199,7 @@ fn native_data_read_current_target_permission_presence_and_data_floor_are_indepe
         match mode {
             0 => d.f.revoke_key(&d.f.keys[1]),
             2 => {
-                assert_eq!(d.f.change_fixture().execute("UPDATE session_presence_capabilities SET capabilities_json='{}' WHERE session_id='session' AND participant_id=?1",[&d.f.pids[1]]).unwrap(), 1);
+                publish_session(&d.f, |r| *accepted(r, &d.f.pids[1]) = json!({}));
             }
             _ => d.f.drop_operation(&d.f.keys[1], "history"),
         }

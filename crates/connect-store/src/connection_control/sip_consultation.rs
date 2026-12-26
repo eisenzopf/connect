@@ -389,6 +389,7 @@ impl Store {
         origin: &NativeConsultationOrigin,
         policy: InitialTelephonePolicy,
     ) -> Result<SipConsultationReservation> {
+        self.make_room_for_call(&origin.request.session_id)?;
         let _held = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
@@ -438,7 +439,7 @@ impl Store {
             .connection_id
             .as_deref()
             .ok_or_else(Error::forbidden)?;
-        if !unclaimed || super::private_consultation::private_partner(&tx, primary)?.is_some() {
+        if !unclaimed || super::private_consultation::open_partner(&tx, primary)?.is_some() {
             return Err(conflict());
         }
         if super::occupied_connections(&tx)? >= self.limits().connections {

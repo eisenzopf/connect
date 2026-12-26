@@ -37,6 +37,11 @@ impl Slots {
 }
 
 struct Program {
+    /// The device that a public native move replaced. Any source other than
+    /// this one and `peer` is not a matter of this programme.
+    replaced: Option<ConnectionId>,
+    /// The other people who came along with the new device.
+    others: Vec<Arc<Carried>>,
     sip: Option<super::sip_installed::RetainedProgramme>,
     principal: AuthenticatedPrincipal,
     owner: MediaOwner,
@@ -45,6 +50,58 @@ struct Program {
     outgoing: Vec<SelectedRtpPort>,
     epoch: Tracks,
     send: OnceLock<Tracks>,
+}
+
+/// One direction between the new device and somebody other than the retained
+/// person. The new device keeps it for both of them from the cut on, because
+/// the ordinary route begins only when the result of the move has been saved.
+struct Carried {
+    principal: AuthenticatedPrincipal,
+    receiver: MediaOwner,
+    source: MediaOwner,
+    edge: SelectedRtpEdge,
+    epoch: Arc<Direction>,
+    /// Set when the move is saved. This lease covers only the time before.
+    saved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Carried {
+    fn admits(
+        &self,
+        scope: &MediaScope<'_>,
+        source: &MediaSource,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> bool {
+        source.conversation == *self.source.member.conversation()
+            && source.session == *self.source.presence.session()
+            && source.participant == *self.source.member.participant()
+            && source.membership_epoch == self.source.member.epoch()
+            && source.connection == *self.source.connection.connection()
+            && source.connection_generation == self.source.connection.generation()
+            && self.edge.source.matches_source(source)
+            && self.edge.target.matches(transport, binding)
+            && scope.connection == self.receiver.connection.connection()
+            && scope.conversation == self.receiver.member.conversation()
+            && scope.session == self.receiver.presence.session()
+            && same_credential(scope.principal, &self.principal)
+            && !self.saved.load(Ordering::Acquire)
+            && self.epoch.current()
+    }
+}
+
+struct CarriedLease(Arc<Carried>);
+
+impl MediaAuthorityLease for CarriedLease {
+    fn authority(&self) -> &MediaOwner {
+        &self.0.receiver
+    }
+    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        Some(self.0.epoch.expires)
+    }
+    fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
+        Some(self.0.epoch.clone())
+    }
 }
 
 #[derive(Clone)]
@@ -199,6 +256,20 @@ impl PacketEpoch for Direction {
 }
 
 impl Program {
+    fn carried(
+        &self,
+        scope: &MediaScope<'_>,
+        source: &MediaSource,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        let other = self
+            .others
+            .iter()
+            .find(|other| other.admits(scope, source, transport, binding))?;
+        Some(Ok(Arc::new(CarriedLease(other.clone()))))
+    }
+
     fn unmapped_native_video(&self, scope: &MediaScope<'_>, transport: Transport) -> bool {
         let Some(send) = self.send.get() else {
             return false;
@@ -447,11 +518,38 @@ impl Routes {
                 {
                     return Some(camera());
                 }
+                if let (Some(replaced), MediaPurpose::Receive { source }) =
+                    (&program.replaced, &scope.purpose)
+                {
+                    if source.connection != *program.peer.connection.connection()
+                        && source.connection != *replaced
+                    {
+                        // The switch joined these two, or it had nothing to do
+                        // with them and their ordinary route decides.
+                        return program.carried(scope, source, transport, binding);
+                    }
+                }
                 Some(program.admit(scope, transport, binding))
             }
             Err(_) => Some(Err(StreamControlError::Authority)),
         }
     }
+    /// For somebody who hears the device that owns this programme. No answer
+    /// means that their ordinary route decides, never that they are refused.
+    pub(super) fn admit_other(
+        &self,
+        scope: &MediaScope<'_>,
+        source: &MediaSource,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        self.0
+            .snapshot()
+            .ok()?
+            .visible()?
+            .carried(scope, source, transport, binding)
+    }
+
     fn prepare(&self, program: Arc<Program>) -> ControlResult<()> {
         let mut slots = self.0.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => StreamControlError::MetadataBusy,

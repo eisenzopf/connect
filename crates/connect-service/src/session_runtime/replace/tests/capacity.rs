@@ -286,7 +286,7 @@ async fn a_fresh_submission_never_cancels_a_recovered_unknown_hold() {
     assert!(recovered_capacity(vec![entry.clone(), entry.clone()]).is_err());
     let owed = entry.kind.units();
     r.carriers
-        .install_capacity(recovered_capacity(vec![entry]).unwrap());
+        .install_capacity(recovered_capacity(vec![entry]).unwrap().ledger);
     assert_eq!(
         r.replacer
             .submit(r.slot, &grant(), submit("unknown", 60_000)),

@@ -20,6 +20,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 mod commands;
+#[cfg(test)]
+mod tests;
 #[path = "jobs.rs"]
 mod worker;
 pub(crate) use commands::{event, inbox, members, original, owner, saved, source_revision, stage};
@@ -118,6 +120,16 @@ pub(super) struct Row {
     audience: Vec<Address>,
     end: Option<Intent>,
     start_task: Option<String>,
+    /// The installation copy that accepted this call. Another copy of the
+    /// same state never dials or ends it, because the original may be on it.
+    /// Absent means unknown, so not this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_copy: Option<String>,
+    /// Nothing is held for this call. Either it was still queued when this
+    /// state was copied, so this copy never sent it, or a person released it.
+    /// What the original did with it is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    released: bool,
     #[serde(skip)]
     revision: i64,
     #[serde(skip)]
@@ -144,6 +156,8 @@ impl Row {
             credential: actor.credential_id.clone(),
             end: None,
             start_task: None,
+            installation_copy: Some(required(c)?.copy.clone()),
+            released: false,
             control: None,
             projection: None,
             revision: 0,
@@ -160,6 +174,24 @@ impl Row {
             self.call.state.as_str(),
             "ended" | "failed" | "cancelled" | "forbidden"
         )
+    }
+    /// What a release of this call is decided on. With a provider ID a read can
+    /// still settle the call.
+    fn copied(&self) -> connect_call_settlement::CopiedCall<'_> {
+        connect_call_settlement::CopiedCall {
+            accepted_by: self.installation_copy.as_deref(),
+            uncertain: self.call.state == "uncertain" && self.call.provider_id.is_none(),
+            released: self.released,
+        }
+    }
+    fn foreign(&self, copy: &str) -> bool {
+        self.installation_copy.as_deref() != Some(copy)
+    }
+    pub fn custody(&self) -> Option<connect_protocol::transitions::CallCustody> {
+        crate::copied_calls::shown(self.call.state == "uncertain", self.holds_conversation())
+    }
+    fn holds_conversation(&self) -> bool {
+        !self.terminal() && !self.released
     }
     fn pending(&self) -> Option<(u8, i64, String)> {
         if self.terminal() || matches!(self.call.state.as_str(), "starting" | "ending") {
@@ -199,6 +231,15 @@ struct Command {
     task: Option<crate::artifact_links::TaskLinkContext>,
     participant: (String, u64),
     outcome: Result<Call>,
+    /// Only for a release: who decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    released_by: Option<Releaser>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Releaser {
+    by: crate::copied_calls::Decider,
+    credential: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,10 +279,20 @@ struct Rows {
     // A process-local admission cannot survive restart. Its earlier durable
     // claim already prevents replay of an interrupted physical mutation.
     dispatched: HashMap<String, String>,
+    /// When a provider read last found a call live. One end of a call that
+    /// another copy accepted uses it up. Never durable.
+    live: HashMap<String, std::time::Instant>,
+    /// The end intent for which such a read was already requested, and when.
+    asked: HashMap<String, (String, std::time::Instant)>,
     active: HashMap<String, usize>,
 }
 pub(crate) struct Index {
     pub(crate) installation: String,
+    /// This installation copy, from the Store's authority manager.
+    copy: String,
+    /// This copy took the provider account over, so it may also end the calls
+    /// that another copy accepted, right after a read that finds them live.
+    takes_over: bool,
     pub(crate) sip: Arc<crate::sip_legs::journal::Index>,
     rows: RwLock<Rows>,
     work: tokio::sync::Notify,
@@ -272,6 +323,20 @@ impl Index {
         let mut out: Vec<_> = self.read()?.ingress.values().cloned().collect();
         out.sort_unstable_by(|a, b| a.route.cmp(&b.route));
         Ok(out)
+    }
+    pub(crate) fn unfinished_elsewhere(&self) -> Result<usize> {
+        let rows = self.read()?;
+        Ok(rows
+            .calls
+            .values()
+            .filter(|row| !row.terminal() && row.foreign(&self.copy))
+            .count())
+    }
+    fn decider(&self) -> crate::copied_calls::Decider {
+        crate::copied_calls::Decider {
+            copy: self.copy.clone(),
+            taken_over: self.takes_over,
+        }
     }
     pub(crate) fn busy(&self, cid: &str) -> Result<bool> {
         Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0 || self.sip.busy(cid)?)
@@ -348,6 +413,45 @@ impl Decision {
         })
     }
 }
+impl Decision {
+    /// A hold ends when this copy finds a call it never sent, or when a person
+    /// releases it. Such a release changes nothing else, and no hold returns.
+    fn keeps_or_ends_hold(&self, old: Option<&Row>, new: &Row) -> Result<bool> {
+        let command = self.command.as_ref();
+        if let Some(Command {
+            operation: Operation::CallRelease {
+                call_id, release, ..
+            },
+            released_by: Some(by),
+            task: None,
+            ..
+        }) = command
+        {
+            let Some(old) = old.filter(|old| *call_id == old.call.id) else {
+                return Ok(false);
+            };
+            crate::copied_calls::replay(&by.credential, &old.copied(), &by.by, release)?;
+            let released = Row {
+                released: true,
+                ..old.clone()
+            };
+            return Ok(!self.announce
+                && serde_json::to_vec(&released).map_err(err)?
+                    == serde_json::to_vec(new).map_err(err)?);
+        }
+        Ok(match (old.is_some_and(|r| r.released), new.released) {
+            (before, after) if before == after => true,
+            (false, true) => {
+                command.is_none()
+                    && new.call.state == "uncertain"
+                    && old.is_some_and(|r| r.call.state == "pending")
+            }
+            _ => false,
+        } && command.is_none_or(|c| {
+            c.released_by.is_none() && !matches!(c.operation, Operation::CallRelease { .. })
+        }))
+    }
+}
 impl Rows {
     fn validate(&self, d: &Decision) -> Result<()> {
         let head = self.heads.get(&d.name()?);
@@ -371,7 +475,9 @@ impl Rows {
                 || command.operation.conversation_id() != Some(d.scope.cid.as_str())
                 || !matches!(
                     command.operation,
-                    Operation::CallStart { .. } | Operation::CallEnd { .. }
+                    Operation::CallStart { .. }
+                        | Operation::CallEnd { .. }
+                        | Operation::CallRelease { .. }
                 )
                 || command.participant.1 == 0
             {
@@ -396,7 +502,8 @@ impl Rows {
                     || self.ingress.get(&i.route).is_some_and(|v| {
                         v.credential != i.credential
                             || v.phone != i.phone
-                            || v.since != i.since
+                            // Later only after a takeover.
+                            || v.since > i.since
                             || v.scope != i.scope
                             || v.scanned >= i.scanned
                     })
@@ -434,9 +541,13 @@ impl Rows {
                 {
                     return Err(conflict());
                 }
+                if !d.keeps_or_ends_hold(self.calls.get(&call.id), r)? {
+                    return Err(conflict());
+                }
                 if let Some(old) = self.calls.get(&call.id) {
                     if old.scope != r.scope
                         || old.start_task != r.start_task
+                        || old.installation_copy != r.installation_copy
                         || old.credential != r.credential
                         || old.audience != r.audience
                         || old.call.route_id != call.route_id
@@ -483,7 +594,7 @@ impl Rows {
                     if let Some(task) = old.pending() {
                         self.pending.remove(&task);
                     }
-                    if !old.terminal() {
+                    if old.holds_conversation() {
                         let count = self
                             .active
                             .get_mut(&old.scope.cid)
@@ -499,7 +610,7 @@ impl Rows {
                         }
                     }
                 }
-                if !row.terminal() {
+                if row.holds_conversation() {
                     *self.active.entry(row.scope.cid.clone()).or_default() += 1;
                 }
                 if let Some(i) = &row.end {
@@ -549,6 +660,8 @@ pub(crate) fn recover(
     c: &Connection,
     vault: &crate::protected_sdp::Vault,
     originals: &Originals,
+    copy: &str,
+    account_since: Option<i64>,
 ) -> Result<Arc<Index>> {
     let installation = c
         .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
@@ -556,7 +669,10 @@ pub(crate) fn recover(
         })
         .map_err(err)?;
     let mut rows = Rows::default();
-    let sip = Arc::new(crate::sip_legs::journal::Index::default());
+    let sip = Arc::new(crate::sip_legs::journal::Index::new(
+        copy,
+        account_since.is_some(),
+    ));
     let mut after = 0;
     // Provisioning may precede worker activation. Never infer the fate of an
     // ordinary in-flight call from an empty durable log.
@@ -595,8 +711,16 @@ pub(crate) fn recover(
             after = entry.seq;
         }
     }
+    // Calls that rang before this copy took the account are the original's.
+    let since = account_since.unwrap_or(0);
+    for ingress in rows.ingress.values_mut() {
+        ingress.since = ingress.since.max(since);
+        ingress.scanned = ingress.scanned.max(since.saturating_mul(1000));
+    }
     Ok(Arc::new(Index {
         installation,
+        copy: copy.into(),
+        takes_over: account_since.is_some(),
         sip,
         rows: RwLock::new(rows),
         work: Default::default(),

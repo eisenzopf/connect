@@ -224,7 +224,13 @@ impl Store {
                 )?;
                 let telephone = recovering(
                     "telephone",
-                    crate::voice::journal::recover(&c, sdp, &originals),
+                    crate::voice::journal::recover(
+                        &c,
+                        sdp,
+                        &originals,
+                        self.authority.state_identity(),
+                        self.authority.provider_account_since(),
+                    ),
                 )?;
                 let assistants =
                     recovering("assistants", crate::assistant_lifecycle::recover(&c, sdp))?;
@@ -232,6 +238,7 @@ impl Store {
                     "provider-voice",
                     crate::transitions::provider_sessions::journal::recover(&c, sdp),
                 )?;
+                voice.search_from(self.authority.provider_account_since().unwrap_or(0))?;
                 let releases = recovering(
                     "membership-releases",
                     crate::runtime_membership::releases::Index::recover(&c, sdp),
@@ -446,6 +453,7 @@ impl Store {
                 "handoffs",
                 crate::transitions::handoff_control::recover_batch(self, u32::MAX),
             )?;
+            recovering("unanswered-calls", self.free_unanswered_calls(None))?;
             recovering(
                 "artifact-cleanup",
                 self.purge_orphan_artifact_blobs(crate::STARTUP_BLOB_CLEANUP_LIMIT),

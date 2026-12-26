@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 pub(super) struct Session {
     historical: bool,
     consumed: std::collections::HashSet<String>,
+    // Ports that a confirmed handoff gave the call to.
+    seated: std::collections::HashSet<String>,
     // The newest started original wins, including uncertain submissions. Two
     // can share a second, so they order by their turn on the Session.
     cuts: HashMap<String, BTreeSet<(u64, String)>>,
@@ -21,6 +23,7 @@ pub(super) struct Audience {
     rank: (Option<u64>, u64),
     members: BTreeSet<String>,
     consultation: Option<String>,
+    incoming: Option<String>,
     selected: Vec<Value>,
     receivers: Value,
 }
@@ -66,6 +69,7 @@ impl Publication {
                 members,
                 selected: serde_json::from_str(&a.binding.selection).map_err(err)?,
                 receivers: plan["receivers"].take(),
+                incoming: plan["handoff"]["incoming"].as_str().map(str::to_owned),
                 consultation: request["payload_extensions"]["consultation_record_id"]
                     .as_str()
                     .map(str::to_owned),
@@ -112,6 +116,7 @@ impl Session {
                 if let Some(id) = &group.consultation {
                     self.consumed.insert(id.clone());
                 }
+                self.seated.extend(group.incoming.clone());
                 for id in &group.members {
                     if self
                         .audiences
@@ -244,6 +249,25 @@ pub(crate) fn session_pair(
     }))
 }
 
+/// Whether a confirmed handoff gave the call to this physical port. Accepting
+/// or starting one, or not knowing how it ended, seats nobody.
+pub(crate) fn seated(owner: &InstallationOwnership, session: &str, port: &str) -> Result<bool> {
+    crate::authority_facts::used_process_state();
+    let records = ledger(owner)?.records.read().map_err(err)?;
+    Ok(records
+        .sessions
+        .get(owner.runtime_epoch())
+        .and_then(|sessions| sessions.get(session))
+        .is_some_and(|group| group.seats(port)))
+}
+
+impl Session {
+    /// A call with handoffs from before this ledger cannot tell who has it now.
+    fn seats(&self, port: &str) -> bool {
+        !self.historical && self.seated.contains(port)
+    }
+}
+
 /// Whether the last completed handoff that seated `participant` on this line of
 /// devices left them observing. Being the retained party seats nobody.
 pub(crate) fn left_observing(
@@ -363,19 +387,165 @@ pub(crate) fn consumed(
     })
 }
 
-pub(crate) fn members(
+/// A handoff out of this consultation was submitted and nobody knows whether
+/// it took effect. Its pair may no longer be private.
+pub(crate) fn unclear(c: &Connection, runtime: &str, session: &str, record: &str) -> Result<bool> {
+    let found = read(c, runtime, session, |group, _, owner| {
+        let controls = ledger(owner)?.controls.read().map_err(err)?;
+        let started: BTreeSet<&String> = group.cuts.values().flatten().map(|(_, id)| id).collect();
+        for id in started {
+            if controls.state(id).ok_or_else(Error::storage)? != OperationState::Unknown {
+                continue;
+            }
+            let parent = controls.parent(id).ok_or_else(Error::storage)?;
+            if consulted(&parent.admission.intent)?.as_deref() == Some(record) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })?;
+    Ok(match found {
+        Lookup::Mounted(value) => value,
+        Lookup::Historical => c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n
+                  JOIN handoff_operations o ON o.record_id=n.operation_record_id
+                  WHERE n.started=1 AND o.state='unknown'
+                  AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",
+                [record],
+                |r| r.get(0),
+            )
+            .map_err(err)?,
+    })
+}
+
+/// The consultation that a signed handoff request ends.
+pub(super) fn consulted(request: &str) -> Result<Option<String>> {
+    let request: Value = serde_json::from_str(request).map_err(err)?;
+    Ok(request["payload_extensions"]["consultation_record_id"]
+        .as_str()
+        .map(str::to_owned))
+}
+
+/// Private consultations that a completed handoff ended while it kept this
+/// same physical remote. They no longer hold it. Any other one still does.
+pub(crate) fn ended_beside(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    retained: &str,
+) -> Result<Lookup<BTreeSet<String>>> {
+    let ends = read(c, runtime, session, |group, records, _| {
+        let mut ends = Vec::new();
+        for (record, audience) in &group.confirmed {
+            let Some(consultation) = &audience.consultation else {
+                continue;
+            };
+            let attempt = records.by_record.get(record).ok_or_else(Error::storage)?;
+            let plan: Value = serde_json::from_str(&attempt.binding.plan).map_err(err)?;
+            let port = plan["handoff"]["retained"].as_str();
+            if port.is_some()
+                && audience.selected.iter().any(|slot| {
+                    slot["connection_id"] == retained
+                        && slot["runtime_connection_id"].as_str() == port
+                })
+            {
+                ends.push((record.clone(), consultation.clone()));
+            }
+        }
+        Ok(ends)
+    })?;
+    let Lookup::Mounted(ends) = ends else {
+        return Ok(Lookup::Historical);
+    };
+    // The receipts have their own lock. Never read them under the ledger's.
+    let mut ended = BTreeSet::new();
+    if !ends.is_empty() {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        for (record, consultation) in ends {
+            if super::super::completed::completed(&owner, &record)? {
+                ended.insert(consultation);
+            }
+        }
+    }
+    Ok(Lookup::Mounted(ended))
+}
+
+/// Whether a completed handoff ended this private consultation by giving the
+/// call to exactly this physical candidate. Its private invitation is then
+/// spent: the candidate speaks in public by that handoff.
+pub(crate) fn admitted_from(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    consultation: &str,
+    candidate: &str,
+) -> Result<bool> {
+    let found = read(c, runtime, session, |group, records, _| {
+        for (record, audience) in &group.confirmed {
+            if audience.consultation.as_deref() != Some(consultation) {
+                continue;
+            }
+            let attempt = records.by_record.get(record).ok_or_else(Error::storage)?;
+            let plan: Value = serde_json::from_str(&attempt.binding.plan).map_err(err)?;
+            let port = plan["handoff"]["incoming"].as_str();
+            if port.is_some()
+                && audience.selected.iter().any(|slot| {
+                    slot["connection_id"] == candidate
+                        && slot["runtime_connection_id"].as_str() == port
+                })
+            {
+                return Ok(Some(record.clone()));
+            }
+        }
+        Ok(None)
+    })?;
+    let Lookup::Mounted(Some(record)) = found else {
+        return Ok(false);
+    };
+    // The receipts have their own lock. Never read them under the ledger's.
+    Ok(super::super::completed::settled(c, &record)?
+        .is_some_and(|decision| decision.admitted_first(session, candidate)))
+}
+
+/// The handoff whose audience this port last belonged to, and its members.
+pub(crate) fn last_audience(
     c: &Connection,
     runtime: &str,
     session: &str,
     source: &str,
-) -> Result<Lookup<BTreeSet<String>>> {
+) -> Result<Lookup<Option<(String, BTreeSet<String>)>>> {
     read(c, runtime, session, |group, _, _| {
-        Ok(group
-            .audiences
-            .get(source)
-            .map(|g| g.members.clone())
-            .unwrap_or_default())
+        let Some(last) = group.audiences.get(source) else {
+            return Ok(None);
+        };
+        let (record, _) = group
+            .confirmed
+            .iter()
+            .find(|(_, audience)| Arc::ptr_eq(audience, last))
+            .ok_or_else(Error::storage)?;
+        Ok(Some((record.clone(), last.members.clone())))
     })
+}
+
+/// Whether a later recorded handoff put this port into its own audience. What
+/// the earlier one allowed it to send or hear is then over, for whoever that
+/// later one left behind as well.
+pub(crate) fn superseded(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    record: &str,
+    port: &str,
+) -> Result<bool> {
+    let found = read(c, runtime, session, |group, _, _| {
+        let own = group.confirmed.get(record);
+        let last = group.audiences.get(port);
+        Ok(own
+            .zip(last)
+            .is_some_and(|(own, last)| own.rank < last.rank))
+    })?;
+    Ok(matches!(found, Lookup::Mounted(true)))
 }
 
 pub(crate) struct Cut {
@@ -428,6 +598,7 @@ mod tests {
                 .map(str::to_owned)
                 .collect(),
             consultation: None,
+            incoming: None,
             selected: ["observer", "incoming", "retained", "sibling"]
                 .into_iter()
                 .map(|id| serde_json::json!({"runtime_connection_id":id}))
@@ -487,6 +658,7 @@ mod tests {
                     rank: (Some(revision), turn),
                     members: BTreeSet::from(["shared".into(), record.into()]),
                     consultation: (record == "a").then(|| "old".into()),
+                    incoming: (record == "a").then(|| "new".into()),
                     selected: vec![],
                     receivers: Value::Null,
                 })),
@@ -499,8 +671,11 @@ mod tests {
         assert_eq!(s.audiences["z"].rank, (Some(7), 3));
         assert!(s.consumed.contains("old"));
         assert!(!s.consumed.contains("other"));
+        assert_eq!(s.seated, ["new".to_owned()].into());
         assert!(!s.historical);
+        assert!(s.seats("new") && !s.seats("shared"));
         s.publish("legacy", Publication::Historical);
         assert!(s.historical);
+        assert!(!s.seats("new"), "older handoffs are not in this ledger");
     }
 }

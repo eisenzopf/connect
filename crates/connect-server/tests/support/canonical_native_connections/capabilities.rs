@@ -106,7 +106,12 @@ pub(super) async fn barrier_without_advertisement(client: &mut CanonicalClient) 
         assert!(
             matches!(
                 frame.kind(),
-                "connection.ready" | "stream.opened" | "stream.closed" | "connection.quality"
+                "connection.ready"
+                    | "stream.opened"
+                    | "stream.closed"
+                    | "connection.quality"
+                    // The consultant joined the public call before the talk.
+                    | "session.participant.joined"
             ),
             "unexpected publication: {:?}",
             frame.original()

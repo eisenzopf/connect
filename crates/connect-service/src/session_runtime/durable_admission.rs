@@ -194,8 +194,13 @@ impl DurableBinding {
         record: &AcceptRecord,
         row: &durable::OperationRecord,
     ) -> Result<Accept, DurableError> {
-        record_of(row, &record.key, &self.record_id(row.op))
-            .map(Accept::Replay)
-            .map_err(error)
+        record_of(
+            row,
+            &record.key,
+            &self.record_id(row.op),
+            self.durable.ids(),
+        )
+        .map(Accept::Replay)
+        .map_err(error)
     }
 }

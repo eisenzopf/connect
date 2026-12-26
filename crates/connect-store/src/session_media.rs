@@ -115,6 +115,11 @@ pub trait RuntimeSessionMedia: Send + Sync {
     fn connected(&self, sid: &str, flow: RuntimeTelephoneFlow) -> Result<()>;
     fn retired(&self, sid: &str, runtime_connection_id: &str, generation: u64);
     fn joined(&self, sid: &str, pid: &str, epoch: u64) -> bool;
+    /// Everybody whom the live Session connects in public, with their
+    /// membership epoch. The Session answers from its own state each time.
+    fn connected_in_public(&self, _sid: &str) -> Vec<(String, u64)> {
+        Vec::new()
+    }
 }
 
 impl Store {

@@ -33,6 +33,7 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
         problem: None,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     };
     let wait = || AuthorityWait::new(Duration::from_secs(1));
@@ -71,6 +72,7 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
             target_operation_id: record.operation_id.clone(),
             outcome: connect_protocol::transitions::ReconcileOutcome::Completed,
             evidence_id: "fact".into(),
+            release: None,
         },
     ] {
         let claim = PeerOperationClaim {

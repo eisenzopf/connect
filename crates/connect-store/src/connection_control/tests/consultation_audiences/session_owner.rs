@@ -2,6 +2,7 @@
 //! The receipts model adapter observations and make no physical-media claim.
 use super::*;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
+mod session_held;
 mod successive;
 
 fn start_session(f: &Fixture, session: &str) {
@@ -116,10 +117,7 @@ fn private_scene(
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     f.retire_offer(&sources[2]);
     (
         origin.record_id().into(),

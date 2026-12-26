@@ -103,6 +103,7 @@ pub struct InstallationOwnership {
     pub(crate) private_executions: OnceLock<Arc<crate::transitions::private_execution::Index>>,
     pub(crate) session_grace_seconds: std::sync::atomic::AtomicU32,
     pub(crate) replacement_admission: OnceLock<Arc<dyn crate::RuntimeReplacementAdmission>>,
+    pub(crate) consultation_owner: OnceLock<Arc<dyn crate::ConsultationOwner>>,
     pub(crate) session_media: OnceLock<Weak<dyn crate::RuntimeSessionMedia>>,
     pub(crate) session_offers: crate::peer_authority::SessionOffers,
     // Shared by joined Store handles. Replacement ownership starts a fresh
@@ -217,6 +218,7 @@ impl InstallationOwnership {
             private_executions: OnceLock::new(),
             session_grace_seconds: std::sync::atomic::AtomicU32::new(30),
             replacement_admission: Default::default(),
+            consultation_owner: Default::default(),
             session_media: Default::default(),
             session_offers: Default::default(),
             observation_contracts: Default::default(),
@@ -952,7 +954,11 @@ impl Store {
         if let Some(owner) = &owner {
             self.ensure_authority_projection(&connection, owner)?;
         }
-        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
+        let facts = crate::authority_facts::Interval::writer(
+            &connection,
+            owner.as_ref(),
+            &self.authority_writer_boundary,
+        );
         Ok(ConnectionGuard {
             _facts: facts,
             writer,
@@ -997,7 +1003,11 @@ impl Store {
         if let Some(owner) = &owner {
             self.ensure_authority_projection(&connection, owner)?;
         }
-        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
+        let facts = crate::authority_facts::Interval::writer(
+            &connection,
+            owner.as_ref(),
+            &self.authority_writer_boundary,
+        );
         Ok(ConnectionGuard {
             _facts: facts,
             writer,

@@ -538,6 +538,7 @@ impl State {
                     problem: failed,
                     effects: Vec::new(),
                     causal_event_ids: Vec::new(),
+                    custody: None,
                     events_omitted: 0,
                 };
                 let mut cmd = Command {

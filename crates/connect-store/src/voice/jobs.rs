@@ -8,6 +8,9 @@ impl Row {
         let now = crate::now();
         let (credential, permission, deadline) = if end {
             let intent = self.end.as_ref().ok_or_else(Error::forbidden)?;
+            if !required(c)?.may_end(self) {
+                return Err(Error::forbidden());
+            }
             let index = crate::tasks::effect_journal::installed(c).ok_or_else(unavailable)?;
             let effect = index.end("call_end", &self.call.id, &intent.request)?;
             let until = match effect {
@@ -93,7 +96,59 @@ impl Row {
         }
     }
 }
+/// What an end of a call that another copy accepted needs first.
+enum Read {
+    Live,
+    Request,
+    Awaited,
+}
 impl Index {
+    /// The copy that accepted a call may end it. So may the copy that took
+    /// over the provider account, for a call that the provider knows.
+    pub(in crate::voice) fn may_end(&self, row: &Row) -> bool {
+        !row.foreign(&self.copy) || (self.takes_over && row.call.provider_id.is_some())
+    }
+    /// The recorded state can be the original's from before the backup, so it
+    /// proves nothing. Ask once for each end request. A failed read leaves the
+    /// request waiting for the next reconciliation.
+    fn read_before_end(&self, task: &Schedule, row: &Row) -> Result<Read> {
+        let mut rows = self.rows.write().map_err(err)?;
+        let intent = row.end.as_ref().ok_or_else(Error::storage)?.id.clone();
+        let live = rows.live.remove(&row.call.id);
+        let asked = rows
+            .asked
+            .get(&row.call.id)
+            .filter(|(id, _)| *id == intent)
+            .map(|(_, at)| *at);
+        if let (Some(read), Some(asked)) = (live, asked) {
+            if crate::proves_live(read, asked) {
+                return Ok(Read::Live);
+            }
+        }
+        rows.pending.remove(task);
+        if asked.is_some() {
+            return Ok(Read::Awaited);
+        }
+        let now = std::time::Instant::now();
+        rows.asked.insert(row.call.id.clone(), (intent, now));
+        Ok(Read::Request)
+    }
+    /// A provider read started at `at` found the call live.
+    pub(in crate::voice) fn seen_live(&self, id: &str, at: std::time::Instant) -> Result<()> {
+        let mut rows = self.rows.write().map_err(err)?;
+        let Some(row) = rows.calls.get(id) else {
+            return Ok(());
+        };
+        if row.terminal() || !row.foreign(&self.copy) {
+            return Ok(());
+        }
+        let end = row.pending();
+        rows.live.insert(id.into(), at);
+        if end.is_some_and(|task| rows.pending.insert(task)) {
+            self.work.notify_one();
+        }
+        Ok(())
+    }
     pub(in crate::voice) fn admit(&self, job: &VoiceJob) -> Result<bool> {
         let mut rows = self.rows.write().map_err(err)?;
         let row = rows.calls.get(&job.call.id).ok_or_else(Error::forbidden)?;
@@ -220,6 +275,7 @@ impl Index {
         control: Option<String>,
         projection: Projection,
     ) -> Result<()> {
+        store.require_provider_account()?;
         let mut row = Row::new(&tx, actor, call)?;
         row.control = control;
         row.projection = Some(projection);
@@ -298,7 +354,9 @@ impl Store {
             .collect();
         for (id, cid) in calls {
             let row = index.row(&id)?;
-            if matches!(row.call.state.as_str(), "starting" | "ending") {
+            // A call queued in another copy is not sent here, so it holds nothing.
+            let unsent = row.call.state == "pending" && row.foreign(&index.copy);
+            if unsent || matches!(row.call.state.as_str(), "starting" | "ending") {
                 let held = self.runtime_conversation_authority(|_| Ok(vec![cid.clone()]))?;
                 let mut c = self.connection_with_authority(&held)?;
                 let tx = c
@@ -310,6 +368,7 @@ impl Store {
                     return Err(conflict());
                 }
                 current.call.state = "uncertain".into();
+                current.released |= unsent;
                 current.observe_end();
                 index.save(self, tx, current, true, i64::MAX)?;
             }
@@ -353,6 +412,27 @@ impl Store {
             VoiceAction::Poll
         } else {
             let end = task.0 == 0;
+            if !end && row.foreign(&index.copy) {
+                row.call.state = "uncertain".into();
+                row.released = true;
+                index.save(self, tx, row, true, i64::MAX)?;
+                return Ok(None);
+            }
+            if end && row.foreign(&index.copy) && index.may_end(&row) {
+                match index.read_before_end(&task, &row)? {
+                    Read::Live => (),
+                    Read::Request => {
+                        return Ok(Some(VoiceJob {
+                            call: row.call,
+                            route: r,
+                            action: VoiceAction::Poll,
+                            control_url: row.control,
+                            end_intent_id: None,
+                        }))
+                    }
+                    Read::Awaited => return Ok(None),
+                }
+            }
             let Some(deadline) = crate::media_end::permitted(row.allowed(&tx, &r, end))? else {
                 if end {
                     row.end.as_mut().ok_or_else(Error::storage)?.status = Status::Blocked;
@@ -414,6 +494,10 @@ impl Store {
     #[cfg(feature = "test-support")]
     pub fn voice_claims(&self) -> Result<usize> {
         Ok(self.telephone()?.read()?.committed_claims)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn telephone_holds_for_test(&self, conversation: &str) -> Result<bool> {
+        self.telephone()?.busy(conversation)
     }
     #[cfg(feature = "test-support")]
     pub fn voice_calls_for_test(&self) -> Result<Vec<Call>> {

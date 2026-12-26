@@ -10,6 +10,9 @@ pub(crate) enum Visibility {
     Cancel(Source),
     Relay(Source),
     Lifecycle(Arc<Published>),
+    /// The server gives the call back after a private consultation. Only the
+    /// agent of that consultation is told so.
+    Returning(Member),
 }
 
 impl Visibility {
@@ -25,6 +28,7 @@ impl Visibility {
                     && matches!(s.resolved().as_deref(), Some(Resolution::Decided(_)))
             }
             Self::Lifecycle(event) => event.members.iter().any(|m| m.identity == recipient),
+            Self::Returning(agent) => agent.identity == recipient,
         }
     }
     /// The members whose current membership one recipient's frame depends on.
@@ -42,6 +46,7 @@ impl Visibility {
                 .filter(|m| m.identity == recipient)
                 .cloned()
                 .collect(),
+            Self::Returning(agent) => vec![agent.clone()],
         }
     }
     fn members(&self) -> Vec<Member> {
@@ -56,6 +61,7 @@ impl Visibility {
                 members
             }
             Self::Lifecycle(event) => event.members.clone(),
+            Self::Returning(agent) => vec![agent.clone()],
         }
     }
 }
@@ -120,6 +126,7 @@ impl Read {
             && e.visibility.valid(&e.recipient)
             && match &e.visibility {
                 Visibility::Lifecycle(event) => owner.current_event(event),
+                Visibility::Returning(_) => true,
                 Visibility::Invite(s) | Visibility::Relay(s) | Visibility::Cancel(s) => {
                     s.owner.strong_count() != 0
                 }
@@ -146,6 +153,10 @@ impl Read {
                     || actor.permits("session.reject")
             }
             Visibility::Lifecycle(_) => actor.permits("session_get"),
+            // Whoever may start a private consultation may know that it ends.
+            Visibility::Returning(_) => {
+                actor.permits("session.consult") || actor.permits("session_get")
+            }
         };
         permitted
             && e.visibility
@@ -157,6 +168,19 @@ impl Read {
 }
 
 impl DeliveryIndex {
+    /// The agent of a private consultation, if they are still the same member
+    /// of this Session's conversation.
+    pub(crate) fn consulting_agent(
+        &self,
+        session: &str,
+        participant: &str,
+        epoch: u64,
+    ) -> Option<Member> {
+        let directory = self.directory(session)?;
+        directory.active_member(participant).ok()?;
+        let member = directory.member(participant).ok()?;
+        (member.participant == participant && member.epoch == epoch).then(|| member.clone())
+    }
     pub(crate) fn flight(
         self: &Arc<Self>,
         recipient: &str,

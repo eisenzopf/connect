@@ -15,6 +15,7 @@ test-support = ["connect-store/test-support", "rvoip-core/test-support", "rvoip-
 
 [dependencies]
 connect-orchestration = { path = "../connect-orchestration" }
+connect-call-settlement = { path = "../connect-call-settlement" }
 connect-session-runtime = { path = "../connect-session-runtime", features = ["store-projection"] }
 connect-media = { path = "../connect-media" }
 connect-durable.workspace = true

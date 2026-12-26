@@ -362,6 +362,60 @@ async fn incoming_decisions_never_escape_as_deliveries_or_cross_provider_groups(
     }
 }
 
+#[tokio::test]
+async fn dials_that_nobody_answered_are_freed_by_one_append() {
+    use connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION;
+    use sha2::{Digest, Sha256};
+    let path = db("freed-dials");
+    let durable = Durable::open(&path, config()).unwrap();
+    let _fx = fixture(&durable).await;
+    let mut db = Connection::open(&path).unwrap();
+    let freed = |call: i64| {
+        let mut fact = movement(&format!("private_exec_sip_{call}_5"));
+        fact.session_k = None;
+        fact.subject_kind = SUBJECT_PRIVATE_CONSULTATION;
+        fact.subject_k = call;
+        fact.revision = Some(5);
+        fact.deliveries.truncate(1);
+        fact.deliveries[0].recipient_k = fact.actor_k;
+        sealed(&mut fact, br#"{"sip":{"action":{"free":{}}}}"#);
+        fact
+    };
+    fn sealed(fact: &mut Fact, body: &[u8]) {
+        fact.body = body.to_vec();
+        let Phase::Immediate { digest, .. } = &mut fact.phase else {
+            panic!()
+        };
+        *digest = Sha256::digest(body).into();
+    }
+    for flaw in 0..6 {
+        let mut group = vec![freed(11), freed(12), freed(13)];
+        match flaw {
+            0 => group[1].tenant_k += 1,
+            1 => group[1].subject_k = 11,
+            // Nothing but this decision may cross rooms.
+            2 => sealed(&mut group[1], br#"{"sip":{"action":{"release":{}}}}"#),
+            3 => group[1].revision = Some(1),
+            4 => group[1].deliveries.clear(),
+            _ => group[1].session_k = Some(1),
+        }
+        let tx = connect_durable::MovementTransaction::new(
+            db.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        assert!(
+            durable.append_application_group(&tx, &group).is_err(),
+            "{flaw}"
+        );
+    }
+    let tx = connect_durable::MovementTransaction::new(
+        db.transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap(),
+    );
+    let group = [freed(11), freed(12), freed(13)];
+    durable.append_application_group(&tx, &group).unwrap();
+}
+
 /// A two-statement trace alone cannot see a SELECT nested in the facts
 /// INSERT. Refuse those reads at prepare time on both actual writers.
 fn reject_legacy_reads(c: &Connection, armed: std::sync::Arc<std::sync::atomic::AtomicBool>) {

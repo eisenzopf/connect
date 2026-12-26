@@ -10,7 +10,8 @@ pub(crate) struct NativeAudioPeer {
     pub(super) handle: u16,
     pub(super) stream_revision: u64,
     sequence: u32,
-    clock: tokio::time::Instant,
+    started: tokio::time::Instant,
+    clock: crate::audio_clock::AudioClock,
     pub(crate) scope: CommandScope,
 }
 impl NativeAudioPeer {
@@ -26,7 +27,8 @@ impl NativeAudioPeer {
             handle: 7,
             stream_revision: 4,
             sequence: 0,
-            clock: tokio::time::Instant::now(),
+            started: tokio::time::Instant::now(),
+            clock: Default::default(),
             scope,
         }
     }
@@ -62,7 +64,7 @@ impl NativeAudioPeer {
                 payload: bytes.to_vec().into(),
                 payload_type: 0,
                 sequence_number: self.sequence as u16,
-                timestamp: ((self.clock.elapsed().as_millis() / 20) * 160) as u32,
+                timestamp: self.clock.stamp(self.started.elapsed()),
                 ssrc: 0x6370_7601,
             },
         })
@@ -304,6 +306,29 @@ impl CanonicalClient {
             context_record: context_record.into(),
         })
     }
+    /// The next frame of this audio offer: a reply to it, or the server's own
+    /// offer for the same operation and Connection. Everything else is news for
+    /// the application, such as the answer to an invitation. It stays readable
+    /// and cannot prolong the wait.
+    async fn receive_audio_reply(&mut self, id: &str, scope: &CommandScope) -> Result<Envelope> {
+        let deadline = tokio::time::Instant::now() + self.deadline;
+        loop {
+            let frame = tokio::time::timeout_at(deadline, self.receive_wire())
+                .await
+                .map_err(|_| ClientError::Timeout)??;
+            if matches!(frame.kind(), "auth.bye" | "identity.assurance-changed") {
+                self.queue_event(frame)?;
+                return Err(ClientError::Transport);
+            }
+            let callback = frame.kind() == "connection.offer"
+                && frame.scope(Scope::Operation) == scope.operation_id.as_deref()
+                && frame.scope(Scope::Connection) == scope.connection_id.as_deref();
+            if callback || super::exchange::reply_to(&frame) == Some(id) {
+                return Ok(frame);
+            }
+            self.queue_event(frame)?;
+        }
+    }
     pub(crate) async fn prepare_owned_native_audio(
         mut self,
         scope: CommandScope,
@@ -341,7 +366,7 @@ impl CanonicalClient {
         let mut handle = None;
         let mut prepared_setup = None;
         loop {
-            let response = self.receive().await?;
+            let response = self.receive_audio_reply(&id, &scope).await?;
             for (key, expected) in [
                 ("cid", scope.conversation_id.as_deref()),
                 ("sid", scope.session_id.as_deref()),
@@ -471,7 +496,8 @@ impl CanonicalClient {
                             .filter(|r| *r > 0)
                             .ok_or(ClientError::Protocol)?,
                         sequence: 0,
-                        clock: tokio::time::Instant::now(),
+                        started: tokio::time::Instant::now(),
+                        clock: Default::default(),
                         scope,
                     },
                     policy_record,
@@ -645,7 +671,8 @@ mod clock_read_tests {
                 handle: 7,
                 stream_revision: 1,
                 sequence: 0,
-                clock: tokio::time::Instant::now(),
+                started: tokio::time::Instant::now(),
+                clock: Default::default(),
                 scope: CommandScope::default(),
             },
             server,

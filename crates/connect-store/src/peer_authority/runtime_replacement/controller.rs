@@ -145,9 +145,9 @@ impl<'a> Subject<'a> {
             (Self::SessionEnd(r), PeerCommand::Operation(_) | PeerCommand::SessionControl(_)) => {
                 r.scopes().map(Some)
             }
-            (Self::Original(r), PeerCommand::Operation(claim)) if r.target.is_none() => r
-                .scopes(r.operation(claim)? == "operation.cancel")
-                .map(Some),
+            (Self::Original(r), PeerCommand::Operation(claim)) if r.target.is_none() => {
+                r.scopes(r.operation(claim)? != "operation.get").map(Some)
+            }
             (Self::Original(r), PeerCommand::Transition(_)) if r.target.is_none() => {
                 r.scopes(false).map(Some)
             }

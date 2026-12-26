@@ -83,7 +83,7 @@ impl Handoffs {
                     durable: request.durable,
                     successor_may_receive: request.successor_may_receive,
                 },
-                linked.as_ref(),
+                linked.as_ref().map(|id| (id, request.private_audio_heard)),
             )
             .map_err(HandoffError::Move)?;
         let effects = match admitted {

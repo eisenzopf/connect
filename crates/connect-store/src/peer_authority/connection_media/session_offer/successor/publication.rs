@@ -190,6 +190,9 @@ impl NativeMediaOrigin {
                 )
                 .map_err(|_| Error::forbidden())?;
             active
+                .streams()?
+                .confirm(receipt.native_activation.stream_revision);
+            active
                 .phase
                 .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
                 .map_err(|_| Error::forbidden())?;
@@ -207,6 +210,7 @@ impl NativeMediaOrigin {
                 &next.connection,
                 from,
                 from + 1,
+                &[],
             );
         }
         active.phase_changed.notify(usize::MAX);

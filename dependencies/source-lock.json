@@ -4241,9 +4241,63 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-invite-expires.patch",
+      "sha256": "08a288e0d8ad11e97501f07148329681a5ad043c8346284c78b4b9021517199f",
+      "source": "Let the submission policy state how long an initial INVITE may ring. Write the time still left as one Expires header before signing, on the first request and on each authenticated or session-timer retry."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-dtmf-source-lock-release.patch",
+      "sha256": "e942705304bffa0f0d6b4b6b623c73df149ff87ad646eb37d5875c3bae030f02",
+      "source": "Give the confirmed revision that signal writes check its own release-recording lock beside NativeFlow.state, whose packet path stays unchanged. A refused signal write waits for the refusing lock's own release or its deadline and never counts as a pass."
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-webrtc-first-media-flow.patch",
       "sha256": "e00c81050decc2e934a132d7d163d88b7ddcbe5c44c81f516b4fdf1c32565120",
       "source": "Observe the first real packets a WebRTC connection's activated ports carried in each negotiated direction, so its owner can record public flow. SDP, transport state and peer reports never count."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-uneven-source-stamps.patch",
+      "sha256": "4e27cd24aad454fce67a36a69ddb9ab98c33646d738120005950544c0b5dd6fa",
+      "source": "Keep decoded original frames when a sender's RTP stamps are uneven by less than a quantum or repeat. Give each repeated stamp its own output stamp and go on in whole quanta until the source has caught up. Jumps beyond 200 ms or before the previous packet still start a new programme."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-end.patch",
+      "sha256": "1bfdb9307f580ad3a77f3bd90b69cc400ddbf274735e031460d1a3e70d36d8cd",
+      "source": "End a phone call for a session refresh only when the other side says that it is gone, is silent twice, or the agreed interval ends (RFC 4028 section 10). Repeat a refused refresh instead of hanging up. A deadline that wakes late after a standstill of the process ends nothing."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-headers.patch",
+      "sha256": "959b4712a3a5ef38dca76eee3b2316bd4a64eb7f206378641f5fe463b3864dd2",
+      "source": "Send Session-Expires once in a session refresh by re-INVITE. A caller that also offers session timers added it twice, so the request was refused before it left."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-timer-refresher.patch",
+      "sha256": "9a95d10ec6769e822ac2618807932be78209b291fba213ff6aef1690753407b0",
+      "source": "Run no session timer when the caller offered none and the 2xx names no refresher (RFC 4028 section 9)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-audience-member-change-release.patch",
+      "sha256": "ddd2056a954ebbec0b2d9cf9de87b4a269f0c41856d034f2dc2207daf4a1607e",
+      "source": "Report an audience switch that meets another change to a member's connection as busy, with the release of that member's permit as the event to wait for. Nothing has changed at that point, so the same plan may be tried again. Adds a test-only hold of one member's permit."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-consultation-outlives-held-remote.patch",
+      "sha256": "1b565f127a620af7d9108e27adcecbab550a6ad6cd9a2f499bc54f2c492b6e3e",
+      "source": "Watch only the two private members while a consultation waits for its first sound. The held customer takes no part in that audio, so their departure must not hide the end of a private member."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-operation-limit-after-standstill.patch",
+      "sha256": "61db908d3a77b1a10dbd2fc521b4e18e733626768dae6bab07113415159703f9",
+      "source": "Give a SIP operation its time once more when its limit woke at least half a second late, because the process stood still. The second limit is hard."
     },
     {
       "target": "rvoip",
@@ -4259,9 +4313,135 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-detach-session-connection.patch",
+      "sha256": "cf75f6f48710543ec35b99cbba5fcbac73bcdc1fe3e5cac95fa368ef315a2d69",
+      "source": "Let the application take one connection out of its Session's audio at once, before the adapter has closed it. An unreachable phone needs seconds to confirm its BYE, and no plan over the remaining connections may wait for that. The application still ends the connection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-next-route.patch",
+      "sha256": "40beb8782ac95fab50a03f00c17363d1b5cdde19aa5712d335e4b529a8ef0992",
+      "source": "Let the application wait for the next live route of one Identity. A notice that found nobody connected is then sent when a client is back, without asking on a timer."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-survives-departures.patch",
+      "sha256": "d956d1abfb145727337621bac9cab4f27e8a8281ae0a1b3929f3535915171f2e",
+      "source": "Keep a prepared device replacement valid when only other connections ended since. Still refuse any other participant change, and the loss of the source, the retained peer or the target."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-listen-only-audio-preparation.patch",
+      "sha256": "ae1e4414a41692d2ff2dbe7d072e11a3f725561a4da77d2fd4d7286a1a40ea9e",
+      "source": "Prepare no audio of a saved source whose current role only listens. The policy states that role as a fact with its generation; every refusal still stops the preparation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-carries-exact-audio.patch",
+      "sha256": "7bd859c2fcecf329b9386890b61c7a09cf9836c913350110d572999b67001538",
+      "source": "Name each audio direction a device replacement would give the new device, and let the policy owner carry an exact subset of them. A direction left out is removed with the old device at the switch, and the outcome names the ones that moved."
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-readmitted-appearance.patch",
       "sha256": "2d104b533e4065e37671fd65ac845df3b01aaa624710168153ad74c8909f3fa3",
       "source": "Let somebody who was removed and admitted again join a running Session. The appearance of the earlier membership could never be current again and refused every new connection with OwnerMismatch. Once its last connection has ended, an admission under the newer membership starts a new appearance; role and everything else of the old one is dropped."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-remote-target.patch",
+      "sha256": "810a2d701e9b1644d642d88dd27c139705a079eae6a51939b62861e62a767930",
+      "source": "Send every request inside a dialog to the Contact and route set of the peer (RFC 3261 section 12.2.1.1). Only a re-INVITE did; UPDATE, INFO and BYE used the dialled address as Request-URI. A PRACK follows its reliable provisional response (RFC 3262 section 4)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-target-refresh.patch",
+      "sha256": "b5a0db43d1d4c76aede84a8de64103c20fd5c2cf87ab9a17c1470ef3d9b13eef",
+      "source": "Move the remote target when a re-INVITE or UPDATE of the peer is accepted, or when the peer accepts our UPDATE (RFC 3261 section 12.2, RFC 3311 section 5.1)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-peer-policy.patch",
+      "sha256": "434f4754c90d5001143e6da9a91c4f2473a7f48581fde1137b61d16cde3e5bc4",
+      "source": "Let the application limit the addresses a dialog talks to: the dialled one and networks it lists. A peer that names another address in Contact or Record-Route is refused, and a request from another address gets 403. Without a policy nothing changes."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-interval.patch",
+      "sha256": "f90f48881542c8b070101766341702113706fe89b719ce4cde3bbf8a8aa3ad4e",
+      "source": "Repeat a session refresh once with the interval that a 422 demands (RFC 4028 section 7.4) instead of waiting for the session to run out."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-media-peers.patch",
+      "sha256": "782319996efa8ea17217c86948c1b487f2945f52738ea3a612de1ebaa8e9c19e",
+      "source": "Hold the media addresses in an SDP to the dialog's peer policy: an internal, own or multicast address counts only if the dialog may talk to it. An offer that names another one gets 488, a dial answered with one ends, and a running call keeps its old media."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-hold-without-address.patch",
+      "sha256": "8b6cc288bcf93b4e6117fc1f7b4636bf529ef6ae5c23acf6875cf5d0e628f190",
+      "source": "Accept a hold with the address 0.0.0.0 (RFC 3264 section 8.4). It got no answer, because an RTCP address was derived from it. Now the known peer stays and nothing is sent."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-media-text.patch",
+      "sha256": "b70b616bec4a021e0508c73c7bebf0fbb77200b99a4dc14d92952c55f9b30d70",
+      "source": "Judge the SDP of a peer as the text that is handed on, with wrong bytes replaced, and refuse a body that can't be read as an SDP. A wrong byte hid the media addresses from the check while the media negotiation still read them. Lines with an address that stand out of place count too."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-caller-source.patch",
+      "sha256": "8bca7758c49b92890e5116732a2752bfbd3b50b6503bbec1f3d1c68333cf5d6e",
+      "source": "Take a new call from an internal address only if the policy lists it. Without a list every source counted, and a forged internal one aimed the answers, later requests and media at a machine inside."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-own-addresses.patch",
+      "sha256": "6c3866710df1b136896153d40413b4937559bc11f7b8a8af36c22963e80861ba",
+      "source": "Find the addresses of this machine by its routes instead of binding a socket: on a host that may bind any address (net.ipv4.ip_nonlocal_bind) every address looked like our own. Judge NAT64, 6to4, IPv4-compatible and site-local IPv6 addresses as internal when they lead to an internal machine."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-interval-limit.patch",
+      "sha256": "67fd2e96aab427e36febe758357dd6ac18c1acce682b57d1981d5fddeeb991d5",
+      "source": "Follow a 422 to a session refresh only up to an interval of one day. A larger demand is treated like any lasting refusal, so a peer can't push the next proof of the call out of sight."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-peers-follow-up.patch",
+      "sha256": "2c45ba159150a84ebfbd03408195bfe28cd2b33de6724faa6ef0fc4bf1903096",
+      "source": "Refuse to start a listener that has both a peer policy and ICE, because ICE candidates are not held to the policy. Count 198.18.0.0/15, 192.0.0.0/24 and 240.0.0.0/4 as internal. Test the media address in the SDP of an ACK on the wire."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-media-negotiated-source.patch",
+      "sha256": "80706f27971524a11ce8773d2ffaf20975851ade834fe8160563d4656596085d",
+      "source": "Let a symmetric RTP policy hold the media to the negotiated machine: the first source and every later one may differ from the negotiated address only in the port. A listener with a peer policy uses it. Check the Contact of a new call behind a route like the Contact of an answer. Tests for a name whose lookup changes during a call."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-dialog-peers-keep-expires.patch",
+      "sha256": "5537661cc441f57161509dc2f9348c965ffea214174650fc08b953b58b3bb7dc",
+      "source": "Pass on what the application's policy states about the ringing time of an INVITE when the call also carries a peer policy. The wrapper that carries the peer policy answered for it with nothing, so such calls lost their Expires header."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-operation-release-wire.patch",
+      "sha256": "55ac00bbce00172aed7a07db71210e62b89f16e43221d9171c5acca620cf3dc7",
+      "source": "Let operation.reconcile end what the server holds for a telephone call lost in a restart, with an attestation in place of evidence and without changing the outcome. Report that custody in operation.updated."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-hold-initial-invite-answer.patch",
+      "sha256": "6151799ed201551948d60d81e373de4196e0296ee7045b288694e8eb0c341350",
+      "source": "Let the host hold back the ACK of every 2xx to one initial INVITE until it recorded the answer. No worker waits. Without a release within 64*T1, send one BYE to each fork and no ACK."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-invite-refusal-seen.patch",
+      "sha256": "4b0c609113ddf471ef1e85a514a8c7a7d13e41488a344c77bd35ef6d00325ab2",
+      "source": "Tell the host of a held initial INVITE the status of a refusal that was received for the INVITE sent last, so that a dial it ended itself is not called failed. Keep a hold whose host is gone until no plan can read a first 2xx any more, and end an answer that waits there at once, with a BYE and no ACK."
     },
     {
       "target": "rvoip",

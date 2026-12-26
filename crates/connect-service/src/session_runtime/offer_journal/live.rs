@@ -2,6 +2,7 @@
 //! and is removed on release. A lookup never installs a durable row.
 use super::{observation::Status, Arc, Observation, Open};
 use crate::session_runtime::durable_sink::OperationKey;
+use connect_durable as durable;
 use connect_protocol::{
     transitions::{OperationAction, OperationRecord, OperationState},
     Error, Result,
@@ -190,19 +191,34 @@ impl Registered {
         {
             return Err(Error::forbidden());
         }
-        Ok(Confirmation(Arc::downgrade(&self.inner)))
+        Ok(Confirmation {
+            active: Arc::downgrade(&self.inner),
+            offer: None,
+        })
     }
 }
 
-pub(crate) struct Confirmation(Weak<Active>);
+pub(crate) struct Confirmation {
+    active: Weak<Active>,
+    /// The media this answer lets the person receive.
+    offer: Option<connect_store::AnsweredOffer>,
+}
 
 impl Confirmation {
+    pub(crate) fn adding(mut self, offer: connect_store::AnsweredOffer) -> Self {
+        self.offer = Some(offer);
+        self
+    }
+
     pub(crate) fn answered(&self, operation: &str, revision: u64) -> Result<()> {
-        let active = self.0.upgrade().ok_or_else(Error::forbidden)?;
+        let active = self.active.upgrade().ok_or_else(Error::forbidden)?;
         if active.scope.operation != operation
             || active.open.request.source.expected_revision != Some(revision)
         {
             return Err(Error::forbidden());
+        }
+        if let Some(offer) = &self.offer {
+            offer.confirm()?;
         }
         active.committing()
     }
@@ -224,8 +240,28 @@ impl Active {
         {
             return Err(Error::forbidden());
         }
+        // The signal was issued and acknowledged before this decision. Show
+        // it as the stored record of the same moment would.
+        let issued = self
+            .open
+            .attempt
+            .issued_effect()
+            .ok_or_else(Error::forbidden)?;
+        let writer = self.open.writer.upgrade().ok_or_else(Error::forbidden)?;
+        let shown = crate::session_runtime::effect_entry::entry(
+            writer.ids(),
+            &self.scope.record,
+            self.open.request.command().map_err(|_| Error::storage())?,
+            &durable::Attempt {
+                effect: issued,
+                provider: durable::Provider::DeviceSignal,
+                state: durable::EffectState::Submitting,
+            },
+        )
+        .map_err(|_| Error::storage())?;
         state.revision = state.revision.checked_add(1).ok_or_else(Error::storage)?;
         state.state = OperationState::Committing;
+        state.effects = vec![shown];
         let revision = state.revision;
         drop(state);
         self.open.journal.announce(
@@ -355,6 +391,7 @@ impl Operations {
             problem: None,
             effects: Vec::new(),
             causal_event_ids: vec![format!("rt-{}-{}-0", scope.record, scope.accepted_revision)],
+            custody: None,
             events_omitted: 0,
         };
         let active = Arc::new(Active {

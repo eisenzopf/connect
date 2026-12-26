@@ -52,11 +52,11 @@ fn mounted_native_roster_excludes_retired_and_foreign_ports_without_sql() {
     check(BTreeSet::from([second.connection_id().to_owned()]));
 }
 
-fn fixture() -> (Fixture, TransitionCommand, String, String) {
+pub(super) fn fixture() -> (Fixture, TransitionCommand, String, String) {
     let (f, command, key, parent, _) = fixture_full();
     (f, command, key, parent)
 }
-type ReturnFixture = (
+pub(super) type ReturnFixture = (
     Fixture,
     TransitionCommand,
     String,
@@ -68,16 +68,26 @@ pub(super) fn fixture_full() -> ReturnFixture {
     completed(consultation_audiences::established_fixture())
 }
 
-fn completed(
-    (f, mut sources, candidate, origin, execution, receipt): consultation_audiences::EstablishedFixture,
+pub(super) fn completed(fixture: consultation_audiences::EstablishedFixture) -> ReturnFixture {
+    let (f, .., receipt) = &fixture;
+    f.store.record_native_consultation_decoded(receipt).unwrap();
+    f.store.complete_native_consultation(receipt).unwrap();
+    returning(fixture, 4)
+}
+
+/// The return of an applied consultation, whatever its own outcome is.
+pub(super) fn returning(
+    fixture: consultation_audiences::EstablishedFixture,
+    expected_revision: u64,
 ) -> ReturnFixture {
-    f.store
-        .record_native_consultation_decoded(&receipt)
-        .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    returning_beside(fixture, expected_revision).0
+}
+
+/// The same, with the consultation's own receipt still in hand.
+fn returning_beside(
+    (f, mut sources, candidate, origin, execution, receipt): consultation_audiences::EstablishedFixture,
+    expected_revision: u64,
+) -> (ReturnFixture, crate::NativeConsultationApplied) {
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -113,7 +123,7 @@ fn completed(
             .unwrap()["connection_id"]
             .as_str()
             .map(str::to_owned),
-        expected_revision: 4,
+        expected_revision,
         intent: TransitionIntent::ConsultReturn {
             consultation_record_id: origin.record_id().into(),
             retained_connid: selection["remote"]["connection_id"]
@@ -124,7 +134,8 @@ fn completed(
         payload_extensions: Default::default(),
     };
     sources.push(candidate);
-    (f, command, key, origin.record_id().into(), sources)
+    let asked = (f, command, key, origin.record_id().into(), sources);
+    (asked, receipt)
 }
 #[test]
 fn native_return_new_current_permission_and_exact_original_context_precede_zero_io_intention() {
@@ -228,6 +239,24 @@ fn native_return_changed_primary_context_revision_and_original_epoch_refuse_befo
         assert_eq!(f.count("operations"), count);
         assert_eq!(f.count("native_consultation_returns"), 0);
     }
+}
+/// The completion of the switch moves the Session on. A return that was let in
+/// before it could never be completed itself.
+#[test]
+fn a_return_before_the_completion_of_the_recorded_switch_is_asked_again() {
+    let ((f, mut command, key, parent, _), receipt) =
+        returning_beside(consultation_audiences::established_fixture(), 3);
+    let refused = f.store.admit_transition_command(&key, command.clone());
+    assert_eq!(refused.unwrap_err().code, "not-ready");
+    f.store.complete_native_consultation(&receipt).unwrap();
+    // Nobody has to be heard first. Nothing was kept under the refused name,
+    // so the same operation is asked again.
+    let refused = f.store.admit_transition_command(&key, command.clone());
+    assert!(refused.is_err(), "the revision before the completion");
+    command.expected_revision = 4;
+    let admitted = f.store.admit_transition_command(&key, command).unwrap();
+    assert_eq!(admitted.state, OperationState::Accepted);
+    assert_ne!(admitted.record_id, parent);
 }
 #[test]
 fn native_return_cancelled_before_submission_keeps_private_floor_and_current_authority_on_replay() {
@@ -601,9 +630,18 @@ fn native_return_uncertainty_and_cancel_never_lift_private_floor_or_allow_second
         .begin_native_consultation_return(lease, read)
         .unwrap();
     drop(read);
+    // Nobody can tell whether the agent is back with the customer. The
+    // consultant must not go on hearing the agent on the old switch.
+    let pair = || {
+        use crate::connection_control::private_consultation::active;
+        let c = f.store.connection().unwrap();
+        active::current_switched(&f.store, &c, &parent).map(|pair| pair.is_some())
+    };
+    assert!(pair().unwrap());
     f.store
         .native_consultation_return_uncertain(&attempt)
         .unwrap();
+    assert_eq!(pair().unwrap_err().code, "forbidden");
     let replay = f.store.admit_transition_command(&key, command).unwrap();
     assert_eq!(replay.state, OperationState::Unknown);
     assert!(f
@@ -761,9 +799,9 @@ async fn native_return_session_lease_departure_preserves_only_the_original_verif
             let mut c = f.store.connection().unwrap();
             SQL.set(0);
             c.trace(Some(|_| SQL.set(SQL.get() + 1)));
-            read.selection().validate_plan(&c, &plan).unwrap();
+            read.selection().validate_plan(&f.store, &c, &plan).unwrap();
             plan["known_departed_connections"] = json!([]);
-            assert!(read.selection().validate_plan(&c, &plan).is_err());
+            assert!(read.selection().validate_plan(&f.store, &c, &plan).is_err());
             c.trace(None);
             assert_eq!(SQL.get(), 0, "departed Session port lookup queried SQL");
         }
@@ -1324,4 +1362,153 @@ fn native_return_metadata_keeps_identity_readers_through_reservation_begin_and_c
         "original unrelated identity reader was never consumed or upgraded"
     );
     drop(reader);
+}
+
+/// A return names a consultation. The Store reads from its own record where
+/// that consultation stands, refuses a mismatch before anything is saved, and
+/// opens again in each of these states.
+#[test]
+fn the_record_says_where_a_consultation_stands_and_every_state_opens_again() {
+    use crate::transitions::private_execution::standing::{recorded, Floor};
+    let standing = |f: &Fixture, id: &str| recorded(&f.store.connection().unwrap(), id).unwrap();
+
+    // Before its audience is applied.
+    let (f, _, _, origin, _) =
+        consultation_audiences::unprepared_fixture(IdentityKind::Human, false);
+    assert_eq!(standing(&f, origin.record_id()), Some(Floor::Reserving));
+    f.restart();
+    let ((f, _, _, origin, _, _), started) = consultation_audiences::capture_started_fixture(
+        IdentityKind::Human,
+        |f, _, _, attempt, _| standing(f, attempt.record_id()),
+    );
+    assert_eq!(started, Some(Floor::Publishing));
+    assert_eq!(standing(&f, origin.record_id()), Some(Floor::Private));
+    f.restart();
+
+    for (stage, stands) in [
+        ("none", Floor::Private),
+        ("admitted", Floor::Private),
+        ("prepared", Floor::Private),
+        ("started", Floor::Restoring),
+        ("uncertain", Floor::Restoring),
+        ("applied", Floor::Public),
+    ] {
+        let (f, command, key, parent, sources) = fixture_full();
+        if stage == "admitted" {
+            f.store
+                .admit_transition_command(&key, command.clone())
+                .unwrap();
+        } else if stage != "none" {
+            let (lease, _) = prepared(&f, command.clone(), &key, &sources);
+            if stage != "prepared" {
+                let plan = lease.plan().unwrap();
+                let read = f
+                    .store
+                    .native_consultation_return_attempt_read(&lease)
+                    .unwrap();
+                let (attempt, read) = f
+                    .store
+                    .begin_native_consultation_return(lease, read)
+                    .unwrap();
+                drop(read);
+                if stage == "uncertain" {
+                    f.store
+                        .native_consultation_return_uncertain(&attempt)
+                        .unwrap();
+                } else if stage == "applied" {
+                    let seen = observation(&plan);
+                    let media =
+                        crate::native_stream_projection::unchanged_audience_metadata_for_test(
+                            &seen,
+                        );
+                    let receipt = attempt.applied(seen, media).unwrap();
+                    f.store
+                        .record_native_consultation_return_applied(&receipt)
+                        .unwrap();
+                }
+            }
+        }
+        assert_eq!(standing(&f, &parent), Some(stands), "{stage}");
+        if stands != Floor::Private {
+            let mut second = command;
+            second.operation_id = "a-second-return".into();
+            let before = Store::inspect_snapshot(f.store.path()).unwrap();
+            assert!(
+                f.store.admit_transition_command(&key, second).is_err(),
+                "{stage}"
+            );
+            assert_eq!(
+                Store::inspect_snapshot(f.store.path()).unwrap(),
+                before,
+                "{stage}: the refusal saved something"
+            );
+        }
+        let next = f.restart();
+        assert!(next.store.connection().is_ok(), "{stage}");
+    }
+}
+
+/// That a consultation was already returned is its state. A party of the
+/// talk is told so; another member who holds its record ID and may return
+/// consultations is refused like any stranger.
+#[test]
+fn a_finished_return_is_told_only_to_a_party_of_the_talk() {
+    let (f, command, key, _, sources) = fixture_full();
+    let (lease, _) = prepared(&f, command.clone(), &key, &sources);
+    let plan = lease.plan().unwrap();
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, read) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    drop(read);
+    let receipt = attempt
+        .applied(
+            (observation(&plan)).clone(),
+            crate::native_stream_projection::unchanged_audience_metadata_for_test(
+                &(observation(&plan)),
+            ),
+        )
+        .unwrap();
+    f.store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    let mut again = command.clone();
+    again.operation_id = "return-again".into();
+    assert_eq!(
+        f.store
+            .admit_transition_command(&key, again.clone())
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    let own = f.store.revalidate(&key).unwrap().identity_id;
+    let mut others = 0;
+    for other in &f.keys {
+        let identity = f.store.revalidate(other).unwrap().identity_id;
+        if identity == own {
+            continue;
+        }
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("session.consult.return".into());
+        let outsider = f
+            .store
+            .issue(&identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+        again.operation_id = format!("return-by-another-{others}");
+        assert_eq!(
+            f.store
+                .admit_transition_command(&outsider, again.clone())
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "{identity}"
+        );
+        others += 1;
+    }
+    assert!(others >= 2, "{others}");
 }

@@ -457,8 +457,9 @@ impl<H: Holder> CapacityLedger<H> {
     /// recovery decision left Unknown (`Kind::Native` with
     /// `Phase::InFlight { unknown: true, .. }`). No budget check: the work
     /// already exists, and if the totals now exceed a limit, new admissions
-    /// are refused until releases bring them back under it. Released by the
-    /// same calls as an admitted entry (reconciliation calls `release`).
+    /// are refused until releases bring them back under it. An entry left
+    /// Unknown is not ended by [`release`](Self::release): that needs an
+    /// attributed `custody.release` decision.
     pub fn rehold(
         &mut self,
         holder: H,
@@ -560,10 +561,28 @@ impl<H: Holder> CapacityLedger<H> {
 
     /// The entry ended: a terminal operation without a lifetime, a retired
     /// lifetime, a finished task, a recorded disposition. Returns the units
-    /// released.
+    /// released, or none when nothing ended. An entry whose outcome is unknown
+    /// stays held.
     pub fn release(&mut self, holder: &H) -> Option<Units> {
         let (key, entry) = self.entries.get_key_value(holder)?;
         if !chart::release(entry.kind, key == holder) {
+            return None;
+        }
+        let r = self.entries.remove(holder)?;
+        let u = r.kind.units();
+        self.debit(&r.tenant, u);
+        Some(u)
+    }
+
+    /// Give back what a telephone move lost in a restart holds. The chart
+    /// already accepted `_decided`, which only the settlement rule can make,
+    /// so no cancel, SIP reply or ordinary cleanup reaches an unknown hold.
+    pub fn release_lost(
+        &mut self,
+        holder: &H,
+        _decided: &connect_call_settlement::Release,
+    ) -> Option<Units> {
+        if !matches!(self.phase(holder)?, Phase::InFlight { unknown: true, .. }) {
             return None;
         }
         let r = self.entries.remove(holder)?;

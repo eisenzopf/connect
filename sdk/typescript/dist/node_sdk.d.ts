@@ -38,6 +38,8 @@ export interface SdkOperationSnapshot {
     readonly cancelRequested?: boolean;
     readonly expiresAt?: number;
     readonly problem?: Json;
+    /** Present only for a telephone call that the server lost in a restart. */
+    readonly custody?: "held" | "released";
 }
 export interface SdkCompletion<T> {
     readonly snapshot: SdkOperationSnapshot;
@@ -301,6 +303,16 @@ export declare class SdkOperation<T> {
     reconcile(input: {
         readonly outcome: "completed" | "cancelled" | "failed";
         readonly evidenceId: string;
+    }, options: SdkMutationOptions): Promise<SdkOperation<SdkDecisionReceipt>>;
+    /** End what the server still holds for a telephone call that it lost in a
+     * restart. The recorded outcome stays and nothing is sent to the phone. */
+    releaseLostCall(input: {
+        /** The revision of the call that this decision was made for. */
+        readonly expectedRevision: number;
+        /** What the caller knows about the call, 1 to 512 bytes. */
+        readonly attestation: string;
+        /** The call was dialled without a ring limit. */
+        readonly withoutRingLimit?: boolean;
     }, options: SdkMutationOptions): Promise<SdkOperation<SdkDecisionReceipt>>;
     private decide;
 }

@@ -333,6 +333,7 @@ impl Book {
             finished_at: Some(at),
             journal: Some(o.conversation.get()),
             outcome: Some(Receipt::encode(request, revision, ended, &slots)?),
+            attempts: Vec::new(),
         };
         if let Action::Issue { invitation_id, .. } = &request.action {
             self.issued.insert(invitation_id.clone(), op);

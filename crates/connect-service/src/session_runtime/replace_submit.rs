@@ -32,6 +32,8 @@ pub(crate) struct Caller {
     pub(crate) may_replace: bool,
     pub(crate) may_read_operation: bool,
     pub(crate) may_cancel_operation: bool,
+    /// Reconcile and observe together: a release attests its own evidence.
+    pub(crate) may_release: bool,
     /// Assigned at provisioning; an unprovisioned identity cannot submit.
     pub(crate) keys: Option<DurableKeys>,
     /// Unix seconds at which the credential lapses.
@@ -49,6 +51,7 @@ impl Caller {
             may_replace: binding.may_replace,
             may_read_operation: binding.may_read_operation,
             may_cancel_operation: binding.may_cancel_operation,
+            may_release: binding.may_release,
             keys: binding.durable_keys,
             expires_at: principal.expires_at.map(|at| at.timestamp()),
         }
@@ -385,6 +388,12 @@ pub(crate) fn live_record(
     view: &AcceptView,
     status: &ReplaceStatus,
 ) -> OperationRecord {
+    // A finished replacement shows what it saved. Until then its attempt is
+    // known to the durable writer only, and a live view lists none.
+    let effects = match status {
+        ReplaceStatus::Finished(done) => done.effects.clone(),
+        _ => Vec::new(),
+    };
     let (state, cancel_requested, result, problem) = match status {
         ReplaceStatus::Accepted => (OperationState::Accepted, false, None, None),
         ReplaceStatus::Preparing => (OperationState::Preparing, false, None, None),
@@ -413,8 +422,9 @@ pub(crate) fn live_record(
         cancel_requested,
         result,
         problem,
-        effects: Vec::new(),
+        effects,
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     }
 }
@@ -440,8 +450,9 @@ pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> Operatio
         cancel_requested: false,
         result,
         problem,
-        effects: Vec::new(),
+        effects: record.effects.clone(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
     }
 }
@@ -490,11 +501,35 @@ pub(crate) fn decision_record(
             "Cancellation was not registered by the original owner",
         ));
     };
-    let record_id = decision_id(cancel_operation, target_record);
-    Ok(OperationRecord {
-        operation_id: cancel_operation.to_owned(),
-        record_id,
-        command_type: "operation.cancel".into(),
+    Ok(decision_receipt(
+        "operation.cancel",
+        cancel_operation,
+        target_record,
+        conversation_id,
+        session_id,
+        now,
+        serde_json::json!({
+            "target_operation_id": target_operation,
+            "state_at_decision": state,
+            "disposition": disposition,
+        }),
+    ))
+}
+
+/// One committed decision about a target. Its own state is always final.
+pub(super) fn decision_receipt(
+    command: &str,
+    operation: &str,
+    target_record: &str,
+    conversation_id: Option<String>,
+    session_id: Option<String>,
+    now: i64,
+    result: serde_json::Value,
+) -> OperationRecord {
+    OperationRecord {
+        operation_id: operation.to_owned(),
+        record_id: decision_id(command, operation, target_record),
+        command_type: command.into(),
         conversation_id,
         session_id,
         connection_id: None,
@@ -506,27 +541,31 @@ pub(crate) fn decision_record(
         created_at: now,
         updated_at: now,
         cancel_requested: false,
-        result: Some(serde_json::json!({
-            "target_operation_id": target_operation,
-            "state_at_decision": state,
-            "disposition": disposition,
-        })),
+        result: Some(result),
         problem: None,
         effects: Vec::new(),
         causal_event_ids: Vec::new(),
+        custody: None,
         events_omitted: 0,
-    })
+    }
 }
 
 /// Each immutable decision names one installation-scoped target record.
 /// Delimit the target separately from the caller's logical mutation ID.
-pub(super) fn decision_id(cancel: &str, target: &str) -> String {
+pub(super) fn decision_id(command: &str, operation: &str, target: &str) -> String {
     let mut id = Sha256::new();
-    id.update(b"connect:operation.cancel:v1\0");
+    id.update(b"connect:");
+    id.update(command.as_bytes());
+    id.update(b":v1\0");
     id.update(target.as_bytes());
     id.update([0]);
-    id.update(cancel.as_bytes());
-    format!("can_{}", hex::encode(id.finalize()))
+    id.update(operation.as_bytes());
+    let kind = if command == "operation.cancel" {
+        "can"
+    } else {
+        "rec"
+    };
+    format!("{kind}_{}", hex::encode(id.finalize()))
 }
 
 #[cfg(test)]

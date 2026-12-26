@@ -7,10 +7,12 @@
 //! the owner on the service's tokio runtime with the recovery's re-holds
 //! applied before the first admission.
 use super::durable_binding::DurableBinding;
+use super::replace::{custody::Lost, decisions::Snapshot as Decisions};
 use super::replace::{CapacityBudgets, FreshAuthority, ReplaceCarriers, Replacer};
-use super::replace_recovery::{recover_unfinished, Recovered};
+use super::replace_recovery::{recover_settled, Recovered};
 use super::routed_carriers::RoutedCarriers;
 use super::{SessionRuntime, ShadowCarriers};
+use crate::canonical_consultation::live::LiveConsultations;
 use connect_durable as durable;
 use connect_media::replace::{MediaEffect, MediaReports};
 use connect_session_runtime::capacity::Budget;
@@ -116,8 +118,9 @@ pub(crate) fn open(
 pub(crate) fn recover(
     store: &Arc<Store>,
     durable: &Arc<durable::Durable>,
+    decisions: Decisions,
 ) -> Result<Recovered, durable::Error> {
-    let recovered = scoped(|| recover_unfinished(durable, store.clone(), now_ms()))?;
+    let recovered = scoped(|| recover_settled(durable, store.clone(), decisions, now_ms()))?;
     if !recovered.closed.is_empty() {
         tracing::info!(
             target: "connect_service::replace",
@@ -137,7 +140,7 @@ pub(crate) fn open_and_recover(
     store: &Arc<Store>,
 ) -> Result<(Arc<durable::Durable>, Recovered), durable::Error> {
     let (durable, membership) = open(store)?;
-    let mut recovered = recover(store, &durable)?;
+    let mut recovered = recover(store, &durable, membership.decisions.clone())?;
     recovered.membership = membership;
     Ok((durable, recovered))
 }
@@ -159,21 +162,38 @@ fn scoped<T: Send, F: std::future::Future<Output = Result<T, durable::Error>>>(
     })
 }
 
-pub(crate) type RecoveredCapacity =
+type Ledger =
     connect_session_runtime::capacity::CapacityLedger<connect_session_runtime::OriginalId>;
+
+/// What earlier runtimes still hold: journal units, and the lost telephone
+/// moves that a person may release.
+#[derive(Default)]
+pub(crate) struct RecoveredCapacity {
+    pub(crate) ledger: Ledger,
+    lost: Lost,
+}
+
+impl RecoveredCapacity {
+    pub(crate) fn with_lost(self, lost: Lost) -> Self {
+        Self { lost, ..self }
+    }
+}
 
 /// Build before starting the media workers. A corrupt or duplicate recovery
 /// entry must never leave a partially charged owner accepting new work.
 pub(crate) fn recovered_capacity(
     entries: Vec<connect_session_runtime::recovery::Rehold>,
 ) -> Result<RecoveredCapacity, durable::Error> {
-    let mut ledger = RecoveredCapacity::new();
+    let mut ledger = Ledger::new();
     for entry in entries {
         ledger
             .rehold(entry.original, entry.tenant, entry.kind)
             .map_err(|_| durable::Error::Invalid("inconsistent recovered reservation"))?;
     }
-    Ok(ledger)
+    Ok(RecoveredCapacity {
+        ledger,
+        ..Default::default()
+    })
 }
 
 /// Start the Session owner with the replace path routed in. Call on the
@@ -185,6 +205,7 @@ pub(crate) fn start_owner(
     rehold: RecoveredCapacity,
     catalog: Arc<super::membership_journal::Catalog>,
     end_holds: Arc<super::ending::EndHolds>,
+    consultations: LiveConsultations,
     stop: CancellationToken,
 ) -> (Arc<SessionRuntime>, Arc<ServiceReplacer>) {
     let limits = store.limits();
@@ -207,11 +228,16 @@ pub(crate) fn start_owner(
     let fresh = Arc::new(StoreFreshAuthority(store.clone()));
     let replace = ReplaceCarriers::new(sink, media.clone(), fresh, budgets, runtime);
     let _ = reports.0.set(Arc::downgrade(&replace));
-    replace.install_capacity(rehold);
-    replace.install_decisions(catalog.decisions.clone(), limits.operation_receipts);
+    replace.install_capacity(rehold.ledger);
+    replace.install_decisions(
+        catalog.decisions.clone(),
+        limits.operation_receipts,
+        rehold.lost,
+    );
     let carriers = Arc::new(RoutedCarriers {
         replace: replace.clone(),
         shadow: Arc::new(ShadowCarriers::default()),
+        consultations,
     });
     let owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop, end_holds);
     // Both paths use a single ordered writer, shard directory and tick.
@@ -224,6 +250,20 @@ pub(crate) fn start_owner(
             views: {
                 let views = super::membership_journal::projection::Views::default();
                 views.set_limits(&store.limits());
+                let ledger = Arc::downgrade(&store);
+                views.set_ledger(move |charge| {
+                    // Nothing here can be refused: it gives promises back
+                    // or uses them. The next restart recounts the journal.
+                    if let Some(store) = ledger.upgrade() {
+                        if let Err(error) = store.adjust_session_capacity(charge) {
+                            tracing::error!(
+                                ?charge,
+                                code = %error.code,
+                                "A Session's capacity change was not applied; the ledger keeps its count until the next restart recounts the journal"
+                            );
+                        }
+                    }
+                });
                 views.seed(&catalog);
                 Arc::new(views)
             },
@@ -275,6 +315,7 @@ mod tests {
             recovered_capacity(recovered.rehold).unwrap(),
             recovered.membership,
             crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends.clone()),
+            Default::default(),
             stop.clone(),
         );
         assert!(Arc::ptr_eq(&owner, replacer.owner()));

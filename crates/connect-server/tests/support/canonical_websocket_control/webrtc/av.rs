@@ -801,7 +801,7 @@ async fn signed_av_refuses_unmatched_or_extra_sdp_before_media_admission() {
         .await
         .unwrap();
         assert_eq!(
-            record(&f, &f.client, "rtc-offer-0").state,
+            settled(&f, &f.client, "rtc-offer-0").await.state,
             OperationState::Failed,
             "{case}"
         );

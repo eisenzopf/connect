@@ -24,7 +24,7 @@ mod listeners;
 mod packet_observers;
 pub(crate) mod role_scopes;
 use crate::StoreInvocationAuthority;
-pub(crate) use audience_metadata::capture_audience_metadata;
+pub(crate) use audience_metadata::{capture_audience_metadata, changed_gates};
 use connect_protocol::{Error, Result};
 use connect_store::PeerSessionProjection;
 use rvoip_core::peer_admission::PeerAdmission;
@@ -78,6 +78,18 @@ pub(crate) fn participant_observation_busy(
         )
     )
 }
+/// Core refused one audience switch because a lock was held for a moment. It
+/// finishes every check that can fail before its first effect, so nothing has
+/// changed and the same plan may be tried again.
+pub(crate) fn audience_switch_busy(
+    error: &rvoip_core::orchestrator::participant_control::ParticipantControlError,
+) -> bool {
+    use rvoip_core::{
+        orchestrator::participant_control::ParticipantControlError::Media,
+        staged_streams::StreamControlError::{Backpressure, MetadataBusy},
+    };
+    matches!(error, Media(Backpressure | MetadataBusy))
+}
 pub(crate) fn participant_observation_error(
     error: rvoip_core::orchestrator::participant_control::ParticipantControlError,
 ) -> Error {
@@ -112,6 +124,9 @@ pub(crate) struct Runtime {
     /// Handoff switches that must first meet a really held Session model.
     #[cfg(feature = "test-support")]
     pub(crate) busy_handoff_cuts: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(feature = "test-support")]
+    pub(crate) tone_gate:
+        std::sync::Mutex<Option<Arc<crate::canonical_native_dtmf::gate::ToneGate>>>,
     #[cfg(feature = "test-support")]
     pub(crate) held_start: crate::canonical_webrtc::HeldStart,
     #[cfg(feature = "test-support")]
@@ -184,6 +199,7 @@ pub(crate) struct Runtime {
     pub(crate) media: Arc<crate::canonical_media::Policy>,
     pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,
+    pub(crate) recordings: crate::canonical_recording::Recordings,
     pub(crate) consultation_returns: Mutex<
         std::collections::BTreeMap<String, crate::canonical_consultation_return::AppliedReturn>,
     >,
@@ -437,12 +453,17 @@ impl Runtime {
         // bound writer resolves. Every intake opens after the constructor.
         let recovered = recovering(
             "replace-closeouts",
-            crate::session_runtime::replace_wiring::recover(&store, &durable)
-                .inspect_err(|error| tracing::error!(?error, "Replace close-out recovery refused"))
-                .map_err(|_| Error::storage()),
+            crate::session_runtime::replace_wiring::recover(
+                &store,
+                &durable,
+                membership_catalog.decisions.clone(),
+            )
+            .inspect_err(|error| tracing::error!(?error, "Replace close-out recovery refused"))
+            .map_err(|_| Error::storage()),
         )?;
         let capacity = crate::session_runtime::replace_wiring::recovered_capacity(recovered.rehold)
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+            .with_lost(recovered.lost);
         // Prepared connections are visible, and journal commands can be
         // settled, only through the bound writer. Before it this recovery
         // finds no offer and cannot commit, so it must follow the binding.
@@ -500,6 +521,8 @@ impl Runtime {
             #[cfg(feature = "test-support")]
             busy_handoff_cuts: Default::default(),
             #[cfg(feature = "test-support")]
+            tone_gate: Default::default(),
+            #[cfg(feature = "test-support")]
             held_start: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
@@ -543,6 +566,7 @@ impl Runtime {
             capacity: limits.connections,
             role_scopes: role_scopes::RoleScopes::new(limits.connections),
             role_projections: std::sync::atomic::AtomicUsize::new(0),
+            recordings: Default::default(),
             consultation_returns: Mutex::new(Default::default()),
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),

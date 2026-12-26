@@ -6,7 +6,7 @@ mod codec;
 mod video;
 use std::time::Duration;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires explicit local FFmpeg; 60-second decoded-video operating profile"]
 async fn native_to_native_decodes_duplex_moving_video_and_distinct_audio_for_sixty_seconds() {
     let encoded = codec::generate(60).await;

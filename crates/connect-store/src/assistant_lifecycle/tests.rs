@@ -26,6 +26,9 @@ fn target() -> Target {
     }
 }
 fn prepare(target: Target, child: bool) -> Change {
+    prepare_for(target, child, vec![4, 3])
+}
+fn prepare_for(target: Target, child: bool, principals: Vec<i64>) -> Change {
     let seed = Seed {
         target,
         operation: if child { "update" } else { "start" }.into(),
@@ -40,7 +43,7 @@ fn prepare(target: Target, child: bool) -> Change {
     Prepare {
         admission: Box::new(Admission {
             seed,
-            principals: vec![4, 3],
+            principals,
             anchor: 12,
         }),
     }
@@ -173,6 +176,73 @@ fn exact_initialization_and_child_export_use_the_frozen_attempt_and_only_closed_
     assert!(rows.pending.is_empty());
 }
 
+/// Both ways an end becomes unknown: the end exchange was lost, or its
+/// deadline passed. The exact confirmation then settles it once.
+#[test]
+fn a_late_exact_confirmation_settles_an_unknown_end_and_nothing_reopens() {
+    for by_deadline in [false, true] {
+        let mut rows = Rows::default();
+        let provider = || String::from("provider");
+        let closed = |reference: &str| Closed {
+            reference: reference.into(),
+        };
+        let unknown = || EndUnknown {
+            reference: provider(),
+        };
+        original(&mut rows, prepare(target(), false)).unwrap();
+        original(&mut rows, Create { until: 120 }).unwrap();
+        original(
+            &mut rows,
+            Created {
+                reference: provider(),
+            },
+        )
+        .unwrap();
+        // Nothing was asked to end, so nothing can have ended.
+        assert!(original(&mut rows, closed("provider")).is_err());
+        original(
+            &mut rows,
+            End {
+                reference: provider(),
+                until: 105,
+            },
+        )
+        .unwrap();
+        let lost = if by_deadline { Interrupt } else { unknown() };
+        assert_eq!(original(&mut rows, lost).unwrap(), Some(true));
+        let before = rows.by_id["original"].clone();
+        assert!(before.end_unknown && before.held());
+        assert!(original(&mut rows, closed("other")).is_err());
+        assert!(apply(&mut rows, "original", "restart", closed("provider")).is_err());
+
+        assert_eq!(original(&mut rows, closed("provider")).unwrap(), Some(true));
+        let after = rows.by_id["original"].clone();
+        assert!(after.closed && !after.end_unknown);
+        let kept = |r: &Row| {
+            (
+                (r.creating, r.created, r.reference.clone(), r.exporting),
+                (r.delivered, r.rejected, r.uncertain, r.problem.clone()),
+                r.ending,
+            )
+        };
+        assert_eq!(kept(&before), kept(&after));
+        assert!(!after.held() && !after.live());
+
+        assert_eq!(original(&mut rows, closed("provider")).unwrap(), None);
+        assert!(original(&mut rows, unknown()).is_err());
+        assert_eq!(original(&mut rows, Interrupt).unwrap(), None);
+        assert!(original(
+            &mut rows,
+            End {
+                reference: provider(),
+                until: 140
+            }
+        )
+        .is_err());
+        assert!(rows.pending.is_empty() && rows.deadlines.is_empty());
+    }
+}
+
 #[test]
 fn definitive_non_submission_releases_without_accepting_a_later_success() {
     let mut rows = Rows::default();
@@ -222,4 +292,81 @@ fn imported_sequence_gaps_and_both_operation_names_survive_without_provider_auth
     c.execute_batch("INSERT INTO native_assistant_context_updates VALUES('owner','start')")
         .unwrap();
     assert!(import_prior(&c, &mut Rows::default()).is_err());
+}
+
+#[test]
+fn an_update_names_the_same_listeners_or_fewer_and_never_others() {
+    let mut rows = Rows::default();
+    let mut t = target();
+    let listener = |name: &str, epoch| (name.to_owned(), format!("{name}-participant"), epoch);
+    t.audience
+        .extend([listener("third", 4), listener("fourth", 6)]);
+    original(&mut rows, prepare_for(t.clone(), false, vec![4, 3, 8, 9])).unwrap();
+    let provider = || String::from("provider");
+    original(&mut rows, Create { until: 120 }).unwrap();
+    original(
+        &mut rows,
+        Created {
+            reference: provider(),
+        },
+    )
+    .unwrap();
+    original(
+        &mut rows,
+        Export {
+            reference: provider(),
+            until: 130,
+        },
+    )
+    .unwrap();
+    original(
+        &mut rows,
+        Delivered {
+            reference: provider(),
+        },
+    )
+    .unwrap();
+    let present = |rest: &[(String, String, u64)]| Target {
+        audience: [&t.audience[..2], rest].concat(),
+        ..t.clone()
+    };
+    let (third, fourth) = (listener("third", 4), listener("fourth", 6));
+    for (what, rest, principals) in [
+        ("somebody new", vec![listener("new", 1)], vec![4, 3, 10]),
+        (
+            "somebody new in place of a listener",
+            vec![third.clone(), listener("new", 1)],
+            vec![4, 3, 8, 9],
+        ),
+        (
+            "somebody who came back",
+            vec![listener("third", 5)],
+            vec![4, 3, 8],
+        ),
+        (
+            "another person's receipt",
+            vec![third.clone()],
+            vec![4, 3, 9],
+        ),
+        ("a missing receipt", vec![third.clone()], vec![4, 3]),
+        ("an extra receipt", vec![third.clone()], vec![4, 3, 8, 9]),
+    ] {
+        let update = prepare_for(present(&rest), true, principals);
+        assert!(
+            apply(&mut rows, "child", "first", update).is_err(),
+            "accepted {what}"
+        );
+    }
+    let mut other = present(std::slice::from_ref(&fourth));
+    other.session = "elsewhere".into();
+    let update = prepare_for(other, true, vec![4, 3, 9]);
+    assert!(apply(&mut rows, "child", "first", update).is_err());
+
+    let update = prepare_for(present(&[fourth]), true, vec![4, 3, 9]);
+    apply(&mut rows, "child", "first", update).unwrap();
+    let receipts = rows.by_id["child"].deliveries().unwrap();
+    assert_eq!(
+        receipts.iter().map(|d| d.recipient_k).collect::<Vec<_>>(),
+        vec![3, 4, 9]
+    );
 }

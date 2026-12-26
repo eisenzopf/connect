@@ -22,6 +22,10 @@ pub(super) fn operation(
 ) -> Result<Close, RecoveryError> {
     let refused = || RecoveryError::RejectedRecord(op.record.clone());
     let prior_unknown = op.phase == OperationPhase::Unknown;
+    // Only an operation already closed as Unknown can have been released.
+    if op.released && !prior_unknown {
+        return Err(refused());
+    }
     let risk = outside.and_then(|entry| entry.reason()).or_else(|| {
         (op.phase == OperationPhase::Committing).then_some(CloseReason::CommitInFlight)
     });
@@ -30,6 +34,11 @@ pub(super) fn operation(
             OperationEffect::Unknown
         } else {
             OperationEffect::Pending
+        },
+        capacity_hold: if op.released {
+            CapacityHold::Released
+        } else {
+            CapacityHold::Absent
         },
         ..State::default()
     };

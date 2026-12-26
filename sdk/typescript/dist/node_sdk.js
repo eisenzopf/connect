@@ -160,6 +160,7 @@ function snapshot(value, key) {
         "cancelRequested",
         "expiresAt",
         "problem",
+        "custody",
     ]) ||
         !equalKey(readKey(value.key), key) ||
         typeof value.state !== "string" ||
@@ -176,7 +177,10 @@ function snapshot(value, key) {
             typeof value.cancelRequested !== "boolean") ||
         (value.expiresAt !== null &&
             value.expiresAt !== undefined &&
-            !Number.isSafeInteger(value.expiresAt)))
+            !Number.isSafeInteger(value.expiresAt)) ||
+        (value.custody !== undefined &&
+            value.custody !== "held" &&
+            value.custody !== "released"))
         return protocol();
     return freeze({
         key,
@@ -192,6 +196,7 @@ function snapshot(value, key) {
             ? {}
             : { expiresAt: value.expiresAt }),
         ...(value.problem == null ? {} : { problem: value.problem }),
+        ...(value.custody === undefined ? {} : { custody: value.custody }),
     });
 }
 function kind(name, command, decode) {
@@ -1143,6 +1148,33 @@ export class SdkOperation {
             type: "reconcile",
             outcome: input.outcome,
             evidence_id: input.evidenceId,
+            mutation: mutation(options),
+        }, options, this.client.operationKinds.operation_reconcile);
+    }
+    /** End what the server still holds for a telephone call that it lost in a
+     * restart. The recorded outcome stays and nothing is sent to the phone. */
+    releaseLostCall(input, options) {
+        if (this.reference.command === codecCommand)
+            throw new NodeSdkError("unsupported", "not-submitted");
+        if (!input ||
+            !Number.isSafeInteger(input.expectedRevision) ||
+            input.expectedRevision < 0 ||
+            typeof input.attestation !== "string" ||
+            !input.attestation ||
+            new TextEncoder().encode(input.attestation).length > 512 ||
+            /[\x00-\x1f\x7f-\x9f]/u.test(input.attestation) ||
+            (input.withoutRingLimit !== undefined &&
+                typeof input.withoutRingLimit !== "boolean"))
+            invalid();
+        return this.decide({
+            type: "release_lost_call",
+            release: {
+                expected_revision: input.expectedRevision,
+                attestation: input.attestation,
+                ...(input.withoutRingLimit
+                    ? { without_ring_limit: true }
+                    : {}),
+            },
             mutation: mutation(options),
         }, options, this.client.operationKinds.operation_reconcile);
     }

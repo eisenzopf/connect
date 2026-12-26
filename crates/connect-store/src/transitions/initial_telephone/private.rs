@@ -193,6 +193,7 @@ impl Store {
                     source,
                     policy: policy.clone(),
                     expires_at: saved.expires,
+                    ring_limit: crate::ringing::ring_limit_until(saved.expires),
                 };
                 tx.commit().map_err(|_| Error::storage())?;
                 return Ok(origin);
@@ -219,6 +220,7 @@ impl Store {
             }
             let record = format!("opr_{}", uuid::Uuid::new_v4());
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
+            let ring_limit = crate::ringing::ring_limit_until(expires);
             if mounted {
                 use crate::transitions::private_execution::sip::{self, Action, Start};
                 let start = Start::new(
@@ -232,7 +234,8 @@ impl Store {
                     json,
                     expires,
                     self.transition_runtime.as_str().to_owned(),
-                )?;
+                )?
+                .dialled_by(self, ring_limit);
                 sip::commit(
                     self,
                     tx,
@@ -249,6 +252,7 @@ impl Store {
                     source,
                     policy: policy.clone(),
                     expires_at: expires,
+                    ring_limit,
                 });
             }
             crate::operations::namespace::insert!(
@@ -291,6 +295,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let expires_at = row.record.expires_at.ok_or_else(Error::storage)?;
         let origin = InitialTelephoneOrigin {
             owner: Arc::downgrade(&self.require_runtime_owner()?),
             runtime: self.runtime_epoch().into(),
@@ -300,7 +305,8 @@ impl Store {
             connection: reservation.connection_id().into(),
             source,
             policy: policy.clone(),
-            expires_at: row.record.expires_at.ok_or_else(Error::storage)?,
+            expires_at,
+            ring_limit: crate::ringing::ring_limit_until(expires_at),
         };
         tx.commit().map_err(|_| Error::storage())?;
         Ok(origin)

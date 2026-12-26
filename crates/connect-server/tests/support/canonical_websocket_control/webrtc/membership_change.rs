@@ -4,26 +4,32 @@ use super::*;
 use connect_client::membership::MembershipOutcome;
 use std::time::Instant;
 
-type Frames = mpsc::Receiver<rvoip_core::stream::MediaFrame>;
+pub(super) type Frames = mpsc::Receiver<rvoip_core::stream::MediaFrame>;
 
-struct Talk {
-    f: Fixture,
-    cid: String,
+pub(super) struct Talk {
+    pub(super) f: Fixture,
+    pub(super) cid: String,
     recipient: String,
-    sockets: [Peer; 2],
-    browsers: [Browser; 2],
-    hears: [Frames; 2],
+    pub(super) sockets: [Peer; 2],
+    pub(super) browsers: [Browser; 2],
+    pub(super) hears: [Frames; 2],
     _tracks: [Arc<rvoip_webrtc::media::WebRtcMediaStream>; 2],
     _host: Arc<SignalingHost>,
 }
 
-async fn talk() -> Talk {
-    let f = configured_end_scope("EdDSA", 12, None, true).await;
+pub(super) async fn talk() -> Talk {
+    talk_as(|f| f.client.clone()).await
+}
+
+/// The first person speaks with the credential that `first` chooses.
+pub(super) async fn talk_as(first: impl FnOnce(&Fixture) -> CanonicalClientConfig) -> Talk {
+    let mut f = configured_end_scope("EdDSA", 12, None, true).await;
     let _host = host(&f).await;
     let other = canonical_webtransport_media::other(&f);
     provision_config(&f, &f.client, 0).await;
     provision_config(&f, &other, 1).await;
     let (cid, initiator, recipient) = canonical_webtransport_media::accepted(&f, &other).await;
+    f.client = first(&f);
     let mut first = Peer::open(&f).await;
     let mut second = Peer::open_config(&f, &other).await;
     let a = Browser::join(&f, &mut first, &f.client, &cid, 0).await;
@@ -47,7 +53,7 @@ async fn talk() -> Talk {
 }
 
 impl Talk {
-    async fn finish(self) {
+    pub(super) async fn finish(self) {
         for browser in self.browsers {
             browser.leave().await;
         }

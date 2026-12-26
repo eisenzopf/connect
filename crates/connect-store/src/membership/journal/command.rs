@@ -307,14 +307,24 @@ fn decide(
             if !actor.permits_recipient(&m.identity_id) {
                 return Err(Error::forbidden());
             }
-            if let MembershipAction::UpdateRole { role, .. } = &r.change {
-                m.role.clone_from(role);
-            } else {
-                addresses.retain(|a| !a.matches(m));
+            // An invitation rests on its sender's authority. It ends when the
+            // sender departs or stops managing.
+            let withdraws = match &r.change {
+                MembershipAction::UpdateRole { role, .. } => {
+                    roles::stands_down(info.creator.as_ref(), m, role)
+                }
+                _ => true,
+            };
+            if withdraws {
                 delta.invites = invites(c, cid, &m.identity_id, true)?;
                 for old in &mut delta.invites {
                     old.state = "cancelled".into();
                 }
+            }
+            if let MembershipAction::UpdateRole { role, .. } = &r.change {
+                m.role.clone_from(role);
+            } else {
+                addresses.retain(|a| !a.matches(m));
                 m.active = false;
                 m.removal_reason = match &r.change {
                     MembershipAction::Remove { reason, .. } => reason.clone(),
@@ -517,7 +527,9 @@ pub(crate) fn stage(
         owner.current() && at < actor.expires_at,
     )?;
     if result.is_ok() && env.decision.delta.share.is_some() {
-        store.authority_writer_boundary.stage_history_access()?;
+        store
+            .authority_writer_boundary
+            .stage_history_access(&r.conversation_id)?;
     } else if result.is_ok() {
         let affected = env
             .decision
