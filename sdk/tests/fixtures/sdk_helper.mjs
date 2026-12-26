@@ -53,7 +53,7 @@ if(config.signalDrainMs!==undefined||config.ignoreTermination){setInterval(()=>{
 if(config.mode==='hang-close')setInterval(()=>{},1000);
 const key=reference=>({operationId:reference.operation_id,command:reference.command,scope:{conversationId:reference.scope.conversation_id??null,sessionId:reference.scope.session_id??null,connectionId:reference.scope.connection_id??null}});
 const reference=(id,command,scope={},continuation)=>({schema:'connect-operation-reference/1',operation_id:id,command,scope,...(continuation?{continuation}:{})});
-let count=0;const eventReaders=new Map(),readerWaits=new Map();let coalesced;let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
+let earlyReturn=false;let count=0;const eventReaders=new Map(),readerWaits=new Map();let coalesced;let eventPolls=0;const intents=new Map();let incomingReader=null,incomingPending=true,incomingPolls=0;
 const conn=(a,rev=null)=>({id:a.connection_id??a.reference.scope.connection_id,conversationId:a.conversation_id??a.reference.scope.conversation_id,sessionId:a.session_id??a.reference.scope.session_id,receiptStreamRevision:rev});
 const binding=()=>({parameters:{id:'audio',medium:'audio',direction:'sendrecv',codec:{name:'pcmu'},streamLocalId:1},streamGeneration:1,connectionGeneration:1});
 createInterface({input:process.stdin}).on('line',line=>{
@@ -176,6 +176,10 @@ createInterface({input:process.stdin}).on('line',line=>{
   const i=a.input,handoff=a.type==='session_handoff',scope={conversation_id:a.conversation_id,session_id:a.session_id,connection_id:handoff?i.via:a.connection_id};
   const continuation=handoff?{kind:'handoff',retained_connection_id:i.retain,source_participant:i.from_participant,target_participant:i.to,candidate:i.candidate,role:i.role,outgoing:i.outgoing}:{kind:'replacement',retained_connection_id:i.retain,target:i.target};
   result={Ok:reference(i.mutation.operation_id,handoff?'session.handoff':'connection.replace',scope,continuation)};
+ }
+ else if(a.type==='consultation_return'&&config.mode==='return-not-ready'&&!earlyReturn){
+  // The server's answer to a return sent before the consultation's completion is recorded.
+  earlyReturn=true;result={Err:{kind:'application',certainty:'refused',operation:{operationId:a.mutation.operation_id,command:'session.consult.return',scope:{conversationId:a.reference.scope.conversation_id,sessionId:a.reference.scope.session_id,connectionId:a.reference.scope.connection_id}},problem:{code:503,category:'state',reason:'temporarily_unavailable'},observation:null}};
  }
  else if(a.type==='consultation_return')result={Ok:reference(a.mutation.operation_id,'session.consult.return',a.reference.scope,{kind:'consultation-return',retained_connection_id:a.reference.continuation.retained_connection_id,consultation_record_id:a.reference.continuation.record_id??'record-original'})};
  else if(a.type==='conversation_create')result={Ok:reference(a.mutation.operation_id,'conversation.create')};
