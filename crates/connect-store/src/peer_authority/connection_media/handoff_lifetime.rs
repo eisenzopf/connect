@@ -402,7 +402,7 @@ pub(super) fn validate_physical(
             .to_owned();
         let key = slot["credential_id"].as_str().ok_or_else(Error::storage)?;
         let held = held_connection(c, &request.session_id, &id)?;
-        let physical: Option<(String, String, String, i64)> = if let Some(live) = &held {
+        let physical: Option<(String, String, String, i64)> = if let Some(live) = held {
             if !live.is_incarnation(
                 &request.conversation_id,
                 runtime,
@@ -422,6 +422,9 @@ pub(super) fn validate_physical(
             ) {
                 return Err(Error::forbidden());
             }
+            // A route staged for a new login is checked with that login, which
+            // its owner publishes only once every route is ready.
+            let live = live.renewed_by(origin);
             Some((
                 live.identity()?.to_owned(),
                 live.origin().offer_record_id().to_owned(),

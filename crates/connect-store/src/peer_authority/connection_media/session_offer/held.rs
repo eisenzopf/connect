@@ -41,6 +41,22 @@ impl HeldConnection {
             && (now.credential_epoch() > 0
                 || now.binding.credentials.last().map(String::as_str) == Some(credential))
     }
+    /// The same connection under the login that is just being staged for it, if
+    /// `next` is that. Anything else leaves the published one in place.
+    pub(in crate::peer_authority::connection_media) fn renewed_by(
+        self,
+        next: &NativeMediaOrigin,
+    ) -> Self {
+        let staged = next.rtp_credential_projection.is_some()
+            && next.same_session_lease(&self.0)
+            && next.credential_epoch() == self.0.credential_epoch() + 1
+            && next.credential_matches();
+        if staged {
+            Self(Arc::new(next.clone()))
+        } else {
+            self
+        }
+    }
     pub(crate) fn private_parent(&self) -> Result<Option<&str>> {
         Ok(self.active()?.view.private_consultation.as_deref())
     }
