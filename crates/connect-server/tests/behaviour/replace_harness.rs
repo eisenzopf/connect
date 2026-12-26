@@ -635,6 +635,7 @@ async fn offer_audio_with(
     connection: &str,
     offer: Value,
 ) -> u16 {
+    let capabilities = &offer["capabilities"].clone();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some(session.into()),
