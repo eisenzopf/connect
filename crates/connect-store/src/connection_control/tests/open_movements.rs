@@ -295,6 +295,23 @@ fn a_recorded_switch_completes_its_consultation_at_the_deadline() {
     }
 }
 
+/// The customer's key is revoked after the switch. The consultation is
+/// completed in the ordinary way, and its result doesn't name the customer.
+/// (Found by the adversarial review: such a customer is refused `unauthorized`.)
+#[test]
+fn a_completed_consultation_leaves_out_a_customer_whose_key_was_revoked() {
+    let (f, .., receipt) = consultation();
+    f.revoke_key(&f.keys[1]);
+    let before = f.runtime_session().session.topology_revision;
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+    let kept = done.result.as_ref().unwrap()["retained_connection_ids"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept[0], done.connection_id.clone().unwrap());
+    // The ordinary completion, which moves the Session on.
+    assert_eq!(f.runtime_session().session.topology_revision, before + 1);
+}
+
 /// The second save is refused for good. The first one still decides, whatever
 /// became of the talk, and the caller can be given back.
 #[test]
@@ -313,7 +330,9 @@ fn a_consultation_whose_completion_is_refused_is_completed_from_its_switch() {
         let done = f.store.settle_switched_consultation(receipt).unwrap();
         assert_eq!(done.state, OperationState::Completed);
         assert_eq!(done.problem, None);
-        assert!(done.result.is_some());
+        // Nobody was shown to be gone, so the result names the customer too.
+        let kept = &done.result.as_ref().unwrap()["retained_connection_ids"];
+        assert_eq!(kept.as_array().unwrap().len(), 2, "{kept}");
         assert_eq!(get(f, &f.keys[0], "native-consultation"), done);
         let again = f.store.settle_switched_consultation(receipt).unwrap();
         assert_eq!(again, done);

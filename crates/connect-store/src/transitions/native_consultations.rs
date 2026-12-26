@@ -352,6 +352,18 @@ pub(crate) fn switched_result(
     .map(Some)
 }
 
+/// Whether a check of people says that they are all still there. `forbidden`
+/// says that somebody is gone, and so does `unauthorized`, the answer for a
+/// credential that was revoked or has expired. Any other refusal says nothing
+/// about them and goes back to the caller.
+fn still_there<T>(checked: Result<T>) -> Result<bool> {
+    match checked {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Who is in the consultation, as its result names them.
 fn completed(
     record: &OperationRecord,
@@ -453,14 +465,10 @@ impl Store {
         // then doesn't retain them. If one of the pair is gone, the server gives
         // the call back, which is recorded on its own.
         use crate::connection_control::private_consultation::active;
-        // Only `forbidden` says that somebody is gone. Any other refusal, such
-        // as a phone roster that is just changing, says nothing about them, and
-        // the completion is asked again.
-        let current = |checked: Result<active::Established>| match checked {
-            Ok(_) => Ok(true),
-            Err(e) if e.code == "forbidden" => Ok(false),
-            Err(e) => Err(e),
-        };
+        // A phone roster that is just changing refuses too, and says nothing
+        // about the customer. Such a refusal goes back, and the caller completes
+        // the consultation from its recorded switch, with the customer.
+        let current = still_there::<active::Established>;
         let record = &receipt.record;
         let departed = !current(active::validate(self, &tx, record, selection, audience))?
             && current(active::validate_pair(
@@ -1018,5 +1026,28 @@ impl Store {
         let result = rows::by_record(&tx, &receipt.record)?.record;
         execution::commit(self, tx, pending)?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phone roster that is just changing, a busy Store and a storage fault
+    /// say nothing about who is there. `forbidden` and `unauthorized` do.
+    #[test]
+    fn only_forbidden_and_unauthorized_say_that_somebody_is_gone() {
+        assert_eq!(still_there(Ok(())), Ok(true));
+        assert_eq!(still_there::<()>(Err(Error::forbidden())), Ok(false));
+        assert_eq!(still_there::<()>(Err(Error::unauthorized())), Ok(false));
+        for other in [
+            Error::new("authority-unavailable", "SIP audience source set changed"),
+            Error::new("authority-busy", "busy"),
+            Error::new("storage-unavailable", "storage"),
+            Error::storage(),
+            conflict(),
+        ] {
+            assert_eq!(still_there::<()>(Err(other.clone())), Err(other));
+        }
     }
 }
