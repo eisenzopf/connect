@@ -43,6 +43,13 @@ TEST_RENAMES = {
     'Regression/crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs'
     '#the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path':
         'the_shared_lookup_uses_only_the_recovered_index_and_live_owners',
+    # Two handoffs in one second are ordered by the Session's turn.
+    'Regression/crates/connect-store/src/runtime_membership/topology/attempts/occupancy.rs'
+    '#confirmed_audience_uses_revision_then_record_even_on_out_of_order_replay':
+        'confirmed_audience_uses_revision_then_turn_even_on_out_of_order_replay',
+    # An operation result and an event snapshot are different closed shapes.
+    'Regression/sdk/tests/test_python_readers.py#test_generic_session_matches_the_current_event_snapshot':
+        'test_session_result_and_event_snapshot_are_checked_as_different_shapes',
 }
 
 
@@ -59,6 +66,10 @@ TEST_MOVES = {
         'crates/connect-server/tests/behaviour/replacement_stop.rs',
     'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut':
         'crates/connect-server/tests/behaviour/telephone.rs',
+    'Regression/crates/connect-session-runtime/src/handoff/tests.rs#linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once':
+        'crates/connect-session-runtime/tests/transfer_traces.rs',
+    'Regression/crates/connect-session-runtime/src/connection/signal.rs#signal_rows_require_the_exact_live_binding_and_named_scope':
+        'crates/connect-orchestration/src/typed/signal.rs',
 }
 
 

@@ -3,6 +3,7 @@
 //! confer Session presence or authorize a replay.
 use super::*;
 use crate::back_reference::BackRef;
+use crate::canonical_consultation::{answered, store_call};
 use crate::canonical_runtime::Runtime as Server;
 use crate::session_runtime::SessionRuntime;
 use connect_protocol::{transitions::OperationRecord, Error, Result as ApiResult};
@@ -15,6 +16,9 @@ pub(super) struct Activated {
     pub(super) provision: Provisioning,
     pub(super) directory: Arc<Directory>,
 }
+/// How long the people in a call may wait, without hearing each other, for
+/// storage to show who still belongs to it. After that their access is gone.
+const RENEWAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 type Room = Arc<AsyncMutex<Option<Activated>>>;
 
 #[derive(Default)]
@@ -26,11 +30,102 @@ pub(crate) struct Host {
     pub(super) closes: std::sync::RwLock<HashMap<String, close_journal::Record>>,
     pub(super) close_receipts: AtomicU64,
     ready: OnceCell<()>,
+    #[cfg(test)]
+    pub(super) silenced: std::sync::atomic::AtomicUsize,
+    /// A test holds back the renewal, so that only a request can publish.
+    #[cfg(test)]
+    renewal: tokio::sync::Mutex<()>,
 }
 
 /// The named fault point after an end's private attempt is committed.
 #[cfg(any(test, feature = "fault-injection"))]
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
+
+/// What the Store loses if one change is saved but its roster never gets
+/// there, or if nobody can say whether it was saved. The roster is computed
+/// from the staged change before the commit, so no command needs a list of
+/// the people it may silence.
+pub(super) struct Loss {
+    host: Arc<Host>,
+    session: String,
+    /// `None` proves nothing, so everybody in the Session loses.
+    next: Option<connect_store::RuntimeRoster>,
+}
+
+impl Loss {
+    pub(super) fn new(
+        host: &Arc<Host>,
+        session: &str,
+        next: Option<connect_store::RuntimeRoster>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host: host.clone(),
+            session: session.into(),
+            next,
+        })
+    }
+
+    /// Every command and movement in these tests compares what was foreseen
+    /// before its commit with the roster it really published.
+    #[cfg(test)]
+    pub(super) fn assert_foreseen(&self, views: &projection::Views, dir: &Directory, k: i64) {
+        type Row = (String, u64, String, String, Option<serde_json::Value>);
+        let rows = |roster: &connect_store::RuntimeRoster| -> Vec<Row> {
+            let row = |m: &connect_store::RuntimeRosterMember| {
+                (
+                    m.member.participant_id.clone(),
+                    m.member.membership_epoch,
+                    m.state.clone(),
+                    m.role.clone(),
+                    m.accepted.clone(),
+                )
+            };
+            roster.members.iter().map(row).collect()
+        };
+        let Ok(actual) = views.snapshot(dir, k) else {
+            return;
+        };
+        let Some(next) = &self.next else {
+            // Only an opening has no earlier roster to start from.
+            assert_eq!(actual.session.topology_revision, 0);
+            return;
+        };
+        assert_eq!(rows(next), rows(&actual));
+        assert_eq!(next.session.media, actual.session.media);
+        assert_eq!(
+            next.session.capabilities_offer,
+            actual.session.capabilities_offer
+        );
+        assert_eq!(
+            next.session.topology_revision,
+            actual.session.topology_revision
+        );
+    }
+
+    /// `projected` says that this owner's own views hold the change.
+    pub(super) fn silence(&self, projected: bool) {
+        #[cfg(test)]
+        self.host.silenced.fetch_add(1, MemoryOrder::AcqRel);
+        // Without a Store no media was ever granted from this roster.
+        let Some(store) = self.host.store.as_ref().and_then(Weak::upgrade) else {
+            return;
+        };
+        if let Err(error) = store.lose_runtime_roster(&self.session, self.next.clone(), projected) {
+            tracing::error!(code = %error.code, "Lost Session roster could not end its audio");
+        }
+    }
+}
+
+#[cfg(test)]
+impl Host {
+    /// Every roster this host publishes is lost.
+    pub(super) fn without_store() -> Self {
+        Self {
+            store: Some(Weak::new()),
+            ..Self::default()
+        }
+    }
+}
 
 impl Host {
     /// A role receipt advances only the bindings captured before its append.
@@ -436,8 +531,9 @@ impl Host {
                 }
             }
         }
+        let provisioning = directory.provisioning.as_ref();
         store
-            .publish_runtime_roster(roster)
+            .publish_provisioned_roster(roster, provisioning.ok_or(Refusal::Unavailable)?)
             .map_err(|_| Refusal::Unavailable)
     }
 
@@ -642,6 +738,11 @@ impl Writer {
                                     && crate::canonical_sessions::terminal(&view.state)
                             })
                         {
+                            // No owner is left to publish this Session again.
+                            runtime.media.store.refuse_awaited_rosters(
+                                directory.conversation.as_str(),
+                                Some(key.session.as_str()),
+                            )?;
                             continue;
                         }
                     }
@@ -653,6 +754,8 @@ impl Writer {
             }
         }
         self.delivery.rebind(&directory).map_err(refused)?;
+        // An activation that failed before this leaves nobody watching.
+        runtime.media.store.watch_runtime_rosters(&input)?;
         *room = Some(Activated {
             provision: input.clone(),
             directory: directory.clone(),
@@ -669,8 +772,11 @@ impl Writer {
         tokio::spawn(async move {
             tokio::select! { _=stop.cancelled()=>return, _=input.invalidated()=>{} }
             let Some(server) = weak.upgrade() else { return };
-            if let Err(error) = server.refresh_membership(&input.conversation).await {
+            if let Err(error) = server.renew_membership(&input.conversation).await {
                 tracing::warn!(target:"connect_service::membership",code=%error.code,"Session authority invalidated. Access remains fenced");
+                if let Err(error) = server.abandon_membership(&input).await {
+                    tracing::warn!(target:"connect_service::membership",code=%error.code,"Retired Session rosters keep their readers waiting");
+                }
             }
         });
     }
@@ -790,13 +896,68 @@ impl Server {
             .operation(identity, operation)
     }
 
-    async fn refresh_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<Arc<Directory>> {
+    async fn provision(&self, conversation: &str) -> ApiResult<Provisioning> {
         let store = self.media.store.clone();
         let cid = conversation.to_owned();
-        let provision = tokio::task::spawn_blocking(move || store.runtime_session_directory(&cid))
+        tokio::task::spawn_blocking(move || store.runtime_session_directory(&cid))
             .await
-            .map_err(|_| Error::storage())??;
+            .map_err(|_| Error::storage())?
+    }
+
+    async fn refresh_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<Arc<Directory>> {
+        let provision = self.provision(conversation).await?;
         self.membership_writer()?.activate(self, provision).await
+    }
+
+    /// Replace provisioning that a committed change retired. A further change
+    /// can retire the replacement before it is installed. That change has no
+    /// owner of its own yet, so this one follows it. Each pass needs another
+    /// commit. A slow or failed read is not an answer yet: the people in the
+    /// call wait for it instead of being hung up, up to one limit for all reads
+    /// of this renewal. Installing what was read is outside that limit, because
+    /// stopping halfway would leave some people withdrawn and nobody published.
+    /// Every other failure is final.
+    ///
+    /// Some requests publish the next roster themselves meanwhile: a command on
+    /// the call itself (invite, accept, leave, end, role), the status of one,
+    /// closing the conversation and starting a private consultation. Others
+    /// only wait for this renewal: mute, subscriptions, key presses, device
+    /// moves and handoffs.
+    async fn renew_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<()> {
+        #[cfg(test)]
+        let _turn = self.membership_writer()?.host.renewal.lock().await;
+        let until = tokio::time::Instant::now() + RENEWAL_LIMIT;
+        loop {
+            let provision = answered(&self.media.store, &self.stop, until, || {
+                let store = self.media.store.clone();
+                let cid = conversation.to_owned();
+                store_call(move || store.runtime_session_directory(&cid))
+            })
+            .await?;
+            match self
+                .membership_writer()?
+                .activate(self, provision.clone())
+                .await
+            {
+                Err(_) if !provision.current() && !self.stop.is_cancelled() => {}
+                outcome => return outcome.map(|_| ()),
+            }
+        }
+    }
+
+    /// Readers of the retired rosters were told to wait for a publication that
+    /// has just failed. Only the owner that nobody replaced may refuse them: a
+    /// newer activation watches the conversation and answers for itself.
+    async fn abandon_membership(&self, last: &Provisioning) -> ApiResult<()> {
+        let room = self.membership_writer()?.host.room(&last.conversation)?;
+        let active = room.lock().await;
+        if active
+            .as_ref()
+            .is_some_and(|a| a.provision.generation != last.generation)
+        {
+            return Ok(());
+        }
+        self.media.store.abandon_runtime_rosters(last)
     }
 
     pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {
@@ -909,3 +1070,7 @@ impl Server {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "host/tests.rs"]
+mod tests;

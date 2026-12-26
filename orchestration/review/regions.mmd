@@ -1,4 +1,4 @@
-%% Model SHA-256 d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f
+%% Model SHA-256 d4d7cca86ea764901309e1503d58587b1907e0d04c0f0c2651b19a07b51dc9c4
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -123,6 +123,8 @@ flowchart TD
     r3s2 -->|"ORCH-REPLACE/preparation-refused"| r3s0
     r3s2 -->|"ORCH-REPLACE/preparation-withdrawn"| r3s0
     r3s2 -->|"ORCH-REPLACE/preparation-expired"| r3s0
+    r3s0 -->|"ORCH-HANDOFF/begin-linked-heard"| r3s1
+    r3s0 -->|"ORCH-HANDOFF/begin-linked-ephemeral-heard"| r3s2
   end
   subgraph r4["Connection.transport"]
     start4((Start))
@@ -350,6 +352,7 @@ flowchart TD
     r10s1 -->|"ORCH-REPLACE/preparation-refused"| r10s0
     r10s1 -->|"ORCH-REPLACE/preparation-withdrawn"| r10s0
     r10s1 -->|"ORCH-REPLACE/preparation-expired"| r10s0
+    r10s0 -->|"ORCH-HANDOFF/begin-linked-ephemeral-heard"| r10s1
   end
   subgraph r11["Participant.appearance"]
     start11((Start))
@@ -441,6 +444,8 @@ flowchart TD
     r16s6["reserving"]
     r16s7["committing"]
     r16s8["abandoned"]
+    r16s9["closing"]
+    r16s10["lifting"]
     r16s0 -->|"ORCH-CONSULT/session.consult"| r16s1
     r16s1 -->|"ORCH-CONSULT/consult.prepared"| r16s2
     r16s2 -->|"ORCH-CONSULT/consult.applied"| r16s3
@@ -476,6 +481,27 @@ flowchart TD
     r16s7 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r16s0
     r16s7 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r16s0
     r16s4 -->|"ORCH-RETURN/refused"| r16s3
+    r16s6 -->|"ORCH-CONSULT/reservation-refused"| r16s0
+    r16s6 -->|"ORCH-CONSULT/anyone-gone-reserving"| r16s8
+    r16s1 -->|"ORCH-CONSULT/anyone-gone-preparing"| r16s0
+    r16s2 -->|"ORCH-CONSULT/applied-parties-present"| r16s3
+    r16s5 -->|"ORCH-CONSULT/applied-parties-present"| r16s3
+    r16s2 -->|"ORCH-CONSULT/applied-party-gone"| r16s9
+    r16s5 -->|"ORCH-CONSULT/applied-party-gone"| r16s9
+    r16s3 -->|"ORCH-CONSULT/party-gone"| r16s9
+    r16s7 -->|"ORCH-CONSULT/handoff-unpublished-parties-present"| r16s3
+    r16s7 -->|"ORCH-CONSULT/handoff-unpublished-party-gone"| r16s9
+    r16s9 -->|"ORCH-CONSULT/candidate-isolated"| r16s10
+    r16s10 -->|"ORCH-CONSULT/hold-ended"| r16s0
+    r16s10 -->|"ORCH-CONSULT/hold-ended-remote-alone"| r16s0
+    r16s4 -->|"ORCH-RETURN/refused-parties-present"| r16s3
+    r16s4 -->|"ORCH-RETURN/refused-party-gone"| r16s9
+    r16s4 -->|"ORCH-RETURN/restored-with-agent"| r16s0
+    r16s4 -->|"ORCH-RETURN/restored-with-agent-consultant-gone"| r16s0
+    r16s4 -->|"ORCH-RETURN/restored-remote-alone"| r16s0
+    r16s4 -->|"ORCH-RETURN/restored-remote-alone-consultant-gone"| r16s0
+    r16s3 -->|"ORCH-HANDOFF/begin-linked-heard"| r16s7
+    r16s3 -->|"ORCH-HANDOFF/begin-linked-ephemeral-heard"| r16s7
   end
   subgraph r17["Session.engagement"]
     start17((Start))
@@ -510,6 +536,16 @@ flowchart TD
     r17s4 -->|"ORCH-END/resume-public-flow"| r17s3
     r17s2 -->|"ORCH-END/grace-negotiating"| r17s4
     r17s4 -->|"ORCH-END/resume-negotiating"| r17s2
+    r17s2 -->|"ORCH-CONSULT/isolation-failed"| r17s5
+    r17s3 -->|"ORCH-CONSULT/isolation-failed"| r17s5
+    r17s4 -->|"ORCH-CONSULT/isolation-failed"| r17s5
+    r17s2 -->|"ORCH-CONSULT/hold-end-failed"| r17s5
+    r17s3 -->|"ORCH-CONSULT/hold-end-failed"| r17s5
+    r17s4 -->|"ORCH-CONSULT/hold-end-failed"| r17s5
+    r17s1 -->|"ORCH-HANDOFF/switch-lost"| r17s5
+    r17s2 -->|"ORCH-HANDOFF/switch-lost"| r17s5
+    r17s3 -->|"ORCH-HANDOFF/switch-lost"| r17s5
+    r17s4 -->|"ORCH-HANDOFF/switch-lost"| r17s5
   end
   subgraph r18["Session.permit"]
     start18((Start))

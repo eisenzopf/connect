@@ -20,6 +20,7 @@ mod media_lifecycle;
 pub mod media_profile;
 mod media_transports;
 mod registration_monitor;
+mod restored_copy;
 pub mod runtime;
 mod sip_outbound;
 mod sip_registration;

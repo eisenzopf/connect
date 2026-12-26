@@ -10,7 +10,8 @@ pub(crate) struct NativeAudioPeer {
     pub(super) handle: u16,
     pub(super) stream_revision: u64,
     sequence: u32,
-    clock: tokio::time::Instant,
+    started: tokio::time::Instant,
+    clock: crate::audio_clock::AudioClock,
     pub(crate) scope: CommandScope,
 }
 impl NativeAudioPeer {
@@ -26,7 +27,8 @@ impl NativeAudioPeer {
             handle: 7,
             stream_revision: 4,
             sequence: 0,
-            clock: tokio::time::Instant::now(),
+            started: tokio::time::Instant::now(),
+            clock: Default::default(),
             scope,
         }
     }
@@ -62,7 +64,7 @@ impl NativeAudioPeer {
                 payload: bytes.to_vec().into(),
                 payload_type: 0,
                 sequence_number: self.sequence as u16,
-                timestamp: ((self.clock.elapsed().as_millis() / 20) * 160) as u32,
+                timestamp: self.clock.stamp(self.started.elapsed()),
                 ssrc: 0x6370_7601,
             },
         })
@@ -471,7 +473,8 @@ impl CanonicalClient {
                             .filter(|r| *r > 0)
                             .ok_or(ClientError::Protocol)?,
                         sequence: 0,
-                        clock: tokio::time::Instant::now(),
+                        started: tokio::time::Instant::now(),
+                        clock: Default::default(),
                         scope,
                     },
                     policy_record,
@@ -645,7 +648,8 @@ mod clock_read_tests {
                 handle: 7,
                 stream_revision: 1,
                 sequence: 0,
-                clock: tokio::time::Instant::now(),
+                started: tokio::time::Instant::now(),
+                clock: Default::default(),
                 scope: CommandScope::default(),
             },
             server,

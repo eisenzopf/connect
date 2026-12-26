@@ -22,15 +22,22 @@ pub(crate) use held::{
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
-pub(super) use private_scope::{attach_private_keys, require_private_scope};
+pub(super) use private_scope::{
+    attach_audience_keys, attach_private_key, attach_private_keys, require_private_scope,
+    require_signal_scope,
+};
 mod selection;
+pub(crate) use selection::appearance;
 mod selector;
 mod signed;
+mod streams;
+mod transport;
+pub(in crate::peer_authority) use transport::session_owned;
 mod wake;
 pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
 mod control_slot;
-pub use control_slot::ControlSlot;
+pub use control_slot::{AnsweredOffer, ControlSlot};
 pub(super) use successor::{SignedRole, Successor};
 
 const PENDING: u8 = 0;
@@ -38,6 +45,7 @@ const READY: u8 = 1;
 const RETIRED: u8 = 2;
 
 pub(super) struct Active {
+    installation: Weak<InstallationOwnership>,
     pub(super) record: String,
     // This connection first, then each one the same person replaced with it.
     slot: Arc<[String]>,
@@ -62,9 +70,16 @@ pub(super) struct Active {
     // slot is confirmed the current pair or handoff authorizes media.
     pending_controller: Option<RuntimeCredentialWitness>,
     stream_revision: std::sync::atomic::AtomicU64,
+    revision_changed: Arc<event_listener::Event>,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
     control: std::sync::Mutex<control_slot::ControlState>,
+    // The same physical streams under every later credential. Changed only
+    // while `control` is held, together with the stream revision.
+    streams: Arc<std::sync::Mutex<streams::Ledger>>,
     audience: Audience,
+    // The topology in which this member first offered publicly. Every later
+    // device keeps it, because a move doesn't make anybody a newcomer.
+    joined: Option<u64>,
     topology_floor: std::sync::OnceLock<u64>,
     first_flow: std::sync::OnceLock<Box<NativeConnectionFlowFact>>,
 }
@@ -104,6 +119,17 @@ impl Active {
     }
     pub(super) fn current(&self) -> bool {
         self.valid(self.media_credential())
+    }
+    /// This connection was ended or withdrawn. It never comes back.
+    pub(super) fn retired(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == RETIRED
+    }
+    /// The person, device or credential behind this connection lost its
+    /// authority. An ordinary disconnect alone does not make this true.
+    fn fenced(&self) -> bool {
+        !self.custody_credential(READY).current()
+            || !self.generation.current()
+            || self.endpoint.withdrawn()
     }
     pub(super) fn exact_credential_current(&self) -> bool {
         self.valid(&self.credentials)
@@ -174,6 +200,9 @@ impl Active {
         let mut view = self.view.clone();
         let role = self.presence.project(&mut view)?;
         view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)), Some(role));
+        // The signed profile isolates this port until a handoff gives it the
+        // call. From then on it is in a call like any other port.
+        view.handoff_preparation &= !self.seated()?;
         if self.phase.load(Ordering::Acquire) == READY {
             view.connection.state = "ready".into();
             view.connection.revision = view.connection.revision.max(1);
@@ -183,6 +212,18 @@ impl Active {
             }
         }
         Ok(view)
+    }
+
+    fn seated(&self) -> Result<bool> {
+        if !self.view.handoff_preparation {
+            return Ok(false);
+        }
+        let owner = self.installation.upgrade().ok_or_else(Error::forbidden)?;
+        crate::runtime_membership::topology::attempts::occupancy::seated(
+            &owner,
+            &self.view.connection.session_id,
+            &self.view.runtime_connection_id,
+        )
     }
 
     pub(super) fn facts(
@@ -240,9 +281,18 @@ impl SessionOfferLease {
         }
         // Never run a dependent waker under the Session roster lock.
         if changed {
+            self.announced();
             self.active.phase_changed.notify(usize::MAX);
         }
     }
+
+    /// How each stream ended, for the one record of this release. Call it
+    /// after `retire`, when no later control can be dispatched.
+    pub fn ended_streams(&self) -> Result<Vec<connect_durable::device_ledger::EndedStream>> {
+        let _control = self.active.control.lock().map_err(|_| Error::storage())?;
+        Ok(self.active.streams()?.ended())
+    }
+
     pub fn current(&self) -> bool {
         self.active.current()
             && self
@@ -255,10 +305,7 @@ impl SessionOfferLease {
     pub fn candidate(&self) -> Result<Arc<RuntimeCandidate>> {
         if !self.current()
             || self.active.phase.load(Ordering::Acquire) != PENDING
-            || !matches!(
-                self.active.endpoint.transport,
-                EndpointTransport::Quic | EndpointTransport::Webtransport
-            )
+            || !session_owned(&self.active.endpoint.transport)
         {
             return Err(Error::forbidden());
         }
@@ -274,6 +321,16 @@ impl SessionOfferLease {
     /// Caller has observed actual Core readiness and joined the exact
     /// successful writer job. No public command may set a physical phase.
     pub fn publish_ready(&self, record: &OperationRecord) -> Result<()> {
+        self.publish_ready_with(record, None)
+    }
+
+    /// The bindings come from the same Core commit as the readiness. Without
+    /// them the connection is ready, but its streams stay undescribed.
+    pub fn publish_ready_with(
+        &self,
+        record: &OperationRecord,
+        bindings: Option<&[connect_protocol::native_streams::CodecBinding]>,
+    ) -> Result<()> {
         if !self.current()
             || record.op != self.op
             || record.owner != self.principal
@@ -331,14 +388,35 @@ impl SessionOfferLease {
                 .stream_revision
                 .compare_exchange(0, stream_revision, Ordering::AcqRel, Ordering::Acquire)
                 .map_err(|_| Error::forbidden())?;
+            if let Some(bindings) = bindings {
+                self.active
+                    .streams()?
+                    .start(stream_revision, self.origin.generation(), bindings);
+            }
             self.active
                 .phase
                 .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
                 .map(|_| ())
                 .map_err(|_| Error::forbidden())
         })?;
+        self.announced();
         self.active.phase_changed.notify(usize::MAX);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_elsewhere_for_test(&self, others: &[String]) {
+        let owner = self.origin.owner.upgrade().unwrap();
+        let cid = self.origin.conversation_id();
+        let offers = &owner.session_offers;
+        offers.settle_elsewhere_for_test(cid, others, &self.active);
+    }
+
+    fn announced(&self) {
+        if let Some(owner) = self.origin.owner.upgrade() {
+            let cid = self.origin.conversation_id();
+            owner.session_offers.announced(cid, &self.active);
+        }
     }
 }
 
@@ -400,6 +478,7 @@ impl Store {
         let view = prepared.view();
         let scopes = proof._scopes.read_scopes();
         let active = Arc::new(Active {
+            installation: Arc::downgrade(&proof._owner),
             record: signal.record_id(),
             slot: [view.connection.connection_id.clone()].into(),
             ready_sequence: Default::default(),
@@ -420,9 +499,12 @@ impl Store {
             admission: plan.generation.clone(),
             pending_controller: plan.controller.clone(),
             stream_revision: Default::default(),
+            revision_changed: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
+            streams: Default::default(),
             audience: Audience::Offer(prepared.audience()?),
+            joined: Some(view.session.session.topology_revision),
             topology_floor: Default::default(),
             first_flow: Default::default(),
         });
@@ -468,14 +550,20 @@ impl Store {
         if !signal.open() || !active.current() {
             return Err(Error::forbidden());
         }
-        Ok(SessionOfferLease {
+        let lease = SessionOfferLease {
             active,
             origin,
             op: signal.op(),
             principal: signal.owner(),
             confirmation: signal.publication(),
             digest: *signal.digest(),
-        })
+        };
+        proof._owner.session_offers.expect(
+            lease.origin.conversation_id(),
+            &lease.active,
+            signal.publication(),
+        )?;
+        Ok(lease)
     }
 }
 
@@ -492,13 +580,20 @@ impl NativeMediaOrigin {
         self.session_active()
             .map(|a| self.credential_matches() && a.current())
     }
+    /// Whether revocation, not a disconnect, took this connection's authority.
+    /// It stays readable after the connection retired.
+    pub fn session_offer_fenced(&self) -> bool {
+        self.session_active().is_some_and(|active| active.fenced())
+    }
     pub(super) fn session_lifetime(&self) -> SessionLifetime {
         SessionLifetime(self.session_active().map(Arc::downgrade), None)
     }
     pub(super) fn session_offer_current(&self) -> bool {
         match &self.attempt {
             NativeMediaAdmission::Session(active) => self.credential_matches() && active.current(),
-            NativeMediaAdmission::Runtime(runtime) => runtime.activated.current(),
+            NativeMediaAdmission::Runtime(runtime) => {
+                self.credential_matches() && runtime.activated.current()
+            }
             _ => true,
         }
     }

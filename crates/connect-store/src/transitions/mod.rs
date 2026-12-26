@@ -2,7 +2,10 @@
 mod actions;
 mod initial_telephone;
 mod telephone_signals;
-pub use telephone_signals::{SipNativeSignalRead, SipSignalOrigin, SipSignalRead};
+pub use telephone_signals::{
+    InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead, SipSignalOrigin,
+    SipSignalRead,
+};
 pub(crate) mod provider_sessions;
 pub use initial_telephone::{
     InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
@@ -13,6 +16,7 @@ pub use initial_telephone::{
     InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
     PrivateInitialTelephonePhase, PrivateInitialTelephoneRuntimeObservation,
 };
+pub(crate) mod consultation_owner;
 pub(crate) mod consultation_source;
 pub use consultation_source::{
     NativeConsultationOrigin, NativeConsultationTarget, RuntimeConsultationJoin,
@@ -83,8 +87,8 @@ pub use native_consultations::{
 };
 pub(crate) use native_returns::target as owner_consultation_target;
 pub use native_returns::{
-    NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
-    NativeConsultationReturnLease, NativeConsultationReturnOrigin,
+    ConsultationEndApplied, ConsultationEndAttempt, NativeConsultationReturnApplied,
+    NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation,
 };
 mod native_recovery;

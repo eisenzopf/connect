@@ -42,6 +42,8 @@ pub(super) fn error(error: durable::Error) -> DurableError {
         // The worker reports Storage when a statement or the commit failed;
         // a failed COMMIT may still have reached the file.
         durable::Error::Storage => DurableError::Unknown,
+        // Nothing ran. The owner retries the same write, as for Storage.
+        durable::Error::Contended => DurableError::Unknown,
         durable::Error::Gone => DurableError::Gone,
         durable::Error::NotFound => DurableError::NotOpen,
         durable::Error::Conflict(_) => DurableError::NotOpen,

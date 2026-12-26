@@ -153,14 +153,15 @@ pub(super) fn apply_recovery(
     } else {
         c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
     }
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(row.record.state),
         "UPDATE operations SET state=?2 WHERE record_id=?1",
         params![
             row.record.record_id,
             if started { "unknown" } else { "failed" }
         ],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     touch(c, &row.record.record_id, store)?;
     workers::invalidate(c, &row.record.record_id)
 }
@@ -1019,15 +1020,15 @@ impl Store {
             )?);
             return Ok(Some((attempt, effect, expires)));
         }
-        let reserved = tx
-            .execute(
-                "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
+        let reserved = crate::operations::update_operation(
+            &tx,
+            crate::operations::Prior::state(OperationState::Accepted),
+            "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
              worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0
              WHERE record_id=?1 AND state='accepted' AND worker_generation<9007199254740990
              AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE operation_record_id=?1)",
-                params![origin.record, attempt, expires, self.transition_runtime],
-            )
-            .map_err(|_| Error::storage())?;
+            params![origin.record, attempt, expires, self.transition_runtime],
+        )?;
         if reserved != 1 {
             return Err(conflict());
         }
@@ -1531,11 +1532,12 @@ impl Store {
             .map_err(|_| Error::storage())?;
         }
         if row.record.state != OperationState::Unknown {
-            tx.execute(
+            crate::operations::update_operation(
+                &tx,
+                crate::operations::Prior::state(row.record.state),
                 "UPDATE operations SET state='unknown' WHERE record_id=?1",
                 [&origin.record],
-            )
-            .map_err(|_| Error::storage())?;
+            )?;
             touch(&tx, &origin.record, self)?;
         }
         tx.commit().map_err(|_| Error::storage())

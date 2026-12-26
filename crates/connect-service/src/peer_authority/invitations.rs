@@ -25,7 +25,10 @@ impl StorePeerAuthority {
             {
                 return Err(DispatchError::Authority);
             }
-            if matches!(e.payload(), Payload::OperationUpdated(_)) {
+            // The notice that a consultation returns belongs to the Session's
+            // own frames below. Every other one follows a recorded operation.
+            let returning = e.original()["payload"]["consultation"].is_object();
+            if matches!(e.payload(), Payload::OperationUpdated(_)) && !returning {
                 let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
                 return runtime
                     .operation_delivery

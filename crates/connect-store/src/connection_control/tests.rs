@@ -5,6 +5,7 @@ mod consultation_attempts;
 mod consultation_audiences;
 mod consultation_groups;
 mod consultation_joins;
+mod consultation_owner;
 mod consultation_presence;
 mod consultation_reads;
 mod consultation_returns;
@@ -14,6 +15,7 @@ mod credential_refresh_writer;
 mod handoff_custody;
 mod handoff_lifetimes;
 mod handoff_order;
+mod handoff_phone;
 mod handoff_preparation;
 mod handoff_reads;
 mod handoff_roles;
@@ -90,6 +92,19 @@ struct Fixture {
     pids: Vec<String>,
     endpoints: Vec<String>,
     cid: String,
+}
+fn operation_state_on(
+    c: &rusqlite::Connection,
+    record: &str,
+) -> connect_protocol::transitions::OperationState {
+    let state: String = c
+        .query_row(
+            "SELECT state FROM private_execution_operations WHERE record_id=?1",
+            [record],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_value(json!(state)).unwrap()
 }
 /// Count the current records of one kind. The Session owner keeps most of them
 /// in its journal, where the old table would always count zero.
@@ -226,16 +241,37 @@ impl Fixture {
     /// (for example an identity kind change): republish the unchanged
     /// Session roster against the fresh member directory.
     fn republish_session(&self) {
+        self.republish_session_named("session");
+    }
+    /// A change to the Conversation withdraws every Session's roster. The
+    /// service publishes each one again.
+    fn republish_session_named(&self, sid: &str) {
         self._session_host
             .as_ref()
             .unwrap()
-            .republish(&self.keys[0], &self.cid, "session")
+            .republish(&self.keys[0], &self.cid, sid)
             .unwrap();
     }
     /// End this process and open the installation again. The Session host is
     /// rebuilt as the service does it, before any command is accepted.
     fn restart(self) -> Restarted {
         self.restart_after(|_| ()).unwrap()
+    }
+    /// End this process and open the installation again with the same fixture.
+    fn reopened(mut self) -> Self {
+        let path = self.store.path().to_path_buf();
+        let host = self._session_host.take().unwrap();
+        drop((self.signal_writer.take(), self.packet_scope.take()));
+        self.offers.get_mut().unwrap().clear();
+        drop(self.store);
+        // The host's reader also holds this installation.
+        let saved = host.stop_for_restart();
+        self.store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let host = self
+            .store
+            .restored_session_host_for_test(saved, &self.admin);
+        self._session_host = Some(host);
+        self
     }
     /// The same, with a change to the closed installation in between.
     fn restart_after(self, change: impl FnOnce(&std::path::Path)) -> Result<Restarted> {
@@ -365,6 +401,28 @@ impl Fixture {
         medium: &str,
         offer: serde_json::Value,
         accept: serde_json::Value,
+    ) -> Self {
+        Self::provisioned_accepting(
+            (dir, store),
+            capabilities,
+            kinds,
+            signal_transport,
+            medium,
+            offer,
+            accept,
+            &[1, 2, 3],
+        )
+    }
+    /// The same, where only some of the invited people accept.
+    fn provisioned_accepting(
+        (dir, store): (tempfile::TempDir, Store),
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_transport: Option<EndpointTransport>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+        accepting: &[usize],
     ) -> Self {
         let host = store.create_identity("host").unwrap().id;
         let admin = store
@@ -519,7 +577,7 @@ impl Fixture {
                 },
             )
             .unwrap();
-        for index in 1..4 {
+        for (accepted, &index) in accepting.iter().enumerate() {
             f.store
                 .execute(
                     &f.keys[index],
@@ -529,7 +587,7 @@ impl Fixture {
                             conversation_id: f.cid.clone(),
                             session_id: "session".into(),
                             by_participant: None,
-                            expected_revision: Some(index as u64 - 1),
+                            expected_revision: Some(accepted as u64),
                             action: Action::Accept {
                                 capabilities: accept.clone(),
                             },
@@ -607,6 +665,53 @@ impl Fixture {
     }
     fn count(&self, table: &str) -> u64 {
         stored(&self.store, table)
+    }
+    /// The state of one private consultation or return.
+    fn operation_state(&self, record: &str) -> connect_protocol::transitions::OperationState {
+        operation_state_on(&self.store.connection().unwrap(), record)
+    }
+    /// The private audio that this completed consultation established.
+    fn private_lifetime(
+        &self,
+        record: &str,
+    ) -> Option<crate::transitions::private_execution::links::Lifetime> {
+        let c = self.store.connection().unwrap();
+        crate::transitions::private_execution::links::applied_lifetime(&c, record, true).unwrap()
+    }
+    /// Remove this person from the Conversation. The Session owner then
+    /// publishes the call again without them.
+    fn removed_from_the_call(&self, index: usize) {
+        let host = self._session_host.as_ref().unwrap();
+        let mut roster = host.roster_before_removal(&self.admin, &self.cid, "session");
+        // Handoffs moved the call on without the test host.
+        let current = {
+            let c = self.store.connection().unwrap();
+            crate::runtime_membership::adapters::roster(&c, "session").unwrap()
+        };
+        roster.session = self.runtime_session().session.clone();
+        self.remove_member(index);
+        for entry in &mut roster.members {
+            let id = &entry.member.participant_id;
+            if let Some(now) = current.iter().find(|now| &now.participant == id) {
+                entry.role = now.role.clone();
+            }
+            if id == &self.pids[index] {
+                entry.member.active = false;
+                entry.state = "removed".into();
+            }
+        }
+        // The administrator may be the one who is gone.
+        let staying = &self.keys[(index + 1) % 3];
+        let staying = self.store.revalidate(staying).unwrap().identity_id;
+        let reader = self
+            .store
+            .issue(&staying, Scope::operator(), crate::now() + 600)
+            .unwrap();
+        let room = self.store.membership_snapshot(&reader.id, &self.cid);
+        roster.conversation_revision = room.unwrap().revision;
+        roster.session.revision += 1;
+        roster.session.topology_revision += 1;
+        self.store.publish_runtime_roster(roster).unwrap();
     }
     /// Setup steps of `phase` held in memory (decision D4).
     fn held(

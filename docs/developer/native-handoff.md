@@ -171,24 +171,27 @@ must remain unresolved.
 `complete_native_handoff` projects an already recorded outcome in one transaction.
 Session scope changes only the selected engagement. Conversation scope atomically
 updates the source default to observer, the target default to the captured source
-role and the selected Session; other Sessions retain their admitted roles.
+role and the selected Session; other Sessions retain their admitted roles. It
+changes Conversation roles, so admission refuses it as `forbidden` unless the
+caller is the creator, a `manager` or an administrator, or both people already
+have those roles. An assistant is no exception.
 Observe preserves the source presence as observer. Leave marks that presence
 left and the captured outgoing Connections retiring; physical cleanup remains a
 separate pending result. Conversation membership and historical access remain
 intact. Result IDs, role/default events, Session topology and completion are
 recorded once. Replays emit no additional events. Capacity failure rolls back the
 role/result/event transaction and allows the same captured fact to be retried.
-Newer topology, Conversation revision, membership epochs, physical loss or changed
-selected generations remain untouched; completion returns pending rather than
+Newer topology, Conversation revision, membership epochs or changed selected
+generations remain untouched; completion returns pending rather than
 overwriting them. A late cancel after captured application requires reconciliation
 and cannot report cancellation before commit.
 
-Native leave cleanup may be observed before role projection. Its exact original
-native lifetime, completed offer and confirmed effect can identify the retired
-outgoing tombstone after the normal one-generation advance and live-field clear.
-That captured leave fact may complete without reviving the port. A missing
-retirement marker, later generation, different runtime, lost observer or unhealthy
-incoming/retained peer remains pending. Immutable offer, endpoint and native
+A selected port can end before role projection: the outgoing one by leaving, any
+one by a revocation or a lost connection. Its exact original native lifetime,
+completed offer and confirmed effect identify the retired tombstone after the
+normal one-generation advance and live-field clear. The confirmed switch completes
+without reviving that port. A missing retirement marker, later generation or
+different runtime remains pending. Immutable offer, endpoint and native
 origin bindings cannot be reassigned to make another port inherit this fact.
 
 This is fresh schema 55. Existing incompatible local state needs the documented
@@ -261,7 +264,10 @@ The existing original-private-human profile remains available with that context.
 
 The actual public native test qualifies human-to-AI and AI-to-human takeover,
 including initially Observer targets of both kinds, observe with Session scope
-and leave with Conversation scope. Four scenarios use 23 strict audio probes:
+and leave with Conversation scope. In the AI-to-human case with Conversation scope
+the assistant did not create the Conversation: it is refused as a plain member and
+hands over once it holds the `manager` role. That step was added on December 23,
+2026; earlier runs had no such rule. Four scenarios use 23 strict audio probes:
 the original duplex stays usable through preparation, incoming/retained audio
 flows only after the attributed commit, outgoing Observer never publishes, and
 leave retires its physical port. Each completes one attempt and replays the same
@@ -299,6 +305,54 @@ input then completes one native attempt. Stale topology requests are refused.
 Cancellation, stale topology, policy denial and uncertainty are not readiness retries. The complete Gate 6 qualification matrix remains in its assigned tasks. A model tool
 request, declared ready row or generic receipt cannot stand in for actual decoded
 duplex readiness, current policy or the actual role/media commit.
+
+### When the caller is on a phone
+
+The Connection a handoff retains may be a phone that this server called. The
+phone is not called again: its call goes on, and its audio changes hands with the
+same switch as everyone else's.
+
+- **Who hears whom.** The new agent and the phone hear each other. A former agent
+  who stays with `observe` listens to both and is heard by neither. Everyone else
+  who listened before is outside the new audience, as after any handoff, and
+  asking again is refused. Nothing sent before the switch comes out later than
+  200 ms after it.
+- **Why the new agent may.** A phone is normally heard only by those named in the
+  invitation that called it. The completed handoff stands in for that one
+  condition. Both credentials, their recipient lists, memberships and roles are
+  still checked, and a later handoff ends what an earlier one gave.
+- **Key presses** go the way the sound goes. A former agent who listens gets the
+  phone's keys and can send it none. A key held down over the switch reaches at
+  most one side.
+- **Hang-ups and lost permission.** Before the switch the handoff ends as failed,
+  and nothing changes for the others. After it, the sound stops in both
+  directions. If the new agent loses permission or
+  their connection right after the switch, the sound stops at once and the
+  operation still finishes as `completed`: the switch was made. A device that
+  ended can't undo it either, whichever side of the handoff it was on.
+
+These are refused:
+
+- a phone as the outgoing or the incoming side of a handoff: not supported yet;
+- a phone whose call moved to it from another device: not supported yet;
+- a handoff between others that does not name a phone in the same call;
+- a private consultation by the new agent after the handoff. The call goes on as
+  it was.
+
+### When a prepared handoff can no longer switch
+
+A Rust Session-owned handoff that is reserved but has not switched ends at once
+as failed with `forbidden`, and its unsent effect is cancelled, when one of these
+is lost: the connection of the current agent, the caller or the new device, or
+the requester's permission. The same happens when any member is removed from the
+Conversation, also one who has no part in the handoff, because the switch names
+the member revision it was planned for. Revoking only the credential of an
+uninvolved member leaves the handoff open.
+
+A cancelled handoff leaves its prepared device connected and muted, because a
+later handoff may use the same preparation. The server's test silence to that
+device can therefore continue after the cancel, for up to 30 seconds from its
+start or until the first packet is delivered.
 
 ### Recovering an original under a different model
 

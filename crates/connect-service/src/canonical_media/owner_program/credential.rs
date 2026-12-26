@@ -223,6 +223,13 @@ fn rebind_owner(
 }
 
 impl RtpCredentialOwner {
+    /// The phone whose two directions `stage_retained_telephone` rebinds.
+    /// Its call belongs to the Session owner, not to the native registry.
+    pub(crate) fn retained_telephone(&self) -> Result<Option<ConnectionId>> {
+        Ok(retained(&self.previous)?
+            .map(|native| ConnectionId::from_string(native.epoch.audio.from.as_str())))
+    }
+
     pub(crate) fn stage_retained_telephone(
         &self,
         store: &Store,
@@ -335,6 +342,8 @@ impl RtpCredentialOwner {
                 expires,
             };
             Ok(Arc::new(Program {
+                replaced: p.replaced.clone(),
+                others: p.others.clone(),
                 sip: None,
                 principal: if phone_target {
                     p.principal.clone()
@@ -514,34 +523,49 @@ mod tests {
 
     #[test]
     fn retained_telephone_rotation_requires_an_enrolled_live_edge_and_grants_no_packets() {
-        use connect_session_runtime::{Edge, ParticipantId, Permit};
-        let mut session = Session::new(4);
-        for name in ["native", "line"] {
-            let participant = ParticipantId::new(name).unwrap();
-            session.permit_for_test(
-                &participant,
-                Some(Permit {
-                    epoch: 1,
-                    may_send: true,
-                    may_receive: true,
-                }),
-            );
-            session
-                .attach(AttachmentId::new(name).unwrap(), participant)
-                .unwrap();
-        }
-        let mut leg = cut_leg(&session, "line", "native");
-        session
-            .subscribe(Edge {
-                source: leg.from.clone(),
-                receiver: leg.to.clone(),
-                track: leg.track.clone(),
+        use connect_session_runtime::{Edge, ParticipantId, Permit, Runtime, SessionKey, TenantId};
+        // Owner turns publish the routes that a selected direction reads.
+        let runtime = Runtime::new(1, 4);
+        let slot = runtime
+            .open(SessionKey {
+                tenant: TenantId::new("tenant").unwrap(),
+                session: connect_session_runtime::SessionId::new("call").unwrap(),
+            })
+            .unwrap();
+        let mut leg = runtime
+            .turn(slot, 0, |session| {
+                for name in ["native", "line"] {
+                    let participant = ParticipantId::new(name).unwrap();
+                    session.permit_for_test(
+                        &participant,
+                        Some(Permit {
+                            epoch: 1,
+                            may_send: true,
+                            may_receive: true,
+                        }),
+                    );
+                    session
+                        .attach(AttachmentId::new(name).unwrap(), participant)
+                        .unwrap();
+                }
+                let leg = cut_leg(session, "line", "native");
+                session
+                    .subscribe(Edge {
+                        source: leg.from.clone(),
+                        receiver: leg.to.clone(),
+                        track: leg.track.clone(),
+                    })
+                    .unwrap();
+                leg
             })
             .unwrap();
         publish(&leg.publication);
         assert!(!enrolled_direction(&leg));
-        let edge = session
-            .directed_witness(&leg.from, &leg.to, &leg.track)
+        let edge = runtime
+            .read(slot, |session| {
+                session.directed_witness(&leg.from, &leg.to, &leg.track)
+            })
+            .unwrap()
             .unwrap();
         assert!(leg.granted.set(edge).is_ok());
         assert!(enrolled_direction(&leg));
@@ -558,7 +582,9 @@ mod tests {
             .stage(epoch(1), epoch(2), Arc::new(|| true))
             .unwrap();
         assert!(enrolled_direction(&leg));
-        let _ = session.detach(&leg.to);
+        let _ = runtime
+            .turn(slot, 1, |session| session.detach(&leg.to))
+            .unwrap();
         assert!(
             !enrolled_direction(&leg),
             "withdrawn direction cannot rebind"

@@ -154,6 +154,8 @@ flight preserves the Session until it settles or loses authority. A previous
 process, expired key, revoked credential, removed membership or narrower recipient
 ceiling cannot extend it. Expiry freezes `session.ended` with reason code 408 and
 `reconnect-grace-expired`; subsequent Connections require a new invitation.
+A private consultation that lost somebody and whose call can't be given back ends
+the Session at once with the reason `consultation-end-failed`.
 A handoff that stops half way ends the Session with `handoff-interrupted`.
 Explicit `session.end` takes effect immediately. Started, participant and terminal
 hints use one ordered durable source queue; each physical recipient is independently

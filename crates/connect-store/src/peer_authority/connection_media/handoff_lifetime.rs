@@ -21,16 +21,27 @@ pub(super) struct Current {
 }
 /// Recorded membership only, used to require closure of an audience being
 /// consumed. This neither issues a Core handle nor supplies media permission.
+/// An audience that a later private consultation replaced is not consumed
+/// again: that consultation's own members are, and they are named separately.
 pub(super) fn previous_members(
     store: &Store,
     c: &Connection,
     session: &str,
     source_runtime: &str,
+    retained: &str,
+    parent: Option<&str>,
 ) -> Result<BTreeSet<String>> {
-    if let Lookup::Mounted(members) =
-        occupancy::members(c, store.runtime_epoch(), session, source_runtime)?
+    if let Lookup::Mounted(last) =
+        occupancy::last_audience(c, store.runtime_epoch(), session, source_runtime)?
     {
-        return Ok(members);
+        let Some((handoff, members)) = last else {
+            return Ok(BTreeSet::new());
+        };
+        return Ok(if replaced(store, c, &handoff, retained, parent)? {
+            BTreeSet::new()
+        } else {
+            members
+        });
     }
     // A pre-mount physical handoff can still finish in its original store.
     let plan: Option<String> = c.query_row(
@@ -48,6 +59,25 @@ pub(super) fn previous_members(
         .map(|v| v.as_str().map(str::to_owned).ok_or_else(Error::storage))
         .collect()
 }
+/// Only a consultation whose sealed selection names this handoff took over its
+/// audience: the one that the next handoff ends, or one that has returned.
+fn replaced(
+    store: &Store,
+    c: &Connection,
+    handoff: &str,
+    retained: &str,
+    parent: Option<&str>,
+) -> Result<bool> {
+    use crate::transitions::private_execution::floor;
+    if let Some(parent) = parent {
+        let named = floor::selection(c, parent, store.runtime_epoch(), true)?
+            .is_some_and(|selection| selection["predecessor_handoff_record"] == handoff);
+        if named {
+            return Ok(true);
+        }
+    }
+    floor::returned_after(c, retained, handoff)
+}
 pub(super) fn current(
     store: &Store,
     c: &Connection,
@@ -61,7 +91,7 @@ pub(super) fn require_no_other(
     store: &Store,
     c: &Connection,
     origin: &NativeMediaOrigin,
-    own: &str,
+    own: Option<&str>,
 ) -> Result<()> {
     let ancestors = lineage::predecessors(store, c, origin)?;
     let observed = match occupancy::current(
@@ -69,11 +99,12 @@ pub(super) fn require_no_other(
         store.runtime_epoch(),
         origin.session_id(),
         &ancestors,
-        Some(own),
+        own,
     )? {
         Lookup::Mounted(cut) => cut.map(|cut| cut.observed),
-        Lookup::Historical => historical_cut(c, store.runtime_epoch(), &ancestors, Some(own))?
-            .map(|(cut, _)| cut.observed),
+        Lookup::Historical => {
+            historical_cut(c, store.runtime_epoch(), &ancestors, own)?.map(|(cut, _)| cut.observed)
+        }
     };
     if matches!(observed, Some(None)) {
         return Err(Error::new(
@@ -82,6 +113,61 @@ pub(super) fn require_no_other(
         ));
     }
     Ok(())
+}
+
+/// The last handoff that kept this phone. A connection identifies one
+/// generation of a phone, so a newer one never inherits its answer.
+fn kept_phone(store: &Store, c: &Connection, session: &str, phone: &str) -> Result<Option<String>> {
+    let Lookup::Mounted(Some(cut)) =
+        occupancy::current(c, store.runtime_epoch(), session, &[phone.to_owned()], None)?
+    else {
+        return Ok(None);
+    };
+    if cut.observed.is_none() {
+        return Err(Error::new(
+            "handoff-pending",
+            "Native handoff outcome is not yet attributed",
+        ));
+    }
+    Ok(Some(cut.record))
+}
+
+/// What a handoff gave a device and a phone it put together. Never nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct HandedPhonePair {
+    pub device_hears: bool,
+    pub phone_hears: bool,
+}
+
+/// Whether a handoff put this device and this phone together. It stands in for
+/// one thing only: having been in the original invitation of the phone. Every
+/// caller still checks both credentials, their recipients, members and roles.
+/// Refused when a handoff kept this phone for other people.
+pub(crate) fn handed_phone_pair(
+    store: &Store,
+    c: &Connection,
+    native: &NativeMediaOrigin,
+    phone: &str,
+) -> Result<Option<HandedPhonePair>> {
+    let Some(record) = kept_phone(store, c, native.session_id(), phone)? else {
+        return Ok(None);
+    };
+    // A phone inside a private talk belongs to that talk alone.
+    if crate::connection_control::private_consultation::replacement_lineage::open_floor(c, phone)?
+        .is_some()
+    {
+        return Err(Error::forbidden());
+    }
+    let life = current(store, c, native)?.ok_or_else(Error::forbidden)?;
+    let pair = |target: &str, source: &str| life.pairs.contains(&(target.into(), source.into()));
+    let handed = HandedPhonePair {
+        device_hears: pair(native.connection_id(), phone),
+        phone_hears: pair(phone, native.connection_id()),
+    };
+    if life.record != record || !(handed.device_hears || handed.phone_hears) {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(handed))
 }
 
 pub(super) fn current_except(
@@ -156,6 +242,34 @@ pub(super) fn current_except(
         purpose,
     )?;
     Ok(Some(current))
+}
+
+#[cfg(test)]
+impl Store {
+    /// Whether an old private floor keeps this port out of a handoff's audience.
+    pub(crate) fn private_floor_blocks_for_test(
+        &self,
+        origin: &NativeMediaOrigin,
+        handoff: &crate::NativeHandoffOrigin,
+        plan: &serde_json::Value,
+    ) -> Result<bool> {
+        let request = handoff.request();
+        let parent = request
+            .payload_extensions
+            .get("consultation_record_id")
+            .and_then(|record| record.as_str());
+        let c = self.connection()?;
+        private_floor::blocks(
+            &c,
+            self.runtime_epoch(),
+            origin,
+            request,
+            parent,
+            handoff.record_id(),
+            plan,
+            false,
+        )
+    }
 }
 
 fn historical_cut(

@@ -1,7 +1,10 @@
 //! Verify the irreversible physical observation before exposing it to
 //! the Session. There is no public native sequence cursor on a SIP route.
 use super::{line::Line, preparation::Ready};
-use crate::{canonical_media::owner_turn::Publication, session_runtime::SessionRuntime};
+use crate::{
+    canonical_media::{owner_adoption, owner_turn::Publication},
+    session_runtime::SessionRuntime,
+};
 use connect_media::replace::telephone::{
     AfterCut, Confirmation, CutObservation, CutRole, Leg, Movement, Progress,
 };
@@ -129,7 +132,16 @@ impl Ready {
             if id == &movement.replaced || id == &movement.admitted {
                 continue;
             }
-            if id != &movement.retained || confirmed {
+            if id != &movement.retained {
+                // Somebody else in the call. They keep what they had, and
+                // they may have hung up since.
+                if !publication.kept(id) {
+                    return Err(Error::forbidden());
+                }
+                owner_adoption::observe_other(&runtime, id, publication);
+                continue;
+            }
+            if confirmed {
                 return Err(Error::forbidden());
             }
             let controller = runtime.connection_media_controller(id)?;
@@ -145,9 +157,10 @@ impl Ready {
                 return Err(Error::forbidden());
             }
             if root.retained.origin.session_offer_live().is_some() {
+                let gates = crate::canonical_runtime::changed_gates(commit, id)?;
                 root.retained
                     .origin
-                    .observe_replacement_receiver(before, after)?;
+                    .observe_replacement_receiver(before, after, &gates)?;
             }
             confirmed = true;
         }

@@ -32,7 +32,13 @@ impl Source {
 /// One recovery pass can be blocked by a local read guard that will
 /// release without committing anything. A release is only a retry hint.
 #[derive(Default)]
-pub struct NativeRecoveryWait(Option<Release>);
+pub struct NativeRecoveryWait {
+    release: Option<Release>,
+    /// What a refused writer asked of media readers. They stay asked until
+    /// its next try has ended, so keep this wait across the retries. Dropping
+    /// it withdraws them. They hold no lock and do not hinder other writers.
+    requests: Vec<crate::media_authorization::WriterNotice>,
+}
 
 enum Release {
     Local(EventListener),
@@ -52,13 +58,19 @@ enum Release {
 enum Recorded {
     Exact(StoreRelease),
     AssistantWriter(StoreRelease, crate::media_authorization::WriterNotice),
+    /// A refused writer, and what it asked of media readers.
+    Writer(Box<Recorded>, Vec<crate::media_authorization::WriterNotice>),
     Membership(Generation),
     Journal(connect_durable::worker::WriterActivity),
     Changed,
 }
 impl Recorded {
-    fn settle(self) -> Release {
+    fn settle(self, requests: &mut Vec<crate::media_authorization::WriterNotice>) -> Release {
         match self {
+            Self::Writer(release, asked) => {
+                *requests = asked;
+                release.settle(requests)
+            }
             Self::Exact(release) => Release::Exact(release.busy()),
             Self::AssistantWriter(release, notice) => Release::AssistantWriter {
                 released: release.busy(),
@@ -251,6 +263,37 @@ impl Store {
         result
     }
 
+    /// A writer that takes only what is free and never waits, so it holds
+    /// nothing that audio needs. Media readers renew their reads all the time.
+    /// In a recording attempt they are asked to let go, and stay asked while
+    /// the caller keeps the returned wait.
+    #[track_caller]
+    pub(crate) fn try_recording_writer(
+        &self,
+        scopes: &[crate::AuthorityScope],
+    ) -> Result<Arc<crate::AuthorityGuardSet>> {
+        if !recording() {
+            return self.try_acquire_authority(scopes);
+        }
+        let mut requests = Vec::new();
+        let result = recheck_lock(
+            self.authority.try_acquire_refused(scopes),
+            self.authority.release_signal(),
+            |refused| self.authority.refused_signal(refused),
+            || self.authority.try_acquire_asking(scopes, &mut requests),
+        );
+        if is_busy(&result) {
+            RECORDING.with(|slot| {
+                if let Some(recorded) = slot.borrow_mut().as_mut() {
+                    *recorded = recorded
+                        .take()
+                        .map(|release| Recorded::Writer(Box::new(release), requests));
+                }
+            });
+        }
+        result
+    }
+
     /// One recorded BEGIN IMMEDIATE, rolled back. Lets a caller's tests make
     /// a recording attempt lose its BEGIN to a Session journal turn.
     #[cfg(any(test, feature = "test-positions"))]
@@ -316,7 +359,12 @@ impl NativeRecoveryWait {
         let result = work();
         let recorded = RECORDING.with(|slot| slot.borrow_mut().take()).flatten();
         RECORDING.with(|slot| *slot.borrow_mut() = restore.0.take().flatten());
-        self.0 = recorded.filter(|_| is_busy(&result)).map(Recorded::settle);
+        // What an earlier attempt asked for ends only now, after this one.
+        let mut requests = Vec::new();
+        self.release = recorded
+            .filter(|_| is_busy(&result))
+            .map(|recorded| recorded.settle(&mut requests));
+        self.requests = requests;
         result
     }
 
@@ -334,7 +382,7 @@ impl NativeRecoveryWait {
             scopes,
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
         );
-        self.0 = is_busy(&result).then(|| Release::Exact(released.busy()));
+        self.release = is_busy(&result).then(|| Release::Exact(released.busy()));
         result
     }
 
@@ -346,7 +394,7 @@ impl NativeRecoveryWait {
         listen: impl FnOnce() -> EventListener,
         mut acquire: impl FnMut() -> Result<T>,
     ) -> Result<T> {
-        self.0 = None;
+        self.release = None;
         let busy = |result: &Result<T>| result.as_ref().is_err_and(|e| e.code == "authority-busy");
         let first = acquire();
         if !busy(&first) {
@@ -354,14 +402,14 @@ impl NativeRecoveryWait {
         }
         let released = listen();
         let result = acquire();
-        self.0 = busy(&result).then_some(Release::Local(released));
+        self.release = busy(&result).then_some(Release::Local(released));
         result
     }
 
     /// The caller holds the exact attempt's last-release source until this
     /// listener is installed. A concurrent final release cannot slip past it.
     pub(crate) fn signal_held(&mut self, released: EventListener) {
-        self.0 = Some(Release::Local(released));
+        self.release = Some(Release::Local(released));
     }
 
     pub(crate) fn signal_sql<'a>(
@@ -378,19 +426,36 @@ impl NativeRecoveryWait {
     ) -> Result<Arc<crate::AuthorityGuardSet>> {
         let released = store.release_notice();
         let result = store.try_acquire_authority(scopes);
-        self.0 = is_busy(&result).then(|| Release::Exact(released.busy()));
+        self.release = is_busy(&result).then(|| Release::Exact(released.busy()));
+        result
+    }
+
+    /// The same for a writer whose caller keeps this wait until the operation
+    /// succeeds or gives up. Media readers let go of every scope it reached
+    /// and cannot take one again before it has had its turn.
+    pub(crate) fn signal_writer(
+        &mut self,
+        store: &Store,
+        scopes: &[crate::AuthorityScope],
+    ) -> Result<Arc<crate::AuthorityGuardSet>> {
+        let released = store.release_notice();
+        let mut requests = Vec::new();
+        let (result, _) = store.authority.try_acquire_asking(scopes, &mut requests);
+        self.release = is_busy(&result).then(|| Release::Exact(released.busy()));
+        // The earlier requests end only now, after the new try has its own.
+        self.requests = requests;
         result
     }
 
     /// Only an actual contention owner may wake a retry. Failed SQL, revoked
     /// rights and rolled-back transactions do not imply a future commit.
     pub fn blocked(&self) -> bool {
-        self.0.is_some()
+        self.release.is_some()
     }
 
     /// Cancellation during housekeeping keeps a signalled listener intact.
     pub async fn released(&mut self) {
-        let Some(listener) = self.0.as_mut() else {
+        let Some(listener) = self.release.as_mut() else {
             return std::future::pending().await;
         };
         match listener {
@@ -400,7 +465,7 @@ impl NativeRecoveryWait {
             Release::Membership(settled) => settled.invalidated().await,
             Release::Changed => {}
         }
-        self.0 = None;
+        self.release = None;
     }
 }
 
@@ -447,6 +512,15 @@ impl Store {
     /// guard is needed. The cursor survives changes before the first await.
     pub fn movement_cursor(&self) -> Result<NativeWorkCursor> {
         Ok(self.require_runtime_owner()?.movement_work.listen())
+    }
+
+    /// The next release of this Store's own database connection. Arm it before
+    /// a write by another connection to the same file, so that a release which
+    /// races the refusal is kept. It is a retry hint, never evidence of a commit.
+    pub fn connection_released(
+        &self,
+    ) -> impl std::future::Future<Output = ()> + Send + Unpin + 'static {
+        self.sql_released.listen()
     }
 
     /// Only use after dropping the failed metadata reader and all partial

@@ -90,6 +90,10 @@ enum Turn {
 }
 struct Refusal {
     healthy: bool,
+    /// The next deadline that this attempt did not serve. Failing work must
+    /// not hide it. A second that has passed means that work is left over
+    /// from an attempt which made progress.
+    next: Option<i64>,
     /// Armed for the exact lock that refused the attempt, if one did.
     release: Option<StoreReleaseWait>,
 }
@@ -98,6 +102,8 @@ struct Refusal {
 #[derive(Default)]
 struct Lane {
     due: Option<Instant>,
+    /// The last known deadline, for a refusal that could not read a newer one.
+    next: Option<i64>,
     release: Option<StoreReleaseWait>,
     commit: Option<u64>,
     refused: u32,
@@ -121,6 +127,7 @@ impl Lane {
             Turn::Until(second) => {
                 *self = Self {
                     due: second.and_then(at_second),
+                    next: second,
                     ..Self::default()
                 }
             }
@@ -130,7 +137,8 @@ impl Lane {
                 // cannot follow every commit of a busy installation.
                 self.commit = Some(seen.saturating_add(1 << self.refused.min(32)));
                 self.refused = self.refused.saturating_add(1);
-                self.due = None;
+                self.next = refusal.next;
+                self.due = refusal.next.and_then(at_second);
                 self.release = refusal.release;
                 self.unhealthy = !refusal.healthy;
             }
@@ -144,6 +152,7 @@ impl Lane {
     fn no_later_than(&mut self, second: i64) {
         if let Some(at) = at_second(second) {
             self.due = Some(self.due.map_or(at, |due| due.min(at)));
+            self.next = Some(self.next.map_or(second, |next| next.min(second)));
         }
     }
     async fn cause(&mut self, mut commits: watch::Receiver<u64>) {
@@ -194,12 +203,12 @@ async fn drive(service: Arc<Service>, stop: CancellationToken) -> anyhow::Result
     while !stop.is_cancelled() {
         if records.ready() {
             let seen = *commits.borrow();
-            let turn = record_batch(&service).await?;
+            let turn = record_batch(&service, records.next).await?;
             records.after(turn, seen);
         }
         if history.ready() && !stop.is_cancelled() {
             let seen = *commits.borrow();
-            let (next, turn) = history_batch(&service, cursor).await?;
+            let (next, turn) = history_batch(&service, cursor, history.next).await?;
             cursor = next;
             empty = matches!(turn, HistoryTurn::Empty(_)).then_some(seen.saturating_add(1));
             history.after(turn.into(), seen);
@@ -274,17 +283,24 @@ impl From<HistoryTurn> for Turn {
 async fn history_batch(
     service: &Service,
     mut cursor: connect_store::RuntimeHistoryCursor,
+    known: Option<i64>,
 ) -> anyhow::Result<(connect_store::RuntimeHistoryCursor, HistoryTurn)> {
     let store = service.store.clone();
     let scope = store.release_scope();
     let held = scope.clone();
-    let (cursor, result) = tokio::task::spawn_blocking(move || {
-        let result = held.enter(|| {
-            let history = store.sweep_runtime_history(&mut cursor)?;
-            store.sweep_expired_artifact_payloads(16)?;
-            Ok((history, store.next_artifact_payload_expiry()?))
+    let before = chrono::Utc::now().timestamp();
+    let (cursor, result, expiry) = tokio::task::spawn_blocking(move || {
+        let (history, expiry) = held.enter(|| {
+            // Neither kind of history may keep the other past its deadline.
+            let history = store.sweep_runtime_history(&mut cursor);
+            let expiry = store
+                .sweep_expired_artifact_payloads(16)
+                .and_then(|_| store.next_artifact_payload_expiry());
+            (history, expiry)
         });
-        (cursor, result)
+        let next = expiry.as_ref().ok().copied().flatten();
+        let result = history.and_then(|second| Ok((second, expiry?)));
+        (cursor, result, next)
     })
     .await?;
     let turn = match result {
@@ -296,6 +312,10 @@ async fn history_batch(
             let error: connect_protocol::Error = error;
             HistoryTurn::Turn(Turn::Refused(Refusal {
                 healthy: error.code == "authority-busy",
+                next: [expiry, known.filter(|second| *second > before)]
+                    .into_iter()
+                    .flatten()
+                    .min(),
                 release: scope.refused().then(|| scope.busy()),
             }))
         }
@@ -303,11 +323,16 @@ async fn history_batch(
     Ok((cursor, turn))
 }
 
-async fn record_batch(service: &Service) -> anyhow::Result<Turn> {
+async fn record_batch(service: &Service, known: Option<i64>) -> anyhow::Result<Turn> {
+    // Read before the attempt. A deadline that passes during it is kept, and
+    // one that it already served and failed is not tried again on a clock.
+    let before = chrono::Utc::now().timestamp();
+    let known = known.filter(|second| *second > before);
     let scope = service.store.release_scope();
-    let refused = |healthy| {
+    let refused = |healthy, next| {
         Ok(Turn::Refused(Refusal {
             healthy,
+            next,
             release: scope.refused().then(|| scope.busy()),
         }))
     };
@@ -315,7 +340,7 @@ async fn record_batch(service: &Service) -> anyhow::Result<Turn> {
     let held = scope.clone();
     let due = tokio::task::spawn_blocking(move || held.enter(|| store.next_record_work())).await?;
     let Ok(due) = due else {
-        return refused(false);
+        return refused(false, known);
     };
     match due {
         Some(at) if delay_until(at, chrono::Utc::now().timestamp_millis()).is_zero() => {}
@@ -323,18 +348,26 @@ async fn record_batch(service: &Service) -> anyhow::Result<Turn> {
     }
     let finalized = scope.scoped(service.finalize_record_outcomes(32)).await;
     let expired = scope.scoped(service.expire_record_outcomes(32)).await;
-    match (finalized, expired) {
-        (Ok(batch), Ok(retention)) if batch.failed == 0 && retention.failed == 0 => {
-            // Re-read after every nonempty batch, including the last one.
-            // A turn that found nothing to store must not spin.
-            if batch.stored > 0 || retention.stored > 0 {
-                Ok(Turn::Again)
-            } else {
-                refused(true)
-            }
-        }
-        _ => refused(false),
+    let stored = [&finalized, &expired]
+        .into_iter()
+        .any(|batch| batch.as_ref().is_ok_and(|b| b.stored > 0));
+    let healthy = [&finalized, &expired]
+        .into_iter()
+        .all(|batch| batch.as_ref().is_ok_and(|b| b.failed == 0));
+    // Re-read after every batch that stored something, including the last one.
+    // A turn that found nothing to store must not spin.
+    if stored && healthy {
+        return Ok(Turn::Again);
     }
+    if stored {
+        return refused(false, Some(before));
+    }
+    let store = service.store.clone();
+    let held = scope.clone();
+    let next =
+        tokio::task::spawn_blocking(move || held.enter(|| store.next_record_deadline(before)))
+            .await?;
+    refused(healthy, next.unwrap_or(known))
 }
 
 #[cfg(test)]
@@ -361,10 +394,14 @@ mod tests {
         .is_err()
     }
     fn refuse(lane: &mut Lane, updates: &Updates) {
+        refuse_until(lane, updates, None);
+    }
+    fn refuse_until(lane: &mut Lane, updates: &Updates, next: Option<i64>) {
         let seen = *updates.commits.borrow();
         lane.after(
             Turn::Refused(Refusal {
                 healthy: false,
+                next,
                 release: None,
             }),
             seen,
@@ -402,6 +439,28 @@ mod tests {
         lane.after(Turn::Again, 0);
         assert!(lane.ready() && !lane.unhealthy);
         assert_eq!(lane.refused, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn work_that_keeps_failing_never_hides_the_next_deadline() {
+        let updates = Updates::default();
+        let mut lane = Lane::now();
+        for _ in 0..12 {
+            let next = chrono::Utc::now().timestamp() + 60;
+            refuse_until(&mut lane, &updates, Some(next));
+            assert!(lane.unhealthy && !lane.ready());
+            let start = Instant::now();
+            assert!(!quiet(&mut lane, &updates).await, "the deadline was lost");
+            let waited = start.elapsed().as_secs();
+            assert!((58..=60).contains(&waited), "{waited}");
+            lane.wake();
+            assert_eq!(lane.next, Some(next), "an unreadable store forgets it");
+        }
+        // Left-over work continues at once. A served deadline is not repeated.
+        refuse_until(&mut lane, &updates, Some(chrono::Utc::now().timestamp()));
+        assert!(lane.ready());
+        refuse(&mut lane, &updates);
+        assert!(quiet(&mut lane, &updates).await);
     }
 
     #[tokio::test(start_paused = true)]

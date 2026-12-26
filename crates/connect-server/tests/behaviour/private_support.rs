@@ -189,6 +189,7 @@ impl Desk {
             "stream.subscribe".into(),
             "stream.unsubscribe".into(),
             "session.handoff".into(),
+            "connection.end".into(),
         ]);
         let (config, endpoint) = canonical_native_connections::provision_native_party(
             &call.f,

@@ -13,6 +13,7 @@ payload. Construction captures the caller's bytes; returned bytes are copies.
 The complete-packet bound is 16,396 bytes. `sendClock(sequence, report, options)`
 uses `bigint` for the exact unsigned 64-bit NTP value. A successful RTP or clock
 submission means `boundary === "local-media-queue"`, not remote playback.
+[Stamp audio by counting samples](python-media.md), not from the clock.
 
 `receivePacket(options)` returns a discriminated `kind`: `rtp`, `clock` or `gap`.
 RTP has captured bytes, parsed headers and payload. Clock reports retain exact

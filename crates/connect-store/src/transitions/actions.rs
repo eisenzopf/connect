@@ -408,6 +408,15 @@ impl Store {
                 "Current authority is busy; retry the same logical operation",
             ));
         }
+        // The private AI may have prepared its media switch since admission. A
+        // cancellation then needs the same writers as for any other operation.
+        if matches!(action, OperationAction::Cancel { .. })
+            && row.native_provider
+            && !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?)
+            && !self.authority_covers(&authority, &admission::decision_scopes(&tx, &row, true)?)
+        {
+            return Err(admission::native_recovery_busy());
+        }
         if own.is_none() {
             // Expiry can cross after admission. Never perform newly required
             // recovery under an already retained Read; retry the same Get with
@@ -532,7 +541,13 @@ impl Store {
             if saved.digest != hash || saved.record.command_type != scope {
                 return Err(conflict());
             }
-            admission::require_row(self, &authority, &saved)?;
+            // The first answer is final. Repeating it only reads it.
+            if !self.authority_covers(
+                &authority,
+                &admission::owner_and_conversation_readers(&saved)?,
+            ) {
+                return Err(admission::authority_changed());
+            }
             let result = rows::view(&tx, &actor, saved)?;
             actor_from_connection(&tx, credential)?;
             if let Some(peer) = peer {
@@ -709,6 +724,7 @@ impl Store {
         // Existing decision replay and journal-owned decisions returned above.
         // A terminal historical target must not allocate a new SQL receipt either.
         workers::require_standalone_movement(&tx, &row.record.command_type)?;
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if row.record.state.terminal() && crate::operations::application::installed(&tx).is_some() {
             // The finished original belongs to its owner's journal. The answer
             // joins it there: SQL has neither its record nor its conversation.
@@ -758,11 +774,12 @@ impl Store {
                                 &row.record.record_id,
                             )?;
                         }
-                        tx.execute(
+                        crate::operations::update_operation(
+                            &tx,
+                            crate::operations::Prior::cancelled(row.record.cancel_requested),
                             "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                             [&row.record.record_id],
-                        )
-                        .map_err(|_| Error::storage())?;
+                        )?;
                         let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM issued_native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
                         // ORCH-OPERATION/cancel-uncertain requires evidence. Absence of
                         // an effect row cannot prove an unknown attempt was never sent.

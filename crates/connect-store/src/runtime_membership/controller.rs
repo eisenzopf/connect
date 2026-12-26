@@ -25,6 +25,7 @@ struct Endpoint {
 impl Member {
     fn line_endpoint(&self, session: &Session, role: &str) -> Endpoint {
         let physical = self.presence(session, role);
+        physical.hold_whole();
         Endpoint {
             role: physical.role_generation(),
             physical,

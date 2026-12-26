@@ -96,7 +96,9 @@ impl Drop for Change {
 struct Active {
     id: u64,
     connection: usize,
-    owner: Arc<InstallationOwnership>,
+    owner: Option<Arc<InstallationOwnership>>,
+    /// Set for the Store's primary writer only.
+    writer: Option<Arc<crate::authority_writer_boundary::State>>,
 }
 thread_local! {
     // SQL guards stay on the thread that took them, so this names the facts
@@ -155,7 +157,24 @@ impl Interval {
         connection: &Connection,
         owner: Option<&Arc<InstallationOwnership>>,
     ) -> Option<Self> {
-        let owner = owner?.clone();
+        Self::enter(connection, Some(owner?), None)
+    }
+    /// The Store's primary writer also names the state that its writes charge.
+    /// It is named even before an owner is bound: a mutation proof can bind the
+    /// owner later in the same SQL unit.
+    pub(crate) fn writer(
+        connection: &Connection,
+        owner: Option<&Arc<InstallationOwnership>>,
+        writer: &Arc<crate::authority_writer_boundary::State>,
+    ) -> Option<Self> {
+        Self::enter(connection, owner, Some(writer.clone()))
+    }
+    fn enter(
+        connection: &Connection,
+        owner: Option<&Arc<InstallationOwnership>>,
+        writer: Option<Arc<crate::authority_writer_boundary::State>>,
+    ) -> Option<Self> {
+        let owner = owner.cloned();
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         ACTIVE
             .try_with(|active| {
@@ -163,6 +182,7 @@ impl Interval {
                     id,
                     connection: connection as *const Connection as usize,
                     owner,
+                    writer,
                 })
             })
             .ok()?;
@@ -190,7 +210,21 @@ pub(crate) fn active_owner(connection: &Connection) -> Option<Arc<InstallationOw
         .try_with(|active| {
             let active = active.borrow();
             let entry = active.iter().rev().find(|e| e.connection == tag)?;
-            Some(entry.owner.clone())
+            entry.owner.clone()
+        })
+        .ok()?
+}
+
+/// The primary writer's state, when this connection is one.
+pub(crate) fn active_writer(
+    connection: &Connection,
+) -> Option<Arc<crate::authority_writer_boundary::State>> {
+    let tag = connection as *const Connection as usize;
+    ACTIVE
+        .try_with(|active| {
+            let active = active.borrow();
+            let entry = active.iter().rev().find(|e| e.connection == tag)?;
+            entry.writer.clone()
         })
         .ok()?
 }
@@ -226,6 +260,16 @@ pub(crate) fn refuse_retired_write(connection: &Connection) -> Result<()> {
     }
     require_session_writer(connection)?;
     Err(Error::storage())
+}
+
+/// Work that an earlier installation left in the old tables can still settle
+/// there while an owner is mounted. Without one, nothing may settle it.
+pub(crate) fn refuse_unowned_settlement(connection: &Connection) -> Result<()> {
+    #[cfg(test)]
+    if retired_history::importing() {
+        return Ok(());
+    }
+    require_session_writer(connection)
 }
 
 /// Tests stand in for an earlier installation that did write these tables.

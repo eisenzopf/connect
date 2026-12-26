@@ -43,6 +43,16 @@ pub(super) struct Provider {
     pub(super) hold_end: Arc<std::sync::atomic::AtomicBool>,
     pub(super) ending: Arc<tokio::sync::Notify>,
     pub(super) confirm_end: Arc<tokio::sync::Notify>,
+    /// Answer creations with an error.
+    pub(super) refuse: Arc<std::sync::atomic::AtomicBool>,
+    /// What each call was told and how much it heard, by creation number.
+    calls: Arc<std::sync::Mutex<BTreeMap<usize, Record>>>,
+    recorded: Arc<tokio::sync::Notify>,
+}
+#[derive(Default)]
+struct Record {
+    told: Vec<String>,
+    heard: usize,
 }
 impl Provider {
     pub(super) fn creates(&self) -> usize {
@@ -56,6 +66,47 @@ impl Provider {
     }
     pub(super) fn audio(&self) -> usize {
         self.audio.load(Ordering::SeqCst)
+    }
+    pub(super) fn told_to(&self, call: usize) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .get(&call)
+            .map(|c| c.told.clone())
+            .unwrap_or_default()
+    }
+    pub(super) fn heard_by(&self, call: usize) -> usize {
+        self.calls.lock().unwrap().get(&call).map_or(0, |c| c.heard)
+    }
+    async fn recorded(&self, what: &str, done: impl Fn() -> bool) {
+        let wait = async {
+            loop {
+                let next = self.recorded.notified();
+                tokio::pin!(next);
+                next.as_mut().enable();
+                if done() {
+                    return;
+                }
+                next.await;
+            }
+        };
+        let done = tokio::time::timeout(Duration::from_secs(15), wait).await;
+        assert!(done.is_ok(), "the provider never saw {what}");
+    }
+    /// Wait until this many calls were asked for.
+    pub(super) async fn created(&self, calls: usize) {
+        self.recorded("the next creation", || self.creates() >= calls)
+            .await;
+    }
+    pub(super) async fn told(&self, call: usize, text: &str) {
+        self.recorded(text, || {
+            self.told_to(call).iter().any(|told| told.contains(text))
+        })
+        .await;
+    }
+    fn record(&self, call: usize, change: impl FnOnce(&mut Record)) {
+        change(self.calls.lock().unwrap().entry(call).or_default());
+        self.recorded.notify_waiters();
     }
 }
 fn authorized(s: &Provider, headers: &axum::http::HeaderMap) {
@@ -72,6 +123,10 @@ async fn create_call(
 ) -> Result<Json<Value>, axum::http::StatusCode> {
     authorized(&s, &headers);
     let n = s.creates.fetch_add(1, Ordering::SeqCst);
+    s.recorded.notify_waiters();
+    if s.refuse.load(Ordering::SeqCst) {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
     // A different provisioned endpoint must never pass by hitting the same
     // loopback transport. Reject the actual request before opening media.
     if body["assistantId"].as_str() != Some(ASSISTANT_ID) {
@@ -85,18 +140,21 @@ async fn create_call(
 async fn upgrade(
     State(s): State<Provider>,
     headers: axum::http::HeaderMap,
+    axum::extract::Path(call): axum::extract::Path<String>,
     ws: WebSocketUpgrade,
 ) -> impl axum::response::IntoResponse {
     authorized(&s, &headers);
-    ws.on_upgrade(move |ws| socket(s, ws))
+    let call = call.trim_start_matches("assistant-call-").parse().unwrap();
+    ws.on_upgrade(move |ws| socket(s, call, ws))
 }
-async fn socket(s: Provider, mut ws: WebSocket) {
+async fn socket(s: Provider, call: usize, mut ws: WebSocket) {
     while let Some(Ok(frame)) = ws.recv().await {
         match frame {
             Message::Text(text) => {
                 let v: Value = serde_json::from_str(&text).unwrap_or_default();
                 if v["type"] == "add-message" {
                     s.exports.fetch_add(1, Ordering::SeqCst);
+                    s.record(call, |c| c.told.push(v["message"].to_string()));
                     let _ = ws
                         .send(Message::Text(
                             json!({"type":"conversation-update","messagesOpenAIFormatted":[v["message"].clone()]})
@@ -123,6 +181,7 @@ async fn socket(s: Provider, mut ws: WebSocket) {
             Message::Binary(bytes) => {
                 if bytes.iter().any(|b| !matches!(*b, 0xff | 0x7f)) {
                     s.audio.fetch_add(1, Ordering::SeqCst);
+                    s.record(call, |c| c.heard += 1);
                     s.heard.notify_one();
                 }
             }

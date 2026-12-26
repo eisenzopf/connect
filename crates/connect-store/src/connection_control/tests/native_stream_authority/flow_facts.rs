@@ -1,16 +1,13 @@
 //! Controlled attribution/rollback fixtures; production owns actual IO proof.
 use super::*;
-use crate::changed_rows::Changed as _;
 mod activation;
-// Grouped appearance capacity and rollback live at the Session receipt writer.
-mod reads;
-struct Observation(crate::NativeConnectionFlowFact);
+pub(super) struct Observation(crate::NativeConnectionFlowFact);
 impl crate::NativeConnectionFlowObservation for Observation {
     fn observe(&self) -> crate::Result<crate::NativeConnectionFlowFact> {
         Ok(self.0.clone())
     }
 }
-fn observed(origin: &crate::NativeMediaOrigin) -> Observation {
+pub(super) fn observed(origin: &crate::NativeMediaOrigin) -> Observation {
     Observation(crate::NativeConnectionFlowFact {
         runtime_connection_id: origin.runtime_connection_id().into(),
         generation: origin.generation(),
@@ -21,216 +18,108 @@ fn observed(origin: &crate::NativeMediaOrigin) -> Observation {
         negotiated_capabilities: json!({"audio_codecs":[{"name":"g.711-mu","params":{"sample_rate":8000,"channels":1}}]}),
     })
 }
+/// What the Session owner would count now: each connection whose first flow
+/// this process observed and whose authority is still current.
+pub(super) fn ready(f: &Fixture) -> Vec<(String, u64)> {
+    f.store
+        .observed_session_offers(&f.cid, "session", None)
+        .unwrap()
+        .into_iter()
+        .map(|(_, row)| (row.connection.connid, row.observed_at_millis as u64))
+        .collect()
+}
 #[test]
 fn original_flow_fact_is_immutable_and_recapture_does_not_create_effects_or_rewrite_time() {
-    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
-    let read = f.store.try_native_media_read(&origin, None).unwrap();
-    let first = observed(&origin);
-    let before = (
-        f.count("operations"),
-        f.count("operation_effects"),
-        f.count("journal"),
-    );
+    let (f, _, leases) = signal_fixture::native_pair();
+    let origin = leases[0].origin();
+    let read = f.store.try_native_media_read(origin, None).unwrap();
+    let first = observed(origin);
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    assert!(ready(&f).is_empty());
+    // Another handle did not observe this connection and cannot record it.
+    let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    assert!(foreign
+        .record_native_connection_flow(origin, &read, &first)
+        .is_err());
+    assert!(ready(&f).is_empty());
     let saved = f
         .store
-        .record_native_connection_flow(&origin, &read, &first)
+        .record_native_connection_flow(origin, &read, &first)
         .unwrap();
-    let mut again = observed(&origin);
-    again.0.stream_revision = 2;
+    assert!(saved == first.0);
+    let recorded = [(
+        origin.connection_id().to_owned(),
+        first.0.observed_at_millis as u64,
+    )];
+    assert_eq!(ready(&f), recorded);
+    let mut again = observed(origin);
+    again.0.observed_at_millis = first.0.observed_at_millis - 1;
+    again.0.negotiated_capabilities = json!({"audio_codecs":[{"name":"opus"}]});
     assert!(
         f.store
-            .record_native_connection_flow(&origin, &read, &again)
+            .record_native_connection_flow(origin, &read, &again)
             .unwrap()
             == saved
     );
-    assert_eq!(f.count("native_connection_flow_facts"), 1);
-    assert_eq!(
-        (f.count("operations"), f.count("operation_effects")),
-        (before.0, before.1)
-    );
-    assert_eq!(f.count("session_started_facts"), 0); // Other accepted Participants are not ready.
-    let starts: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM journal WHERE kind IN ('session_started','session_participant_joined')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(f.count("journal"), before.2 + starts);
-    assert!(starts > 0);
+    assert_eq!(ready(&f), recorded);
+    // The observation belongs to this process. The Session owner journals the
+    // appearance; recording it here adds no operation, effect or event.
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    leases[0].retire();
+    assert!(!read.current());
     assert!(f
         .store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE native_connection_flow_facts SET fact_json=fact_json",
-            []
-        )
-        .is_err());
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .execute("DELETE FROM native_connection_flow_facts", [])
-        .is_err());
-    let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();
-    assert!(foreign
-        .record_native_connection_flow(&origin, &read, &first)
-        .is_err());
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [origin.connection_id()],
-        )
+        .record_native_connection_flow(origin, &read, &first)
         .is_err());
     drop(read);
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [origin.connection_id()],
-        )
-        .changed();
-    assert!(f.store.try_native_media_read(&origin, None).is_err());
-    assert_eq!(f.count("native_connection_flow_facts"), 1);
+    assert!(f.store.try_native_media_read(origin, None).is_err());
+    assert!(ready(&f).is_empty());
 }
 #[test]
-fn flow_fact_failure_rolls_back_and_original_source_can_recover_after_storage_returns() {
-    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
-    let read = f.store.try_native_media_read(&origin, None).unwrap();
-    let first = observed(&origin);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_flow_fact BEFORE INSERT ON native_connection_flow_facts BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+fn a_refused_flow_observation_leaves_the_original_source_able_to_record() {
+    let (f, _, leases) = signal_fixture::native_pair();
+    let [origin, peer] = [leases[0].origin(), leases[1].origin()];
+    let read = f.store.try_native_media_read(origin, None).unwrap();
+    let refuse = |change: fn(&mut crate::NativeConnectionFlowFact)| {
+        let mut wrong = observed(origin);
+        change(&mut wrong.0);
+        assert!(f
+            .store
+            .record_native_connection_flow(origin, &read, &wrong)
+            .is_err());
+    };
+    let refuse_all = || {
+        refuse(|v| v.runtime_connection_id = "another-core".into());
+        refuse(|v| v.streams = vec!["audio".into(), "audio".into()]);
+        refuse(|v| v.streams.clear());
+        refuse(|v| v.generation += 1);
+        refuse(|v| v.stream_revision += 1);
+        refuse(|v| v.observed_at_millis += 60_000);
+    };
+    refuse_all();
+    // Neither can another connection's reader or observation.
+    let other = f.store.try_native_media_read(peer, None).unwrap();
     assert!(f
         .store
-        .record_native_connection_flow(&origin, &read, &first)
+        .record_native_connection_flow(origin, &other, &observed(origin))
         .is_err());
-    assert_eq!(f.count("native_connection_flow_facts"), 0);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_flow_fact")
-        .unwrap();
+    drop(other);
+    assert!(ready(&f).is_empty());
+    let first = observed(origin);
     assert!(
         f.store
-            .record_native_connection_flow(&origin, &read, &first)
+            .record_native_connection_flow(origin, &read, &first)
             .unwrap()
             == first.0
     );
-    let mut wrong = observed(&origin);
-    wrong.0.runtime_connection_id = "another-core".into();
-    assert!(f
-        .store
-        .record_native_connection_flow(&origin, &read, &wrong)
-        .is_err());
-    let mut wrong = observed(&origin);
-    wrong.0.streams = vec!["audio".into(), "audio".into()];
-    assert!(f
-        .store
-        .record_native_connection_flow(&origin, &read, &wrong)
-        .is_err());
-    assert_eq!(f.count("native_connection_flow_facts"), 1);
-}
-
-#[test]
-fn session_start_failure_rolls_back_readiness_phase_and_journal_then_recovers_one_original_fact() {
-    let (f, request, _, origin) = parent_permissions_origin(true, true, false, false, true);
-    // The other accepted Participants have observed Connections. This last
-    // source is the one that can now atomically start the Session.
-    for actor in 1..4 {
-        let peer = activation::completed_peer(&f, actor);
-        activation::record(&f, &peer);
-    }
-    let read = f.store.try_native_media_read(&origin, None).unwrap();
-    let first = observed(&origin);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_started BEFORE INSERT ON journal WHEN NEW.kind='session_started' BEGIN SELECT RAISE(ABORT,'isolated start failure'); END;").unwrap();
-    let before = f.count("journal");
-    assert!(f
-        .store
-        .record_native_connection_flow(&origin, &read, &first)
-        .is_err());
-    assert_eq!(f.count("native_connection_flow_facts"), 3);
-    assert_eq!(f.count("session_started_facts"), 0);
-    assert_eq!(f.count("journal"), before);
-    assert_ne!(
-        f.store
-            .session_view(&f.keys[0], origin.conversation_id(), origin.session_id())
-            .unwrap()
-            .state,
-        "active"
-    );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_started")
-        .unwrap();
-    f.store
-        .record_native_connection_flow(&origin, &read, &first)
-        .unwrap();
-    let (original, audience) = f
-        .store
-        .session_started_template(origin.conversation_id(), origin.session_id())
-        .unwrap();
-    assert_eq!(original.session.state, "active");
-    assert!(audience.len() > 1);
-    assert_eq!(original.active_connections.len(), 4);
-    assert!(original
-        .active_connections
-        .iter()
-        .any(|c| c.connid == origin.connection_id()));
-    let mut delivery = request.clone();
-    delivery.command = PeerCommand::SessionStartedRead {
-        conversation_id: origin.conversation_id().into(),
-        session_id: origin.session_id().into(),
-    };
-    let proof = admit(&f, &delivery).unwrap();
+    refuse_all();
     assert_eq!(
-        reads::once(&f, || f
-            .store
-            .session_started_with_peer(&f.keys[0], &proof)
-            .unwrap()),
-        original
+        ready(&f),
+        [(
+            origin.connection_id().to_owned(),
+            first.0.observed_at_millis as u64
+        )]
     );
-    drop(proof);
-    let after = f.count("journal");
-    f.store
-        .record_native_connection_flow(&origin, &read, &first)
-        .unwrap();
-    assert_eq!(f.count("journal"), after);
-    let current = f
-        .store
-        .session_view(&f.keys[0], origin.conversation_id(), origin.session_id())
-        .unwrap();
-    assert_eq!(
-        current.topology_revision,
-        original.session.topology_revision
-    );
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .execute("UPDATE session_started_facts SET fact_json=fact_json", [])
-        .is_err());
-    drop(read);
-    f.change_fixture()
-        .execute(
-            "UPDATE sessions SET state='ended',ended_reason='fixture-ended' WHERE id=?1",
-            [origin.session_id()],
-        )
-        .changed();
-    assert!(f.store.try_native_media_read(&origin, None).is_err());
-    assert_eq!(
-        f.store
-            .session_started_template(origin.conversation_id(), origin.session_id())
-            .unwrap()
-            .0,
-        original
-    );
-    assert!(admit(&f, &delivery).is_err());
 }
 
 // Membership publication, departure addresses, and re-entry after rollback
@@ -275,90 +164,17 @@ fn lifecycle_hint_metadata_poll_does_not_take_the_foreground_connection_mutex() 
     });
 }
 
-// Reconnect tests below mutate ordinary established state only after their
-// actual packet/peer readers have dropped. Bind the exact fixture Conversation
-// and original issuer Writes for one short SQL unit, never across later reads.
-fn reconnect_fixture_change<T>(f: &Fixture, change: impl FnOnce(&rusqlite::Connection) -> T) -> T {
-    let scopes = {
-        let c = f.store.connection().unwrap();
-        let identity: String = c
-            .query_row(
-                "SELECT identity_id FROM credentials WHERE id=?1",
-                [&f.keys[0]],
-                |row| row.get(0),
-            )
-            .unwrap();
-        vec![
-            crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap(),
-            crate::AuthorityScope::identity(&identity, crate::AuthorityMode::Write).unwrap(),
-        ]
-    };
-    let writer = f.store.try_acquire_authority(&scopes).unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    change(&c)
-}
-fn grace_loss(f: &Fixture, origin: &crate::NativeMediaOrigin, expired: bool) {
-    reconnect_fixture_change(f, |c| {
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [origin.connection_id()],
-        )
-        .changed();
-        crate::session_reconnect::observe_loss(
-            c,
-            &f.store,
-            origin.session_id(),
-            chrono::Utc::now().timestamp_millis() - if expired { 31_000 } else { 0 },
-        )
-        .unwrap();
-    });
-}
-fn started_fixture() -> (
-    Fixture,
-    crate::PeerAuthorityRequest,
-    std::sync::Arc<crate::NativeMediaOrigin>,
-) {
-    let (f, request, _, origin) = parent_permissions_origin(true, true, true, false, true);
-    for actor in 1..4 {
-        let peer = activation::completed_peer(&f, actor);
-        activation::record(&f, &peer);
-    }
-    let read = f.store.try_native_media_read(&origin, None).unwrap();
-    f.store
-        .record_native_connection_flow(&origin, &read, &observed(&origin))
-        .unwrap();
-    drop(read);
-    // This fixture begins after the other participants have left, so settle
-    // both their physical retirement and the resulting public presence.
-    reconnect_fixture_change(&f, |c| {
-        let tx = c.unchecked_transaction().unwrap();
-        tx.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE session_id='session' AND id!=?1",[origin.connection_id()]).changed();
-        crate::session_participant_lifecycle::reconcile(
-            &tx,
-            &f.store,
-            &f.cid,
-            origin.session_id(),
-            None,
-        )
-        .unwrap();
-        tx.commit().unwrap();
-    });
-    (f, request, origin)
-}
-fn pending_offer(f: &Fixture, request: &crate::PeerAuthorityRequest) -> String {
-    let mut request = request.clone();
-    request.command =
-        crate::PeerCommand::NativeConnectionOffer(f.request(0, "grace-pending").intent);
-    let proof = f.admit(&request);
-    let record = f
-        .store
-        .prepare_native_offer_with_peer(
-            &f.keys[0],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    record.record_id
+// The Session owner keeps the reconnect grace, its deadline and its expiry
+// (connect-session-runtime `membership::lifecycle`, connect-service
+// `membership_journal::delivery::lifecycle`). The Store keeps the installed
+// policy, the refusal of a late offer, and a read-only inspection.
+fn engaged() -> (Fixture, std::sync::Arc<crate::NativeMediaOrigin>) {
+    let (f, _, _, origin) = parent_permissions_origin(true, true, true, false, true);
+    f._session_host
+        .as_ref()
+        .unwrap()
+        .engage(&f.store, &f.keys[0], &f.cid, "session");
+    (f, origin)
 }
 fn state(f: &Fixture, origin: &crate::NativeMediaOrigin) -> String {
     f.store
@@ -367,73 +183,59 @@ fn state(f: &Fixture, origin: &crate::NativeMediaOrigin) -> String {
         .state
 }
 #[test]
-fn reconnect_policy_defaults_to_thirty_seconds_and_freezes_at_invitation() {
-    let (f, _, origin) = started_fixture();
-    f.store.configure_session_reconnect_grace(1).unwrap();
-    grace_loss(&f, &origin, false);
-    reconnect_fixture_change(&f, |c| {
-        let (seconds,delta):(u32,i64)=c.query_row("SELECT grace_seconds,deadline_millis-lost_at_millis FROM session_reconnect_boundaries WHERE session_id=?1",[origin.session_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!((seconds, delta), (30, 30_000));
-        let deadline: i64 = c
-            .query_row(
-                "SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id=?1",
-                [origin.session_id()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        crate::session_reconnect::observe_loss(
-            c,
-            &f.store,
-            origin.session_id(),
-            chrono::Utc::now().timestamp_millis() + 10_000,
-        )
-        .unwrap();
-        assert_eq!(
-            c.query_row(
-                "SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id=?1",
-                [origin.session_id()],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            deadline
-        );
-        assert!(c
-            .execute(
-                "UPDATE session_reconnect_boundaries SET grace_seconds=1",
-                []
-            )
-            .is_err());
-    });
-    f.store
-        .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-        .unwrap();
-    assert_eq!(state(&f, &origin), "active");
+fn reconnect_policy_defaults_to_thirty_seconds_and_is_bounded() {
+    let f = Fixture::new();
+    let grace = || f.store.session_reconnect_grace_ms().unwrap();
+    assert_eq!(grace(), 30_000);
     assert!(f.store.configure_session_reconnect_grace(301).is_err());
+    assert_eq!(grace(), 30_000);
+    for seconds in [300, 0, 1] {
+        f.store.configure_session_reconnect_grace(seconds).unwrap();
+        assert_eq!(grace(), u64::from(seconds) * 1000);
+    }
 }
 #[test]
 fn reconnect_scan_is_read_only_and_connected_session_never_expires_from_silence() {
-    let (f, _, origin) = started_fixture();
+    let (f, origin) = engaged();
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
     for _ in 0..3 {
-        f.store
+        assert!(!f
+            .store
             .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-            .unwrap();
+            .unwrap());
         assert_eq!(state(&f, &origin), "active");
     }
-    let store = &f.store;
-    let held = store.connection().unwrap();
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            send.send(store.session_reconnect_page("")).unwrap();
-        });
-        let page = receive.recv_timeout(Duration::from_secs(1));
-        drop(held);
-        assert!(page.unwrap().unwrap().1.is_empty());
-    });
+    assert!(f
+        .store
+        .reconcile_session_reconnect("another-conversation", origin.session_id())
+        .is_err());
+    // The page reads the resident owner, never the foreground connection.
+    let page = || {
+        let held = f.store.connection().unwrap();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            let store = &f.store;
+            scope.spawn(move || send.send(store.session_reconnect_page("")).unwrap());
+            let page = receive.recv_timeout(Duration::from_secs(1));
+            drop(held);
+            page.unwrap().unwrap().1
+        })
+    };
+    assert!(page().is_empty());
+    // Only the owner's elapsed deadline is work, and reading it settles nothing.
+    f._session_host
+        .as_ref()
+        .unwrap()
+        .public_loss_for_test("session");
+    for _ in 0..2 {
+        assert_eq!(page(), [(f.cid.clone(), "session".to_owned())]);
+    }
+    assert_eq!(state(&f, &origin), "active");
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
 }
 #[test]
 fn idle_connected_reconnect_reconciliation_does_not_queue_a_writer_behind_live_media() {
-    let (f, _, origin) = started_fixture();
+    let (f, origin) = engaged();
     let held = f.store.try_native_media_read(&origin, None).unwrap();
     let before = f.store.connection().unwrap().total_changes();
     assert!(!f
@@ -445,190 +247,50 @@ fn idle_connected_reconnect_reconciliation_does_not_queue_a_writer_behind_live_m
     assert_eq!(state(&f, &origin), "active");
 }
 #[test]
-fn connected_reconnect_boundary_clearing_still_waits_for_original_media_readers() {
-    let (f, _, origin) = started_fixture();
-    let at = chrono::Utc::now().timestamp_millis() - 40_000;
-    reconnect_fixture_change(&f, |c| {
-        c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+grace_seconds*1000 WHERE session_id=?1", params![origin.session_id(), at]).changed();
-    });
-    let held = f.store.try_native_media_read(&origin, None).unwrap();
-    let store = &f.store;
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    std::thread::scope(|scope| {
-        let origin = &origin;
-        scope.spawn(move || {
-            send.send(
-                store.reconcile_session_reconnect(origin.conversation_id(), origin.session_id()),
-            )
-            .unwrap()
-        });
-        let blocked = receive.recv_timeout(Duration::from_millis(100));
-        drop(held);
-        assert!(matches!(
-            blocked,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ));
-        assert!(!receive
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap()
-            .unwrap());
-    });
-    assert_eq!(state(&f, &origin), "active");
-    let boundary: (Option<i64>, Option<i64>) = f.store.connection().unwrap().query_row("SELECT lost_at_millis,deadline_millis FROM session_reconnect_boundaries WHERE session_id=?1", [origin.session_id()], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-    assert_eq!(boundary, (None, None));
-}
-#[test]
-fn reconnect_expiry_storage_failure_rolls_back_terminal_state_and_retry_keeps_one_fact() {
-    let (f, _, origin) = started_fixture();
-    grace_loss(&f, &origin, true);
-    let c = f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER reject_end BEFORE INSERT ON session_terminal_facts BEGIN SELECT RAISE(ABORT,'controlled failure'); END;").unwrap();
-    drop(c);
-    assert_eq!(
-        f.store
-            .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    assert_eq!(state(&f, &origin), "active");
-    assert_eq!(f.count("session_terminal_facts"), 0);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER reject_end")
-        .unwrap();
-    f.store
-        .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-        .unwrap();
-    assert_eq!(state(&f, &origin), "ended");
-    assert_eq!(f.count("session_terminal_facts"), 1);
-}
-#[test]
-fn terminal_native_hint_uses_original_fact_and_current_captured_epoch_and_ceiling() {
-    let (f, mut request, origin) = started_fixture();
-    grace_loss(&f, &origin, true);
-    f.store
-        .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-        .unwrap();
-    request.command = crate::PeerCommand::SessionEndedRead {
-        conversation_id: origin.conversation_id().into(),
-        session_id: origin.session_id().into(),
-    };
-    let proof = f.admit(&request);
-    let fact = reads::once(&f, || {
-        f.store.session_ended_with_peer(&f.keys[0], &proof).unwrap()
-    });
-    assert_eq!(fact.reason, "reconnect-grace-expired");
-    assert_eq!(fact.reason_code, 408);
-    assert!(fact.by_participant.is_none());
-    drop(proof);
-    reconnect_fixture_change(&f, |c| {
-        c.execute(
-            "UPDATE sessions SET ended_reason='later mutable metadata' WHERE id=?1",
-            [origin.session_id()],
-        )
-        .changed();
-    });
-    let proof = f.admit(&request);
-    assert_eq!(
-        f.store.session_ended_with_peer(&f.keys[0], &proof).unwrap(),
-        fact
-    );
-    drop(proof);
-    reconnect_fixture_change(&f, |c| {
-        c.execute(
-            "UPDATE credentials SET recipients='[]' WHERE id=?1",
-            [&f.keys[0]],
-        )
-        .changed();
-    });
-    assert!(admit(&f, &request).is_err());
-    reconnect_fixture_change(&f, |c| {
-        c.execute(
-            "UPDATE credentials SET recipients='[\"*\"]' WHERE id=?1",
-            [&f.keys[0]],
-        )
-        .changed();
-    });
-    reconnect_fixture_change(&f, |c| {
-        c.execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [origin.participant_id()],
-        )
-        .changed();
-    });
-    reconnect_fixture_change(&f, |c| {
-        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1", [origin.participant_id()]).changed();
-    });
-    assert!(admit(&f, &request).is_err());
-}
-
-#[test]
-fn reconnect_connected_native_activation_preserves_started_session_without_requiring_new_packets() {
-    let (f, request, origin) = started_fixture();
-    reconnect_fixture_change(&f, |c| {
-        c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+30000 WHERE session_id=?1",params![origin.session_id(),chrono::Utc::now().timestamp_millis()-31_000]).changed();
-    });
-    // The actual activation was independently committed by the sealed adapter.
-    // Historical flow is not re-inferred from packet arrival or packet silence.
-    f.store
-        .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-        .unwrap();
-    assert_eq!(state(&f, &origin), "active");
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id=?1",
-            [origin.session_id()],
-            |r| r.get::<_, Option<i64>>(0)
-        )
-        .unwrap()
-        .is_none());
-    let _ = request;
-}
-
-#[test]
 fn reconnect_expired_before_timer_reconciliation_refuses_preparation_without_a_dormant_slot() {
-    let (f, mut request, origin) = started_fixture();
-    grace_loss(&f, &origin, true);
-    request.command =
-        crate::PeerCommand::NativeConnectionOffer(f.request(0, "late-before-timer").intent);
-    let proof = f.admit(&request);
-    let before = (f.count("connections"), f.count("operation_effects"));
-    let failed = f
-        .store
-        .prepare_native_offer_with_peer(
-            &f.keys[0],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    assert_eq!(
-        failed.state,
-        connect_protocol::transitions::OperationState::Failed
-    );
-    assert_eq!(
-        (f.count("connections"), f.count("operation_effects")),
-        before
-    );
+    let (f, origin) = engaged();
+    let host = f._session_host.as_ref().unwrap();
+    // The Session owner publishes the deadline with its unchanged roster.
+    let publish = |deadline: i64| {
+        let mut roster = host.roster_before_removal(&f.keys[0], &f.cid, "session");
+        roster.reconnect_deadline = Some(chrono::Utc::now().timestamp_millis() + deadline);
+        f.store.publish_runtime_roster(roster).unwrap();
+    };
+    let offer = f.native_request_for(1, 600, "late-before-timer");
+    let prepare = || {
+        let proof = f.admit(&offer);
+        let plan = f.store.plan_session_offer(&f.keys[1], &proof)?;
+        plan.check_session_admission(&f.store, &proof)
+    };
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    publish(30_000);
+    prepare().unwrap();
+    // A plan made in time is refused once its own deadline passed.
+    publish(1_000);
+    let proof = f.admit(&offer);
+    let plan = f.store.plan_session_offer(&f.keys[1], &proof).unwrap();
+    plan.check_session_admission(&f.store, &proof).unwrap();
+    std::thread::sleep(Duration::from_millis(1_100));
+    for _ in 0..2 {
+        assert_eq!(
+            plan.check_session_admission(&f.store, &proof)
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
+        assert_eq!(prepare().unwrap_err().code, "conflict");
+    }
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     assert_eq!(
         state(&f, &origin),
         "active",
         "the timer deliberately has not run yet"
     );
-    assert_eq!(
-        f.store
-            .prepare_native_offer_with_peer(
-                &f.keys[0],
-                &proof,
-                Some(connect_protocol::provisioning::EndpointTransport::Quic)
-            )
-            .unwrap(),
-        failed
-    );
+    // A confirmed reconnection withdraws the deadline.
+    let roster = host.roster_before_removal(&f.keys[0], &f.cid, "session");
+    f.store.publish_runtime_roster(roster).unwrap();
+    prepare().unwrap();
 }
 
+mod moved_out;
 mod reconnect_wakes;

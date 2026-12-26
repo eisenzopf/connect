@@ -3,6 +3,7 @@ mod control_prepare;
 mod dormant_slots;
 mod lifetime_wakes;
 mod probe_metadata;
+mod waiting_writers;
 use super::*;
 use crate::authority_fences::{AuthorityMode, AuthorityWait, Manager};
 use std::sync::{atomic::AtomicUsize, mpsc};
@@ -30,7 +31,14 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("fences.sqlite3");
         std::fs::write(&database, b"snapshot fence test").unwrap();
-        let manager = Manager::open(&database, "snapshot-fence-test", false).unwrap();
+        let manager = Manager::open(
+            &database,
+            "snapshot-fence-test",
+            "test-copy",
+            ("", 0),
+            false,
+        )
+        .unwrap();
         let registry = manager.media_snapshot_registry().unwrap();
         Self {
             _dir: dir,

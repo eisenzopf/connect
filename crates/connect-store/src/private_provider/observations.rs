@@ -74,6 +74,8 @@ impl Store {
     /// A single current-authority callback attempt for an active media loop.
     /// Neither the process SQL mutex, SQLite writer nor authority writer queue
     /// is waited on. A busy result retains the caller's same logical source ID.
+    /// Audio reads are asked to let go, and stay asked while the caller keeps
+    /// the wait of its attempt.
     pub fn try_record_private_provider_transcript(
         &self,
         context: &PrivateProviderContext,
@@ -133,7 +135,7 @@ impl Store {
             AuthorityScope::merged(&scopes)
         };
         let held = if immediate {
-            self.try_acquire_authority(&derive()?)?
+            self.try_recording_writer(&derive()?)?
         } else {
             self.stable_authority(
                 &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
@@ -185,17 +187,9 @@ impl Store {
         } else {
             facts.candidate.as_str()
         };
-        let (sender, pid, epoch): (String, String, u64) = tx
-            .query_row(
-                "SELECT identity_id,participant_id,membership_epoch FROM current_native_connections WHERE id=?1",
-                [sender_connection],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(|_| Error::storage())?;
-        if !facts
-            .audience
-            .contains(&(sender.clone(), pid.clone(), epoch))
-        {
+        let sender = private_member(&tx, context, &facts, sender_connection)?;
+        let sender = (sender.identity, sender.participant, sender.epoch);
+        if !facts.audience.contains(&sender) {
             return Err(Error::forbidden());
         }
         let digest = hex::encode(Sha256::digest(
@@ -233,7 +227,7 @@ impl Store {
                     &context.delivery,
                     &facts.conversation,
                     &facts.audience,
-                    &sender,
+                    &sender.0,
                     &id,
                     body,
                     facts.expires_at,
@@ -381,25 +375,30 @@ pub(crate) fn recover_one(
     };
     // Only an actual started attempt can yield Unknown. No SQL/file authority
     // is renewed here, and no remote provider work can be reconstructed.
-    if row.record.state == OperationState::Accepted && next == OperationState::Unknown {
-        c.execute(
+    let mut held = row.record.state;
+    if held == OperationState::Accepted && next == OperationState::Unknown {
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1",
             [&row.record.record_id],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
+        held = OperationState::Preparing;
         progress(c, &row.record.record_id, store)?;
     }
-    c.execute(
+    crate::operations::update_operation(
+        c,
+        crate::operations::Prior::state(held),
         "UPDATE operations SET state=?2 WHERE record_id=?1",
         params![row.record.record_id, next.as_str()],
-    )
-    .map_err(|_| Error::storage())?;
+    )?;
     progress(c, &row.record.record_id, store)?;
     crate::transitions::workers::invalidate(c, &row.record.record_id)?;
     Ok(true)
 }
 
 fn mark_interrupted(c: &Connection, root: &str, store: &Store) -> Result<()> {
+    use connect_protocol::transitions::OperationState;
     let state: String = c
         .query_row(
             "SELECT state FROM private_execution_operations WHERE record_id=?1",
@@ -407,23 +406,28 @@ fn mark_interrupted(c: &Connection, root: &str, store: &Store) -> Result<()> {
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
-    if state == "accepted" {
-        c.execute(
+    let mut held: OperationState =
+        serde_json::from_value(state.into()).map_err(|_| Error::storage())?;
+    if held == OperationState::Accepted {
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(OperationState::Accepted),
             "UPDATE operations SET state='preparing' WHERE record_id=?1",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
+        held = OperationState::Preparing;
         progress(c, root, store)?;
     }
     if matches!(
-        state.as_str(),
-        "accepted" | "preparing" | "committing" | "interrupted"
+        held,
+        OperationState::Preparing | OperationState::Committing | OperationState::Interrupted
     ) {
-        c.execute(
+        crate::operations::update_operation(
+            c,
+            crate::operations::Prior::state(held),
             "UPDATE operations SET state='unknown' WHERE record_id=?1",
             [root],
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
         progress(c, root, store)?;
         crate::transitions::workers::invalidate(c, root)?;
     }

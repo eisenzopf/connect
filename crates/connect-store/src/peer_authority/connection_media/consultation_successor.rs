@@ -2,18 +2,91 @@
 //! peer for a fresh private consultation. Its historical private content stays
 //! bound to the originating consultation.
 use super::*;
+use crate::runtime_membership::topology::{
+    attempts::occupancy::{self, Cut, Lookup},
+    settled as settled_handoff,
+};
+use crate::transitions::private_execution::floor;
 
 #[derive(Clone)]
 pub(crate) struct ConsultationPredecessor {
     pub(crate) record: String,
-    pub(crate) parent: String,
+    /// The private consultation that this handoff ended. A direct handoff,
+    /// from public call to public call, ended none.
+    pub(crate) parent: Option<String>,
     /// Historical reservations for this very same continuously retained remote.
     pub(crate) released_holds: String,
+    /// A later private consultation of this pair already returned. The return
+    /// published an open audience in place of the one the handoff left.
+    replaced: bool,
     primary: String,
     retained: String,
 }
 
 impl ConsultationPredecessor {
+    /// The newest completed handoff of exactly this pair, from the Session's
+    /// own ledger. Anything unfinished, foreign or older names no predecessor.
+    pub(super) fn latest(
+        store: &Store,
+        c: &Connection,
+        session: &str,
+        primary: &str,
+        retained: &str,
+    ) -> Result<Option<Self>> {
+        match pair_cut(store, c, session, primary, retained)? {
+            Lookup::Mounted(Some(cut)) => Self::from_cut(store, c, cut, session, primary, retained),
+            Lookup::Mounted(None) | Lookup::Historical => Ok(None),
+        }
+    }
+
+    fn from_cut(
+        store: &Store,
+        c: &Connection,
+        cut: Cut,
+        session: &str,
+        primary: &str,
+        retained: &str,
+    ) -> Result<Option<Self>> {
+        if cut.observed.is_none()
+            || !settled_handoff(c, &cut.record)?
+                .is_some_and(|decision| decision.admitted_first(session, primary))
+        {
+            return Ok(None);
+        }
+        let value = |text: &str| -> Result<serde_json::Value> {
+            serde_json::from_str(text).map_err(|_| Error::storage())
+        };
+        let (plan, selected) = (value(&cut.plan)?, value(&cut.selected)?);
+        for (id, port) in [
+            (primary, &plan["handoff"]["incoming"]),
+            (retained, &plan["handoff"]["retained"]),
+        ] {
+            let Some(slot) = selected
+                .as_array()
+                .and_then(|slots| slots.iter().find(|slot| slot["connection_id"] == id))
+            else {
+                return Ok(None);
+            };
+            if &slot["runtime_connection_id"] != port || !still_live(store, c, session, slot)? {
+                return Ok(None);
+            }
+        }
+        let runtime = store.runtime_epoch();
+        let Lookup::Mounted(ended) = occupancy::ended_beside(c, runtime, session, retained)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            parent: value(&cut.request)?["payload_extensions"]["consultation_record_id"]
+                .as_str()
+                .map(str::to_owned),
+            released_holds: serde_json::to_string(&ended).map_err(|_| Error::storage())?,
+            replaced: floor::returned_after(c, retained, &cut.record)?,
+            record: cut.record,
+            primary: primary.into(),
+            retained: retained.into(),
+        }))
+    }
+
     // The record comes from the published Session owner, or from a consultation
     // selection that was captured under that owner. Never accept one from wire input.
     pub(super) fn settled(
@@ -24,6 +97,13 @@ impl ConsultationPredecessor {
         primary: &str,
         retained: &str,
     ) -> Result<Self> {
+        if let Lookup::Mounted(cut) = pair_cut(store, c, session, primary, retained)? {
+            let cut = cut
+                .filter(|cut| cut.record == record)
+                .ok_or_else(Error::forbidden)?;
+            return Self::from_cut(store, c, cut, session, primary, retained)?
+                .ok_or_else(Error::forbidden);
+        }
         let saved: Option<(Option<String>, String, String)> = c.prepare_cached(
             "SELECT json_extract(o.intent_json,'$.payload_extensions.consultation_record_id'),n.selection_json,n.plan_json
              FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id
@@ -79,13 +159,18 @@ impl ConsultationPredecessor {
         ).map_err(|_| Error::storage())?;
         Ok(Self {
             record: record.into(),
-            parent,
+            parent: Some(parent),
             released_holds,
+            replaced: false,
             primary: primary.into(),
             retained: retained.into(),
         })
     }
 
+    /// The handoff whose closed audience a new private one takes over.
+    pub(super) fn standing(&self) -> Option<&str> {
+        (!self.replaced).then_some(self.record.as_str())
+    }
     pub(super) fn outgoing(&self, id: &str) -> bool {
         id == self.primary
     }
@@ -130,7 +215,10 @@ impl ConsultationPredecessor {
             if s.connection_id() == self.primary || s.connection_id() == self.retained {
                 // settled() pins both physical generations. The originating
                 // private offer is superseded only for this explicitly named route.
-                returns::handoff_facts(store, c, s)
+                let (mut view, scopes, expiry) = returns::handoff_facts(store, c, s)?;
+                // The completed handoff ended this speaker's own preparation.
+                view.handoff_preparation &= s.connection_id() != self.primary;
+                Ok((view, scopes, expiry))
             } else {
                 facts_for_with_runtime(store, c, s, purpose, owner)
             }
@@ -149,6 +237,18 @@ impl ConsultationPredecessor {
         };
         Ok((view, other, AuthorityScope::merged(&scopes)?, expiry))
     }
+}
+
+/// The newest started handoff that touches either side of the pair.
+fn pair_cut(
+    store: &Store,
+    c: &Connection,
+    session: &str,
+    primary: &str,
+    retained: &str,
+) -> Result<Lookup<Option<Cut>>> {
+    let pair = [primary.to_owned(), retained.to_owned()];
+    occupancy::current(c, store.runtime_epoch(), session, &pair, None)
 }
 
 /// The same physical connection a settled cut selected, whoever keeps it.

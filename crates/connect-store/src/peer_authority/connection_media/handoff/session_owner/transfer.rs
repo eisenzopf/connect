@@ -13,15 +13,21 @@ impl Store {
         let Some(primary) = primary else {
             return Ok(None);
         };
-        let Some(owner) = self.media_authorization.session_owners.get(session)? else {
-            return Ok(None);
+        // Most handoffs run without an enrolled Session owner: every direct one,
+        // and each consulted one beside another attachment. Their predecessor
+        // comes from the completed handoff itself.
+        let Some(owner) = self
+            .media_authorization
+            .session_owners
+            .get(session)?
+            .filter(|owner| {
+                owner.published()
+                    && owner.incoming.source.connection_id() == primary
+                    && owner.retained.source.connection_id() == retained
+            })
+        else {
+            return ConsultationPredecessor::latest(self, db, session, primary, retained);
         };
-        if !owner.published()
-            || owner.incoming.source.connection_id() != primary
-            || owner.retained.source.connection_id() != retained
-        {
-            return Ok(None);
-        }
         let record = {
             let decision = owner.decisions.lock().map_err(|_| Error::storage())?;
             decision
@@ -265,7 +271,7 @@ impl Store {
             let prior_floor = prior
                 .as_ref()
                 .filter(|p| p.outgoing(id))
-                .map(|p| p.parent.as_str());
+                .and_then(|p| p.parent.as_deref());
             let foreign_floor: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM native_private_content_floors WHERE connection_id=?1
                  AND operation_record_id!=?2 AND operation_record_id IS NOT ?3)",

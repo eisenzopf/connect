@@ -179,12 +179,14 @@ impl Store {
                     "Route binding cannot be changed; use a new route ID",
                 ));
             }
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "UPDATE connector_routes SET enabled=?2 WHERE id=?1",
                 params![value.id, value.enabled],
             )
             .map_err(|_| Error::storage())?;
         } else {
+            crate::authority_facts::refuse_retired_write(&tx)?;
             tx.execute(
                 "INSERT INTO connector_routes VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
@@ -242,6 +244,7 @@ impl Store {
         let Some((id, rid, body, credential)) = row else {
             return Ok(None);
         };
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         let r = route(&tx, &rid)?;
         self.require_runtime_conversations(&tx, &authority, &[r.conversation_id.clone()])?;
         let original: Option<String> = tx
@@ -475,6 +478,7 @@ impl Store {
                 "No Session owner holds this job; nothing was recorded",
             ));
         }
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         if state == "completed" && self.connector(&r.connector)?.conversational {
             let pid = provider_id
                 .ok_or_else(|| Error::new("invalid-request", "Missing provider chat ID"))?;
@@ -779,6 +783,7 @@ pub(crate) fn admit_event(c: &Connection, id: &str, digest: &str, max: u64) -> R
             "Provider event capacity exceeded",
         ));
     }
+    crate::authority_facts::refuse_retired_write(c)?;
     c.execute(
         "INSERT INTO provider_events VALUES(?1,?2)",
         params![id, digest],

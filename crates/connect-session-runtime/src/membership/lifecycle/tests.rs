@@ -8,6 +8,7 @@ mod interruption;
 mod invitations;
 mod replay;
 mod replies;
+mod returning;
 mod terminal_commit;
 use cancellation::cancel;
 
@@ -640,6 +641,36 @@ fn revocation_fences_attachments_this_owner_did_not_record() {
         s.subscribe(edge("alice-1", "bob-side")),
         Err(MoveError::NotPermitted)
     );
+}
+
+/// ORCH-CONSULT/isolation-failed and hold-end-failed. The end needs nobody's
+/// right, cuts everyone off at once and is recorded only after the join.
+#[test]
+fn a_call_the_server_cannot_restore_ends_now_and_is_recorded_after_the_join() {
+    let (mut m, mut s, _) = opened("alice", &[]);
+    m.attach(&mut s, &a("alice"), c("alice-1")).unwrap();
+    m.confirm_start(&s, "c1", "s1", m.revision()).unwrap();
+    let reason = orig("consultation-end-failed").id;
+    assert!(m.failure_joined(&mut s, &reason).is_err());
+    let effects = m.fail(&mut s).unwrap();
+    assert!(effects.iter().any(
+        |e| matches!(e, Effect::FenceRoutes { senders, .. } if senders.contains(&c("alice-1")))
+    ));
+    // It fails once, and nobody can start another end or come back.
+    assert!(m.failing(&s) && m.fail(&mut s).is_err());
+    assert!(m.grace_timer().is_none());
+    assert_eq!(
+        m.begin_end(&mut s, &orig("e"), &a("alice"), Some(1), 0, "bye")
+            .err(),
+        Some(Refusal::Ended)
+    );
+    let ended = m.failure_joined(&mut s, &reason).unwrap();
+    assert!(matches!(
+        ended.intent.unwrap().fact,
+        Fact::SessionEnded { by: None, .. }
+    ));
+    assert_eq!(m.phase(), Phase::Ended(EndKind::Ended));
+    assert!(!m.failing(&s) && m.failure_joined(&mut s, &reason).is_err());
 }
 
 #[test]

@@ -5,6 +5,50 @@ use super::*;
 use connect_durable::{session_journal::Entry, Reads};
 use connect_session_runtime::membership::INTERRUPTED;
 
+impl Live {
+    /// Fold the Connection rows of one committed fact, in journal order.
+    fn keep_rows(&mut self, rows: &[Lineage]) -> Result<(), Refusal> {
+        for row in rows {
+            if row.connection_id.is_empty()
+                || row.generation == 0
+                || !matches!(
+                    row.state.as_str(),
+                    "ready" | "retired" | "private" | "attached"
+                )
+            {
+                return Err(Refusal::Conflict);
+            }
+            if matches!(row.state.as_str(), "private" | "attached") {
+                self.unlisted_connections.remove(&row.connection_id);
+                // It can have become ready in the meantime.
+                self.lineage
+                    .entry(row.connection_id.clone())
+                    .or_insert_with(|| row.clone());
+                continue;
+            }
+            // Resuming within grace preserves the appearance and thus
+            // has no second joined receipt to cancel the old deadline.
+            if row.state == "ready" {
+                self.grace = None;
+            }
+            let mut projected = row.clone();
+            if row.state == "ready"
+                && self.cuts_during_receipt.as_ref().is_some_and(|cuts| {
+                    cuts.iter().any(|(id, participant, epoch)| {
+                        id == &row.connection_id
+                            && participant == &row.participant_id
+                            && *epoch == row.membership_epoch
+                    })
+                })
+            {
+                projected.state = "retired".into();
+            }
+            self.lineage.insert(row.connection_id.clone(), projected);
+        }
+        Ok(())
+    }
+}
+
 impl Published {
     /// Apply only observations admitted by fold(), at the same position
     /// relative to membership commands during normal publication and replay.
@@ -226,32 +270,7 @@ impl Published {
             _ => return Err(Refusal::Conflict),
         }
         live.remember(self);
-        for row in &self.lineage {
-            if row.connection_id.is_empty()
-                || row.generation == 0
-                || !matches!(row.state.as_str(), "ready" | "retired")
-            {
-                return Err(Refusal::Conflict);
-            }
-            // Resuming within grace preserves the appearance and thus
-            // has no second joined receipt to cancel the old deadline.
-            if row.state == "ready" {
-                live.grace = None;
-            }
-            let mut projected = row.clone();
-            if row.state == "ready"
-                && live.cuts_during_receipt.as_ref().is_some_and(|cuts| {
-                    cuts.iter().any(|(id, participant, epoch)| {
-                        id == &row.connection_id
-                            && participant == &row.participant_id
-                            && *epoch == row.membership_epoch
-                    })
-                })
-            {
-                projected.state = "retired".into();
-            }
-            live.lineage.insert(row.connection_id.clone(), projected);
-        }
+        live.keep_rows(&self.lineage)?;
         if let Some(deadline) = self.loss_deadline_ms {
             if deadline <= 0 || self.terminal {
                 return Err(Refusal::Conflict);
@@ -339,12 +358,20 @@ impl Writer {
         let delivery = self.delivery.clone();
         let subject = sid.clone();
         let terminal = events.iter().any(|e| e.terminal);
+        // Nobody stays in a call that has ended, so there is no roster to
+        // compare. A start, a join and a loss take nothing from anybody.
+        let ended = terminal.then(|| host::Loss::new(&self.host, &sid, None));
         let state = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let _pending = events
             .iter()
             .any(|e| e.lineage.iter().any(|row| row.state == "ready"))
             .then(|| PendingLineage::register(state, &sid))
             .transpose()?;
+        // Sampled before the attempt, so a commit racing its refusal counts.
+        let before = state
+            .writes
+            .get_or_init(|| self.journal.write_progress())
+            .generation();
         let outcome = self
             .journal
             .write(move |tx| {
@@ -385,7 +412,7 @@ impl Writer {
                     Refusal::Unavailable
                 });
             }
-            Err(Storage::Storage | Storage::Closed | Storage::Conflict(_)) => {
+            Err(error @ (Storage::Storage | Storage::Closed | Storage::Conflict(_))) => {
                 // Resolve the uncertain original. Never mint another identity
                 // while the original might have committed.
                 let observed = self
@@ -410,11 +437,23 @@ impl Writer {
                     })
                     .await;
                 match observed {
-                    Ok(done) => done.value,
+                    Ok(done) => {
+                        // Proven absent. Nothing was announced, and the flow
+                        // may never send another first packet: observe it
+                        // again once the writer can commit.
+                        if done.value.is_empty() && !terminal && matches!(error, Storage::Storage) {
+                            state.lock().refuse(&sid, before);
+                            state.wake.notify_one();
+                        }
+                        done.value
+                    }
                     Err(_) => {
                         directory
                             .propagation_failed
                             .store(true, MemoryOrder::Release);
+                        if let Some(loss) = &ended {
+                            loss.silence(false);
+                        }
                         return Err(Refusal::Unavailable);
                     }
                 }
@@ -427,7 +466,8 @@ impl Writer {
         if !confirmed {
             return Err(Refusal::Unavailable);
         }
-        let publish = || -> Result<(), Refusal> {
+        let mut projected = false;
+        let mut publish = || -> Result<(), Refusal> {
             for (event, seq) in events.into_iter().zip(sequences) {
                 event.fold(
                     state
@@ -464,6 +504,7 @@ impl Writer {
                             occurred_ms,
                             Some(&v.reason),
                         )?;
+                        projected = true;
                         self.host.publish(&self.views, directory, address[2])?;
                     }
                     _ => {}
@@ -473,18 +514,23 @@ impl Writer {
                     .sessions
                     .get_mut(&sid)
                     .ok_or(Refusal::Unavailable)?
-                    .published_through = seq;
+                    .kept(seq);
                 if !event.members.is_empty() {
                     state.announce(event);
                 }
             }
             Ok(())
         };
-        publish().inspect_err(|_| {
+        let published = publish();
+        if published.is_err() {
             directory
                 .propagation_failed
-                .store(true, MemoryOrder::Release)
-        })
+                .store(true, MemoryOrder::Release);
+            if let Some(loss) = &ended {
+                loss.silence(projected);
+            }
+        }
+        published
     }
 
     /// Recovery already folded observations in source order. No old device,
@@ -709,6 +755,14 @@ impl Replay {
                                 .turn(slot, 0, |s| {
                                     let (interruption, _) = s.interrupt_member_session()?;
                                     s.member_interruption_joined(&interruption, &id)
+                                })
+                                .map_err(|_| Refusal::Unavailable)??;
+                        }
+                        FAILED_CONSULTATION => {
+                            scratch
+                                .turn(slot, 0, |s| {
+                                    s.fail_member_session()?;
+                                    s.member_failure_joined(&id)
                                 })
                                 .map_err(|_| Refusal::Unavailable)??;
                         }

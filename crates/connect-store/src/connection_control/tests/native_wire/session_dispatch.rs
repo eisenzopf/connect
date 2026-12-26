@@ -4,9 +4,11 @@ use super::*;
 use connect_durable as durable;
 use std::sync::Arc;
 
+mod browser;
 mod catalog;
 mod end;
 mod lifetime_wake;
+mod negotiated_media;
 mod quality;
 mod reconciliation;
 mod role_wake;
@@ -54,6 +56,16 @@ pub(super) async fn try_issue(
     plan: &crate::PreparedOffer,
     changed: bool,
 ) -> durable::Result<durable::Done<(durable::Accepted, durable::EffectKey)>> {
+    issue_for(writer, owner, plan, changed, 30).await
+}
+
+async fn issue_for(
+    writer: &durable::Durable,
+    owner: durable::PrincipalKey,
+    plan: &crate::PreparedOffer,
+    changed: bool,
+    seconds: i64,
+) -> durable::Result<durable::Done<(durable::Accepted, durable::EffectKey)>> {
     let view = plan.view();
     let intent = plan.intent().clone();
     let member = &view.session.actor;
@@ -86,7 +98,7 @@ pub(super) async fn try_issue(
                 digest: &digest,
                 session: None,
                 terminal_reserve: Some(5),
-                expires_at: Some((crate::now() + 30) * 1000),
+                expires_at: Some((crate::now() + seconds) * 1000),
                 journal: Some(address),
             };
             let durable::Accept::New(handle) = tx.accept_with_source(request, Some(&source))?
@@ -529,6 +541,122 @@ async fn session_held_handoff_preparation_has_no_media_route_to_another_member()
         assert_eq!(out.is_ok(), !handoff);
         assert_eq!(back.is_ok(), !handoff);
     }
+}
+
+fn set_role(f: &Fixture, origin: &Arc<crate::NativeMediaOrigin>, name: &str) {
+    let read = f.store.try_native_media_read(origin, None).unwrap();
+    let revision = read.target().session.session.topology_revision;
+    drop(read);
+    role(f, revision, name);
+}
+/// The live publication of one connection, refreshed as on a server.
+struct Published {
+    snapshot: crate::NativeMediaSnapshot,
+    watcher: crate::media_authorization::OwnedWatcher,
+}
+impl Published {
+    fn new(f: &Arc<Fixture>, origin: &Arc<crate::NativeMediaOrigin>) -> Self {
+        let (weak, target) = (Arc::downgrade(f), origin.clone());
+        let snapshot = f
+            .store
+            .register_native_media_snapshot_for(origin, None, move || {
+                weak.upgrade()
+                    .ok_or_else(crate::Error::forbidden)?
+                    .store
+                    .try_native_media_read(&target, None)
+            })
+            .unwrap();
+        let registry = f.store.media_authorization_registry();
+        let watcher = registry
+            .start_watcher(std::time::Duration::from_millis(1))
+            .unwrap();
+        registry.enable_after_writer_boundary().unwrap();
+        Self { snapshot, watcher }
+    }
+    fn read(&self, observer: bool) -> crate::NativeMediaRead {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if let Ok(read) = self.snapshot.admit() {
+                if (read.target().presence_role == "observer") == observer {
+                    return read;
+                }
+            }
+            assert!(std::time::Instant::now() < until, "never published");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    fn stop(mut self) {
+        self.watcher.shutdown().unwrap();
+    }
+}
+
+/// The person taking over is an observer until the handoff commits. The
+/// server's test silence must reach them; their own packets must stay refused.
+#[tokio::test]
+async fn an_observer_being_prepared_hears_the_servers_silence_but_publishes_nothing() {
+    let Prepared { f, lease, .. } = prepared(true).await;
+    let f = Arc::new(f);
+    set_role(&f, lease.origin(), "observer");
+    let live = Published::new(&f, lease.origin());
+    let read = live.read(true);
+    assert!(!read.packet_epoch().unwrap().current());
+    let silence = read.handoff_silence_epoch().unwrap();
+    assert!(silence.current());
+    drop(read);
+    lease.retire();
+    assert!(!silence.current(), "it ends with the prepared connection");
+    live.stop();
+}
+
+/// Silence queued before a role change is not sent under the new role, and
+/// a speaker's queued packets stay refused once they are an observer.
+#[tokio::test]
+async fn demoting_a_prepared_speaker_ends_their_queued_packets_and_queued_silence() {
+    let Prepared { f, lease, .. } = prepared(true).await;
+    let f = Arc::new(f);
+    let live = Published::new(&f, lease.origin());
+    let read = live.read(false);
+    let queued = read.packet_epoch().unwrap();
+    let silence = read.handoff_silence_epoch().unwrap();
+    assert!(queued.current() && silence.current());
+    drop(read);
+    set_role(&f, lease.origin(), "observer");
+    assert!(!queued.current());
+    assert!(!silence.current());
+    let read = live.read(true);
+    assert!(read.handoff_silence_epoch().unwrap().current());
+    assert!(!read.packet_epoch().unwrap().current());
+    assert!(!queued.current(), "a new publication revives nothing");
+    drop(read);
+    live.stop();
+}
+
+/// Silence belongs to one publication of its route. When that publication is
+/// taken back, queued silence ends although the connection and Session live on.
+#[tokio::test]
+async fn queued_silence_ends_with_the_publication_of_its_route() {
+    let Prepared { f, lease, .. } = prepared(true).await;
+    let f = Arc::new(f);
+    set_role(&f, lease.origin(), "observer");
+    let live = Published::new(&f, lease.origin());
+    let silence = live.read(true).handoff_silence_epoch().unwrap();
+    assert!(silence.current());
+    live.stop();
+    assert_eq!(lease.origin().session_offer_live(), Some(true));
+    assert!(!silence.current());
+}
+
+#[tokio::test]
+async fn an_ordinary_connection_has_no_handoff_silence() {
+    let Prepared { f, lease, .. } = prepared(false).await;
+    let f = Arc::new(f);
+    let live = Published::new(&f, lease.origin());
+    let read = live.read(false);
+    assert!(read.packet_epoch().unwrap().current());
+    let refused = read.handoff_silence_epoch().err().unwrap();
+    assert_eq!(refused.code, "forbidden");
+    drop(read);
+    live.stop();
 }
 
 #[tokio::test]

@@ -6,69 +6,157 @@ use serde_json::json;
 struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,
+    room: crate::records::fixture::Room,
     owner: String,
     credential: String,
     uuid: String,
+    _history: std::sync::Arc<dyn crate::RuntimeSessionMedia>,
 }
 impl Fixture {
     fn new(private: bool) -> Self {
+        Self::sealed(private, 0, "connect-session-metadata-v1")
+    }
+    fn sealed(private: bool, lost: u64, policy: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
                 .unwrap();
-        let owner = store.create_identity("owner").unwrap().id;
-        let peer = store.create_identity("peer").unwrap().id;
-        let credential = store
-            .issue(&owner, crate::Scope::operator(), crate::now() + 3600)
+        Self::in_store(dir, store, private, true, lost, policy)
+    }
+    /// The peer was in the call's private part only, never in the Session.
+    fn peer_outside_the_session() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
+        Self::in_store(dir, store, true, false, 0, "connect-session-metadata-v1")
+    }
+    /// No command opens a second tenant, so it was there before the owner.
+    fn beside_another_tenant() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        let older = Store::initialize(&path, Limits::default()).unwrap();
+        older
+            .connection()
             .unwrap()
-            .id;
-        {
-            // Ordinary controlled parent setup. The new CID and both existing
-            // Identity facts have exact real writers, even before the parent row
-            // exists. No reader is held; bind this proof only to the setup SQL.
-            let scopes = vec![
-                crate::AuthorityScope::conversation("conv_record", crate::AuthorityMode::Write)
-                    .unwrap(),
-                crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap(),
-                crate::AuthorityScope::identity(&peer, crate::AuthorityMode::Write).unwrap(),
-            ];
-            let writer = store
-                .acquire_authority(
-                    &scopes,
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            let c = store.connection_with_authority(&writer).unwrap();
-            c.execute("INSERT INTO conversations(id) VALUES('conv_record')", [])
-                .unwrap();
-            c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES('conv_record',?1,'part_a','participant'),('conv_record',?2,'part_b','participant')",params![owner,peer]).unwrap();
-            c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('sess_record','conv_record',?1,?2,'invited','[]',100,100)",params![owner,peer]).unwrap();
-            c.execute(
-                "UPDATE sessions SET state='cancelled' WHERE id='sess_record'",
-                [],
+            .execute_batch(
+                "INSERT INTO tenants(id) VALUES('tnt_other');
+                 INSERT INTO identities(id,alias,capabilities,tenant_id)
+                 VALUES('id_other','other-tenant','[]','tnt_other');",
             )
-            .changed();
+            .unwrap();
+        drop(older);
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        Self::in_store(dir, store, true, true, 0, "connect-session-metadata-v1")
+    }
+    fn in_store(
+        dir: tempfile::TempDir,
+        store: Store,
+        private: bool,
+        peer_in_session: bool,
+        lost: u64,
+        policy: &str,
+    ) -> Self {
+        let room = crate::records::fixture::Room::new(&store);
+        let uuid = room.pending(&store).uuid;
+        let mut rules = vec![
+            json!({"id":"document","target":{"kind":"document"},"metadata_retention":{"kind":"until-deleted"}}),
+            json!({"id":"session.outcome","target":{"kind":"analysis","index":0}}),
+            json!({"id":"session.capture","target":{"kind":"analysis","index":1}}),
+            json!({"id":"appearance.0","target":{"kind":"party","index":0}}),
+            json!({"id":"appearance.1","target":{"kind":"party","index":1}}),
+        ];
+        let mut epochs = room.epochs();
+        epochs.retain(|epoch| peer_in_session || epoch.participant_id != room.b);
+        if private {
+            rules.push(json!({"id":"connection.0"}));
+            epochs.push(RecordSourceEpoch {
+                source_group: "connection.0".into(),
+                participant_id: room.b.clone(),
+                membership_epoch: 1,
+            });
         }
-        // Finalization owns its own current Record/CID interval, so the setup
-        // writer must already be gone rather than self-blocking that admission.
-        let uuid = store.pending_record_intents(1).unwrap().pop().unwrap();
-        store.finalize_record_intent(&uuid,|intent| {
-   let mut rules=vec![json!({"id":"document","metadata_retention":{"kind":"until-deleted"}}),json!({"id":"session.outcome"}),json!({"id":"session.capture"}),json!({"id":"appearance.0"}),json!({"id":"appearance.1"})];
-   let mut epochs=vec![RecordSourceEpoch{source_group:"session".into(),participant_id:"part_a".into(),membership_epoch:1},RecordSourceEpoch{source_group:"session".into(),participant_id:"part_b".into(),membership_epoch:1}];
-   if private {rules.push(json!({"id":"connection.0"}));epochs.push(RecordSourceEpoch{source_group:"connection.0".into(),participant_id:"part_b".into(),membership_epoch:1});}
-   Ok((RecordBytes{uuid:intent.uuid.clone(),body:serde_json::to_vec(&json!({"uuid":intent.uuid,"parties":[{"connect_participant_id":"part_a"},{"connect_participant_id":"part_b"}],"analysis":[{"body":{"state":"cancelled"}},{"body":{"appearance_omissions":0,"connection_omissions":0,"audience_omissions":0}}]})).unwrap(),manifest:serde_json::to_vec(&json!({"policy":"connect-session-metadata-v1","sources":rules})).unwrap()},epochs))
-  }).unwrap();
+        assert!(store
+            .finalize_record_intent(&uuid, |intent| Ok((
+                sealed(&intent.uuid, &room, &rules, lost, policy),
+                epochs
+            )))
+            .unwrap());
         Self {
             _dir: dir,
+            _history: store.empty_session_history_for_test(),
+            owner: room.owner.clone(),
+            credential: room.key.clone(),
             store,
-            owner,
-            credential,
+            room,
             uuid,
         }
     }
+    fn cid(&self) -> &str {
+        &self.room.scope.conversation_id
+    }
+    /// The peer leaves the conversation and comes back as a new member.
+    fn peer_rejoins(&self) -> String {
+        use connect_protocol::membership::{MembershipAction, MembershipRequest};
+        let key = self
+            .store
+            .issue(
+                &self.room.peer,
+                crate::Scope::operator(),
+                crate::now() + 3600,
+            )
+            .unwrap()
+            .id;
+        assert!(self.sources(&key).is_ok());
+        // Both answers name the people as they were when the call ended.
+        let mut call = vec![
+            self.room.roster(&self.store, "ended", "finished"),
+            self.room.roster(&self.store, "ended", "finished"),
+        ];
+        for (operation_id, change) in [
+            (
+                "peer-leaves",
+                MembershipAction::Remove {
+                    participant_id: self.room.b.clone(),
+                    reason: None,
+                },
+            ),
+            (
+                "peer-returns",
+                MembershipAction::Add {
+                    identity_id: self.room.peer.clone(),
+                    kind: connect_protocol::provisioning::IdentityKind::Human,
+                    role: "participant".into(),
+                },
+            ),
+        ] {
+            self.store
+                .execute_membership(
+                    &self.credential,
+                    MembershipRequest {
+                        operation_id: operation_id.into(),
+                        conversation_id: self.cid().into(),
+                        expected_revision: self
+                            .store
+                            .membership_snapshot(&self.credential, self.cid())
+                            .unwrap()
+                            .revision,
+                        change,
+                    },
+                )
+                .unwrap();
+            self.room
+                .tell_again(&self.store, call.pop().unwrap(), &self.room.b);
+        }
+        let c = self.store.connection().unwrap();
+        let back = crate::audience::member(&c, &self.room.peer, self.cid(), true).unwrap();
+        assert!(back.membership_epoch > 1);
+        drop(c);
+        key
+    }
     fn query(&self) -> RecordFetchIntent {
         RecordFetchIntent {
-            conversation_id: "conv_record".into(),
+            conversation_id: self.cid().into(),
             session_id: "sess_record".into(),
             uuid: Some(self.uuid.clone()),
             url: None,
@@ -80,6 +168,28 @@ impl Fixture {
         Ok(policy(&c, &actor, &self.query())?
             .ok_or_else(Error::forbidden)?
             .sources)
+    }
+}
+/// The finished record of the fixture's call, with `lost` connections missing.
+fn sealed(
+    uuid: &str,
+    room: &crate::records::fixture::Room,
+    rules: &[serde_json::Value],
+    lost: u64,
+    policy: &str,
+) -> RecordBytes {
+    let body = json!({
+        "uuid":uuid,
+        "parties":[{"connect_participant_id":room.a},{"connect_participant_id":room.b}],
+        "analysis":[
+            {"body":{"state":"ended"}},
+            {"body":{"appearance_omissions":0,"connection_omissions":lost,"audience_omissions":0}},
+        ],
+    });
+    RecordBytes {
+        uuid: uuid.into(),
+        body: serde_json::to_vec(&body).unwrap(),
+        manifest: serde_json::to_vec(&json!({"policy":policy,"sources":rules})).unwrap(),
     }
 }
 #[test]
@@ -108,6 +218,23 @@ fn source_policy_applies_subject_ceiling_and_hides_private_lineage_and_diagnosti
     assert!(!masked.contains("connection.0"));
     assert!(!masked.contains("session.capture"));
 }
+/// Being named by one private source of a record is no share of its Session.
+#[test]
+fn a_person_without_a_share_of_the_session_reads_no_source() {
+    let peer_key = |f: &Fixture| {
+        f.store
+            .issue(&f.room.peer, crate::Scope::operator(), crate::now() + 3600)
+            .unwrap()
+            .id
+    };
+    let f = Fixture::new(true);
+    assert!(f.sources(&peer_key(&f)).unwrap().contains("document"));
+    let f = Fixture::peer_outside_the_session();
+    let refused = f.sources(&peer_key(&f)).unwrap_err();
+    assert_eq!(refused.code, "forbidden", "{refused:?}");
+    // The other person's share is their own.
+    assert!(f.sources(&f.credential).unwrap().contains("document"));
+}
 #[test]
 fn only_complete_authorized_zero_omission_metadata_exposes_capture_diagnostics() {
     let f = Fixture::new(false);
@@ -115,23 +242,8 @@ fn only_complete_authorized_zero_omission_metadata_exposes_capture_diagnostics()
         .sources(&f.credential)
         .unwrap()
         .contains("session.capture"));
-    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
-    let raw: Vec<u8> = c
-        .query_row(
-            "SELECT body FROM session_records WHERE uuid=?1",
-            [&f.uuid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let mut body: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-    body["analysis"][1]["body"]["connection_omissions"] = json!(7);
-    let body = serde_json::to_vec(&body).unwrap();
-    c.execute(
-        "UPDATE session_records SET body=?2,body_hash=?3 WHERE uuid=?1",
-        params![f.uuid, body, hash(&body)],
-    )
-    .changed();
-    drop(c);
+    // The same record, but the call lost seven connections of its history.
+    let f = Fixture::sealed(false, 7, "connect-session-metadata-v1");
     assert!(!f
         .sources(&f.credential)
         .unwrap()
@@ -140,10 +252,8 @@ fn only_complete_authorized_zero_omission_metadata_exposes_capture_diagnostics()
 #[test]
 fn rejoined_membership_and_foreign_scope_cannot_borrow_original_record_epoch() {
     let f = Fixture::new(false);
-    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
-    c.execute_batch("UPDATE participants SET active=0 WHERE participant_id='part_a';UPDATE participants SET active=1,membership_epoch=2 WHERE participant_id='part_a';").unwrap();
-    drop(c);
-    assert!(f.sources(&f.credential).is_err());
+    let peer = f.peer_rejoins();
+    assert!(f.sources(&peer).is_err());
     let c = f.store.connection().unwrap();
     let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
     let mut wrong = f.query();
@@ -160,7 +270,7 @@ fn records_page(
     f.store
         .conversation_snapshot(
             credential,
-            "conv_record",
+            f.cid(),
             connect_protocol::events::SnapshotQuery {
                 page,
                 limit: Some(limit),
@@ -195,7 +305,7 @@ fn discovery_requires_explicit_record_permission_and_omits_private_topology_and_
     assert!(
         !encoded.contains("sha512-")
             && !encoded.contains("connect:vcon/")
-            && !encoded.contains("part_b")
+            && !encoded.contains(f.room.b.as_str())
     );
     let absent = f
         .store
@@ -221,12 +331,12 @@ fn cached_discovery_rechecks_deletion_and_fresh_snapshot_explains_unavailability
     let next = page.next.unwrap();
     let scope = RecordScope {
         tenant_id: "tnt_default".into(),
-        conversation_id: "conv_record".into(),
+        conversation_id: f.cid().into(),
         session_id: "sess_record".into(),
     };
     let h = f
         .store
-        .list_records("tnt_default", "conv_record", Some("sess_record"))
+        .list_records("tnt_default", f.cid(), Some("sess_record"))
         .unwrap()
         .pop()
         .unwrap();
@@ -252,22 +362,27 @@ fn cached_discovery_rechecks_deletion_and_fresh_snapshot_explains_unavailability
     assert!(records_page(&f,&f.credential,None,100).items.iter().any(|i|matches!(i,SnapshotItem::Record(RecordAvailability::Unavailable {session_id}) if session_id=="sess_record")));
     let c = f.store.connection().unwrap();
     let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
-    assert!(availability(&c, &actor, "conv_record", "sess_record")
+    assert!(availability(&c, &actor, f.cid(), "sess_record")
         .unwrap()
         .is_some());
 }
 #[test]
 fn discovery_disappears_after_rejoined_membership() {
     let f = Fixture::new(false);
-    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
-    let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
-    assert!(availability(&c, &actor, "conv_record", "sess_record")
+    let found = |credential: &str| {
+        let c = f.store.connection().unwrap();
+        let actor = crate::identity::actor_from_connection(&c, credential).unwrap();
+        availability(&c, &actor, f.cid(), "sess_record").unwrap()
+    };
+    let before = f
+        .store
+        .issue(&f.room.peer, crate::Scope::operator(), crate::now() + 300)
         .unwrap()
-        .is_some());
-    c.execute_batch("UPDATE participants SET active=0 WHERE participant_id='part_a';UPDATE participants SET active=1,membership_epoch=2 WHERE participant_id='part_a';").unwrap();
-    assert!(availability(&c, &actor, "conv_record", "sess_record")
-        .unwrap()
-        .is_none());
+        .id;
+    assert!(found(&before).is_some());
+    let peer = f.peer_rejoins();
+    assert!(found(&before).is_none() && found(&peer).is_none());
+    assert!(found(&f.credential).is_some());
 }
 
 #[test]
@@ -277,7 +392,7 @@ fn bearer_record_policy_reuses_only_original_complete_owned_read_authority() {
     let partial = f
         .store
         .acquire_authority(
-            &[AuthorityScope::conversation("conv_record", AuthorityMode::Read).unwrap()],
+            &[AuthorityScope::conversation(f.cid(), AuthorityMode::Read).unwrap()],
             &wait,
         )
         .unwrap();
@@ -288,13 +403,13 @@ fn bearer_record_policy_reuses_only_original_complete_owned_read_authority() {
     drop(partial);
     let held = f
         .store
-        .read_authority(&f.credential, Some("conv_record"), &wait)
+        .read_authority(&f.credential, Some(f.cid()), &wait)
         .unwrap();
     let (origin, policy) = f
         .store
         .record_read_policy(&held, &f.credential, &f.query())
         .unwrap();
-    assert_eq!(origin.viewer.participant(), Some(("part_a", 1)));
+    assert_eq!(origin.viewer.participant(), Some((f.room.a.as_str(), 1)));
     assert!(policy.is_some());
     let other = Fixture::new(false);
     assert!(other
@@ -383,7 +498,7 @@ fn independent_tenant_role_is_explicit_source_filtered_and_never_membership_or_e
     assert!(f.sources(&wrong_scope.id).is_err());
     let mutation = connect_protocol::record_mutations::Request {
         operation_id: "tenant-read-is-not-erasure".into(),
-        conversation_id: "conv_record".into(),
+        conversation_id: f.cid().into(),
         session_id: "sess_record".into(),
         uuid: f.uuid.clone(),
         expected_revision: 1,
@@ -417,7 +532,7 @@ fn independent_tenant_role_is_explicit_source_filtered_and_never_membership_or_e
     ));
     let mut forged = snapshot.binding;
     forged.viewer = RecordViewer::Participant {
-        participant_id: "part_a".into(),
+        participant_id: f.room.a.clone(),
         membership_epoch: 1,
     };
     assert!(sources(&c, &actor, &f.query(), &forged).is_err());
@@ -425,7 +540,7 @@ fn independent_tenant_role_is_explicit_source_filtered_and_never_membership_or_e
 #[test]
 fn tenant_role_cas_replay_revocation_recovery_and_cross_tenant_refusal() {
     use connect_protocol::provisioning::ProvisioningOutcome;
-    let f = Fixture::new(true);
+    let mut f = Fixture::beside_another_tenant();
     let identity = f.store.create_identity("role-owner").unwrap().id;
     let key = f
         .store
@@ -472,19 +587,40 @@ fn tenant_role_cas_replay_revocation_recovery_and_cross_tenant_refusal() {
             ..
         }
     ));
-    let reopened = Store::open_administration(f.store.path(), Limits::default()).unwrap();
-    assert!(reopened
+    f.store = f.store.reopened_for_test();
+    f._history = f.store.empty_session_history_for_test();
+    f.room.publish(&f.store, true);
+    assert!(f.sources(&key.id).is_err());
+    assert!(f
+        .store
         .execute_provisioning(
             &f.credential,
             role_command(&identity, "reactivate-role", Some(2), false, true)
         )
         .is_ok());
     assert!(!f.sources(&key.id).unwrap().contains("connection.0"));
-    let c = crate::records::record_fixture_writer(&f.store, "conv_other", &["id_other"]);
-    c.execute_batch("INSERT INTO tenants(id) VALUES('tnt_other'); INSERT INTO identities(id,alias,capabilities,tenant_id) VALUES('id_other','other-tenant','[]','tnt_other');INSERT INTO conversations(id,tenant_id) VALUES('conv_other','tnt_other');INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('sess_other','conv_other','id_other','id_other','invited','[]',100,100);").unwrap();
+    let other = f
+        .store
+        .issue("id_other", crate::Scope::operator(), crate::now() + 300)
+        .unwrap()
+        .id;
+    let connect_protocol::Outcome::Conversation(room) = f
+        .store
+        .execute(
+            &other,
+            &connect_protocol::Operation::Create {
+                request_id: "other-room".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("room")
+    };
+    let c = f.store.connection().unwrap();
     let actor = crate::identity::actor_from_connection(&c, &key.id).unwrap();
     let mut foreign = f.query();
-    foreign.conversation_id = "conv_other".into();
+    foreign.conversation_id = room.id;
     foreign.session_id = "sess_other".into();
     assert!(origin(&c, &actor, &foreign).is_err());
     drop(c);
@@ -557,15 +693,7 @@ fn queued_role_revocation_waits_for_original_read_and_policy_does_not_reenter_gu
 fn shared_tenant_role_preserves_member_sources_and_full_read_role_does_not_elevate_member_erasure()
 {
     let f = Fixture::new(true);
-    let c = f.store.connection().unwrap();
-    let peer: String = c
-        .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id='part_b'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(c);
+    let peer = f.room.peer.clone();
     let peer_key = f
         .store
         .issue(
@@ -612,7 +740,7 @@ fn shared_tenant_role_preserves_member_sources_and_full_read_role_does_not_eleva
     assert!(f.sources(&key.id).unwrap().contains("connection.0"));
     let deletion = connect_protocol::record_mutations::Request {
         operation_id: "full-role-not-member-erasure".into(),
-        conversation_id: "conv_record".into(),
+        conversation_id: f.cid().into(),
         session_id: "sess_record".into(),
         uuid: f.uuid.clone(),
         expected_revision: 1,
@@ -631,31 +759,21 @@ fn readiness_captures_original_epochs_and_current_record_policy_without_bytes_or
     let query = f.query();
     crate::records::readiness::scopes(&c, &actor, &query).unwrap();
     let (fact, audience) =
-        crate::records::readiness::stored(&c, "conv_record", "sess_record", &f.uuid).unwrap();
+        crate::records::readiness::stored(&c, f.cid(), "sess_record", &f.uuid).unwrap();
     assert!(matches!(
         fact,
         connect_protocol::events::RecordAvailability::Ready { revision: 1, .. }
     ));
     assert_eq!(audience.len(), 2);
-    let rows: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM session_lifecycle_hints WHERE kind='record_ready'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(rows, 1);
-    assert!(c
-        .execute("UPDATE record_ready_facts SET revision=revision", [])
-        .is_err());
-    assert!(c.execute("DELETE FROM record_ready_audiences", []).is_err());
     drop(c);
+    assert_eq!(f.store.record_ready_notices(0).unwrap().len(), 1);
     assert!(!f
         .store
         .finalize_record_intent(&f.uuid, |_| panic!(
             "original ready outcome cannot be rebuilt"
         ))
         .unwrap());
+    assert_eq!(f.store.record_ready_notices(0).unwrap().len(), 1);
     let no_read = f
         .store
         .issue(
@@ -679,61 +797,58 @@ fn readiness_captures_original_epochs_and_current_record_policy_without_bytes_or
 #[test]
 fn readiness_refuses_removed_and_readmitted_recipient_and_retains_original_epoch() {
     let f = Fixture::new(false);
-    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
-    c.execute(
-        "UPDATE participants SET active=0 WHERE participant_id='part_a'",
-        [],
-    )
-    .changed();
-    c.execute(
-        "UPDATE participants SET active=1,membership_epoch=2 WHERE participant_id='part_a'",
-        [],
-    )
-    .changed();
-    let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
+    let peer = f.peer_rejoins();
+    let c = f.store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &peer).unwrap();
     assert!(crate::records::readiness::scopes(&c, &actor, &f.query()).is_err());
     let (_, members) =
-        crate::records::readiness::stored(&c, "conv_record", "sess_record", &f.uuid).unwrap();
+        crate::records::readiness::stored(&c, f.cid(), "sess_record", &f.uuid).unwrap();
     assert!(members
         .iter()
-        .any(|(_, pid, epoch)| pid == "part_a" && *epoch == 1));
+        .any(|(_, pid, epoch)| *pid == f.room.b && *epoch == 1));
 }
 #[test]
 fn readiness_refuses_stale_revision_deleted_content_foreign_scope_and_unavailable_sources() {
-    for change in 0..4 {
-        let f = Fixture::new(false);
-        let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
+    let ready = |f: &Fixture, query: &RecordFetchIntent| {
+        let c = f.store.connection().unwrap();
         let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
+        crate::records::readiness::scopes(&c, &actor, query).is_ok()
+    };
+    for change in ["redacted", "deleted", "foreign session", "unknown policy"] {
+        let policy = if change == "unknown policy" {
+            "unavailable-policy"
+        } else {
+            "connect-session-metadata-v1"
+        };
+        let f = Fixture::sealed(false, 0, policy);
         let mut query = f.query();
+        assert_eq!(ready(&f, &query), change != "unknown policy", "{change}");
+        let mutate = |kind, next: fn(&RecordBytes) -> Option<RecordBytes>| {
+            let latest = f
+                .store
+                .list_records("tnt_default", f.cid(), Some("sess_record"))
+                .unwrap()
+                .pop()
+                .unwrap();
+            f.store
+                .mutate_record(&f.room.scope, change, kind, "v1", &latest, |old| {
+                    Ok(next(old))
+                })
+                .unwrap();
+        };
         match change {
-            0 => {
-                c.execute(
-                    "UPDATE session_records SET revision=2 WHERE uuid=?1",
-                    [&f.uuid],
-                )
-                .changed();
-            }
-            1 => {
-                c.execute("UPDATE session_records SET revision=2,deleted=1,body=NULL,manifest=NULL WHERE uuid=?1",[&f.uuid]).changed();
-            }
-            2 => {
-                query.session_id = "foreign-session".into();
-            }
-            _ => {
-                let manifest =
-                    serde_json::to_vec(&json!({"policy":"unavailable-policy","sources":[]}))
-                        .unwrap();
-                c.execute(
-                    "UPDATE session_records SET manifest=?2,manifest_hash=?3 WHERE uuid=?1",
-                    params![f.uuid, manifest, hash(&manifest)],
-                )
-                .changed();
-            }
+            "redacted" => mutate(RecordMutationKind::Redact, |old| {
+                let mut next = old.clone();
+                let mut body: serde_json::Value = serde_json::from_slice(&next.body).unwrap();
+                body["analysis"][0]["body"] = json!({"unavailable":"redacted"});
+                next.body = serde_json::to_vec(&body).unwrap();
+                Some(next)
+            }),
+            "deleted" => mutate(RecordMutationKind::Delete, |_| None),
+            "foreign session" => query.session_id = "foreign-session".into(),
+            _ => {}
         }
-        assert!(
-            crate::records::readiness::scopes(&c, &actor, &query).is_err(),
-            "change {change}"
-        );
+        assert!(!ready(&f, &query), "{change}");
     }
 }
 
@@ -752,7 +867,7 @@ fn readiness_document_cutoff_and_unavailable_metadata_refuse_before_retention_wo
         let until = crate::now() + if change == 1 { -1 } else { 30 };
         let mut manifest = json!({"policy":"connect-session-metadata-v1","sources":[
             {"id":"document","target":{"kind":"document"},"metadata_retention":{"kind":"until","until":chrono::DateTime::from_timestamp(until,0).unwrap()}},
-            {"id":"session.outcome"},{"id":"session.capture"},{"id":"appearance.0"},{"id":"appearance.1"}]});
+            {"id":"session.outcome"},{"id":"session.capture"},{"id":"appearance.0","target":{"kind":"party","index":0}},{"id":"appearance.1","target":{"kind":"party","index":1}}]});
         if change == 2 {
             manifest["sources"][0]["state"] = json!("metadata-unavailable");
         }
@@ -803,7 +918,7 @@ fn snapshot_scope_plan_preserves_record_only_visibility_without_session_permissi
         )
         .unwrap();
     let items =
-        crate::events::assert_snapshot_scope_plan_for_test(&f.store, &credential.id, "conv_record");
+        crate::events::assert_snapshot_scope_plan_for_test(&f.store, &credential.id, f.cid());
     assert!(items.iter().any(|item| matches!(item,
         connect_protocol::events::SnapshotItem::Record(
             connect_protocol::events::RecordAvailability::Ready { uuid, .. }

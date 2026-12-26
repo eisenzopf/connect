@@ -168,7 +168,7 @@ impl Service {
     }
 }
 
-fn authorize_offer(
+pub(super) fn authorize_offer(
     caller: &Caller,
     claim: &PeerOperationClaim,
     permitted: &str,
@@ -255,7 +255,9 @@ impl Service {
                 .await?;
             return Ok(response(record));
         }
-        let record = replacer.observed_record(observation, &key, permitted_record, false)?;
-        self.replacement_observation(record, observation, true)
+        let (record, plan) = replacer.observed_with(observation, &key, permitted_record, || {
+            replacer.reported_plan(permitted_record)
+        })?;
+        replacement::observation(record, plan, observation)
     }
 }

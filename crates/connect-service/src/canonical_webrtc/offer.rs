@@ -8,7 +8,7 @@ use rvoip_uctp::v2::native_negotiation::NativeMediaProfile;
 
 pub(super) enum Setup {
     Replay(Reply),
-    Issue(OperationRecord, Option<Box<PreparedOffer>>),
+    Issue(OperationRecord, Box<PreparedOffer>),
 }
 
 impl Owned {
@@ -22,69 +22,45 @@ impl Owned {
         base: &NativeMediaProfile,
         stop: &CancellationToken,
     ) -> Result<Setup> {
-        let store = &runtime.media.store;
-        if proof.admitted_session_offer() {
-            use crate::canonical_native::OfferDecision;
-            return match runtime
-                .start_attempt(a, physical, credential, base, stop.clone())
-                .await?
-            {
-                OfferDecision::Replay(reply) => Ok(Setup::Replay(reply)),
-                OfferDecision::Reject => Err(Error::forbidden()),
-                OfferDecision::Issue(lease, prepared) => {
-                    // Acquire custody before any other fallible operation.
-                    let OfferAttempt::Session(operation) = self.lease.insert(lease) else {
-                        return Err(Error::forbidden());
-                    };
-                    let record = operation.replay(store, credential, proof)?;
-                    Ok(Setup::Issue(record, Some(prepared)))
-                }
-            };
+        use crate::canonical_native::OfferDecision;
+        match runtime
+            .start_attempt(a, physical, credential, base, stop.clone())
+            .await?
+        {
+            OfferDecision::Replay(reply) => Ok(Setup::Replay(reply)),
+            OfferDecision::Reject => Err(Error::forbidden()),
+            OfferDecision::Issue(lease, prepared) => {
+                // Acquire custody before any other fallible operation.
+                let OfferAttempt::Session(operation) = self.lease.insert(lease) else {
+                    return Err(Error::forbidden());
+                };
+                let record = operation.replay(&runtime.media.store, credential, proof)?;
+                Ok(Setup::Issue(record, prepared))
+            }
         }
-        let status = || {
-            store.prepare_native_offer_with_peer(credential, proof, Some(EndpointTransport::Webrtc))
-        };
-        let record = status()?;
-        if record.state != OperationState::Accepted {
-            return Ok(Setup::Replay(Reply {
-                record,
-                answered: false,
-            }));
-        }
-        let Some((lease, record)) = store.begin_native_offer_with_peer(credential, proof)? else {
-            return Ok(Setup::Replay(Reply {
-                record: status()?,
-                answered: false,
-            }));
-        };
-        self.lease = Some(OfferAttempt::Private(Arc::new(lease)));
-        Ok(Setup::Issue(record, None))
     }
 
     pub(super) fn register_offer(
         &mut self,
         runtime: &Runtime,
         physical: &Physical,
-        prepared: Option<Box<PreparedOffer>>,
+        prepared: Box<PreparedOffer>,
     ) -> Result<()> {
-        match (self.lease.as_ref(), prepared) {
-            (Some(lease @ OfferAttempt::Session(operation)), Some(prepared)) => {
-                let entry = self.entry.as_ref().ok_or_else(Error::forbidden)?;
-                self.transport = OfferTransport::start(
-                    runtime,
-                    entry,
-                    lease,
-                    &prepared,
-                    physical,
-                    self.deadline.ok_or_else(Error::forbidden)?,
-                )?;
-                if self.transport.is_none() {
-                    return Err(Error::forbidden());
-                }
-                operation.registered()
-            }
-            (Some(OfferAttempt::Private(_)), None) => Ok(()),
-            _ => Err(Error::forbidden()),
+        let Some(lease @ OfferAttempt::Session(operation)) = self.lease.as_ref() else {
+            return Err(Error::forbidden());
+        };
+        let entry = self.entry.as_ref().ok_or_else(Error::forbidden)?;
+        self.transport = OfferTransport::start(
+            runtime,
+            entry,
+            lease,
+            &prepared,
+            physical,
+            self.deadline.ok_or_else(Error::forbidden)?,
+        )?;
+        if self.transport.is_none() {
+            return Err(Error::forbidden());
         }
+        operation.registered()
     }
 }

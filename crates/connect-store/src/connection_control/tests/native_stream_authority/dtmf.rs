@@ -385,6 +385,16 @@ pub(super) fn capture_signal_with_peer(
     registrations: &[crate::SessionOfferLease; 2],
     proof: &crate::PeerAuthorityGuard,
 ) -> (crate::NativeStreamLease, crate::NativeDtmfBatch) {
+    let (lease, batch) = try_capture_signal(f, request, registrations, proof);
+    (lease, batch.unwrap())
+}
+
+fn try_capture_signal(
+    f: &Fixture,
+    request: &PeerAuthorityRequest,
+    registrations: &[crate::SessionOfferLease; 2],
+    proof: &crate::PeerAuthorityGuard,
+) -> (crate::NativeStreamLease, Result<crate::NativeDtmfBatch>) {
     assert!(f
         .store
         .session_signal_record(&f.keys[0], proof)
@@ -405,23 +415,20 @@ pub(super) fn capture_signal_with_peer(
         )
         .unwrap();
     assert_eq!(selected.len(), 1);
-    let batch = f
-        .store
-        .prepare_native_dtmf_with_peer(
-            &lease,
-            source.clone(),
-            selected,
-            proof,
-            connect_protocol::native_dtmf::SourceObservation {
-                envelope_id: "signed-signal".into(),
-                received_at: chrono::Utc::now(),
-                stream_revision: lease.expected_revision(),
-                credential_revision: source.credential_epoch() + 1,
-                signing_key_id: request.key_id.clone(),
-                signing_algorithm: request.algorithm.clone(),
-            },
-        )
-        .unwrap();
+    let batch = f.store.prepare_native_dtmf_with_peer(
+        &lease,
+        source.clone(),
+        selected,
+        proof,
+        connect_protocol::native_dtmf::SourceObservation {
+            envelope_id: "signed-signal".into(),
+            received_at: chrono::Utc::now(),
+            stream_revision: lease.expected_revision(),
+            credential_revision: source.credential_epoch() + 1,
+            signing_key_id: request.key_id.clone(),
+            signing_algorithm: request.algorithm.clone(),
+        },
+    );
     (lease, batch)
 }
 
@@ -680,6 +687,48 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
         "conflict"
     );
     assert_eq!(successor.connection().unwrap().total_changes(), before);
+}
+
+/// The tone was recorded, but the answer to its append was lost. The caller
+/// is told that the outcome is unknown. Repeating the signed command finds
+/// the original once it is recovered, and never makes a second attempt.
+#[test]
+fn a_tone_whose_append_answer_was_lost_is_found_again_and_never_sent_twice() {
+    let (f, mut request, registrations) = signal_fixture::native_pair();
+    name_signal(&mut request, "native-dtmf");
+    f.store.lose_next_signal_receipt_for_test().unwrap();
+    // The same command again, before recovery, cannot be recorded twice.
+    for _ in 0..2 {
+        let proof = f.admit(&request);
+        let (_, lost) = try_capture_signal(&f, &request, &registrations, &proof);
+        assert_eq!(lost.err().unwrap().code, "storage-unavailable");
+    }
+    let path = f.store.path.clone();
+    let credential = f.keys[0].clone();
+    drop(registrations);
+    drop(f.signal_writer);
+    drop(f.store);
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    let _writer = signal_writer(&successor);
+    let _owner = signal_fixture::restore(&successor, &f.signal_history);
+    successor.recover_native_dtmf(256).unwrap();
+    let proof = successor
+        .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
+    let original = successor
+        .session_signal_record(&credential, &proof)
+        .unwrap()
+        .expect("the original is not found");
+    assert_eq!(original.operation_id, "native-dtmf");
+    assert_ne!(original.state, OperationState::Completed);
+    let recipient = &original.problem.as_ref().unwrap()["signal"]["recipients"][0];
+    assert_eq!(recipient["disposition"], "not_started");
+    assert!(successor
+        .prepare_session_signal(&credential, &proof)
+        .is_err());
+    let facts = dtmf_recipients::signal_facts(&successor);
+    let count = |kind: &str| facts.iter().filter(|f| f.get(kind).is_some()).count();
+    assert_eq!((count("Open"), count("Start")), (1, 0));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 {
-  "description": "Each rows entry names a frozen V2 rule that the owner replaced or refused on December 13, 2026 (D1–D14 and C2) or December 14, 2026 (ALIGN-004 and ALIGN-018). V2 rows remain present for readable predecessors. All entries are excluded from runtime groups and generated typed steps. The history_only list also excludes the prior V3 open-solo shortcut and blocks all five ambiguous inputs in the service interpreter. The originals remain available as historical evidence. The digest is pinned by crates/connect-orchestration/tests/v3_runtime_rules.rs and recorded in orchestration/history/v3-changes.md.",
+  "description": "Each rows entry names a frozen V2 rule that the owner replaced or refused on December 13, 2026 (D1–D14 and C2) or December 14, 2026 (ALIGN-004 and ALIGN-018). V2 rows remain present for readable predecessors. All entries are excluded from runtime groups and generated typed steps. The history_only list also excludes eleven prior V3 rows, the open-solo shortcut and ten consultation and return rows, two V2 rows for an applied consultation and return, and the two linked handoff rows. The party-gone rows of December 23, 2026 replace those twelve, and the rows of December 24, 2026 that ask whether the consultant was heard replace the two handoff rows. The service interpreter blocks all 19 inputs. The originals remain available as historical evidence. The digest is pinned by crates/connect-orchestration/tests/v3_runtime_rules.rs and recorded in orchestration/history/v3-changes.md.",
   "rows": [
     {
       "id": "ORCH-OPERATION/cancel",
@@ -142,6 +142,20 @@
     "ORCH-CLOSE/idle-expiry",
     "ORCH-INVITE/first",
     "ORCH-INVITE/additional",
-    "ORCH-SESSION-START/open-solo"
+    "ORCH-SESSION-START/open-solo",
+    "ORCH-CONSULT/connection-ended-reserving",
+    "ORCH-CONSULT/party-fenced-reserving",
+    "ORCH-CONSULT/connection-ended-preparing",
+    "ORCH-CONSULT/party-fenced-preparing",
+    "ORCH-CONSULT/handoff-unpublished",
+    "ORCH-CONSULT/handoff-unpublished-consultant-fenced",
+    "ORCH-CONSULT/handoff-unpublished-agent-fenced",
+    "ORCH-CONSULT/consultant-fenced",
+    "ORCH-CONSULT/agent-fenced",
+    "ORCH-RETURN/refused",
+    "ORCH-CONSULT/consult.applied",
+    "ORCH-RETURN/restored",
+    "ORCH-HANDOFF/begin-linked",
+    "ORCH-HANDOFF/begin-linked-ephemeral"
   ]
 }

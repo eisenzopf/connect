@@ -1,9 +1,7 @@
 //! Fresh authority for forwarding to a provider that already owns opaque memory.
 use super::*;
-mod snapshot;
-pub use snapshot::{
-    PrivateProviderMediaEpoch, PrivateProviderMediaLease, PrivateProviderMediaSnapshot,
-};
+mod established;
+pub use established::PrivateProviderMediaRoute;
 
 /// A bounded current interval, not a retained initialization or future grant.
 /// Keep it through the actual provider/native write and drop it before callbacks
@@ -65,7 +63,20 @@ impl Store {
         context: &PrivateProviderContext,
         receipt: &PrivateProviderApplied,
     ) -> Result<crate::events::observations::memory::Facts> {
-        bound(self, c, context)?;
+        Ok(self
+            .private_provider_memory(c, context, receipt, Horizon::Read)?
+            .0)
+    }
+
+    fn private_provider_memory(
+        &self,
+        c: &Connection,
+        context: &PrivateProviderContext,
+        receipt: &PrivateProviderApplied,
+        horizon: Horizon,
+    ) -> Result<(crate::events::observations::memory::Facts, Facts)> {
+        let facts = resolve_for(self, c, context, horizon)?;
+        bound_facts(self, c, context, &facts)?;
         let owner = self.require_runtime_owner()?;
         if !owner.current()
             || receipt.runtime != self.runtime_epoch()
@@ -82,7 +93,6 @@ impl Store {
             "SELECT d.selection_json FROM issued_private_provider_contexts p JOIN issued_private_context_deliveries d ON d.id=p.delivery_id AND d.state='delivered' AND d.provider_ref=p.provider_ref WHERE p.delivery_id=?1 AND p.attempt_id=?2 AND p.provider_ref=?3 AND p.delivered_at IS NOT NULL AND p.closed_at IS NULL AND p.uncertain=0 AND p.export_uncertain=0",
             params![receipt.delivery,receipt.attempt,receipt.provider_ref], |r|r.get(0),
         ).map_err(|_|Error::forbidden())?;
-        let facts = resolve(self, c, context)?;
         let view = authorize_memory(self, c, &facts, context, &encoded)?;
         let expires = crate::records::context::deadline(&view)
             .map_or(facts.expires_at, |until| facts.expires_at.min(until));
@@ -96,14 +106,10 @@ impl Store {
             .iter()
             .find(|p| p["connection_id"] == facts.candidate)
             .ok_or_else(Error::forbidden)?;
-        let (sid,pid,epoch,generation):(String,String,u64,u64) = c.query_row(
-            "SELECT session_id,participant_id,membership_epoch,generation FROM current_native_connections WHERE id=?1", [&facts.candidate],
-            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-        ).map_err(|_|Error::forbidden())?;
-        if source["participant_id"] != pid
-            || source["membership_epoch"].as_u64() != Some(epoch)
-            || source["generation"].as_u64() != Some(generation)
-            || sid != context.selection.origin.request.session_id
+        let ai = private_member(c, context, &facts, &facts.candidate)?;
+        if source["participant_id"] != ai.participant
+            || source["membership_epoch"].as_u64() != Some(ai.epoch)
+            || source["generation"].as_u64() != Some(ai.generation)
         {
             return Err(Error::forbidden());
         }
@@ -125,21 +131,22 @@ impl Store {
                 "Private observation memory interval expired during validation",
             ));
         }
-        Ok(crate::events::observations::memory::Facts {
-            cid: facts.conversation,
-            sid,
-            connection: facts.candidate,
-            pid,
-            epoch,
-            generation,
+        let memory = crate::events::observations::memory::Facts {
+            cid: facts.conversation.clone(),
+            sid: context.selection.origin.request.session_id.clone(),
+            connection: facts.candidate.clone(),
+            pid: ai.participant,
+            epoch: ai.epoch,
+            generation: ai.generation,
             audience: facts
                 .audience
-                .into_iter()
-                .map(|(_, pid, epoch)| (pid, epoch))
+                .iter()
+                .map(|(_, pid, epoch)| (pid.clone(), *epoch))
                 .collect(),
             scopes,
             expires_at: expires,
-        })
+        };
+        Ok((memory, facts))
     }
     pub fn try_private_provider_media_read(
         &self,

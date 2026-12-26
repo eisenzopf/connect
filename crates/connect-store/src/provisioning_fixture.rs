@@ -123,6 +123,50 @@ impl Store {
         tx.commit()
     }
 
+    /// Give a mounted grant another end, as an administrator's change does.
+    pub fn set_credential_expiry_for_test(
+        &self,
+        owner: &str,
+        credential: &str,
+        expires_at: i64,
+    ) -> connect_protocol::Result<()> {
+        let held = self.write_identity_authority(owner)?;
+        let c = self.connection_with_authority(&held)?;
+        crate::operations::application::installed(&c)
+            .expect("mounted grants")
+            .credentials
+            .observe_for_test(credential, owner, None, Some(expires_at))?;
+        Directory::refresh_subject(&c, owner)
+    }
+
+    /// Change what the mounted owner holds of one grant, and publish it to its
+    /// holder and to everyone it delegated to, as a real change does. No
+    /// command narrows recipients or moves an expiry.
+    #[cfg(test)]
+    pub(crate) fn observe_credential_for_test(
+        &self,
+        owner: &str,
+        credential: &str,
+        scope: Option<Scope>,
+        expires: Option<i64>,
+    ) {
+        let held = self
+            .write_identity_authority(owner)
+            .expect("fixture identity writer");
+        let c = self.connection_with_authority(&held).expect("fixture unit");
+        let credentials = &crate::operations::application::installed(&c)
+            .expect("mounted owner")
+            .credentials;
+        credentials
+            .observe_for_test(credential, owner, scope, expires)
+            .expect("mounted grant");
+        let mut subjects = credentials.delegated_subjects(owner).expect("subjects");
+        subjects.insert(owner.into());
+        for subject in &subjects {
+            Directory::refresh_subject(&c, subject).expect("mounted grant");
+        }
+    }
+
     /// Keep an actual expiry transaction open until the target writer is
     /// admitted on another Store connection. No lock or SQL handle escapes.
     pub fn with_credential_expiry_for_test<T>(

@@ -2,6 +2,39 @@
 //! is in the read. A different admission with the same names is stale.
 use super::*;
 use registry::RoleRoster;
+use std::collections::HashMap;
+
+/// A connection on the older path that this runtime still observes.
+const LIVE: &str = "n.state IN ('ready','active','held') \
+     AND n.observed_runtime_id=?2 \
+     AND (EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=n.id \
+     AND l.generation=n.generation \
+     AND l.runtime_epoch=?2 \
+     AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=n.id \
+     AND l.generation=n.generation \
+     AND l.runtime_epoch=?2 \
+     AND l.retired=0))";
+
+/// How many of those each member of a Session holds, by original epoch.
+pub(crate) fn legacy_connection_counts(
+    c: &Connection,
+    session: &str,
+    runtime: &str,
+) -> Result<HashMap<(String, u64), usize>> {
+    let mut q = c
+        .prepare_cached(&format!(
+            "SELECT n.participant_id,n.membership_epoch,count(*) FROM current_native_connections n
+             WHERE n.session_id=?1 AND {LIVE} GROUP BY 1,2"
+        ))
+        .map_err(|_| Error::storage())?;
+    let counts = q
+        .query_map([session, runtime], |r| {
+            Ok(((r.get(0)?, r.get(1)?), r.get(2)?))
+        })
+        .map_err(|_| Error::storage())?
+        .collect::<std::result::Result<_, _>>();
+    counts.map_err(|_| Error::storage())
+}
 
 impl Store {
     pub(super) fn check_role_roster(
@@ -62,14 +95,14 @@ impl Store {
         // Every live observed physical source of this member must be represented.
         // A partial registry snapshot cannot lend another device's permissions.
         crate::runtime_membership::adapters::ready(c, conversation, session)?;
-        let mut q=c.prepare("SELECT n.id,n.generation FROM current_native_connections n WHERE n.session_id=?1 AND n.participant_id=?2 AND n.membership_epoch=?3 AND n.state IN ('ready','active','held') AND n.observed_runtime_id=?4 AND (EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0)) LIMIT ?5").map_err(|_|Error::storage())?;
+        let mut q=c.prepare(&format!("SELECT n.id,n.generation FROM current_native_connections n WHERE n.session_id=?1 AND n.participant_id=?3 AND n.membership_epoch=?4 AND {LIVE} LIMIT ?5")).map_err(|_|Error::storage())?;
         let current = q
             .query_map(
                 params![
                     session,
+                    self.runtime_epoch(),
                     participant,
                     epoch,
-                    self.runtime_epoch(),
                     self.limits().connections + 1
                 ],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)),

@@ -71,6 +71,10 @@ struct Ticket {
     // A reservation may wait behind other jobs on the ordered writer. Only
     // the final check can authorize publication. A prior fence wins this race.
     approval: std::sync::OnceLock<Result<(), Refusal>>,
+    // Once an end is durably issued, its known release is recorded under this
+    // separate decision. Withdrawing an audience member cannot recall the
+    // physical end, so it must not discard the original's settlement.
+    settlement: std::sync::OnceLock<Result<(), Refusal>>,
     confirmed: std::sync::OnceLock<(Arc<MembershipOriginal>, Option<Box<Decision>>)>,
     // Sequence, original time and frozen command + audience fingerprint.
     // A fresh reply lease for a confirmed release must reuse this attempt.
@@ -125,8 +129,17 @@ impl MembershipStamp {
         } else {
             Ok(())
         };
-        self.0.approval.set(check).map_err(|_| Refusal::Forbidden)?;
+        self.gate().set(check).map_err(|_| Refusal::Forbidden)?;
         check
+    }
+
+    /// The decision that governs this ticket's next journal commit.
+    fn gate(&self) -> &std::sync::OnceLock<Result<(), Refusal>> {
+        if self.end_issue().is_some() {
+            &self.0.settlement
+        } else {
+            &self.0.approval
+        }
     }
 
     pub(crate) fn slot(&self) -> SlotRef {
@@ -284,6 +297,7 @@ impl Owner {
             }
             let stamp = MembershipStamp(Arc::new(Ticket {
                 approval: Default::default(),
+                settlement: Default::default(),
                 confirmed: Default::default(),
                 end_issue: old.stamp.0.end_issue.clone(),
                 slot,
@@ -342,6 +356,7 @@ impl Owner {
         }
         let stamp = MembershipStamp(Arc::new(Ticket {
             approval: Default::default(),
+            settlement: Default::default(),
             confirmed: Default::default(),
             end_issue: Default::default(),
             slot,
@@ -478,7 +493,7 @@ impl Owner {
             || (result == MembershipWrite::Unknown && !pending.submitted)
         {
             // A skipped group check cannot grant an already released proposal.
-            let _ = stamp.0.approval.set(Err(Refusal::Forbidden));
+            let _ = stamp.gate().set(Err(Refusal::Forbidden));
             if stamp.end_issue().is_some() && !pending.end_confirmed {
                 // The writer crossed its final guard. Only recovery may
                 // release an incarnation with an unresolved physical end.
@@ -497,7 +512,7 @@ impl Owner {
         if !pending.submitted {
             return Err(Refusal::WrongState);
         }
-        if !matches!(stamp.0.approval.get(), Some(Ok(()))) {
+        if !matches!(stamp.gate().get(), Some(Ok(()))) {
             if result == MembershipWrite::Unknown {
                 self.reload = true;
                 return Err(Refusal::Unavailable);

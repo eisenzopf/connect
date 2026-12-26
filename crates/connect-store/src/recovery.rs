@@ -113,7 +113,15 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
     )?;
     let mut digest = Sha256::new();
     digest.update(schema.to_be_bytes());
-    let mut tables = vec!["installation", "identities", "credentials"];
+    // Every copy has its own copy_id, so it is no part of the captured state.
+    digest.update(b"installation");
+    digest_rows(
+        &mut connection
+            .prepare("SELECT singleton,id,cursor_key FROM installation ORDER BY 1,2")
+            .map_err(|_| Error::storage())?,
+        &mut digest,
+    )?;
+    let mut tables = vec!["identities", "credentials"];
     if schema >= 140 {
         tables.push("external_effects");
     }
@@ -469,9 +477,23 @@ impl Store {
     }
 }
 
+/// The copy gets its own `copy_id` before the destination name exists. An
+/// interrupted backup can leave only a private temporary file behind.
 fn backup_connection(source: &Connection, destination: &Path) -> Result<Snapshot> {
-    create_private_file(destination)?;
-    let mut target = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    let exists = || Error::new("conflict", "Destination must be a new writable file");
+    if std::fs::symlink_metadata(destination).is_ok() {
+        return Err(exists());
+    }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Mode 0600, removed on every failure below.
+    let file = tempfile::Builder::new()
+        .prefix(".connect-incomplete-backup-")
+        .tempfile_in(parent)
+        .map_err(|_| exists())?;
+    let mut target = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|_| Error::storage())?;
     {
         let backup =
@@ -483,9 +505,18 @@ fn backup_connection(source: &Connection, destination: &Path) -> Result<Snapshot
     target
         .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
         .map_err(|_| Error::storage())?;
+    let schema: u32 = target
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(|_| Error::storage())?;
+    // Earlier state has no such name. This binary copies it but never opens it.
+    if schema >= 164 {
+        crate::authority_writer_boundary::rename_offline_copy(&target, schema)?;
+    }
     let info = inspect(&target)?;
-    drop(target);
-    std::fs::File::open(destination)
+    target.close().map_err(|_| Error::storage())?;
+    file.as_file().sync_all().map_err(|_| Error::storage())?;
+    file.persist_noclobber(destination).map_err(|_| exists())?;
+    std::fs::File::open(parent)
         .and_then(|f| f.sync_all())
         .map_err(|_| Error::storage())?;
     Ok(info)

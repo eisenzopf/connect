@@ -336,6 +336,26 @@ actual restoration consumes that identity once, and scene teardown clears it.
 A pending original consultation becomes cancelled after confirmed restoration;
 an already completed consultation remains historical completion.
 
+If the agent or the consultant is gone, the server ends the consultation itself
+(ORCH-CONSULT/party-gone). An ordinary disconnect counts like a revocation. The
+[contract](../../contracts/private-consultation.md#when-someone-is-gone) orders the
+steps, and `canonical_consultation/ending.rs` runs them:
+
+1. The Store takes the consultant's private connection its rights and admits no
+   later one. The server closes that connection, its private phone or browser route
+   and the private assistant's loop. This may take 10 seconds. A phone leaves Core's
+   audio at once (`detach_session_connection`). Its BYE goes on beside the call, because
+   an unreachable phone takes up to 11 seconds, and nobody waits for that.
+2. Core restores the original programmes of everyone who is still connected. This may
+   take 15 seconds. A changed scene is planned again. The server waits for changes and
+   never asks on a timer.
+3. The journal records the end. The restored audio doesn't wait for it.
+
+If step 1 or 2 can't be confirmed in time, the Session ends with the reason
+`consultation-end-failed`. The end is nobody's operation: it has no operation ID and
+uses no credential, so nobody can cancel, repeat or block it. A return or handoff that
+is switching at that moment decides first.
+
 Metadata recording outages retain captured receipts for authenticated replay,
 which resumes recording/observation without repeating Core audience application.
 Legacy whole-Session provider memory remains unsuitable after a private candidate

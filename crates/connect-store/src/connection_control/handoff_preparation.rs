@@ -139,6 +139,21 @@ pub(crate) fn observation_audience(
         .transpose()
 }
 
+/// The people a confirmed handoff left this connection with, whichever side of
+/// it the connection was on. `None` when no handoff named it.
+pub(crate) fn handed_audience(
+    c: &Connection,
+    session: &str,
+    runtime: &str,
+) -> Result<Option<Vec<(String, u64)>>> {
+    if crate::operations::application::installed(c).is_none() {
+        return Ok(None);
+    }
+    let named =
+        crate::runtime_membership::topology::attempts::receivers::current(c, session, runtime)?;
+    Ok((!named.is_empty()).then_some(named))
+}
+
 fn allowed_receivers(c: &Connection, source: Preparation) -> Result<Vec<(String, u64)>> {
     let Preparation {
         session,

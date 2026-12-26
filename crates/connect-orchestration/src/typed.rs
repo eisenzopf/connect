@@ -41,3 +41,4 @@ mod conformance;
 
 pub mod invitation;
 pub mod presence;
+pub mod signal;

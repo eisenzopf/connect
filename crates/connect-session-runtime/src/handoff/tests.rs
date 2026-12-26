@@ -129,6 +129,7 @@ fn handoff_request(original: &str, disposition: Disposition) -> HandoffRequest {
         original: o(original),
         digest: format!("d-{original}"),
         consultation: Some(o("k1")),
+        private_audio_heard: true,
         from: p("agent"),
         from_connection: c("a"),
         to: p("consultant"),
@@ -424,132 +425,6 @@ use crate::session::Withdrawal;
 
 // ---- commit -------------------------------------------------------------
 
-// V3 extends the frozen M01–M16 reference scenarios. This corpus also drives
-// the normal server and signed SDK fixtures in consultation/groups/handoff.
-#[test]
-fn linked_transfer_traces_preserve_the_floor_until_duplex_and_publish_once() {
-    let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/developer/orchestration-readiness/transfer-traces.json"
-    )))
-    .unwrap();
-    assert_eq!(corpus["transaction"], "TX-011");
-    assert_eq!(corpus["command"], "session.handoff");
-    let cases = corpus["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 4);
-    let mut seen = BTreeSet::new();
-    for case in cases {
-        let id = case["id"].as_str().unwrap();
-        let observe = case["observer_receives"].as_bool().unwrap();
-        let conversation = case["conversation_revision_delta"].as_u64().unwrap();
-        assert!(conversation <= 1 && seen.insert((observe, conversation)));
-        let disposition = match case["outgoing"].as_str().unwrap() {
-            "observe" if observe => Disposition::Observe,
-            "leave" if !observe => Disposition::Leave,
-            _ => panic!("invalid disposition for {id}"),
-        };
-        let mut s = fixture();
-        let mut h = Handoffs::new(16);
-        applied(&mut s, &mut h);
-        let private = edges(&s);
-        let mut request = handoff_request(id, disposition);
-        request.scope = match case["role_scope"].as_str().unwrap() {
-            "session" if conversation == 0 => RoleScope::Session,
-            "conversation" if conversation == 1 => RoleScope::Conversation {
-                default_revision: 7,
-            },
-            _ => panic!("invalid role scope for {id}"),
-        };
-        request.durable = true;
-        let receive = TrackKey {
-            track: t("audio"),
-            direction: Direction::Receive,
-        };
-        request.required.push(receive.clone());
-        if case["id"] == corpus["refusal"]["before"] {
-            let mut missing = request.clone();
-            missing.original = o(corpus["refusal"]["operation"].as_str().unwrap());
-            missing.consultation = None;
-            assert_eq!(h.handoff(&mut s, missing), Err(HandoffError::Busy));
-            assert_eq!(edges(&s), private);
-            assert_eq!(s.work().publications, 0);
-        }
-        let original = o(id);
-        let effects = accepted(h.handoff(&mut s, request));
-        assert_eq!(
-            effects,
-            vec![
-                HandoffEffect::RecordIntent {
-                    original: original.clone(),
-                    digest: format!("d-{id}"),
-                    verb: Verb::Handoff,
-                    linked: Some(o("k1")),
-                },
-                HandoffEffect::Session(Effect::Schedule {
-                    original: original.clone(),
-                    at: 200,
-                    timer: TimerKind::Preparation,
-                }),
-            ],
-            "{id} reserves exactly one linked intent and arms its preparation deadline"
-        );
-        let mut rows = vec![s.move_transition(&original).unwrap()];
-        let generation = candidate_generation(&s);
-        assert_eq!(
-            s.reserved(&original),
-            vec![Effect::Prepare {
-                original: original.clone(),
-                candidate: c("b"),
-                generation,
-                required: vec![tx(), receive.clone()],
-            }]
-        );
-        rows.push(s.move_transition(&original).unwrap());
-        assert_eq!(
-            s.observe_ready(&original, &receive, generation + 1),
-            (ReadyOutcome::Stale, vec![])
-        );
-        assert_eq!(
-            s.observe_ready(&original, &tx(), generation),
-            (ReadyOutcome::Satisfied { remaining: 1 }, vec![])
-        );
-        assert_eq!(
-            s.observe_ready(&original, &tx(), generation),
-            (ReadyOutcome::Duplicate, vec![])
-        );
-        assert_eq!(s.begin_cut(&original, 2), Err(crate::CutRefusal::NotReady));
-        assert_eq!(edges(&s), private, "{id} one-way evidence");
-        assert_eq!(
-            s.observe_ready(&original, &receive, generation),
-            (
-                ReadyOutcome::AllReady,
-                vec![Effect::Runnable {
-                    original: original.clone()
-                }]
-            )
-        );
-        let plan = s.begin_cut(&original, 3).unwrap();
-        rows.push(s.move_transition(&original).unwrap());
-        assert_eq!(edges(&s), private, "{id} awaiting physical publication");
-        h.cut_completed(&mut s, &plan.attempt, CutOutcome::Published, 4)
-            .unwrap();
-        rows.push(s.move_transition(&original).unwrap());
-        assert_eq!(serde_json::json!(rows), corpus["linked_publication"]);
-        assert!(has(&s, "r", "b") && has(&s, "b", "r"));
-        assert_eq!(has(&s, "r", "a"), observe);
-        assert_eq!(has(&s, "b", "a"), observe);
-        assert!(!s.attachment(&c("a")).unwrap().sends);
-        assert_eq!(
-            s.attachment(&c("a")).unwrap().state == AttachmentState::Retired,
-            !observe
-        );
-        assert!(h
-            .cut_completed(&mut s, &plan.attempt, CutOutcome::Published, 5)
-            .is_err());
-        assert_eq!(s.work().publications, 1);
-    }
-}
-
 fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<HandoffEffect> {
     applied(s, h);
     let mut request = handoff_request("h1", disposition);
@@ -557,7 +432,7 @@ fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<Ha
     let fx = accepted(h.handoff(s, request));
     assert_eq!(
         s.move_transition(&o("h1")),
-        Some("ORCH-HANDOFF/begin-linked")
+        Some("ORCH-HANDOFF/begin-linked-heard")
     );
     assert!(matches!(
         s.reserved(&o("h1")).as_slice(),

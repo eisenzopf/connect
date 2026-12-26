@@ -134,6 +134,11 @@ impl Writer {
                     MembershipWrite::RolledBack,
                 );
             })?;
+        let loss = host::Loss::new(
+            &self.host,
+            &opening.request.session_id,
+            self.views.foresee(&directory, &[&invitation, &answer]),
+        );
         let confirmed = stamp.clone();
         let pin = join.clone();
         let admitted = directory.clone();
@@ -146,6 +151,7 @@ impl Writer {
             stamp,
             facts,
             Some(witness),
+            loss,
             move || serving() && pin.current() && admitted.publication_current(generation),
             move |slot, decision, seq| {
                 let _turn = invitation_turn;

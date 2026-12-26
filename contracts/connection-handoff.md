@@ -104,6 +104,20 @@ signed authentication, distinct identities, TLS QUIC/WebTransport, actual codec
 IO and controlled negotiation/domain storage; it does not claim a live provider
 or complete public workflow installation.
 
+## A switch nobody can account for
+
+A handoff that Core refused, or whose switch never began, ends as `failed` and the call
+goes on. A submitted switch can also stop half way, when its worker is gone without an
+answer from Core, or when the Store refuses for good to save what Core did. Then nobody
+can say who is connected. Connect silences the Session at once, joins its media and
+records its end with the reason `handoff-interrupted`. The operation stays `unknown`.
+That holds for a handoff with and without a private consultation
+(`ORCH-HANDOFF/switch-lost` in `orchestration/connect.yaml`). A switch that is saved and
+only awaits the current role projection isn't lost, and the call goes on.
+
+A handoff out of a private consultation also needs that Connect has heard the consultant
+in that consultation at least once.
+
 ## Qualification
 
 `scripts/check-gate6-connection-handoff.py` records executed cases, source digests,

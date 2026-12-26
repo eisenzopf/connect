@@ -1,11 +1,12 @@
-//! Translate each resulting Store row into the change in its outstanding
-//! obligations. No SQL is issued inside the callback. The two savepoint
-//! users save the same mark as operation notices.
+//! Charge each Store write for the change in its outstanding obligations.
+//! The writer that changes a row states the change, in the same transaction.
+//! Nothing watches the tables. The two savepoint users save the same mark as
+//! operation notices.
 use super::*;
 use crate::session_control::ending::budget::occupancy::Delta;
 use crate::transitions::native_command::imported;
-
-const ACCOUNT: &str = "connect_occupancy_v1";
+use connect_protocol::transitions::OperationState;
+use rusqlite::Params;
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -91,38 +92,263 @@ impl Slot {
     }
 }
 
-// Mirror the *obligations* of a live native command, including the separate
-// cancellation receipt. Already addressed events cannot fund later cleanup.
-fn operation(state: &str, ledger: bool, cancelled: bool, reserve: u64, stream: bool) -> Delta {
-    if matches!(state, "completed" | "cancelled" | "failed") {
-        return Delta::default();
+/// The part of an operation row that decides what it still promises.
+#[derive(Clone, Copy)]
+struct Obligation {
+    state: OperationState,
+    ledger: bool,
+    cancelled: bool,
+    /// Terminal deliveries reserved by a native offer or replacement.
+    reserve: u64,
+    stream: bool,
+}
+
+impl Obligation {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let state: String = row.get(0)?;
+        Ok(Self {
+            state: serde_json::from_value(state.into())
+                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+            ledger: row.get(1)?,
+            cancelled: row.get(2)?,
+            reserve: row.get(3)?,
+            stream: row.get(4)?,
+        })
     }
-    let base = i128::from(ledger);
-    let mut result = Delta {
-        events: base,
-        receipts: base,
-        bytes: 0,
-    };
-    if reserve != 0 {
-        let reserve = i128::from(reserve);
-        result.events += if state == "unknown" {
-            reserve
+
+    // Mirror the *obligations* of a live native command, including the separate
+    // cancellation receipt. Already addressed events cannot fund later cleanup.
+    fn held(self) -> Delta {
+        if self.state.terminal() {
+            return Delta::default();
+        }
+        let base = i128::from(self.ledger);
+        let open = i128::from(!self.cancelled);
+        let mut result = Delta {
+            events: base,
+            receipts: base,
+            bytes: 0,
+        };
+        if self.reserve != 0 {
+            let reserve = i128::from(self.reserve);
+            result.events += if self.state == OperationState::Unknown {
+                reserve
+            } else {
+                2 * reserve + 1
+            };
+            result.events += open;
+            result.receipts += open;
+        }
+        if self.stream {
+            result.events += match self.state {
+                OperationState::Accepted => 3,
+                OperationState::Preparing => 2,
+                _ => 1,
+            };
+            result.events += 2 * open;
+            result.receipts += open;
+        }
+        result
+    }
+}
+
+/// Charge the primary writer that borrowed this connection. Only the ordered
+/// journal writer keeps its account elsewhere. Any other connection that
+/// charges would go uncounted, so its write is refused.
+fn charge(c: &Connection, delta: Delta) -> Result<()> {
+    if delta == Delta::default() {
+        return Ok(());
+    }
+    let Some(writer) = crate::authority_facts::active_writer(c) else {
+        return if crate::runtime_journal::ordered() {
+            Ok(())
         } else {
-            2 * reserve + 1
+            Err(Error::storage())
         };
-        result.events += i128::from(!cancelled);
-        result.receipts += i128::from(!cancelled);
+    };
+    let mut slot = writer.slot.lock().map_err(|_| Error::storage())?;
+    slot.debit(delta)
+}
+
+/// `written` ordinary journal rows, or a negative number of deleted ones.
+pub(crate) fn journal(c: &Connection, written: i64) -> Result<()> {
+    promised(c, written)
+}
+
+/// Events promised to a native data writer or a live native connection.
+pub(crate) fn promised(c: &Connection, events: i64) -> Result<()> {
+    charge(
+        c,
+        Delta {
+            events: events.into(),
+            ..Delta::default()
+        },
+    )
+}
+
+/// Run the one INSERT of an operation, from `operations::namespace`. The
+/// operation owns one receipt for good, and the promises of its opening state.
+/// No native source can precede it, so the statement returns none. `None`
+/// means that no row was inserted.
+pub(crate) fn insert_operation(
+    c: &Connection,
+    sql: &str,
+    values: impl Params,
+) -> rusqlite::Result<Option<Result<()>>> {
+    use rusqlite::OptionalExtension;
+    let opened = c
+        .prepare_cached(sql)?
+        .query_row(values, Obligation::read)
+        .optional()?;
+    Ok(opened.map(|row| {
+        let mut delta = row.held();
+        delta.receipts += 1;
+        charge(c, delta)
+    }))
+}
+
+/// A native source moves its operation's promises to the live ledger. Call it
+/// right after the source row is inserted, while its operation is `accepted`.
+pub(crate) fn offer_opened(c: &Connection, reserve: u64) -> Result<()> {
+    source_opened(c, reserve, false)
+}
+pub(crate) fn stream_opened(c: &Connection) -> Result<()> {
+    source_opened(c, 0, true)
+}
+fn source_opened(c: &Connection, reserve: u64, stream: bool) -> Result<()> {
+    charge(
+        c,
+        Obligation {
+            state: OperationState::Accepted,
+            ledger: false,
+            cancelled: false,
+            reserve,
+            stream,
+        }
+        .held(),
+    )
+}
+
+/// The terminal deliveries reserved by the operation that `column` names.
+fn reserved_by(column: &str) -> String {
+    format!(
+        "COALESCE((SELECT terminal_reserve FROM native_offer_operations WHERE operation_record_id={column}),
+         (SELECT json_array_length(resources_json)+1 FROM native_replacement_lifetimes WHERE operation_record_id={column}),0)"
+    )
+}
+
+/// What an operation row held before its UPDATE, in the columns that the
+/// UPDATE sets. `None` says that the statement leaves that column alone.
+#[derive(Clone, Copy)]
+pub(crate) struct Prior {
+    state: Option<OperationState>,
+    cancelled: Option<bool>,
+}
+impl Prior {
+    pub(crate) fn state(state: OperationState) -> Self {
+        Self {
+            state: Some(state),
+            cancelled: None,
+        }
     }
-    if stream {
-        result.events += match state {
-            "accepted" => 3,
-            "preparing" => 2,
-            _ => 1,
+    pub(crate) fn cancelled(cancelled: bool) -> Self {
+        Self {
+            state: None,
+            cancelled: Some(cancelled),
+        }
+    }
+    pub(crate) fn both(state: OperationState, cancelled: bool) -> Self {
+        Self {
+            state: Some(state),
+            cancelled: Some(cancelled),
+        }
+    }
+}
+
+/// Run one UPDATE of one operation's state or cancellation, and charge the
+/// difference. The writer has already read the row, so it states what the row
+/// held. The UPDATE itself returns what the row holds now. Returns the number
+/// of rows changed.
+pub(crate) fn update_operation(
+    c: &Connection,
+    prior: Prior,
+    sql: &str,
+    values: impl Params,
+) -> Result<usize> {
+    let reserve = reserved_by("operations.record_id");
+    let sql = format!(
+        "{sql} RETURNING state,ledger_version=1,cancel_requested,{reserve},
+         EXISTS(SELECT 1 FROM native_stream_operations WHERE operation_record_id=operations.record_id)"
+    );
+    let mut update = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
+    let changed = update
+        .query_map(values, Obligation::read)
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(|_error| {
+            #[cfg(test)]
+            eprintln!("operation update refused: {_error}");
+            Error::storage()
+        })?;
+    drop(update);
+    for now in &changed {
+        let before = Obligation {
+            state: prior.state.unwrap_or(now.state),
+            cancelled: prior.cancelled.unwrap_or(now.cancelled),
+            ..*now
         };
-        result.events += 2 * i128::from(!cancelled);
-        result.receipts += i128::from(!cancelled);
+        charge(c, now.held().add(-before.held())?)?;
     }
-    result
+    Ok(changed.len())
+}
+
+/// Open the lifetime of one native connection. While it lives it promises
+/// the terminal deliveries that its operation reserved.
+pub(crate) fn open_lifetime(
+    c: &Connection,
+    operation: &str,
+    connection: &str,
+    runtime: &str,
+    generation: u64,
+    retired: bool,
+) -> Result<()> {
+    let sql = format!(
+        "INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation,retired)
+         VALUES(?1,?2,?3,?4,?5) RETURNING {}",
+        reserved_by("native_connection_lifetimes.operation_record_id")
+    );
+    let events: i64 = c
+        .prepare_cached(&sql)
+        .and_then(|mut insert| {
+            insert.query_row(
+                rusqlite::params![operation, connection, runtime, generation, retired],
+                |row| row.get(0),
+            )
+        })
+        .map_err(|_| Error::storage())?;
+    promised(c, if retired { 0 } else { events })
+}
+
+/// Retire native connection lifetimes. `matching` selects them; an already
+/// retired one is left alone and releases nothing twice.
+pub(crate) fn retire_lifetimes(
+    c: &Connection,
+    matching: &str,
+    values: impl Params,
+) -> Result<usize> {
+    let reserve = reserved_by("native_connection_lifetimes.operation_record_id");
+    let sql = format!(
+        "UPDATE native_connection_lifetimes SET retired=1 WHERE retired=0 AND {matching} RETURNING {reserve}"
+    );
+    let mut update = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
+    let released = update
+        .query_map(values, |row| row.get::<_, i64>(0))
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(|_| Error::storage())?;
+    drop(update);
+    for events in &released {
+        promised(c, -events)?;
+    }
+    Ok(released.len())
 }
 
 impl State {
@@ -138,16 +364,18 @@ impl State {
     }
 
     /// Charge one body to the ordinary table, in the transaction that inserts
-    /// it. Stored bodies are never changed or deleted, so this is the only
-    /// movement; a rollback returns it with the rest of the unit.
+    /// it. No command writes that table now; tests use this to store history.
+    /// Outside a writer the body would go uncounted, so it is refused.
+    #[cfg(test)]
     pub(crate) fn message_body(&self, body: &str) -> Result<()> {
-        self.slot
-            .lock()
-            .map_err(|_| Error::storage())?
-            .debit(Delta {
-                bytes: i128::try_from(body.len()).map_err(|_| Error::storage())?,
-                ..Delta::default()
-            })
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        if slot.owner.is_none() {
+            return Err(Error::storage());
+        }
+        slot.debit(Delta {
+            bytes: i128::try_from(body.len()).map_err(|_| Error::storage())?,
+            ..Delta::default()
+        })
     }
 
     pub(super) fn register_occupancy(self: &Arc<Self>, c: &Connection) -> Result<()> {
@@ -176,46 +404,6 @@ impl State {
             },
         )
         .map_err(|_| Error::storage())?;
-        let owner = self.clone();
-        c.create_scalar_function(ACCOUNT, 7, FunctionFlags::SQLITE_UTF8, move |args| {
-            let sign: i64 = args.get(0)?;
-            let events: u64 = args.get(1)?;
-            let mut delta = match args.get::<Option<String>>(2)? {
-                None => Delta {
-                    events: events.into(),
-                    receipts: i128::from(args.get::<bool>(3)?),
-                    bytes: 0,
-                },
-                Some(state) => {
-                    let mut change = operation(
-                        &state,
-                        args.get(3)?,
-                        args.get(4)?,
-                        args.get(5)?,
-                        args.get(6)?,
-                    );
-                    // An operation always owns one receipt, even when terminal.
-                    // A native child adds only its extra cancellation promise.
-                    change.receipts += i128::from(events);
-                    change
-                }
-            };
-            if sign < 0 {
-                delta = -delta;
-            }
-            if delta != Delta::default()
-                && !owner
-                    .slot
-                    .lock()
-                    .is_ok_and(|mut slot| slot.debit(delta).is_ok())
-            {
-                return Err(rusqlite::Error::UserFunctionError(Box::new(
-                    std::io::Error::other("installation capacity unavailable"),
-                )));
-            }
-            Ok(1_i64)
-        })
-        .map_err(|_| Error::storage())?;
         Ok(())
     }
 }
@@ -235,86 +423,4 @@ pub(crate) fn observe_imported(c: &Connection) -> Result<()> {
          END;",
     )
     .map_err(|_| Error::storage())
-}
-
-/// The callbacks only debit Rust state. Indexed lookups for a native
-/// operation use its exact record, never an installation-wide recount.
-pub(crate) fn install(c: &Connection) -> Result<()> {
-    let mut ddl = String::new();
-    let mut observe = |table: &str, columns: &str, fields: &str| {
-        for (verb, refs) in [
-            ("INSERT", &[("NEW", 1)][..]),
-            ("DELETE", &[("OLD", -1)][..]),
-            ("UPDATE", &[("OLD", -1), ("NEW", 1)][..]),
-        ] {
-            let update = if verb == "UPDATE" {
-                if columns.is_empty() {
-                    continue;
-                }
-                format!(" OF {columns}")
-            } else {
-                String::new()
-            };
-            ddl.push_str(&format!(
-                "CREATE TEMP TRIGGER IF NOT EXISTS connect_budget_{table}_{verb}
-                 AFTER {verb}{update} ON main.{table} BEGIN "
-            ));
-            for &(row, sign) in refs {
-                let expression = if table == "operations" && verb == "INSERT" {
-                    // The child source cannot precede its operation.
-                    "1,NEW.state,NEW.ledger_version=1,NEW.cancel_requested,0,0".to_owned()
-                } else {
-                    fields.replace('@', row)
-                };
-                ddl.push_str(&format!("SELECT {ACCOUNT}({sign},{expression});"));
-            }
-            ddl.push_str(" END;");
-        }
-    };
-    for table in ["journal", "task_events"] {
-        observe(table, "", "1,NULL,0,0,0,0");
-    }
-    observe("task_requests", "", "0,NULL,1,0,0,0");
-    observe("tasks", "state",
-        "@.state IN ('ready','running','waiting'),NULL,@.state IN ('ready','running','waiting'),0,0,0");
-    for table in [
-        "native_data_writes",
-        "native_dtmf_recipients",
-        "native_dtmf_gateways",
-        "native_dtmf_established_gateways",
-    ] {
-        observe(table, "disposition", "@.disposition IS NULL,NULL,0,0,0,0");
-    }
-    // No child can predate its operation. When a native source is inserted
-    // its own trigger transfers the additional promise to the live ledger.
-    observe("operations", "ledger_version,state,cancel_requested",
-        "1,@.state,@.ledger_version=1,@.cancel_requested,
-         COALESCE((SELECT terminal_reserve FROM native_offer_operations WHERE operation_record_id=@.record_id),
-                  (SELECT json_array_length(resources_json)+1 FROM native_replacement_lifetimes WHERE operation_record_id=@.record_id),0),
-         EXISTS(SELECT 1 FROM native_stream_operations WHERE operation_record_id=@.record_id)");
-    for (table, reserve, stream) in [
-        ("native_offer_operations", "@.terminal_reserve", 0),
-        (
-            "native_replacement_lifetimes",
-            "json_array_length(@.resources_json)+1",
-            0,
-        ),
-        ("native_stream_operations", "0", 1),
-    ] {
-        observe(
-            table,
-            "",
-            &format!(
-                "0,(SELECT state FROM operations WHERE record_id=@.operation_record_id),0,
-             (SELECT cancel_requested FROM operations WHERE record_id=@.operation_record_id),
-             {reserve},{stream}"
-            ),
-        );
-    }
-    observe("native_connection_lifetimes", "retired",
-        "CASE WHEN @.retired=1 THEN 0 ELSE COALESCE(
-            (SELECT terminal_reserve FROM native_offer_operations WHERE operation_record_id=@.operation_record_id),
-            (SELECT json_array_length(resources_json)+1 FROM native_replacement_lifetimes WHERE operation_record_id=@.operation_record_id)
-         ) END,NULL,0,0,0,0");
-    c.execute_batch(&ddl).map_err(|_| Error::storage())
 }

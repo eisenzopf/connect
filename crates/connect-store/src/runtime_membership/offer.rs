@@ -123,7 +123,7 @@ impl Index {
                 grant
                     .current()
                     .then(|| grant.clone())
-                    .ok_or_else(Error::forbidden)
+                    .ok_or_else(|| session.retired())
             })?
             .ok_or_else(Error::forbidden)
         } else if scope.epochs.is_some() {
@@ -148,6 +148,8 @@ pub(crate) struct NativeMember {
     pub accepted: Arc<serde_json::Value>,
     pub subjects: Vec<String>,
     pub memberships: Arc<[(String, u64)]>,
+    /// For a private leg, whom an ordinary offer would have addressed now.
+    pub once_public: Arc<[(String, u64)]>,
     pub generation: Generation,
     pub presence: Arc<Presence>,
     pub reconnect_deadline: Option<i64>,
@@ -321,6 +323,15 @@ impl Index {
                 .into_iter()
                 .map(|(identity, id, epoch)| (identity.to_owned(), (id.clone(), epoch)))
                 .unzip();
+            let once_public = match audience {
+                Audience::Private(..) => session
+                    .original
+                    .iter()
+                    .filter(|(_, m)| m.active && actor.permits_recipient(&m.identity))
+                    .map(|(id, m)| (id.clone(), m.epoch))
+                    .collect(),
+                _ => Arc::default(),
+            };
             let actor = MemberView {
                 participant_id: participant.into(),
                 conversation_id: intent.conversation_id.clone(),
@@ -345,6 +356,7 @@ impl Index {
                 accepted,
                 subjects,
                 memberships: memberships.into(),
+                once_public,
                 generation: session.generation.clone(),
                 reconnect_deadline: session.reconnect_deadline,
             })

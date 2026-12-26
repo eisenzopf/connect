@@ -10,7 +10,7 @@ mod events;
 #[path = "sdk_handles/invitations.rs"]
 mod invitations;
 #[path = "sdk_handles/journal.rs"]
-mod journal;
+pub(crate) mod journal;
 #[path = "sdk_handles/media.rs"]
 mod media;
 #[path = "sdk_handles/media_checks.rs"]
@@ -174,8 +174,12 @@ async fn public_sdk_native_multistream_offers_share_peer_keep_status_recovery_an
             assert_eq!(&current.session_id, session.id());
             assert_eq!(&current.conversation_id, room.id());
             assert!(current.generation > 0);
-            assert_eq!(current.stream_revision, None); // The journal does not echo negotiated revision.
             assert_eq!(connection.receipt_stream_revision().unwrap().get(), 1);
+            // No control ran since the offer, so the live revision is the same.
+            assert_eq!(
+                current.stream_revision,
+                connection.receipt_stream_revision()
+            );
         }
         // Same-ID replay may return a durable result directly, without a second
         // negotiation. Its original intent must remain byte-for-byte unchanged.

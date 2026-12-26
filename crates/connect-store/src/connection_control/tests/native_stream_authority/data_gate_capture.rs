@@ -12,10 +12,10 @@ use std::{
     time::Instant,
 };
 
-type Database = Vec<(String, Vec<Vec<rusqlite::types::Value>>)>;
+pub(super) type Database = Vec<(String, Vec<Vec<rusqlite::types::Value>>)>;
 
 // Exact typed values stay in memory; no row contents or identifiers are logged.
-fn database(store: &Store) -> Database {
+pub(super) fn database(store: &Store) -> Database {
     let c = store.connection().unwrap();
     let mut names = c.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
     let names = names
@@ -348,5 +348,5 @@ fn captured_audio_gate_codec_and_subscription_still_fence_original_media_epochs(
     }
 }
 
-mod permit;
+pub(super) mod permit;
 mod public_controls;

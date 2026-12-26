@@ -8,8 +8,10 @@ use crate::session_journal::SUBJECT_DEVICE;
 mod apply;
 mod lifetimes;
 mod recovery;
+mod streams;
 pub use lifetimes::{RetiredOffer, RetiredPage};
 pub use recovery::PriorLifetime;
+pub use streams::EndedStream;
 
 /// The exact public disposition recorded for owner delivery.
 pub fn failure(code: FailureCode) -> &'static str {
@@ -151,6 +153,10 @@ pub(super) enum Event {
         generation: u64,
         revision: u64,
         events: Vec<(i64, Projection)>,
+        /// Only a confirmed release of a successful offer names them. A
+        /// release recorded without them says that they were not observed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        streams: Vec<EndedStream>,
     },
 }
 
@@ -179,7 +185,7 @@ pub fn projection(body: &[u8], recipient_k: i64) -> Result<Option<Projection>> {
 pub(super) struct Staging {
     admissions: std::collections::BTreeMap<OpKey, (Fact, Option<Box<Seed>>, u64, i64)>,
     registrations: HashMap<OpKey, u64>,
-    retiring: Option<(OpKey, u64, u64)>,
+    retiring: Option<(OpKey, u64, u64, Vec<EndedStream>)>,
     owner: HashMap<OpKey, Projection>,
     events: HashMap<OpKey, Vec<Projection>>,
 }

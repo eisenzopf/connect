@@ -2,6 +2,7 @@
 mod catalog;
 pub(crate) mod control;
 pub(crate) mod end;
+mod engine;
 mod selection;
 #[cfg(feature = "test-support")]
 pub(crate) mod selection_probe;
@@ -47,11 +48,12 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: String,
     ) -> Result<crate::canonical_native::Reply> {
-        if physical.binding.transport() == rvoip_core::Transport::WebSocket
-            && !(a.envelope().kind() == "connection.end"
-                && proof(&a).is_ok_and(|proof| proof.offer_record().is_some()))
-        {
-            return self.webrtc_stream(a, physical, credential).await;
+        if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+            // An ICE restart keeps its own private journal.
+            if intent(a.envelope())?.is_ice_restart() {
+                return self.ice_stream(a, physical, credential).await;
+            }
+            Self::rtc_command_installed(&a)?;
         }
         if a.envelope().original()["payload"]["action"] == "ice-restart" {
             return Err(Error::new(
@@ -74,16 +76,20 @@ impl Runtime {
         tx: tokio::sync::oneshot::Sender<Result<crate::canonical_native::Reply>>,
     ) {
         if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
+            let mut answer = end::Answer::new(tx);
             let outcome = match a.envelope().kind() {
                 "capability.advertise" => self.session_catalog(a, physical, &credential).await,
-                "connection.end" => self.session_end(a, physical, &credential).await,
+                "connection.end" => {
+                    self.session_end(a, physical, &credential, &mut answer)
+                        .await
+                }
                 "connection.update" => self.session_update(a, physical, &credential).await,
                 "stream.subscribe" | "stream.unsubscribe" => {
                     self.session_selection(a, physical, &credential).await
                 }
                 _ => Err(Error::forbidden()),
             };
-            let _ = tx.send(outcome);
+            answer.send(outcome);
             return;
         }
         if a.envelope().kind() == "capability.advertise" {

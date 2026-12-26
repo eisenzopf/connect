@@ -112,6 +112,7 @@ pub(crate) struct Pause {
     sip: std::sync::OnceLock<Arc<SipReaders>>,
     muted: std::sync::OnceLock<MutedActivation>,
     successor: std::sync::OnceLock<std::sync::Weak<Connection>>,
+    movement: std::sync::OnceLock<std::sync::Weak<owner_move::NativeMove>>,
 }
 /// Two already-issued packet epochs. Keeping an epoch alive retains
 /// neither the physical connection nor its grants.
@@ -188,6 +189,20 @@ pub struct ReplacementProjectionPause {
     pause: Arc<Pause>,
 }
 impl ReplacementProjectionPause {
+    /// The move that reached this pause and the connection it installs. The
+    /// fixture checks that both are gone once the call has ended.
+    pub fn owners(&self) -> Vec<Weak<dyn Any + Send + Sync>> {
+        let movement = self.pause.movement.get().expect("a move reached the pause");
+        let successor = self.pause.successor.get().expect("its successor");
+        vec![movement.clone(), successor.clone()]
+    }
+
+    /// When the preparation of the paused move runs out.
+    pub fn deadline(&self) -> tokio::time::Instant {
+        let movement = self.pause.movement.get().expect("a move reached the pause");
+        movement.upgrade().expect("the paused move").deadline
+    }
+
     /// Inspect the installed candidate's own publisher and its queued epoch.
     /// The returned probe retains no Connection, Registry reader or Writer.
     pub fn check_independent_sip_publisher(
@@ -426,45 +441,6 @@ impl Policy {
         owners.push(continuation.entry.clone());
         Ok(owners.iter().map(Arc::downgrade).collect())
     }
-    pub(crate) fn replacement_unary_snapshot_for_test(
-        &self,
-        record: &str,
-        runtime: &str,
-        ordinary: bool,
-    ) -> connect_protocol::Result<connect_store::NativeMediaSnapshotStamp> {
-        let id = ConnectionId::from_string(runtime);
-        let target = self
-            .replacement_target(&id)
-            .map_err(|_| connect_protocol::Error::forbidden())?;
-        if ordinary && target.is_some() {
-            return Err(connect_protocol::Error::new(
-                "authority-busy",
-                "Original ordinary promotion has not reached the installed routes",
-            ));
-        }
-        let continuation = target
-            .map(|target| target.current_continuation())
-            .transpose()
-            .map_err(|_| connect_protocol::Error::forbidden())?
-            .flatten();
-        if !ordinary && continuation.is_none() {
-            return Err(connect_protocol::Error::forbidden());
-        }
-        let entry = match &continuation {
-            Some(continuation) => continuation.entry.clone(),
-            None => self
-                .entry(&id)
-                .map_err(|_| connect_protocol::Error::forbidden())?,
-        };
-        if entry.origin.offer_record_id() != record {
-            return Err(connect_protocol::Error::forbidden());
-        }
-        entry
-            .snapshot_read_for(None, None, continuation.as_ref(), None)?
-            .snapshot_stamp()
-            .ok_or_else(connect_protocol::Error::forbidden)
-    }
-
     pub(crate) fn pause_replacement_projection_for_test(
         &self,
         record: &str,
@@ -485,6 +461,7 @@ impl Policy {
             sip: Default::default(),
             muted: Default::default(),
             successor: Default::default(),
+            movement: Default::default(),
         });
         pauses.insert(record.into(), pause.clone());
         Ok(ReplacementProjectionPause { pause })
@@ -494,11 +471,12 @@ impl Policy {
         record: &str,
         entry: &Arc<Connection>,
         installed: bool,
-        deadline: tokio::time::Instant,
+        root: &Arc<owner_move::NativeMove>,
         stop: &CancellationToken,
     ) {
+        let successor = Some((root, entry));
         let _ = self
-            .await_pause_for_test(record, installed, deadline, stop, None, Some(entry))
+            .await_pause_for_test(record, installed, root.deadline, stop, None, successor)
             .await;
     }
 
@@ -560,7 +538,7 @@ impl Policy {
         deadline: tokio::time::Instant,
         stop: &CancellationToken,
         muted: Option<MutedActivation>,
-        successor: Option<&Arc<Connection>>,
+        successor: Option<(&Arc<owner_move::NativeMove>, &Arc<Connection>)>,
     ) -> connect_protocol::Result<()> {
         let pause = {
             let mut pauses = self
@@ -581,8 +559,9 @@ impl Policy {
             if let Some(muted) = muted {
                 let _ = pause.muted.set(muted);
             }
-            if let Some(entry) = successor {
+            if let Some((root, entry)) = successor {
                 let _ = pause.successor.set(Arc::downgrade(entry));
+                let _ = pause.movement.set(Arc::downgrade(root));
             }
             pause.entered.cancel();
             tokio::select! { biased;

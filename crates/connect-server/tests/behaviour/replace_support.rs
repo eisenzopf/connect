@@ -375,16 +375,29 @@ pub(crate) struct Call {
     pub(crate) old_handle: u16,
     /// A separate SDK device of the retained identity for public reads.
     pub(crate) observer: CanonicalClientConfig,
+    /// The Participant IDs of the client identity and of the peer identity.
+    #[allow(dead_code)]
+    pub(crate) owner_participant: String,
+    #[allow(dead_code)]
+    pub(crate) peer_participant: String,
 }
 
 pub(crate) async fn call() -> Call {
-    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    call_with(&[]).await
+}
+
+/// The same call, in which both people have these permissions as well.
+pub(crate) async fn call_with(extra: &[&str]) -> Call {
+    let f = Fixture::with_extra_scopes("EdDSA", 16, true, true, true, extra).await;
     super::canonical_native_connections::ready_endpoint_with_capabilities(&f, vec!["audio".into()])
         .await;
     let mut scope_all = Scope::collaboration(vec!["*".into()]);
     scope_all
         .operations
         .extend(["stream.subscribe".into(), "stream.unsubscribe".into()]);
+    scope_all
+        .operations
+        .extend(extra.iter().map(|name| (*name).to_owned()));
     let retained_config = super::canonical_native_connections::party_with_scope(
         &f,
         &f.peer.identity_id,
@@ -526,6 +539,8 @@ pub(crate) async fn call() -> Call {
         old,
         old_handle,
         observer,
+        owner_participant: owner_id.clone(),
+        peer_participant: peer_id.clone(),
     }
 }
 

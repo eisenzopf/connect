@@ -9,9 +9,7 @@ use crate::{
     session_runtime::replace_submit,
 };
 use connect_protocol::connection_control::OfferIntent;
-use connect_store::{
-    RuntimeCredentialWitness, RuntimeSessionWitness, RuntimeTarget, VerifiedEndpoint,
-};
+use connect_store::{RuntimeCredentialWitness, RuntimeTarget, VerifiedEndpoint};
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
@@ -83,7 +81,6 @@ pub(crate) struct ReadyReceipt {
     physical: crate::back_reference::BackRef<Physical>,
     installed: crate::back_reference::BackRef<Connection>,
     endpoint: Arc<VerifiedEndpoint>,
-    session: RuntimeSessionWitness,
     credentials: RuntimeCredentialWitness,
     controller: RuntimeCredentialWitness,
     operator: String,
@@ -106,7 +103,6 @@ impl ReadyReceipt {
             physical: allocation.physical.clone(),
             installed: Arc::downgrade(entry).into(),
             endpoint: root.endpoint.clone(),
-            session: allocation.session.clone(),
             credentials: allocation.credentials.clone(),
             controller: root.controller.clone(),
             operator: root.credential.credential_id().to_owned(),
@@ -116,11 +112,13 @@ impl ReadyReceipt {
         })
     }
 
+    /// The move itself published a newer generation of the Session, so the
+    /// one it was allocated under is over. Each repeat is admitted against
+    /// the current membership, and the live attachment must be of its epoch.
     fn current(&self, intent: &OfferIntent) -> Result<Arc<Connection>> {
         if Instant::now() >= self.deadline
             || !self.credentials.current()
             || !self.controller.current()
-            || !self.session.current()
             || self.endpoint.withdrawn()
             || self
                 .physical

@@ -1,7 +1,7 @@
 //! One frozen native-source SIP schedule; no queued permission readers.
 use super::*;
 use crate::canonical_sip_signal::SipLeg;
-use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget, SipSignalOrigin};
+use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget};
 type WriteResult<T> = std::result::Result<T, DtmfWriteError>;
 
 struct Policy {
@@ -42,21 +42,9 @@ impl Policy {
             || route.source.conversation().as_str() != source.conversation_id()
             || route.source.participant().as_str() != source.participant_id()
             || route.recipient.connection().as_str() != phone.runtime_connection_id()
-            || route.recipient.session().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().session_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().session_id,
-                }
-            || route.recipient.conversation().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().conversation_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().conversation_id,
-                }
-            || route.recipient.participant().as_str()
-                != match phone {
-                    SipSignalOrigin::Initial(o) => &o.source().target.participant_id,
-                    SipSignalOrigin::Established(o) => &o.snapshot().participant_id,
-                }
+            || route.recipient.session().as_str() != phone.session_id()
+            || route.recipient.conversation().as_str() != phone.conversation_id()
+            || route.recipient.participant().as_str() != phone.participant_id()
             || route.recipient.transport() != rvoip_core::Transport::Sip
             || route.intent.operation_id() != self.target.intent().operation_id
             || route.intent.digits() != self.observed.digits()
@@ -88,10 +76,16 @@ impl Policy {
         // Prepare engine metadata before acquiring any Store readers. The
         // exact source/route physical guards will surround each actual poll.
         let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-        let fence = runtime
-            .core
-            .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
-            .map_err(|_| DtmfWriteError::Refused)?;
+        let fence = wait::metadata(&runtime.stop, &runtime.stop, self.deadline, || {
+            if self.leg.cancelled() {
+                return Err(DtmfWriteError::Refused);
+            }
+            runtime
+                .core
+                .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
+                .map_err(wait::audience_refused)
+        })
+        .await?;
         // The existing frame lease includes writer admission. A lock wake
         // must not restart it or extend the original route deadline.
         let mut deadline = self
@@ -134,7 +128,7 @@ impl Policy {
             deadline = deadline.min(wait::expiry(read.expires_at()));
             let physical = match &self.leg {
                 SipLeg::Initial(leg) => &leg.cancel,
-                SipLeg::Established(_) => &runtime.stop,
+                SipLeg::Established(_) | SipLeg::Installed(_) => &runtime.stop,
             };
             let reservation = read.clone();
             let store = runtime.media.store.clone();
@@ -250,11 +244,16 @@ pub(super) async fn deliver(
         touched: Arc::new(AtomicBool::new(false)),
     });
     let cancel = runtime.stop.child_token();
-    let result = match runtime.prepare_original_dtmf_route(
-        &observed,
-        ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
-        deadline,
-    ) {
+    let route = runtime
+        .prepare_original_dtmf_route(
+            &observed,
+            ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
+            &cancel,
+            deadline,
+            || policy.leg.cancelled(),
+        )
+        .await;
+    let result = match route {
         Ok(route) => {
             runtime
                 .core

@@ -354,16 +354,12 @@ impl Proposal {
         session: &mut Session,
         current: &mut SessionMembership,
     ) -> Result<Decision, Refusal> {
-        let interrupted = match &current.joining {
-            Some(Joining::Interrupted(held)) if self.end_fence.is_none() => {
-                self.check_written(session)?;
-                Some(held.clone())
+        match &current.joining {
+            Some(Joining::Interrupted(_) | Joining::Failed(_)) if self.end_fence.is_none() => {
+                self.check_written(session)?
             }
-            _ => {
-                self.check_base(session)?;
-                None
-            }
-        };
+            _ => self.check_base(session)?,
+        }
         if self.end_fence.is_some() {
             session.terminal_commit = None;
         }
@@ -383,9 +379,6 @@ impl Proposal {
         }
         // A start may have committed after this preview. Never roll it back.
         candidate.started = current.started;
-        if !matches!(candidate.phase, Phase::Ended(_)) {
-            candidate.joining = interrupted.map(Joining::Interrupted);
-        }
         candidate.routes = Arc::downgrade(&session.route_view());
         let effects = &mut self.decision.effects;
         let had_public = session.public_participants() > 0;
@@ -394,6 +387,8 @@ impl Proposal {
         } else {
             candidate.grace = current.grace.clone();
             candidate.grace_generation = current.grace_generation;
+            // The server may have ended the Session while this was written.
+            candidate.joining = current.joining.take();
             // Media observations can arrive between stage and acknowledgement.
             // Carry only connections of the same still-current appearance.
             candidate.connections.clear();

@@ -26,18 +26,25 @@ impl Key {
         (self.relation == "session-observation").then_some(&self.id)
     }
     pub(crate) fn enrollment_session(&self) -> Option<&str> {
-        (self.relation == "owner-session").then_some(&self.id)
+        matches!(
+            self.relation.as_str(),
+            "owner-session" | "native-enrollment"
+        )
+        .then_some(&self.id)
     }
     pub(crate) fn endpoint_id(&self) -> Option<&str> {
         (self.relation == "endpoint").then_some(&self.id)
     }
 
-    pub(crate) fn native_endpoint(&self) -> Option<(&str, &str, &str)> {
-        Some((
-            &self.id,
-            self.subject.as_deref()?,
-            self.relation.strip_prefix("native-endpoint:")?,
-        ))
+    /// Endpoint, transport, device and the device's tenant and identity.
+    pub(crate) fn native_endpoint(&self) -> Result<Option<(&str, &str, String, (String, String))>> {
+        let Some(transport) = self.relation.strip_prefix("native-endpoint:") else {
+            return Ok(None);
+        };
+        let (device, tenant, identity) =
+            serde_json::from_str(self.subject.as_deref().unwrap_or_default())
+                .map_err(|_| Error::storage())?;
+        Ok(Some((&self.id, transport, device, (tenant, identity))))
     }
 
     pub(crate) fn telephone_credential(id: &str) -> Self {
@@ -124,6 +131,23 @@ impl Key {
             .flatten()
     }
 
+    /// Access to content that was already given to a model.
+    pub(crate) fn given_content(cid: &str) -> Self {
+        Self::new("given-content", cid, None)
+    }
+
+    /// One public assistant instance and every update it received.
+    pub(crate) fn assistant_context(instance: &str) -> Self {
+        Self::new("assistant-context", instance, None)
+    }
+
+    /// The same as `given_content`, for a journal fact that names its Conversation by row key.
+    /// Without one it concerns every Conversation.
+    pub(crate) fn room_content(room: Option<i64>) -> Self {
+        let id = room.map_or_else(|| "*".to_owned(), |room| room.to_string());
+        Self::new("room-content", &id, None)
+    }
+
     pub(crate) fn new(relation: &str, id: &str, subject: Option<&str>) -> Self {
         Self {
             relation: relation.into(),
@@ -187,6 +211,15 @@ struct Entries {
     routes: Vec<Weak<Route>>,
     by_key: BTreeMap<Key, Vec<Weak<Route>>>,
 }
+impl Entries {
+    fn list(&mut self, keys: impl IntoIterator<Item = Key>, route: &Weak<Route>) {
+        for key in keys {
+            let registered = self.by_key.entry(key).or_default();
+            registered.retain(retains_authority);
+            registered.push(route.clone());
+        }
+    }
+}
 #[derive(Default)]
 pub(crate) struct Index(Mutex<Entries>);
 fn retains_authority(route: &Weak<Route>) -> bool {
@@ -214,13 +247,21 @@ impl Index {
         }
         let route = Arc::downgrade(route);
         entries.routes.push(route.clone());
-        for key in keys {
-            let registered = entries.by_key.entry(key).or_default();
-            registered.retain(retains_authority);
-            registered.push(route.clone());
-        }
+        entries.list(keys, &route);
         Ok(())
     }
+
+    /// An installed route now also depends on these keys.
+    pub(crate) fn extend(
+        &self,
+        keys: impl IntoIterator<Item = Key>,
+        route: &Arc<Route>,
+    ) -> Result<()> {
+        let mut entries = self.0.lock().map_err(|_| Error::storage())?;
+        entries.list(keys, &Arc::downgrade(route));
+        Ok(())
+    }
+
     pub(crate) fn suspend(
         &self,
         keys: &BTreeSet<Key>,

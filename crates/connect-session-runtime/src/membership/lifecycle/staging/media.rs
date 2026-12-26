@@ -292,6 +292,11 @@ impl Session {
             owner.live.interrupt(s)
         })
     }
+    /// False once this roster must be recovered. No end can be recorded then.
+    pub fn member_roster_current(&mut self) -> bool {
+        self.with_membership(|owner, _| owner.current().map(|_| ()))
+            .is_ok()
+    }
     pub fn member_interruption_joined(
         &mut self,
         interruption: &Interruption,
@@ -316,6 +321,35 @@ impl Session {
             owner.current()?;
             owner.live.grace_joined(s, timer, original, s.can_release())
         })
+    }
+
+    /// End this Session because the server could not give its call back.
+    /// Everyone is cut off in this turn, even while a roster change is being
+    /// written: that change keeps its own receipt.
+    pub fn fail_member_session(&mut self) -> Result<Vec<Effect>, Refusal> {
+        self.with_membership(|owner, s| owner.live.fail(s))
+    }
+    /// Whether that end still has to be recorded.
+    pub fn member_session_failing(&self) -> bool {
+        self.roster
+            .as_ref()
+            .is_some_and(|owner| owner.live.failing(self))
+    }
+    pub fn member_failure_joined(&mut self, reason: &OriginalId) -> Result<Decision, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            if owner.awaiting_write() {
+                return Err(Refusal::Unavailable);
+            }
+            owner.live.failure_joined(s, reason)
+        })
+    }
+    /// How far this Session's own life has got, for the chart.
+    pub fn member_engagement(&self) -> crate::SessionEngagement {
+        match &self.roster {
+            Some(owner) => owner.live.chart_engagement(),
+            None => crate::SessionEngagement::Absent,
+        }
     }
 }
 

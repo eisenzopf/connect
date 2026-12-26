@@ -96,6 +96,7 @@ pub(in crate::session_runtime) async fn setup_with_reply(
         Arc::new(membership_journal::Catalog::load(db).await.unwrap()),
         Default::default(),
         Default::default(),
+        Default::default(),
     );
     let writer = owner.membership.get().unwrap();
     for (credential, mut request) in commands {
@@ -196,6 +197,7 @@ async fn restored_reader(
         db.clone(),
         replace_wiring::recovered_capacity(recovered.rehold).unwrap(),
         Arc::new(membership_journal::Catalog::load(&db).await.unwrap()),
+        Default::default(),
         Default::default(),
         Default::default(),
     );

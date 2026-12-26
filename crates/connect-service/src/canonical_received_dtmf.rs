@@ -1,6 +1,9 @@
 //! Actual managed SIP receive custody. Queues contain no permission readers.
 use crate::{
-    canonical_native_dtmf::{wait, Flight, Listener, Touch},
+    canonical_native_dtmf::{
+        wait::{self, metadata},
+        Flight, Listener, Touch,
+    },
     canonical_runtime::Runtime,
     canonical_sip_signal::SipLeg,
 };
@@ -15,8 +18,7 @@ use connect_store::{
 use rvoip_core::{
     dtmf::*,
     ids::ConnectionId,
-    orchestrator::participant_control::ParticipantControlError,
-    staged_streams::{metadata_release, MediaActivation, MediaOwner, StreamControlError},
+    staged_streams::{MediaActivation, MediaOwner},
 };
 use rvoip_uctp::v2::{Envelope, Scope};
 use std::{
@@ -29,37 +31,6 @@ use std::{
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-
-/// Only look up metadata for the already sealed observation. Core reports
-/// both lost readiness and a contended try-lock as NotReady. Only the
-/// latter records the exact release event that permits another lookup.
-/// The physical route, attempt append and write are outside this loop.
-async fn metadata<T>(
-    stop: &CancellationToken,
-    physical: &CancellationToken,
-    deadline: Instant,
-    mut lookup: impl FnMut() -> std::result::Result<T, DtmfWriteError>,
-) -> std::result::Result<T, DtmfWriteError> {
-    loop {
-        if stop.is_cancelled() || physical.is_cancelled() {
-            return Err(DtmfWriteError::Refused);
-        }
-        if Instant::now() >= deadline {
-            return Err(DtmfWriteError::DeadlineBeforeWrite);
-        }
-        let (result, refused) = metadata_release::recording(&mut lookup);
-        if !matches!(result, Err(DtmfWriteError::NotReady)) || refused.is_empty() {
-            return result;
-        }
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => return Err(DtmfWriteError::Refused),
-            _ = physical.cancelled() => return Err(DtmfWriteError::Refused),
-            _ = tokio::time::sleep_until(deadline) => return Err(DtmfWriteError::DeadlineBeforeWrite),
-            _ = refused.released() => {}
-        }
-    }
-}
 
 fn observation(observed: &ReceivedDtmfObservation) -> Result<SourceObservation> {
     let input = observed.input();
@@ -149,6 +120,8 @@ impl Runtime {
     ) -> Result<()> {
         let source = leg.origin().map_err(|_| Error::forbidden())?;
         let deadline = Instant::now() + Duration::from_secs(2);
+        // Kept across the tries. It asks audio to let go until one succeeds.
+        let mut wake = connect_store::NativeRecoveryWait::default();
         let batch = loop {
             if self.stop.is_cancelled() || leg.cancelled() || Instant::now() >= deadline {
                 return Err(Error::forbidden());
@@ -163,8 +136,8 @@ impl Runtime {
             let store = self.media.store.clone();
             let input = facts.clone();
             let phone = source.clone();
-            let (result, mut wake) = tokio::task::spawn_blocking(move || {
-                let mut wake = connect_store::NativeRecoveryWait::default();
+            let result;
+            (result, wake) = tokio::task::spawn_blocking(move || {
                 let result =
                     store.prepare_received_dtmf_waiting(phone, input, candidates, &mut wake);
                 (result, wake)
@@ -184,6 +157,7 @@ impl Runtime {
                 Err(e) => return Err(e),
             }
         };
+        drop(wake);
         let mut jobs = tokio::task::JoinSet::new();
         let mut recorded = true;
         for target in batch.targets() {
@@ -395,12 +369,7 @@ impl Policy {
                     runtime
                         .core
                         .received_native_dtmf_audience_fence(disclosure, actual)
-                        .map_err(|error| match error {
-                            ParticipantControlError::Media(
-                                StreamControlError::NotReady | StreamControlError::MetadataBusy,
-                            ) => DtmfWriteError::NotReady,
-                            _ => DtmfWriteError::Refused,
-                        })
+                        .map_err(wait::audience_refused)
                 },
             )
             .await?;
@@ -524,7 +493,7 @@ impl DtmfRoutePolicy for Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metadata_release::ReleaseMutex;
+    use rvoip_core::staged_streams::metadata_release::ReleaseMutex;
     use std::{
         cell::Cell,
         future::Future,

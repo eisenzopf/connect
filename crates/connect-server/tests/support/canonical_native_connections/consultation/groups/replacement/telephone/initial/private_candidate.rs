@@ -2,6 +2,8 @@
 //! Quarantine and full switch profiles keep their behavior assertions separate.
 use super::*;
 use rvoip_uctp::v2::payloads::OperationState;
+#[path = "private_candidate/record.rs"]
+mod record;
 #[path = "private_candidate/switched.rs"]
 mod switched;
 
@@ -32,6 +34,53 @@ async fn production_private_sip_candidate_return_stops_pending_info_tail_eddsa()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_private_sip_candidate_return_stops_pending_info_tail_es256() {
     exercise_profile("ES256", true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_revocation_stops_installed_audio_both_ways_eddsa() {
+    exercise_admission("EdDSA", true, Ending::PhoneRevoked, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_audio_goes_on_across_a_credential_refresh_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: true };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_refresh_without_listening_silences_both_sides_eddsa() {
+    let ending = Ending::CallerRefreshed { listens: false };
+    exercise_admission("EdDSA", true, ending, false).await;
+}
+
+/// Nobody asks for the call back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_hanging_up_gives_the_call_back() {
+    exercise_admission("EdDSA", true, Ending::PhoneHangsUp, false).await;
+}
+
+/// The consulted colleague loses their right and their phone is out of reach, so
+/// it never confirms that it was hung up. The caller doesn't wait for that.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_that_never_answers_the_bye_gives_the_call_back() {
+    exercise_admission("EdDSA", true, Ending::PhoneOutOfReach, false).await;
+}
+
+/// What ends the private pair once its audio is established.
+#[derive(Clone, Copy, PartialEq)]
+enum Ending {
+    Return,
+    ReturnWithPendingInfo,
+    PhoneRevoked,
+    /// Nothing but the end of the Session, whose record is then read.
+    Record,
+    /// The person at the device signs in again during the private call.
+    CallerRefreshed {
+        listens: bool,
+    },
+    PhoneHangsUp,
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+    PhoneOutOfReach,
 }
 
 async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> {
@@ -83,6 +132,19 @@ async fn observe_marked(clients: &mut [Peer], duration: Duration) -> Vec<usize> 
     counts
 }
 
+/// When a client last heard the phone, counted from the start of the wait.
+async fn last_marked(clients: &mut [Peer], duration: Duration) -> Duration {
+    let start = tokio::time::Instant::now();
+    let mut last = Duration::ZERO;
+    while start.elapsed() < duration {
+        let heard = observe_marked(clients, Duration::from_millis(10)).await;
+        if heard.iter().any(|count| *count > 0) {
+            last = start.elapsed();
+        }
+    }
+    last
+}
+
 async fn marked(peer: &PeerSip, clients: &mut [Peer]) -> Vec<usize> {
     let (_, counts) = tokio::join!(
         peer.rtp(0),
@@ -96,84 +158,25 @@ async fn exercise(algorithm: &str, complete: bool) {
 }
 
 async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool) {
-    exercise_admission(algorithm, complete, pending_signal, false).await
+    let ending = if pending_signal {
+        Ending::ReturnWithPendingInfo
+    } else {
+        Ending::Return
+    };
+    exercise_admission(algorithm, complete, ending, false).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_public_sip_original_refuses_receiver_added_after_the_invitation() {
-    exercise_admission("EdDSA", true, false, true).await;
+    exercise_admission("EdDSA", true, Ending::Return, true).await;
 }
 
-// Membership in the conversation is insufficient. The original SIP invitation
-// and the later signed receiver offer must each address the other appearance.
-async fn original_receiver(
-    f: &Fixture,
-    owner: &mut CanonicalClient,
-    cid: &str,
-    revision: u64,
-    complete: bool,
-) -> Peer {
-    let admin = f.server.store.authenticate(&f.admin).unwrap();
-    let ProvisioningOutcome::Identity {
-        identity_id: identity,
-        ..
-    } = f
-        .server
-        .store
-        .execute_provisioning(
-            &admin.credential_id,
-            ProvisioningCommand::Identity {
-                operation_id: "identity-private-held".into(),
-                alias: "private-held".into(),
-                kind: IdentityKind::Human,
-                display_name: None,
-            },
-        )
-        .unwrap()
-    else {
-        panic!("missing receiver identity")
-    };
-    let added = owner
-        .participant_change(
-            cid,
-            "add-private-held",
-            Some(revision),
-            payload(
-                "conversation.participant.add",
-                json!({"identity_id":identity,"kind":IdentityKind::Human,"role":"consultant"}),
-            ),
-        )
-        .await
-        .unwrap();
-    let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
-    else {
-        panic!("missing receiver appearance")
-    };
-    let config = if complete {
-        party_with_scope(
-            f,
-            &identity,
-            201,
-            vec!["audio".into()],
-            super::super::received::privacy::signal_scope(),
-        )
-    } else {
-        party_with_capabilities(f, &identity, 201, true, vec!["audio".into()])
-    };
-    Peer {
-        client: CanonicalClient::open(config.clone()).await.unwrap(),
-        config: Some(config),
-        identity,
-        participant: participant.participant_id,
-        id: "private-held".into(),
-        handle: 0,
-        clock: tokio::time::Instant::now(),
-        sequence: 1,
-        live: true,
-    }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_private_sip_candidate_is_named_in_the_finished_record() {
+    exercise_admission("EdDSA", true, Ending::Record, false).await;
 }
 
-async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: bool, late: bool) {
+async fn exercise_admission(algorithm: &str, complete: bool, ending: Ending, late: bool) {
     let ConfiguredInitial { f, peer, .. } = if complete {
         configured_initial_human(algorithm).await
     } else {
@@ -205,7 +208,28 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
     let mut receiver = if late {
         None
     } else {
-        let held = original_receiver(&f, &mut primary, &room.id, room.revision, complete).await;
+        let held = original_receiver::add(
+            &f,
+            &mut primary,
+            &room.id,
+            room.revision,
+            "private-held",
+            IdentityKind::Human,
+            |identity| {
+                if complete {
+                    party_with_scope(
+                        &f,
+                        identity,
+                        201,
+                        vec!["audio".into()],
+                        super::super::received::privacy::signal_scope(),
+                    )
+                } else {
+                    party_with_capabilities(&f, identity, 201, true, vec!["audio".into()])
+                }
+            },
+        )
+        .await;
         participants.push(held.participant.clone());
         Some(held)
     };
@@ -225,27 +249,7 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
     let admission = journal::Admission::arm(&f, &room.id, &request.session_id);
     let sent = signed_invite(&mut primary, &request).await;
     if let Some(held) = receiver.as_mut() {
-        use sha2::{Digest, Sha256};
-        let invitation = tokio::time::timeout(
-            Duration::from_secs(5),
-            held.client.receive_session_invitation(),
-        )
-        .await
-        .expect("directed original invitation")
-        .unwrap();
-        let wire = invitation.original();
-        assert_eq!(wire["cid"], room.id);
-        assert_eq!(wire["sid"], request.session_id);
-        let digest = Sha256::digest(sent.record.as_bytes());
-        assert_eq!(
-            wire["operation_id"],
-            format!("sinv_{}", hex::encode(&digest[..16]))
-        );
-        assert_eq!(wire["payload"]["to"], json!([held.participant]));
-        assert_eq!(
-            wire["payload"]["capabilities_offer"],
-            json!({"audio":["g.711-mu"]})
-        );
+        original_receiver::invited(held, &request, &sent.record).await;
     }
     let journal = rusqlite::Connection::open_with_flags(
         &f.config.database,
@@ -269,34 +273,7 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
     )
     .await;
     if let Some(held) = receiver.as_mut() {
-        // Serialize answers so each relay can be checked against the exact
-        // signed request that still owns delivery to this physical caller.
-        let capabilities = json!({"audio":["g.711-mu"]});
-        held.client
-            .session_command(Request {
-                operation_id: "accept-private-held".into(),
-                conversation_id: room.id.clone(),
-                session_id: request.session_id.clone(),
-                by_participant: None,
-                expected_revision: Some(revision(&f)),
-                action: Action::Accept {
-                    capabilities: capabilities.clone(),
-                },
-            })
-            .await
-            .unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            acceptance_relay(
-                &mut primary,
-                &request,
-                &held.participant,
-                &capabilities,
-                vec![replay.request],
-            ),
-        )
-        .await
-        .expect("receiver acceptance for the replayed original");
+        original_receiver::accept(&f, &mut primary, held, &request, replay.request).await;
     }
     let public = (connected.connection, connected.runtime, connected.call);
     let db = LiveCalls::new(&f);
@@ -345,7 +322,12 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
         .await
     };
     let held_revision = stream_revision(&f, &held.id);
-    let selection = json!({"subscriptions":[{"from_participant":phone.clone(),"kinds":["audio"]}]});
+    // Without the telephone these two browsers have only each other.
+    let mut heard = vec![json!({"from_participant":phone.clone(),"kinds":["audio"]})];
+    if ending == Ending::PhoneOutOfReach {
+        heard.push(json!({"from_participant":own.clone(),"kinds":["audio"]}));
+    }
+    let selection = json!({"subscriptions":heard});
     if late {
         let response = held
             .client
@@ -496,6 +478,17 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
         .unwrap();
     assert_eq!(reserved, connection);
     assert_eq!(db.query_row("SELECT count(*) FROM current_native_admissions n JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE o.connection_id=?1",[&connection],|r|r.get::<_,u64>(0)).unwrap(),0,"SIP candidate borrowed a native signing/admission source");
+    if ending == Ending::Record {
+        // Applied is enough: from here the two may hear each other.
+        wait_state(&f, &key.id, &command.operation_id, false).await;
+        record::names_the_private_phone(&f, &mut clients, &room.id, &public.0, &connection).await;
+        drop(db);
+        for p in &mut clients {
+            p.client.close();
+        }
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     if complete {
         let observed = json!({"algorithm":algorithm,"conversation_id":room.id,"record":record,"child":child,"connection":connection,"core":core,"call":call,"public":public,"details":details,"baseline":baseline,"pre_allocation_public_backlog":baseline_backlog});
         switched::exercise(
@@ -508,14 +501,25 @@ async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: boo
             observed,
             public_media,
             public_dialog,
-            pending_signal,
+            ending,
         )
         .await;
         drop(db);
         for p in &mut clients {
             p.client.close();
         }
-        f.server.shutdown().await.unwrap();
+        let stopped = f.server.shutdown().await;
+        if ending == Ending::PhoneOutOfReach {
+            // Nobody confirmed the BYE, and the shutdown says so. It does not
+            // pretend that the call to that phone has ended.
+            let error = stopped.unwrap_err().to_string();
+            assert!(
+                error.contains("Initial telephone drain includes unconfirmed work"),
+                "{error}"
+            );
+            return;
+        }
+        stopped.unwrap();
         return;
     }
     let kinds: (String, String) = db.query_row(

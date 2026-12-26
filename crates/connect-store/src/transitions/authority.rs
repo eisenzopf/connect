@@ -372,7 +372,9 @@ fn current_admission(
                 r.connection_id.as_deref(),
                 r.intent.retained(),
             )?;
-            let consumed_floor = predecessor.as_ref().map(|prior| prior.parent.as_str());
+            let consumed_floor = predecessor
+                .as_ref()
+                .and_then(|prior| prior.parent.as_deref());
             use super::private_execution::floor;
             let ids = || {
                 [r.connection_id.as_deref(), Some(r.intent.retained())]
@@ -491,17 +493,23 @@ fn current_admission(
             if source.as_ref().is_some_and(|pid| pid != source_participant) {
                 return Err(Error::forbidden());
             }
-            let present = crate::runtime_membership::adapters::roster(c, &r.session_id)?
-                .iter()
-                .any(|m| &m.participant == source_participant);
-            if !present {
-                return Err(Error::forbidden());
-            }
+            let role = crate::runtime_membership::adapters::roster(c, &r.session_id)?
+                .into_iter()
+                .find(|m| &m.participant == source_participant)
+                .ok_or_else(Error::forbidden)?
+                .role;
             if *role_scope == RoleScope::Conversation {
                 let revision = crate::membership::provisioned_revision(c, &r.conversation_id)?;
                 if Some(revision) != *expected_conversation_revision {
                     held_back.get_or_insert_with(conflict);
                 }
+                crate::membership::require_handoff_roles(
+                    c,
+                    actor,
+                    &r.conversation_id,
+                    source_participant,
+                    (target_participant, &role),
+                )?;
             }
         }
         TransitionIntent::Replace { endpoint_id, .. } => {

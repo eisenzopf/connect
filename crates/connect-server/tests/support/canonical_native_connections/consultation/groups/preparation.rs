@@ -193,7 +193,7 @@ async fn production_target_owned_human_ai_and_observer_preparation_stays_muted_a
                 .await
                 .unwrap();
         }
-        let before_role:String = rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&target.participant],|r|r.get(0)).unwrap();
+        let before_role = session_role(&f, &target.participant);
         if observer {
             assert_eq!(before_role, "observer");
         }
@@ -215,6 +215,7 @@ async fn production_target_owned_human_ai_and_observer_preparation_stays_muted_a
             assert!(refused.is_err());
             let allocated:bool = rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE id='refused-target-preparation')",[],|r|r.get(0)).unwrap();
             assert!(!allocated);
+            assert_eq!(evidence::reservations(&f, "refused-target-preparation"), 0);
         }
         let participant = target.participant;
         let connection = target.id;
@@ -231,22 +232,17 @@ async fn production_target_owned_human_ai_and_observer_preparation_stays_muted_a
         let record = status(&f, &own_key, "prepare-target").await;
         assert_eq!(record.state, OperationState::Completed);
         assert_eq!(prepared.policy_record_id(), record.record_id);
-        assert_eq!(record.effects.len(), 1);
-        assert_eq!(record.effects[0].attempt, 1);
+        evidence::offered_once(&f, "prepare-target");
         assert_eq!(
             record.result.as_ref().unwrap()["handoff_preparation"],
             json!({"profile":"connect-handoff-preparation-v1","prepared_muted":true})
         );
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let handoffs: u64 = c
-            .query_row("SELECT COUNT(*) FROM native_handoffs", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(handoffs, 0);
-        let role:String = c.query_row("SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",[&participant],|r|r.get(0)).unwrap();
-        assert_eq!(role, before_role);
-        let recipients:Vec<String> = c.prepare("SELECT DISTINCT recipient FROM journal WHERE json_extract(data_json,'$.connection_id')=?1").unwrap().query_map([&connection],|r|r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        assert_eq!(recipients, vec![config.identity_id.clone()]);
-        drop(c);
+        evidence::no_handoff(&f);
+        assert_eq!(session_role(&f, &participant), before_role);
+        assert_eq!(
+            evidence::connection_recipients(&f, &connection),
+            [config.identity_id.clone()].into()
+        );
         for source in 0..3 {
             isolated_probe(&mut clients, &mut prepared, [sh, th], source).await;
         }
@@ -279,4 +275,4 @@ async fn production_target_owned_human_ai_and_observer_preparation_stays_muted_a
 mod takeover;
 
 #[path = "preparation/chain.rs"]
-mod chain;
+pub(super) mod chain;

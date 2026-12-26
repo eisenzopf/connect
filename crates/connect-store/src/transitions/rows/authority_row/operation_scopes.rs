@@ -99,7 +99,8 @@ fn current_scopes(
                 sources.extend(admission::row_scopes(current)?);
             }
         } else {
-            sources.extend(admission::mutation_row_scopes(current)?);
+            let cancel = matches!(&claim.action, OperationAction::Cancel { .. });
+            sources.extend(admission::decision_scopes(c, current, cancel)?);
         }
         if let Some(cid) = &current.record.conversation_id {
             if Some(cid.as_str()) != covered {

@@ -1,6 +1,7 @@
 //! Durable activation snapshots, bounded hints, and independent recipient IO.
 mod drain;
 pub(crate) mod interests;
+mod lanes;
 mod reconnect;
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::membership_journal::delivery::{DeliveryIndex, Hint, Visibility};
@@ -9,7 +10,7 @@ use connect_protocol::{
     Error, Result,
 };
 use drain::Next;
-use rvoip_uctp::v2::Envelope;
+use rvoip_uctp::v2::{auth_dispatch::MAX_DISPATCH_WAIT, Envelope};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 pub(crate) fn started_payload(fact: &SessionStarted) -> Result<Value> {
@@ -135,13 +136,15 @@ async fn push_operation_state(
     change: Arc<connect_store::OperationStateChange>,
     readers: &Arc<interests::Interests>,
     delivery: &Arc<crate::peer_authority::operation_delivery::Registry>,
-) {
+) -> lanes::Sends {
+    // One slow client must not hold back another's notification.
+    let mut sends = lanes::Sends::new();
     let Some(targets) = readers.targets(&change) else {
-        return;
+        return sends;
     };
     let Ok(identity) = rvoip_uctp::v2::Identifier::try_from(change.owner_id.clone()) else {
-        let _ = targets.select(&[]);
-        return;
+        let _ = targets.select(&[], &change);
+        return sends;
     };
     let owner = rvoip_auth_core::PrincipalOwnershipKey {
         issuer: Some("connect-local".into()),
@@ -149,37 +152,48 @@ async fn push_operation_state(
         subject: identity.as_str().into(),
     };
     let Ok(handles) = routes.routes_for(&owner, &identity) else {
-        let _ = targets.select(&[]);
-        return;
+        let _ = targets.select(&[], &change);
+        return sends;
     };
-    let handles = targets.select(&handles);
-    // One slow client must not hold back another's notification.
-    let mut sends = tokio::task::JoinSet::new();
-    for (handle, target, listener) in handles {
+    let handles = targets.select(&handles, &change);
+    for (handle, target) in handles {
         let delivery = delivery.clone();
-        let change = change.clone();
         sends.spawn(async move {
-            let Ok(frame) = operation_hint(&change) else {
-                target.lost();
-                return;
-            };
-            let Some(_flight) = delivery.flight(listener, &handle, &frame, &change).await else {
-                tracing::debug!(target: "connect_service::operation_delivery", phase="flight",
-                    revision=change.revision, "Operation hint lost its authorized delivery");
-                target.lost();
-                return;
-            };
-            let until = tokio::time::Instant::now() + Duration::from_millis(500);
-            if handle.submit(frame, until).await.is_err() {
-                tracing::debug!(target: "connect_service::operation_delivery", phase="submit",
-                    revision=change.revision, "Operation hint could not be delivered");
-                target.lost();
-            } else {
+            while let Some((_room, change, listener)) = target.next().await {
+                if let Err(phase) =
+                    send_operation_state(&handle, &change, listener, &delivery).await
+                {
+                    tracing::debug!(target: "connect_service::operation_delivery", phase,
+                        revision = change.revision, "Operation hint could not be delivered");
+                    target.lost();
+                    return;
+                }
                 target.delivered(&change);
             }
         });
     }
-    while sends.join_next().await.is_some() {}
+    sends
+}
+/// A route writes this only between its own requests, and an offer or a move can
+/// keep it busy for a while. Being busy is no loss: wait as long as one of its
+/// requests may take. A retired route ends the wait at once, and the writer
+/// checks the reader's current authority again just before the notice leaves.
+async fn send_operation_state(
+    route: &rvoip_uctp::v2::reachability::RouteHandle,
+    change: &connect_store::OperationStateChange,
+    listener: crate::peer_authority::operation_delivery::Listener,
+    delivery: &Arc<crate::peer_authority::operation_delivery::Registry>,
+) -> std::result::Result<(), &'static str> {
+    let frame = operation_hint(change).map_err(|_| "frame")?;
+    let _flight = delivery
+        .flight(listener, route, &frame, change)
+        .await
+        .ok_or("flight")?;
+    route
+        .submit(frame, tokio::time::Instant::now() + MAX_DISPATCH_WAIT)
+        .await
+        .map(|_| ())
+        .map_err(|_| "submit")
 }
 async fn push_session_state(
     routes: &rvoip_uctp::v2::reachability::ReachabilityRegistry,
@@ -244,6 +258,12 @@ impl Runtime {
         let delivery = self.membership_writer()?.delivery.clone();
         let (announce, mut sessions) = tokio::sync::mpsc::channel(256);
         delivery.listen(announce).map_err(|_| Error::storage())?;
+        let (decided, mut decisions) = tokio::sync::mpsc::channel(256);
+        let missed = Arc::new(tokio::sync::Notify::new());
+        delivery
+            .relay_decisions(decided, missed.clone())
+            .map_err(|_| Error::storage())?;
+        let callers = Arc::downgrade(self);
         let mut cursor = store.record_ready_watermark()?;
         let installation = store.installation_id()?;
         let stop = self.stop.clone();
@@ -269,12 +289,12 @@ impl Runtime {
                     // Keep slow recipients off the normal queue. Drain a bounded
                     // number of independent operations, sharing each operation
                     // across its routes. A backlog is work, never a timer.
-                    let mut active = tokio::task::JoinSet::new();
+                    let mut lanes = lanes::Lanes::default();
                     let mut backlog = Vec::new();
                     loop {
-                        let space = active.len() < 16;
+                        let space = lanes.space();
                         let change = tokio::select! {
-                            _ = active.join_next(), if !active.is_empty() => continue,
+                            _ = lanes.finished() => continue,
                             next = operations.recv(), if space => {
                                 let Some(change) = next else { break };
                                 Arc::new(change)
@@ -292,7 +312,7 @@ impl Runtime {
                         let installation = installation.clone();
                         let readers = readers.clone();
                         let delivery = operation_delivery.clone();
-                        active.spawn(async move {
+                        lanes.spawn(async move {
                             push_operation_state(
                                 &routes,
                                 &installation,
@@ -300,9 +320,42 @@ impl Runtime {
                                 &readers,
                                 &delivery,
                             )
-                            .await;
+                            .await
                         });
                     }
+                }
+            });
+            pushes.spawn(async move {
+                // A slow caller delays neither the others nor the hints.
+                let mut active = tokio::task::JoinSet::new();
+                let mut backlog = Vec::new();
+                loop {
+                    let space = active.len() < 16;
+                    let source = tokio::select! {
+                        _ = active.join_next(), if !active.is_empty() => continue,
+                        next = decisions.recv(), if space => {
+                            let Some(source) = next else { break };
+                            source
+                        }
+                        // More decisions than the queue holds: look up who
+                        // still waits for one. A request hears each once.
+                        _ = missed.notified(), if space && backlog.is_empty() => {
+                            let Some(runtime) = callers.upgrade() else { break };
+                            let Ok(mut waiting) = runtime.invitation_callers.lock() else { break };
+                            backlog = waiting.unheard();
+                            continue;
+                        }
+                        _ = std::future::ready(()), if space && !backlog.is_empty() => {
+                            let Some(source) = backlog.pop() else { continue };
+                            source
+                        }
+                    };
+                    let Some(runtime) = callers.upgrade() else {
+                        break;
+                    };
+                    active.spawn(async move {
+                        let _ = runtime.relay_session_decision(&source).await;
+                    });
                 }
             });
             pushes.spawn({

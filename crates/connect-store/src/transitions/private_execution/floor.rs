@@ -20,12 +20,20 @@ impl State {
             .attempt(record)
             .filter(|a| a.plan.is_some())?
             .submitted();
-        let returned = self
-            .returning
-            .get(record)
-            .and_then(|id| self.attempt(id))
-            .is_some_and(|r| r.applied.is_some());
-        (!returned).then_some(started)
+        (!self.returned(record)).then_some(started)
+    }
+    /// Whether the server itself restored the call of this consultation.
+    pub(super) fn ended(&self, record: &str) -> bool {
+        self.attempt(record).is_some_and(|a| a.ended.is_some())
+    }
+    /// Whether the call is restored, by someone's return or by the server.
+    pub(super) fn returned(&self, record: &str) -> bool {
+        self.ended(record)
+            || self
+                .returning
+                .get(record)
+                .and_then(|id| self.attempt(id))
+                .is_some_and(|r| r.applied.is_some())
     }
 }
 
@@ -80,11 +88,7 @@ pub(crate) fn partner(
                 || candidate.epoch != source.membership_epoch()
                 || candidate.offer.is_none()
                 || candidate.sip_policy.is_some()
-                || state
-                    .returning
-                    .get(record)
-                    .and_then(|id| state.attempt(id))
-                    .is_some_and(|a| a.applied.is_some())
+                || state.returned(record)
                 || state.providers.get(record).is_some_and(|p| p.unavailable())
             {
                 return Err(Error::forbidden());
@@ -269,12 +273,80 @@ pub(crate) fn selection(
     plan.map(|p| json(&p.selection)).transpose()
 }
 
+/// Whether a consultation that took over this handoff's audience with the same
+/// held remote has returned. The return leaves no closed audience behind.
+pub(crate) fn returned_after(c: &Connection, remote: &str, handoff: &str) -> Result<bool> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let state = writer.private_executions.0.read().map_err(err)?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    for record in state.remotes.get(remote).into_iter().flatten() {
+        if state.holding(record).is_some() {
+            continue;
+        }
+        let Some(plan) = state.attempt(record).and_then(|a| a.plan.as_ref()) else {
+            continue;
+        };
+        if json(&plan.selection)?["predecessor_handoff_record"] == handoff {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What Core reported when the server itself restored the call of this
+/// consultation. `None` while its private audience stands.
+pub(crate) fn server_end(c: &Connection, record: &str) -> Result<Option<String>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let state = writer.private_executions.0.read().map_err(err)?;
+    let a = state
+        .records
+        .get(record)
+        .filter(|a| !a.origin.restore && a.applied.is_some())
+        .ok_or_else(Error::forbidden)?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(a.ended.as_ref().map(|end| end.observation.clone()))
+}
+
 pub(crate) fn content(c: &Connection, id: &str) -> Result<Option<Floor>> {
     let mut items = claims(c, id)?;
     if items.len() > 1 {
         return Err(Error::forbidden());
     }
     Ok(items.pop().map(|claim| claim.floor))
+}
+
+/// The private audience this Connection is in now. A talk that a completed
+/// handoff ended is over for both of its people, whoever has the call since.
+/// `content` keeps answering for it, because its media must stay refused.
+pub(crate) fn open(c: &Connection, id: &str) -> Result<Option<Floor>> {
+    use crate::runtime_membership::topology::attempts::occupancy::{consumed, Lookup};
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let mut open = None;
+    for claim in claims_by(&owner, id)? {
+        match consumed(
+            c,
+            owner.runtime_epoch(),
+            &claim.session,
+            &claim.floor.record,
+        )? {
+            Lookup::Mounted(true) => {}
+            Lookup::Historical => return content(c, id),
+            Lookup::Mounted(false) => {
+                if open.replace(claim.floor).is_some() {
+                    return Err(Error::forbidden());
+                }
+            }
+        }
+    }
+    Ok(open)
 }
 
 /// The public primary, private candidate and held remote each exclude a

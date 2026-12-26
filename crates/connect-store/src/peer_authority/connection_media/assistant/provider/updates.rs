@@ -39,6 +39,11 @@ impl AssistantProviderUpdate {
     pub fn delivery_id(&self) -> &str {
         &self.delivery
     }
+    pub(super) fn belongs_to(&self, applied: &AssistantProviderApplied) -> bool {
+        self.context.delivery == applied.context.delivery
+            && self.context.attempt == applied.context.attempt
+            && self.reference == applied.reference
+    }
     pub fn not_exported(&self) -> AssistantProviderUpdateRejected {
         AssistantProviderUpdateRejected {
             update: self.clone(),
@@ -98,6 +103,7 @@ pub(super) fn validate_saved(
     f: &Facts,
     context: &AssistantProviderContext,
     json: &str,
+    smaller: bool,
 ) -> Result<()> {
     if json.len() > 65_536 {
         return Err(Error::storage());
@@ -116,9 +122,7 @@ pub(super) fn validate_saved(
         None,
         Some(&f.audience),
     )?;
-    if serde_json::to_value(saved).map_err(|_| Error::storage())?
-        != serde_json::to_value(current).map_err(|_| Error::storage())?
-    {
+    if !still_visible(&saved, &current, smaller)? {
         return Err(Error::forbidden());
     }
     Ok(())
@@ -129,6 +133,7 @@ pub(super) fn validate_rows(
     f: &Facts,
     context: &AssistantProviderContext,
     allow: Option<&str>,
+    smaller: bool,
 ) -> Result<Option<String>> {
     let rows = if journal::get(c, &context.delivery)?.is_some() {
         journal::updates(c, &context.delivery)?
@@ -178,7 +183,7 @@ pub(super) fn validate_rows(
             if own && (rejected || uncertain) {
                 return Err(Error::forbidden());
             }
-            validate_saved(store, c, f, context, &json)?;
+            validate_saved(store, c, f, context, &json, smaller)?;
         }
         if own {
             selected = Some(json);
@@ -197,6 +202,7 @@ impl Store {
         context: &AssistantProviderContext,
         read: &NativeAssistantContextRead,
         allow: Option<&str>,
+        smaller: bool,
     ) -> Result<Option<String>> {
         let c = self.assistant_connection()?;
         if !read.current() {
@@ -225,7 +231,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let selected = validate_rows(self, &c, &f, context, allow)?;
+        let selected = validate_rows(self, &c, &f, context, allow, smaller)?;
         if !read.current() {
             return Err(Error::forbidden());
         }
@@ -286,13 +292,13 @@ impl Store {
         } else {
             tx.query_row("SELECT p.owner_id,d.selection_json,p.endpoint_json,p.audience_json FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.provider_ref=?2 AND p.delivered_at IS NOT NULL AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND d.state='delivered'",params![context.delivery,applied.reference],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?
         };
-        if endpoint != crate::provisioning::canonical_json(&f.endpoint)?
-            || audience != serde_json::to_string(&f.audience).map_err(|_| Error::storage())?
-        {
+        if endpoint != crate::provisioning::canonical_json(&f.endpoint)? {
             return Err(Error::forbidden());
         }
-        validate_saved(self, &tx, &f, context, &json)?;
-        validate_rows(self, &tx, &f, context, None)?;
+        let listeners = &applied.context.listeners;
+        let smaller = listeners.keep(&audience, &f.audience, &f.group)?;
+        validate_saved(self, &tx, &f, context, &json, smaller)?;
+        validate_rows(self, &tx, &f, context, None, smaller)?;
         let existing: Option<(String, String, String)> = if let Some(row) =
             journal::find(&tx, &owner, operation_id)?
         {
@@ -370,7 +376,10 @@ impl Store {
         };
         if let Some(row) = root {
             let seed = journal::Seed {
-                target: row.seed.target.clone(),
+                target: journal::Target {
+                    audience: f.audience.clone(),
+                    ..row.seed.target.clone()
+                },
                 operation: operation_id.into(),
                 attempt: update.attempt.clone(),
                 expires: f.expires,
@@ -439,7 +448,12 @@ impl Store {
             Some(&update.delivery),
         )?;
         read.read.json = self
-            .validate_assistant_updates(&update.context, &read.read, Some(&update.delivery))?
+            .validate_assistant_updates(
+                &update.context,
+                &read.read,
+                Some(&update.delivery),
+                read.smaller,
+            )?
             .ok_or_else(Error::forbidden)?;
         read.update = Some(update.delivery.clone());
         Ok(read)
@@ -463,7 +477,6 @@ impl Store {
         let original_until = read.expires_at();
         drop(read);
         original_runtime(self, &update.context)?;
-        let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(5));
         let derive = |c: &Connection| -> Result<Vec<crate::AuthorityScope>> {
             bind(c, update)?;
             let facts = resolve(
@@ -481,13 +494,17 @@ impl Store {
             crate::AuthorityScope::merged(&scopes)
         };
         let scopes = {
-            let c = self.try_connection_with_wait(&wait)?;
+            let c = self.assistant_connection()?;
             derive(&c)?
         };
-        let held = self.acquire_authority(&scopes, &wait)?;
+        // The caller waits for the release of what refused it. A time limit
+        // here would refuse a slow turn that nobody had kept out, with no
+        // release to wait for.
+        let held = self.try_recording_writer(&scopes)?;
         let mut c = self.assistant_connection()?;
         let scopes = derive(&c)?;
         if !self.authority_covers(&held, &scopes) {
+            crate::installation_ownership::native_work_changed();
             return Err(Error::new(
                 "authority-busy",
                 "Assistant update mutation scope changed",
@@ -516,13 +533,16 @@ impl Store {
             params![update.context.delivery, update.reference], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).map_err(|_| Error::forbidden())?
         };
-        if endpoint != crate::provisioning::canonical_json(&facts.endpoint)?
-            || audience != serde_json::to_string(&facts.audience).map_err(|_| Error::storage())?
-        {
+        if endpoint != crate::provisioning::canonical_json(&facts.endpoint)? {
             return Err(Error::forbidden());
         }
-        validate_saved(self, &tx, &facts, &update.context, &root_json)?;
-        if validate_rows(self, &tx, &facts, &update.context, Some(&update.delivery))?.as_deref()
+        let context = &update.context;
+        let smaller = context
+            .listeners
+            .keep(&audience, &facts.audience, &facts.group)?;
+        validate_saved(self, &tx, &facts, context, &root_json, smaller)?;
+        let own = Some(update.delivery.as_str());
+        if validate_rows(self, &tx, &facts, context, own, smaller)?.as_deref()
             != Some(json.as_str())
         {
             return Err(Error::forbidden());
@@ -594,7 +614,12 @@ impl Store {
         }
         drop(c);
         let json = self
-            .validate_assistant_updates(&update.context, &read.read, Some(&update.delivery))?
+            .validate_assistant_updates(
+                &update.context,
+                &read.read,
+                Some(&update.delivery),
+                read.smaller,
+            )?
             .ok_or_else(Error::forbidden)?;
         if json != export.json {
             return Err(Error::forbidden());

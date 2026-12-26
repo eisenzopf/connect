@@ -1,0 +1,135 @@
+diff --git a/crates/sip/rvoip-sip/tests/dialog_target.rs b/crates/sip/rvoip-sip/tests/dialog_target.rs
+--- a/crates/sip/rvoip-sip/tests/dialog_target.rs
++++ b/crates/sip/rvoip-sip/tests/dialog_target.rs
+@@ -124,10 +124,12 @@ async fn peer(config: Config) -> (StreamPeer, SocketAddr) {
+     (peer, SocketAddr::from(([127, 0, 0, 1], port)))
+ }
+ 
+-/// Only the address that the call comes from counts.
++/// Only the address that the call comes from counts. It is listed because
++/// it is an internal one.
+ fn guarded(port: u16) -> Config {
+     let mut config = Config::local("alice", port);
+-    config.dialog_peers = Some(DialogPeerPolicy::default());
++    let caller = "127.0.0.1".parse().unwrap();
++    config.dialog_peers = Some(DialogPeerPolicy::new(vec![caller]));
+     config
+ }
+ 
+@@ -189,7 +191,7 @@ async fn a_call_with_a_foreign_contact_never_rings() {
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn an_offer_with_foreign_audio_is_refused_and_a_listed_network_is_not() {
+     for (port, networks, expected) in [
+-        (35_491, &[][..], 488),
++        (35_491, &["127.0.0.1"][..], 488),
+         (35_493, &["127.0.0.1", "127.0.0.2"][..], 200),
+     ] {
+         let mut config = guarded(port);
+diff --git a/crates/sip/sip-dialog/src/dialog/peer_policy.rs b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+--- a/crates/sip/sip-dialog/src/dialog/peer_policy.rs
++++ b/crates/sip/sip-dialog/src/dialog/peer_policy.rs
+@@ -137,6 +137,16 @@ impl DialogPeerPolicy {
+         answered.is_some_and(|answered| answered.to_canonical() == address)
+             || self.networks.iter().any(|network| network.covers(address))
+     }
++
++    /// Whether a new call may come from `source`. With listed networks only
++    /// they count. Without, every machine of the Internet may call, but not an
++    /// internal one: the source of a UDP packet can be forged, and our
++    /// answers, later requests and audio would go to a machine inside.
++    pub fn admits_caller(&self, source: IpAddr) -> bool {
++        let source = source.to_canonical();
++        self.allows(None, source)
++            || !(self.names_networks() || never_a_peer(source) || is_internal(source))
++    }
+ }
+ 
+ /// Addresses that are no single machine.
+@@ -262,6 +272,24 @@ mod tests {
+         assert!(!policy.allows(None, ip("203.0.113.7")));
+     }
+ 
++    #[test]
++    fn a_caller_from_inside_needs_a_listing() {
++        let open = policy(&[]);
++        assert!(open.admits_caller(ip("203.0.113.7")));
++        for inside in [
++            "10.0.0.5",
++            "127.0.0.1",
++            "::ffff:192.168.1.1",
++            "fe80::1",
++            "0.0.0.0",
++        ] {
++            assert!(!open.admits_caller(ip(inside)), "{inside}");
++        }
++        let listed = policy(&["10.0.0.0/24"]);
++        assert!(listed.admits_caller(ip("10.0.0.5")));
++        assert!(!listed.admits_caller(ip("203.0.113.7")));
++    }
++
+     #[test]
+     fn a_listed_network_counts_and_nothing_beside_it() {
+         let policy = policy(&["203.0.113.0/25", "2001:db8:1::/48", "10.1.0.0/16"]);
+diff --git a/crates/sip/sip-dialog/src/manager/dialog_peers.rs b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+--- a/crates/sip/sip-dialog/src/manager/dialog_peers.rs
++++ b/crates/sip/sip-dialog/src/manager/dialog_peers.rs
+@@ -106,10 +106,10 @@ impl DialogPeerGate for PeerGate {
+         let admitted = match peer {
+             Some(Some(peer)) => peer.policy.allows(peer.answered, source.ip()),
+             Some(None) => true,
+-            // The first INVITE of a call. Without listed networks its own
+-            // source is the address that later requests are held to.
++            // The first INVITE of a call. Its source is the address that
++            // later requests are held to.
+             None if request.method() == Method::Invite => listener_policy(&self.config)
+-                .is_none_or(|policy| !policy.names_networks() || policy.allows(None, source.ip())),
++                .is_none_or(|policy| policy.admits_caller(source.ip())),
+             None => true,
+         };
+         if !admitted {
+diff --git a/crates/sip/sip-dialog/tests/dialog_peers.rs b/crates/sip/sip-dialog/tests/dialog_peers.rs
+--- a/crates/sip/sip-dialog/tests/dialog_peers.rs
++++ b/crates/sip/sip-dialog/tests/dialog_peers.rs
+@@ -363,6 +363,33 @@ async fn a_new_call_that_names_a_foreign_address_is_refused_before_it_rings() {
+     caller.stop().await;
+ }
+ 
++/// Without a list any machine of the Internet may call, but the source of a
++/// UDP packet can be forged: an internal one has to be listed.
++#[tokio::test]
++async fn a_new_call_from_an_internal_address_needs_a_listing() {
++    let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
++    let address = phone.address();
++    let text = format!(
++        "INVITE sip:connect@127.0.0.1 SIP/2.0\r\n\
++         Via: SIP/2.0/UDP {address};branch=z9hG4bKinside\r\n\
++         From: <sip:phone@127.0.0.1>;tag=phone\r\nTo: <sip:connect@127.0.0.1>\r\n\
++         Call-ID: inside-{address}\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\n\
++         {}\r\nContent-Length: 0\r\n\r\n",
++        contact(address)
++    );
++    phone
++        .0
++        .send_to(text.as_bytes(), caller.address)
++        .await
++        .unwrap();
++    let (message, _) = phone.next_within(Duration::from_secs(5)).await.unwrap();
++    let Message::Response(response) = message else {
++        panic!("the call was not answered")
++    };
++    assert_eq!(response.status_code(), 403);
++    caller.stop().await;
++}
++
+ /// A message with an SDP that asks for audio at `address`. With `hidden`, a
+ /// byte in its name is no text: a check that gives up on such a body would let
+ /// the address through to whoever reads the body less strictly.
+@@ -480,7 +507,7 @@ async fn an_offer_that_cannot_be_read_gets_488() {
+ #[tokio::test]
+ async fn a_new_call_that_asks_for_audio_at_a_foreign_machine_gets_488() {
+     for hidden in PLAIN_AND_HIDDEN {
+-        let (caller, phone) = (caller(&[]).await, Phone::on("127.0.0.1").await);
++        let (caller, phone) = (caller(&["127.0.0.1"]).await, Phone::on("127.0.0.1").await);
+         let address = phone.address();
+         let text = format!(
+             "INVITE sip:connect@127.0.0.1 SIP/2.0\r\n\

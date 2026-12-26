@@ -138,6 +138,25 @@ impl NativeSessionReservation {
         self.owner.eligible() && self.original.current(crate::now())
     }
 
+    /// The switch was not made and can no longer be made: `cut` refuses for
+    /// good. One of the three parties' own connections has ended, the
+    /// requester lost permission, or the Session left the state in which the
+    /// handoff was reserved. A reader that finds a writer busy, or a lease
+    /// that ran out, proves none of these.
+    pub(crate) fn withdrawn(&self) -> Result<bool> {
+        let state = self.owner.decisions.lock().map_err(|_| Error::storage())?;
+        // The endpoints keep the connections themselves, so no lookup can
+        // answer for another device of the same person.
+        let party_ended = || {
+            self.owner
+                .endpoints()
+                .iter()
+                .any(|e| e.source.session_active().is_some_and(|a| a.retired()))
+        };
+        Ok(!state.published
+            && (state.revoked || !self.original.movement.current() || party_ended()))
+    }
+
     /// Closure contains only the synchronous Core swap. No SQL, async waits,
     /// user callbacks or I/O are run under the Session control lock.
     pub fn with_cut<T>(
@@ -606,10 +625,7 @@ impl NativeSessionOwner {
         let held = store.try_acquire_authority(&scopes)?;
         self.read_with_authority(
             store,
-            NativeHandoffSelection {
-                origin: origin.clone(),
-                sources: sources.to_vec(),
-            },
+            NativeHandoffSelection::new(origin.clone(), sources.to_vec(), Vec::new()),
             held,
         )
     }
@@ -670,12 +686,24 @@ impl NativeSessionOwner {
             selection,
             context,
             reads,
+            phone: None,
             expires_at,
             caller: self.outgoing.view.session.clone(),
             session_owner: Some(self.clone()),
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn receiver_revisions_for_test(&self) -> BTreeMap<String, u64> {
+        self.endpoints()
+            .map(|e| {
+                (
+                    e.source.runtime_connection_id().to_owned(),
+                    e.stream_revision,
+                )
+            })
+            .into()
+    }
     pub(crate) fn eligible(&self) -> bool {
         self.live()
     }

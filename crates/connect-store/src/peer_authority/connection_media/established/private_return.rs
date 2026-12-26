@@ -1,15 +1,20 @@
 //! Exact ordinary audio prepared while the original private return owns its scene.
+use super::handoff_cut::HandoffSeal;
 use super::*;
 use crate::NativeReturnRead;
 
 pub(super) struct PrivateReturn {
-    record: String,
     consultation: String,
     runtime: String,
+    primary: String,
+    /// The one attempt of somebody's return. The server's own end has none.
+    attempt: Option<Attempt>,
+}
+struct Attempt {
+    record: String,
     attempt: String,
     effect: String,
     plan: String,
-    primary: String,
 }
 
 impl PrivateReturn {
@@ -17,6 +22,13 @@ impl PrivateReturn {
         if store.runtime_epoch() != self.runtime {
             return Err(Error::forbidden());
         }
+        let Some(own) = &self.attempt else {
+            return Ok(crate::transitions::private_execution::floor::server_end(
+                c,
+                &self.consultation,
+            )?
+            .is_some());
+        };
         c.query_row(
             "SELECT n.applied_json IS NOT NULL FROM issued_native_returns n
              JOIN private_execution_operations o ON o.record_id=n.operation_record_id
@@ -27,9 +39,46 @@ impl PrivateReturn {
                AND e.attempt=1 AND e.submission_generation=1
                AND ((n.applied_json IS NULL AND e.state IN ('submitting','unknown'))
                     OR (n.applied_json IS NOT NULL AND e.state='confirmed'))",
-            params![self.record,self.consultation,self.runtime,self.attempt,self.effect,self.plan,self.primary],
+            params![own.record,self.consultation,self.runtime,own.attempt,own.effect,own.plan,self.primary],
             |row| row.get(0),
         ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)
+    }
+
+    /// Whether this primary asked in private after a completed handoff gave it
+    /// the call. That handoff ended its own preparation and earlier private
+    /// context. Only the predecessor named by the consultation counts.
+    fn took_over(
+        &self,
+        store: &Store,
+        c: &Connection,
+        primary: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<bool> {
+        let Some(selected) = crate::transitions::private_execution::floor::selection(
+            c,
+            &self.consultation,
+            &self.runtime,
+            true,
+        )?
+        else {
+            return Ok(false);
+        };
+        let Some(handoff) = selected["predecessor_handoff_record"].as_str() else {
+            return Ok(false);
+        };
+        let retained = selected["remote"]["connection_id"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        check_original_runtime(primary, owner)?;
+        ConsultationPredecessor::settled(
+            store,
+            c,
+            handoff,
+            primary.session_id(),
+            primary.connection_id(),
+            retained,
+        )?;
+        Ok(true)
     }
 
     pub(super) fn checked_route(
@@ -46,7 +95,11 @@ impl PrivateReturn {
             return Ok(ordinary);
         }
         if self.applied(store, c)? {
-            return Err(Error::forbidden());
+            // A primary who took the call over is public by that handoff alone,
+            // however its own connection was first offered.
+            return HandoffSeal::settled(store, c, target, owner)?
+                .ok_or_else(Error::forbidden)?
+                .checked_route(store, c, target, source, owner);
         }
         let primary = crate::connection_control::private_consultation::replacement_lineage::primary_for_return(
             c, &self.consultation, &self.runtime,
@@ -61,6 +114,9 @@ impl PrivateReturn {
             check_original_runtime(origin, owner)?;
             if origin.connection_id() == primary {
                 let (mut view, scopes, expires_at) = returns::closure_facts(store, c, origin)?;
+                if self.took_over(store, c, origin, owner)? {
+                    view = HandoffSeal::public_projection(&view);
+                }
                 if view.handoff_preparation
                     || view
                         .private_consultation
@@ -74,7 +130,14 @@ impl PrivateReturn {
                 view.private_consultation = None;
                 Ok((view, scopes, expires_at))
             } else {
-                ordinary_origin(store, c, origin)?;
+                if let Err(refused) = ordinary_origin(store, c, origin) {
+                    // Someone else whom the same handoffs made public, such as
+                    // an observer who once held the call.
+                    let handoff = HandoffSeal::settled(store, c, origin, owner)?.ok_or(refused)?;
+                    let (view, scopes, expires_at, _) =
+                        handoff.physical(store, c, origin, owner)?;
+                    return Ok((view, scopes, expires_at));
+                }
                 facts_for_with_runtime(store, c, origin, ReadPurpose::Media, Some(owner))
             }
         };
@@ -140,30 +203,39 @@ impl Store {
             .connection_id
             .clone()
             .ok_or_else(Error::forbidden)?;
-        let (attempt, effect, plan): (String, String, String) = c
-            .query_row(
-                "SELECT attempt_id,effect_id,plan_digest FROM issued_native_returns
+        let attempt = if context.server() {
+            None
+        } else {
+            let own = c
+                .query_row(
+                    "SELECT attempt_id,effect_id,plan_digest FROM issued_native_returns
              WHERE operation_record_id=?1 AND consultation_record_id=?2 AND runtime_epoch=?3
                AND original_digest=?4 AND started=1 AND applied_json IS NULL",
-                params![
-                    context.record_id(),
-                    context.consultation_record_id(),
-                    self.runtime_epoch(),
-                    context.digest
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?;
+                    params![
+                        context.record_id(),
+                        context.consultation_record_id(),
+                        self.runtime_epoch(),
+                        context.command()?.1
+                    ],
+                    |row| {
+                        Ok(Attempt {
+                            record: context.record_id().to_owned(),
+                            attempt: row.get(0)?,
+                            effect: row.get(1)?,
+                            plan: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|_| Error::storage())?
+                .ok_or_else(Error::forbidden)?;
+            Some(own)
+        };
         let returned = Arc::new(PrivateReturn {
-            record: context.record_id().to_owned(),
             consultation: context.consultation_record_id().to_owned(),
             runtime: self.runtime_epoch().to_owned(),
-            attempt,
-            effect,
-            plan,
             primary,
+            attempt,
         });
         if returned.applied(self, &c)? {
             return Err(Error::forbidden());

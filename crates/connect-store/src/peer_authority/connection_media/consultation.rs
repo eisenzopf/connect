@@ -1,6 +1,7 @@
 //! Fresh complete private-route planning views. These do not reserve an engine attempt.
 use super::consultation_sip;
 use super::*;
+use crate::connection_control::private_consultation::open_partner;
 use crate::{NativeConsultationOrigin, SipAudienceOrigin, SipAudienceRead};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -267,7 +268,7 @@ impl NativeConsultationRead {
         self.selection
             .predecessor
             .as_ref()
-            .map(|prior| prior.record.as_str())
+            .and_then(ConsultationPredecessor::standing)
     }
 
     pub(super) fn private_native_origins(&self) -> impl Iterator<Item = &NativeMediaOrigin> {
@@ -277,11 +278,33 @@ impl NativeConsultationRead {
             .filter_map(ConsultationMediaOrigin::native)
     }
 
-    pub fn private_selection_is_native(&self) -> bool {
-        self.selection
+    /// The person consulted, unless a telephone carries them.
+    pub fn native_candidate(&self) -> Option<&NativeMediaOrigin> {
+        let primary = self.selection.origin.request().connection_id.as_deref();
+        self.private_native_origins()
+            .find(|origin| Some(origin.connection_id()) != primary)
+    }
+
+    /// Each private phone beside each signed native member of the same pair.
+    pub(super) fn private_sip_pairs(
+        &self,
+    ) -> impl Iterator<Item = (crate::SipCutPeer, Arc<NativeMediaOrigin>)> + '_ {
+        let phones = self
+            .selection
             .private
             .iter()
-            .all(|member| member.native().is_some())
+            .filter_map(ConsultationMediaOrigin::sip);
+        phones.flat_map(|phone| {
+            self.selection
+                .private
+                .iter()
+                .filter_map(move |member| match member {
+                    ConsultationMediaOrigin::Native(native) => {
+                        Some((phone.cut_peer(), native.clone()))
+                    }
+                    ConsultationMediaOrigin::Sip(_) => None,
+                })
+        })
     }
 
     pub fn is_private_sip(&self, id: &str) -> bool {
@@ -362,6 +385,16 @@ impl NativeConsultationRead {
         self.reads
             .get(&(target.into(), source.map(str::to_owned)))
             .map(Arc::as_ref)
+    }
+}
+#[cfg(test)]
+impl Store {
+    pub(crate) fn other_private_partner_for_test(
+        &self,
+        bystander: &NativeMediaOrigin,
+    ) -> Result<Option<String>> {
+        let c = self.connection()?;
+        open_partner(&c, bystander.connection_id())
     }
 }
 fn selected_views(
@@ -640,11 +673,7 @@ fn selected_views(
     // only their already authorized physical partner pairs, under fresh current
     // views; never add a route from either group into the new private pair.
     for target in outside {
-        let Some(partner) = crate::connection_control::private_consultation::private_partner(
-            c,
-            target.connection_id(),
-        )?
-        else {
+        let Some(partner) = open_partner(c, target.connection_id())? else {
             continue;
         };
         if let Some(source) = outside.iter().find(|s| s.connection_id() == partner) {

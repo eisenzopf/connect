@@ -57,9 +57,12 @@ and retired connection IDs. A model action request is merely intent.
 `expected_conversation_revision` and atomically update the Conversation role
 defaults and selected Session's responsibility. Explicit `session` scope changes
 only that live engagement. Other active Sessions retain their admitted role
-assignments. `leave` retires the source's Session presence, not its Conversation
-membership or historical access. Ordinary message arrival advances journal order,
-not these topology/membership revisions.
+assignments. `conversation` scope makes the outgoing Participant an observer in the
+Conversation, so it needs the authority to change roles in `connect-audiences.md`,
+"Membership and effective access". Any other caller is refused as `forbidden` and
+uses `session` scope, also when it left `role_scope` out. `leave` retires the source's Session
+presence, not its Conversation membership or historical access. Ordinary message
+arrival advances journal order, not these topology/membership revisions.
 
 Both AI-to-human and human-to-AI use the same operation. The outgoing observer
 has no automatic access to private streams or historical content. Failed target
@@ -97,7 +100,11 @@ qualification remain separate.
 A later handoff consumes the current actual source audience, with fresh target
 IO and independent current authorization. Prior unselected Observers receive
 empty programmes and gain no access to the later audience or its physical
-metadata. Completed operation replay cannot restore an earlier audience. An
+metadata. The same applies to anyone else who heard the retained remote, on a
+device or by phone, and isn't named in the handoff. Completed operation replay
+cannot restore an earlier audience. A phone that a handoff retained can't be put
+on hold for a private consultation yet: that is refused as `forbidden`, and the
+call goes on. An
 unrelated audience commit can invalidate a closed target's old IO proof; its
 bounded owner can obtain fresh actual output through the same guarded writer.
 
@@ -354,3 +361,35 @@ observation. A Session in grace, an outstanding invitation without acceptance
 or a closing Session cannot prepare either policy change. The negotiation
 rules preserve the exact revision and the same applied-witness requirements
 as their active counterparts.
+
+## Consulting after a handoff
+
+The agent who took a call over may ask a colleague in private. The new private
+audience takes over the audience of the newest completed `session.handoff` whose
+target and retained Connections are exactly the new primary and held remote,
+whether that handoff was direct or ended a consultation, and whether its source
+left or observes. A consultation that such a handoff ended no longer holds the
+retained remote; any other active or uncertain consultation still does. An
+observer hears nothing of the private audience and hears the public call again
+after its return.
+
+An agent who received the call through a consulted handoff may pass it on. A
+private invitation is spent only for the Connection to which a completed handoff
+gave the call when it ended that very consultation. Until then it still refuses
+every handoff by that Connection, and a consultation that no completed handoff
+ended still holds its remote.
+
+That agent becomes public at the confirmed commit of the handoff, for presence,
+key tones and device changes too. Accepting or preparing the handoff changes
+nothing, and while its commit is unknown the agent stays private.
+
+A handoff closes the audience of the previous one only while that audience is
+still the public one. Once a consultation has taken the audience over, the
+consultation's own end or return accounts for it, and the next handoff neither
+closes it again nor names it as its predecessor. Everyone who could hear in it
+and has no part in the new audience is excluded from the new one.
+
+An accepted consultation that is refused before its private audience is
+submitted ends as `failed` with a problem code. Missing the short scheduling
+interval gives `preflight-timeout`. An attempt that may have been submitted stays
+`unknown`, and an original whose private Connection is not ready stays `accepted`.

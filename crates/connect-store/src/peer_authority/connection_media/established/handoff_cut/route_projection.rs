@@ -108,6 +108,7 @@ impl HandoffRouteProjection {
             }
             scopes.extend(source.scopes.iter().cloned());
             keys.extend(source.keys.iter().cloned());
+            attach_audience_keys(target_origin, source_origin, &mut keys);
             expires_at = expires_at.min(source.expires_at);
         } else if target.view.presence_role == "observer" {
             return Err(Error::forbidden());

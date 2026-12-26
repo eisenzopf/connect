@@ -8,7 +8,7 @@ fn fresh(mut request: Value) -> Value {
     request["ts"] = header["ts"].clone();
     request
 }
-async fn answer(ws: &mut Peer, request: Value) -> String {
+pub(super) async fn answer(ws: &mut Peer, request: Value) -> String {
     // Wire replay protection is independent of durable logical-operation
     // recovery: new signed envelope, same operation/scope/offer bytes.
     let request = fresh(request);
@@ -47,7 +47,7 @@ async fn answer(ws: &mut Peer, request: Value) -> String {
     }
     panic!("original ICE answer missing");
 }
-fn request(cid: &str, revision: u64, generation: u64, op: &str, sdp: &str) -> Value {
+pub(super) fn request(cid: &str, revision: u64, generation: u64, op: &str, sdp: &str) -> Value {
     scoped(
         cid,
         0,

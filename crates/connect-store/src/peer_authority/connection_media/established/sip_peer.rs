@@ -71,7 +71,8 @@ impl Store {
                 checked.may_subscribe,
             )
         } else if let Some(handoff) = handoff_cut::HandoffSeal::settled(self, c, origin, owner)? {
-            let checked = handoff.checked_route(self, c, origin, None, owner)?;
+            // The caller has already matched this phone with this device.
+            let checked = handoff.checked_phone_peer(self, c, origin, None, owner)?;
             (
                 checked.target,
                 checked.scopes,
@@ -92,6 +93,8 @@ impl Store {
         if view.private_consultation.is_some() {
             return Err(Error::forbidden());
         }
+        let mut keys = BTreeSet::new();
+        attach_private_key(origin, &mut keys);
         self.sip_peer_from_facts(
             c,
             origin,
@@ -100,7 +103,32 @@ impl Store {
             scopes,
             expires_at,
             may_subscribe,
-            BTreeSet::new(),
+            keys,
+        )
+    }
+
+    /// The device beside a phone that this exact handoff keeps.
+    pub(crate) fn established_sip_peer_handed(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+        format: &EstablishedRtpFormat,
+        handoff: &handoff_cut::HandoffSeal,
+        phone: &str,
+        phone_receives: bool,
+    ) -> Result<EstablishedSipPeer> {
+        let facts =
+            handoff.checked_phone_peer(self, c, origin, Some((phone, phone_receives)), owner)?;
+        self.sip_peer_from_facts(
+            c,
+            origin,
+            format,
+            facts.target,
+            facts.scopes,
+            facts.captured.expires_at,
+            facts.may_subscribe,
+            facts.keys,
         )
     }
 
@@ -142,7 +170,7 @@ impl Store {
         ) || view.handoff_preparation
             || view.publication_suspended
             || format.medium != "audio"
-            || !session_media_formats(&view).contains(format)
+            || !NegotiatedRtp::of(&view).uses(format, &view.session_lifetime)
         {
             return Err(Error::forbidden());
         }

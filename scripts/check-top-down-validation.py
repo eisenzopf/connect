@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate linked developer validation pages. Stable numbers are allocated only by --allocate."""
 import argparse
-from runtime_validation_receipts import LOWER_LEVEL_REVIEWS, regression_key, validate_receipts
+from runtime_validation_receipts import LOWER_LEVEL_REVIEWS, references, regression_key, validate_receipts
 import csv
 import hashlib
 import html
@@ -50,6 +50,39 @@ def strings(text):
 
 def brief(data):
     return data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, separators=(', ', ' = '))
+
+# Recorded runs of tests whose function the server does not call.
+UNUSED_IN_SERVER = {
+    'RTEST-265': 'crates/connect-session-runtime/src/handoff/transfer.rs#Handoffs::handoff',
+}
+
+# Current place of a cited contract line, and the line its number was issued for.
+CITED_AS = {
+    'contracts/connect-audiences.md:33': 23,
+    'contracts/connect-audiences.md:44': 34,
+    'contracts/connect-audiences.md:52': 42,
+    'contracts/connect-audiences.md:66': 56,
+    'contracts/connect-control-v1.md:219': 204,
+    'contracts/connect-events.md:14': 11,
+    'contracts/connect-events.md:16': 13,
+    'contracts/connect-events.md:23': 20,
+    'contracts/connect-events.md:58': 28,
+    'contracts/connect-events.md:69': 39,
+    'contracts/connect-events.md:133': 98,
+    'contracts/connect-events.md:138': 103,
+    'contracts/connect-operations.md:154': 133,
+    'contracts/connect-transitions.md:131': 128,
+    'contracts/connect-transitions.md:133': 130,
+    'contracts/connect-transitions.md:134': 131,
+    'contracts/connect-transitions.md:341': 338,
+    'contracts/connect-uctp.md:199': 185,
+    'contracts/connect-uctp.md:216': 202,
+    'contracts/connect-uctp.md:218': 204,
+    'contracts/connect-uctp.md:219': 205,
+    'contracts/connect-uctp.md:224': 210,
+    'contracts/connect-uctp.md:229': 215,
+    'contracts/connect-uctp.md:437': 423,
+}
 
 
 class Numbers:
@@ -425,12 +458,9 @@ def build(numbers):
             edge(src,docs[path],'Governing documents','VoIP 3 action')
             if ref not in citations:
                 title = (ROOT/path).read_text().splitlines()[int(line)-1].strip()
-                # C014 numbers identify the same language after insertion of
-                # the public problem table. Display the current source line.
-                original = ref
-                if path == 'contracts/connect-uctp.md':
-                    moved = {199: 185, 216: 202, 218: 204, 219: 205, 224: 210, 229: 215, 437: 423}
-                    original = f'{path}:{moved.get(int(line), line)}'
+                # A number identifies the same language after text above it
+                # changes. Display the current source line.
+                original = f'{path}:{CITED_AS.get(ref, line)}'
                 citations[ref] = add('contracts', docs[path], 'Citation/'+original, title or path, 'Governing text', ref)
                 edge(citations[ref],docs[path],'Document','Citations')
                 for key, record in rows.items():
@@ -808,6 +838,9 @@ def build(numbers):
         ('crates/connect-service/src/canonical_session_codecs/runtime.rs#Runtime::issue_codec_jobs',
          'crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs#Runtime::issue_codec_jobs',
          'Moved to the codec aggregate coordinator.'),
+        ('crates/connect-session-runtime/src/connection/signal.rs#select',
+         'crates/connect-orchestration/src/typed/signal.rs#select',
+         'Moved to the shared chart crate, so the Store and the runtime make one signal decision.'),
         ('crates/connect-durable/src/session_journal.rs#crate::Durable::append_confirmed_movement',
          'crates/connect-durable/src/movement.rs#Durable::append_confirmed_movement',
          'Moved to the shared movement sequence and transaction implementation.'),
@@ -820,6 +853,12 @@ def build(numbers):
         ('crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage',
          'crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage_bound',
          '303dab80b: production staging is Turn::stage_bound; Turn::stage remains a test-only wrapper.'),
+        ('crates/connect-session-runtime/src/handoff/transfer.rs#Handoffs::handoff',
+         'crates/connect-service/src/canonical_handoff.rs#Runtime::apply_handoff',
+         'Only tests call Handoffs::handoff. The server runs Runtime::apply_handoff.'),
+        ('crates/connect-service/src/session_runtime/offer_journal/delivery.rs#Open::retire',
+         'crates/connect-service/src/session_runtime/offer_journal/delivery.rs#Open::retire_with',
+         '1738c1dcf: the server records retirement in Open::retire_with; Open::retire remains a test-only wrapper.'),
     ):
         active = names[current]
         former = add('code','RS',previous,previous.split('#')[1],'Former function name',
@@ -860,6 +899,14 @@ def build(numbers):
         for check in entry['checks']:
             edge(code, check, 'Assigned regressions', 'Required by findings')
     for ref, (status, scope) in validate_receipts(manifest, numbers.data).items():
+        if ref not in graph.items:
+            # The run happened, but no review counts it as proof of the server.
+            path, case = references(numbers.data)[ref]
+            symbol = f'fn {case}(' if path.endswith('.rs') else case
+            source = binding_source(dict(path=path, symbol=symbol), 'symbol')
+            add('proof', 'RTEST', numbers.data['RTEST'][int(ref[6:])-1], case, 'Regression reference', source, '', 'Reference')
+            scope += '. It proves nothing about the server'
+            edge(ref, names[UNUSED_IN_SERVER[ref]], 'Function under test', 'Unit tests')
         graph.items[ref].update(status=status, note=scope + '. See service verification for the limits of this run.')
     for wire in mapping['wire']:
         for check in wire.get('profile', {}).get('checks', []):
@@ -946,7 +993,7 @@ def check_index(index):
                 actual = [index.items[k]['source'] for k in links['SDK implementation']]
                 require(any('/browser' in x for x in actual) and any('/node_' in x for x in actual),
                         'Require browser and Node sources '+key)
-    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',246),('Historical rule',19),
+    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',257),('Historical rule',33),
                    ('Transaction',27),('Journal path',67),('Contract file',170),('Gate acceptance',93),
                    ('Wire',70),('HTTP route',29),('Requirement',63)]:
         require(counts[kind]==n, f'Review {kind} inventory {counts[kind]}')

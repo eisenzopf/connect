@@ -494,6 +494,36 @@ fn an_interruption_fences_at_once_while_a_write_is_outstanding() {
     }
 }
 
+/// The same holds when the server ends the Session because it could not give
+/// its call back.
+#[test]
+fn a_failed_session_fences_at_once_while_a_write_is_outstanding() {
+    for result in [MembershipWrite::Committed, MembershipWrite::RolledBack] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&["guest"]));
+        let accept = command("guest", "accept", 0, MembershipAction::Accept);
+        let stamp = write(&r, slot, accept);
+        r.precommit_membership(&stamp, 5, true).unwrap();
+        r.turn(slot, 6, |s| s.fail_member_session())
+            .unwrap()
+            .unwrap();
+        let id = orig("consultation-end-failed").id;
+        let end = || {
+            r.turn(slot, 7, |s| s.member_failure_joined(&id).map(|_| ()))
+                .unwrap()
+        };
+        assert_eq!(end(), Err(Refusal::Unavailable));
+        let decided = r.finish_membership(&stamp, 8, result).unwrap();
+        assert_eq!(decided.is_some(), result == MembershipWrite::Committed);
+        assert!(r.read(slot, |s| s.member_session_failing()).unwrap());
+        end().unwrap();
+        let reason = r
+            .read_membership(slot, |m| m.ending().map(|e| e.reason.to_string()))
+            .unwrap();
+        assert_eq!(reason.as_deref(), Some(id.as_str()));
+    }
+}
+
 /// A command that had not reached the journal is refused by the fence.
 #[test]
 fn an_interruption_refuses_a_command_that_was_not_yet_written() {

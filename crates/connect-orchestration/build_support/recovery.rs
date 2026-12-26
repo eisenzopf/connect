@@ -73,6 +73,13 @@ impl Catalog {
                     // One completion row for a cancelled or expired operation. No handoff
                     // input or transition changes.
                     "c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de",
+                    // Rows for a person who is gone from a private consultation. The two
+                    // rows a handoff runs, begin-linked and handoff-published, are unchanged.
+                    "d0bdcf53c922a2f6cf959991692362cf14df553b4600acbfe8afe2aa48b9468f",
+                    // A handoff out of a private consultation also needs that its audio was
+                    // heard. Until this release a consultation completed only when it was, so
+                    // every original handoff that a journal holds has that fact.
+                    "d33012af706e85e485ceb4fa2ff4aab46592aac636b62ad5cfd251c411b4d722",
                 ],
                 _ => &[],
             };

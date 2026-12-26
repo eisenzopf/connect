@@ -1,0 +1,218 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+index e1945e5..dd60a0b 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -460,6 +460,8 @@ struct SourceTimeline {
+     previous: CapturePosition,
+     timestamp: u32,
+     remainder: i128,
++    // A repeated stamp put the output stamps ahead of the source's.
++    ahead: bool,
+ }
+ #[derive(Clone)]
+ struct ClockPoint {
+@@ -584,12 +586,26 @@ fn source_timestamp(
+         let delta = position.rtp.wrapping_sub(previous.previous.rtp) as i32;
+         let input = i128::from(delta) * i128::from(mix_rate)
+             + (position.offset - previous.previous.offset) * i128::from(position.rate);
++        // A sender that repeats a stamp still sent a further 20ms quantum. Two
++        // output packets can't share a stamp, or the receiver drops the second,
++        // so continue as if the stamp had advanced by that quantum. Go on in
++        // whole quanta until the source's stamps have caught up: after stamps
++        // 0, 0, 163 the third packet must not start 3 samples after the second.
++        let quantum = denominator / 50;
++        let small = if previous.ahead { quantum } else { 1 };
++        if delta != i32::MIN && (1 - quantum..small).contains(&input) {
++            previous.ahead = true;
++            previous.timestamp = previous.timestamp.wrapping_add(output_rate / 50);
++            previous.previous.rtp = previous.previous.rtp.wrapping_add(position.rate / 50);
++            return previous.timestamp;
++        }
+         let scaled = input * i128::from(output_rate) + previous.remainder;
+         let step = scaled.div_euclid(denominator);
+         if delta != i32::MIN && input >= 0 && step < i128::from(1u32 << 31) {
+             previous.timestamp = previous.timestamp.wrapping_add(step as u32);
+             previous.previous = position;
+             previous.remainder = scaled.rem_euclid(denominator);
++            previous.ahead = false;
+             return previous.timestamp;
+         }
+     }
+@@ -601,6 +617,7 @@ fn source_timestamp(
+         previous: position,
+         timestamp: fallback,
+         remainder: denominator / 2,
++        ahead: false,
+     });
+     fallback
+ }
+@@ -1175,12 +1192,19 @@ impl AudioMember {
+     fn retain_decoded(&mut self, packet: MediaPacket, decoded: DecodedAudio) {
+         // Distinct contiguous source-clock intervals are original audio, not
+         // a replay. Preserve their order when multiple packets arrive in one
+-        // tick. A bounded forward gap on the same source can coexist with
+-        // already decoded original quanta. Keep them only as full mixer
+-        // quanta so a packet on either side cannot be spliced into the gap.
++        // tick. A bounded step on the same source can coexist with already
++        // decoded original quanta. Keep them only as full mixer quanta so a
++        // packet on either side cannot be spliced into a gap.
++        //
++        // The step needn't be a whole number of quanta. RFC 3550 (5.1) asks a
++        // sender for the nominal sampling instant, but one that reads its
++        // clock per packet stamps a few samples early or late, or repeats a
++        // stamp. RTP reports loss by sequence number, never by such a step, so
++        // it is no reason to discard a frame. Only a stamp before that of the
++        // previous packet, or beyond the budget, starts a new programme.
+         if let Some(expected) = self.next_input_timestamp {
+-            let gap = packet.frame.timestamp_rtp.wrapping_sub(expected);
+-            if gap != 0 {
++            let step = packet.frame.timestamp_rtp.wrapping_sub(expected) as i32;
++            if step != 0 {
+                 let clock_quantum = self.codecs.info.clock_rate_hz / 50;
+                 let mix_quantum = (self.consumer.mix_rate / 50) as usize;
+                 let same_original_clock = |chunk: &Chunk| {
+@@ -1196,8 +1220,8 @@ impl AudioMember {
+                         )
+                 };
+                 let preserve = clock_quantum != 0
+-                    && gap <= self.codecs.info.clock_rate_hz / 5
+-                    && gap % clock_quantum == 0
++                    && i64::from(step) >= -i64::from(clock_quantum)
++                    && i64::from(step) <= i64::from(self.codecs.info.clock_rate_hz / 5)
+                     && decoded.clock_samples == clock_quantum
+                     && decoded.samples.len() == mix_quantum
+                     && self.pending.iter().all(|chunk| {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+index a1a973b..b566f79 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+@@ -953,6 +953,110 @@ async fn guarded_mixer_contiguous_original_packets_remain_ordered_across_one_tic
+     }
+ }
+ 
++#[tokio::test]
++async fn guarded_mixer_uneven_source_stamps_lose_no_original_frame() {
++    // A sender that reads its clock per packet stamps a few samples early or
++    // late, and can repeat a stamp. Every packet is still 20ms of its own audio.
++    for (rate, start) in [(8000, 0u32), (48000, u32::MAX - 400)] {
++        let s = Scene::new(&four()[..2], rate).await;
++        s.bind(0, true).await;
++        s.bind(1, true).await;
++        let mut out = s.port(1).take_egress().unwrap();
++        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
++        let clock = source_clock(81, 8000, start, 100u64 << 32, live);
++        let mut last = None;
++        for (first, second) in [
++            ((1000, 0), (7000, 163)),
++            ((2000, 318), (6000, 481)),
++            ((3000, 640), (5000, 640)),
++            ((4000, 960), (8000, 1119)),
++        ] {
++            for (value, stamp) in [first, second] {
++                s.publish_clocked_ms(0, value, start.wrapping_add(stamp), 20, Some(clock.clone()));
++            }
++            for (value, stamp) in [first, second] {
++                s.mixer.tick();
++                let queued = out
++                    .try_recv()
++                    .unwrap_or_else(|_| panic!("the frame stamped {stamp} was lost"));
++                let frame = mixed_frame(queued).await;
++                heard_frame(&frame, value);
++                if let Some(last) = last.replace(frame.timestamp_rtp) {
++                    let step = frame.timestamp_rtp.wrapping_sub(last);
++                    assert!((155..=165).contains(&step), "output stamp moved by {step}");
++                }
++            }
++        }
++        s.mixer.tick();
++        assert!(out.try_recv().is_err(), "original audio was played twice");
++    }
++}
++
++#[tokio::test]
++async fn guarded_mixer_stamps_after_a_repeated_one_stay_a_frame_apart() {
++    for rate in [8000, 48000] {
++        let s = Scene::new(&four()[..2], rate).await;
++        s.bind(0, true).await;
++        s.bind(1, true).await;
++        let mut out = s.port(1).take_egress().unwrap();
++        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
++        let clock = source_clock(83, 8000, 0, 100u64 << 32, live);
++        // The sender repeats 0, goes on normally, then leaves 60ms out.
++        let mut stamps = Vec::new();
++        for (value, stamp) in [
++            (1000, 0),
++            (7000, 0),
++            (2000, 163),
++            (6000, 322),
++            (3000, 963),
++            (5000, 1123),
++        ] {
++            s.publish_clocked_ms(0, value, stamp, 20, Some(clock.clone()));
++            s.mixer.tick();
++            let frame = mixed_frame(out.try_recv().unwrap()).await;
++            heard_frame(&frame, value);
++            stamps.push(frame.timestamp_rtp);
++        }
++        let steps: Vec<_> = stamps.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
++        // The gap also takes back the 20ms by which the repeat had run ahead.
++        assert_eq!(steps, [160, 160, 160, 483, 160]);
++    }
++}
++
++#[tokio::test]
++async fn guarded_mixer_uneven_stamps_after_a_real_gap_keep_the_gap() {
++    let s = Scene::new(&four()[..2], 8000).await;
++    s.bind(0, true).await;
++    s.bind(1, true).await;
++    let mut out = s.port(1).take_egress().unwrap();
++    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
++    let clock = source_clock(82, 8000, 0, 100u64 << 32, live);
++    // Three frames are missing, and the next stamp is three samples late.
++    s.publish_clocked_ms(0, 1000, 0, 20, Some(clock.clone()));
++    s.publish_clocked_ms(0, 7000, 643, 20, Some(clock.clone()));
++    s.mixer.tick();
++    let first = mixed_frame(out.try_recv().unwrap()).await;
++    heard_frame(&first, 1000);
++    s.mixer.tick();
++    let second = mixed_frame(out.try_recv().unwrap()).await;
++    heard_frame(&second, 7000);
++    assert_eq!(second.timestamp_rtp.wrapping_sub(first.timestamp_rtp), 643);
++
++    // A jump beyond the 200ms budget, or back by more than one frame, is a new
++    // programme: the newest input wins.
++    for stamp in [643 + 480 + 1601, 643] {
++        s.publish_clocked_ms(0, 2000, 643 + 160, 20, Some(clock.clone()));
++        s.mixer.tick();
++        while out.try_recv().is_ok() {}
++        s.publish_clocked_ms(0, 3000, 643 + 320, 20, Some(clock.clone()));
++        s.publish_clocked_ms(0, 7000, stamp, 20, Some(clock.clone()));
++        s.mixer.tick();
++        heard(out.try_recv().unwrap(), 7000).await;
++        s.mixer.tick();
++        assert!(out.try_recv().is_err());
++    }
++}
++
+ #[tokio::test]
+ async fn guarded_mixer_contiguous_pcm_is_bounded_and_expired_original_samples_do_not_play() {
+     let s = Scene::new(&four()[..2], 8000).await;
+@@ -1122,6 +1226,18 @@ fn source_clock(
+ fn ntp_ms(base: u64, milliseconds: u64) -> u64 {
+     base.wrapping_add(((u128::from(milliseconds) << 32) / 1000) as u64)
+ }
++fn heard_frame(frame: &MediaFrame, expected: i16) {
++    let mut decoder =
++        rvoip_media_core::codec::factory::CodecFactory::create_codec(0, Some(8000), Some(1))
++            .unwrap();
++    let samples = decoder.decode(&frame.payload).unwrap().samples;
++    assert_eq!(samples.len(), 160);
++    assert!(
++        (i32::from(samples[80]) - i32::from(expected)).abs() < 350,
++        "expected {expected}, got {}",
++        samples[80]
++    );
++}
+ async fn mixed_frame(queue: QueuedMedia) -> MediaFrame {
+     let result = Arc::new(std::sync::Mutex::new(None));
+     let output = result.clone();

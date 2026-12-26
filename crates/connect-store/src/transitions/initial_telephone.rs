@@ -112,6 +112,12 @@ impl InitialTelephoneSource {
     pub fn is_private_candidate(&self) -> bool {
         matches!(self.parent, InitialTelephoneParent::Consultation { .. })
     }
+    /// Whether the invitation that called this phone named this very member.
+    pub(crate) fn invited(&self, member: &MemberView) -> bool {
+        use crate::peer_authority::appearance;
+        appearance(&self.caller, member)
+            || self.audience.iter().any(|peer| appearance(peer, member))
+    }
 }
 #[derive(Clone)]
 pub struct InitialTelephoneOrigin {
@@ -124,6 +130,7 @@ pub struct InitialTelephoneOrigin {
     source: InitialTelephoneSource,
     policy: InitialTelephonePolicy,
     expires_at: i64,
+    ring_limit: u32,
 }
 /// Once-only allocation custody, not a signaling or media grant.
 pub struct InitialTelephoneAttempt {
@@ -170,6 +177,11 @@ impl InitialTelephoneOrigin {
     }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
+    }
+    /// The seconds that this call's first INVITE states in `Expires`. The number
+    /// is fixed here, before anything is allocated or sent.
+    pub fn ring_limit(&self) -> u32 {
+        self.ring_limit
     }
     fn lifetime(&self, store: &Store) -> Result<()> {
         let owner = store.require_runtime_owner()?;
@@ -532,6 +544,7 @@ impl Store {
                 source: saved.start.source.clone(),
                 policy,
                 expires_at: saved.start.expires,
+                ring_limit: crate::ringing::ring_limit_until(saved.start.expires),
             });
         }
         let record = if let Some(row) = rows::find(&tx, &tenant, &actor.identity_id, &operation)? {
@@ -562,6 +575,7 @@ impl Store {
             let record = format!("opr_{}", uuid::Uuid::new_v4());
             let connection = format!("conn_{}", uuid::Uuid::new_v4());
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
+            let ring_limit = crate::ringing::ring_limit_until(expires);
             self.require_unclaimed_name(&tx, &connection)?;
             if crate::runtime_membership::topology::attempts::installed(&tx) {
                 use crate::transitions::private_execution::sip::{Action, Start};
@@ -594,6 +608,7 @@ impl Store {
                     source,
                     policy,
                     expires_at: expires,
+                    ring_limit,
                 });
             }
             tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')",params![connection,request.session_id,target,source.target.membership_epoch,source.target.identity_id,tenant,policy.endpoint_id]).map_err(|_|Error::storage())?;
@@ -627,6 +642,7 @@ impl Store {
         }
         let row = rows::by_record(&tx, &record)?;
         let owner = self.require_runtime_owner()?;
+        let expires_at = row.record.expires_at.ok_or_else(Error::storage)?;
         let origin = InitialTelephoneOrigin {
             owner: Arc::downgrade(&owner),
             runtime: self.runtime_epoch().into(),
@@ -636,7 +652,8 @@ impl Store {
             connection: row.record.connection_id.ok_or_else(Error::storage)?,
             source: serde_json::from_str(&original_source).map_err(|_| Error::storage())?,
             policy: serde_json::from_str(&original_policy).map_err(|_| Error::storage())?,
-            expires_at: row.record.expires_at.ok_or_else(Error::storage)?,
+            expires_at,
+            ring_limit: crate::ringing::ring_limit_until(expires_at),
         };
         actor_from_connection(&tx, credential)?;
         tx.commit().map_err(|_| Error::storage())?;

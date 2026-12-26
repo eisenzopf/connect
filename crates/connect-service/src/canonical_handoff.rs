@@ -1,5 +1,6 @@
 //! Owned native handoff: actual opaque Core plan, one attempt and captured facts.
 mod managed_final;
+mod parties;
 use crate::{
     authentication::canonical_principal,
     canonical_consultation::{descriptor, retry_metadata, store_call, MovementWait},
@@ -306,6 +307,8 @@ impl Runtime {
                         | "invalid-request"
                         | "forbidden"
                         | "conflict"
+                        | "telephone-agent-unsupported"
+                        | "telephone-audience-unsupported"
                 ) {
                     let recorded = retry_metadata(&runtime.media.store, &runtime.stop, || {
                         let store = runtime.media.store.clone();
@@ -362,12 +365,19 @@ impl Runtime {
                 .scene_origins(&command.session_id)
                 .map_err(denied)?
         };
+        let phones = if session_owner.is_some() {
+            Vec::new()
+        } else {
+            self.media
+                .scene_sip_origins(&command.session_id)
+                .map_err(denied)?
+        };
         let store = &self.media.store;
         let initial_read = || {
             if let Some(owner) = session_owner {
                 return owner.planning_read(store, origin, &sources, wait);
             }
-            store.native_handoff_planning_read(origin, &sources, wait)
+            store.native_handoff_planning_read(origin, &sources, &phones, wait)
         };
         let read = preflight_read(record, "initial-scene-read", initial_read())?;
         let actor = read.caller().actor.identity_id.clone();
@@ -380,9 +390,16 @@ impl Runtime {
             .iter()
             .find(|s| Some(s.connection_id()) == ctx.target_connection_id.as_deref())
             .ok_or_else(Error::forbidden)?;
+        // Only the caller may be on a phone. The two agents are on devices.
         let remote = sources
             .iter()
-            .find(|s| s.connection_id() == ctx.retained_connection_id)
+            .map(|s| (s.connection_id(), s.runtime_connection_id()))
+            .chain(
+                phones
+                    .iter()
+                    .map(|p| (p.connection_id(), p.runtime_connection_id())),
+            )
+            .find_map(|(id, runtime)| (id == ctx.retained_connection_id).then_some(runtime))
             .ok_or_else(Error::forbidden)?;
         let desired = read
             .media(source.connection_id(), None)
@@ -406,7 +423,8 @@ impl Runtime {
         let previous = if previous.is_some() {
             previous
         } else {
-            self.handoffs
+            let last = self
+                .handoffs
                 .lock()
                 .map_err(|_| Error::storage())?
                 .values()
@@ -417,13 +435,31 @@ impl Runtime {
                         ))
                 })
                 .max_by_key(|a| a.audience_revision)
-                .map(|a| a.handle.audience().clone())
+                .map(|a| {
+                    (
+                        a.receipt.record_id().to_owned(),
+                        a.handle.audience().clone(),
+                    )
+                });
+            // A private consultation that returned left no closed audience in
+            // place of the one that this handoff had issued.
+            match last {
+                Some((handoff, audience))
+                    if !store.native_handoff_audience_replaced(
+                        &handoff,
+                        &ctx.retained_connection_id,
+                    )? =>
+                {
+                    Some(audience)
+                }
+                _ => None,
+            }
         };
         let request = AudioHandoffRequest {
             operation_id: record.to_owned(),
             expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
             old: ConnectionId::from_string(source.runtime_connection_id().to_owned()),
-            retained: ConnectionId::from_string(remote.runtime_connection_id().to_owned()),
+            retained: ConnectionId::from_string(remote.to_owned()),
             admitted: ConnectionId::from_string(incoming.runtime_connection_id().to_owned()),
             old_disposition: if ctx.outgoing == OutgoingDisposition::Observe {
                 OldHandoffDisposition::Observer
@@ -681,15 +717,25 @@ impl Runtime {
             .private_connections
             .clone();
         let request = plan.media().request();
+        // The plan moves into the switch. A phone has no confirmation of its
+        // own, so its receiver is compared with the revision planned here.
+        let kept_revision = plan
+            .media()
+            .audience()
+            .expected_receiver_revisions()
+            .get(&request.retained)
+            .copied();
         let followed_pair = (
             request.old.as_str().to_owned(),
             request.admitted.as_str().to_owned(),
         );
         // Connections are projected under their principal's tenant.
         let followed_tenant = principal.tenant.clone();
-        // Retain the selected physical candidate's completion notice even if
-        // its custodian removes it from the registry before settlement.
-        let candidate = self.media.entry(&request.admitted).map_err(denied)?;
+        let parties = Arc::new(parties::Parties::capture(
+            self,
+            [&request.admitted, &request.old, &request.retained],
+            read.keeps_phone(),
+        )?);
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
         *stage = HandoffStage::Prepare;
@@ -735,7 +781,6 @@ impl Runtime {
         )?;
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
-        let candidate_lifetime = Some(candidate.physical_retirement.clone());
         let execution = permit
             .run(lease.clone(), until, |lease, until| {
                 self.commit_prepared_handoff(
@@ -745,25 +790,18 @@ impl Runtime {
                     lease,
                     until,
                     pin,
-                    candidate_lifetime,
+                    parties.clone(),
                     owner_shadow.clone(),
                 )
             })
             .await;
         let (physical, result_capacity) = match execution {
             Err(error) => {
-                if lease.session_owner_reservation().is_some() {
-                    let id = ConnectionId::from_string(
-                        candidate.origin.runtime_connection_id().to_owned(),
-                    );
-                    if !self.stop.is_cancelled()
-                        && error.code != "reconciliation-required"
-                        && (candidate.physical_retirement.peer_ended()
-                            || !self.native_connection_live(&id))
-                    {
-                        self.settle_lost_handoff_candidate(lease, &candidate)
-                            .await?;
-                    }
+                if lease.session_owner_reservation().is_some()
+                    && !self.stop.is_cancelled()
+                    && error.code != "reconciliation-required"
+                {
+                    self.settle_withdrawn_handoff(lease, &parties).await?;
                 }
                 return Err(error);
             }
@@ -844,6 +882,14 @@ impl Runtime {
                     }
                     held_record = Some(shadow.hold_for_record(record.as_str()));
                 }
+                if let Some(consultation) = &context.consultation_record_id {
+                    let id = crate::canonical_consultation::live::original(&record)?;
+                    self.tell_session(
+                        &command.session_id,
+                        consultation,
+                        connect_session_runtime::ConsultationReport::HandoffPublished(id),
+                    );
+                }
                 (attempt, outcome, handle, observed, cleanup)
             }
         };
@@ -867,13 +913,20 @@ impl Runtime {
         )?);
         let mut carry_failed = cleanup.is_err();
         for id in handle.audience().commit().connections() {
-            if !outcome.retiring.contains(id)
-                && self
-                    .observe_native_audio_audience_commit(id, handle.audience().commit())
-                    .is_err()
-            {
-                carry_failed = true;
+            if outcome.retiring.contains(id) {
+                continue;
             }
+            let commit = handle.audience().commit();
+            carry_failed |= match self
+                .media
+                .observe_phone_handoff_commit(id, commit, kept_revision)
+            {
+                Ok(Some(())) => false,
+                Ok(None) => self
+                    .observe_native_audio_audience_commit(id, commit)
+                    .is_err(),
+                Err(_) => true,
+            };
         }
         self.handoffs.lock().map_err(|_| Error::storage())?.insert(
             record,
@@ -950,21 +1003,22 @@ impl Runtime {
             scope,
         )
     }
-    async fn settle_lost_handoff_candidate(
+    /// End a reserved handoff whose switch can never be made.
+    async fn settle_withdrawn_handoff(
         &self,
         lease: Arc<connect_store::NativeHandoffLease>,
-        candidate: &crate::canonical_media::Connection,
+        parties: &parties::Parties,
     ) -> Result<()> {
         // Subscribe before reading the journal. The exact custodian signals
-        // only after the candidate's retirement commits. An early signal is
+        // only after a party's retirement commits. An early signal is
         // retained. No authority reader, physical permit or SQL unit is held.
-        let completion = candidate.physical_retirement.notice();
+        let completion = parties.pending_retirement(self);
         let settle = || {
             retry_metadata(&self.media.store, &self.stop, || {
                 let store = self.media.store.clone();
                 let lease = lease.clone();
-                handoff_store_call("settle_retired_candidate", move || {
-                    store.refuse_retired_native_handoff_candidate(&lease)
+                handoff_store_call("settle_withdrawn", move || {
+                    store.refuse_withdrawn_native_handoff(&lease)
                 })
             })
         };
@@ -977,8 +1031,8 @@ impl Runtime {
                 .saturating_sub(chrono::Utc::now().timestamp())
                 .max(0) as u64;
             tracing::debug!(target: "connect_service::canonical_handoff",
-                record = lease.record_id(), phase = "awaiting-candidate-retirement",
-                "Awaiting the physically lost candidate's durable disposition");
+                record = lease.record_id(), phase = "awaiting-party-retirement",
+                "Awaiting the disconnected party's durable disposition");
             tokio::select! {
                 biased;
                 _ = self.stop.cancelled() => return Ok(()),

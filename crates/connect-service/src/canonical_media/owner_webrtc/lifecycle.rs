@@ -196,7 +196,11 @@ impl Custody {
             deadline,
         }
     }
-    async fn lifetime(&self, runtime: &Runtime, driver: &dyn ReplacementAttempt) -> Option<End> {
+    async fn lifetime(
+        &self,
+        runtime: &Arc<Runtime>,
+        driver: &dyn ReplacementAttempt,
+    ) -> Option<End> {
         let terminal = async {
             tokio::select! { biased;
                 _=runtime.stop.cancelled()=>{},
@@ -216,13 +220,18 @@ impl Custody {
             )=>resolved?,
         };
         let endpoint = self.endpoint.upgrade()?;
-        runtime
-            .await_successor_end(&self.source.id, &entry, &endpoint, terminal)
-            .await
+        // The new browser is a physical connection of its own. Its first
+        // real audio is observed apart from the predecessor's.
+        tokio::select! { biased;
+            end = runtime.await_successor_end(&self.source.id, &entry, &endpoint, terminal) => end,
+            never = runtime.follow_rtc_flow(
+                &self.source.id, &entry.physical_retirement, &endpoint.lifetime
+            ) => match never {},
+        }
     }
     pub(in crate::canonical_media) async fn finish(
         self,
-        runtime: &Runtime,
+        runtime: &Arc<Runtime>,
         started: bool,
     ) -> Result<()> {
         let explicit = match &self.driver {

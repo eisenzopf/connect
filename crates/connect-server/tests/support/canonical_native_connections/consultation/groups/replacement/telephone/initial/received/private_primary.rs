@@ -16,6 +16,7 @@ async fn production_initial_sip_primary_private_consultation_routes_only_its_reg
 }
 pub(in super::super) async fn exercise(
     f: Fixture,
+    admission: &super::super::journal::Admission,
     peer: PeerSip,
     native: [Peer; 1],
     cid: &str,
@@ -30,20 +31,12 @@ pub(in super::super) async fn exercise(
         super::super::super::retained::RetainedCall::Initial,
     )
     .await;
-    f.server.shutdown().await.unwrap();
-    assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
     let db = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_answers WHERE retired_at IS NOT NULL",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
+    f.server.shutdown().await.unwrap();
+    assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+    assert!(admission.read(&db).unwrap().retired);
 }

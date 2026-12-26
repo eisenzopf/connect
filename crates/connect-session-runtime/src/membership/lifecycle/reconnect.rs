@@ -99,7 +99,13 @@ impl SessionMembership {
                 event_binding_matches_fact_binding: flow.event_binding_matches_fact_binding,
                 fact_target_authorized: flow.fact_target_authorized,
                 event_now: Some(session.owner_tick()),
-                fact_grace_deadline: Some(timer.at),
+                // `attach` refused every device that came after the deadline.
+                // One that came in time has until its own offer ends.
+                fact_grace_deadline: Some(
+                    session
+                        .device_offer_deadline(connection)
+                        .map_or(timer.at, |offer| offer.max(timer.at)),
+                ),
                 ..Default::default()
             };
             if grace(self.chart_engagement(), self.return_event(), &inputs)
@@ -168,35 +174,6 @@ impl SessionMembership {
         if grace(Engagement::Ending, Event::SessionJoined, &inputs) != Ok(GraceChange::RecordEnd) {
             return Err(Refusal::WrongState);
         }
-        Ok(self.record_own_end(session, original, "reconnect-grace-expired"))
-    }
-
-    /// The end that this server decided, with no participant as its author.
-    pub(super) fn record_own_end(
-        &mut self,
-        session: &mut Session,
-        original: &OriginalId,
-        reason: &str,
-    ) -> Decision {
-        let recipients = self.end_recipients();
-        let (ending, mut effects, releases) = self.finish(session, EndKind::Ended, reason);
-        self.advance(session, &mut effects);
-        let intent = self.intent(
-            original,
-            None,
-            Fact::SessionEnded {
-                by: None,
-                reason_code: 0,
-                recipients,
-                ending,
-            },
-        );
-        Decision {
-            revision: self.revision,
-            intent: Some(intent),
-            effects,
-            releases,
-            ..Default::default()
-        }
+        Ok(self.unrequested_end(session, original, "reconnect-grace-expired"))
     }
 }

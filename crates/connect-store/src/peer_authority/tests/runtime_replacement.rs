@@ -548,7 +548,12 @@ fn current_action_and_owner_retirement_apply_to_both_transports() {
 #[path = "runtime_replacement_target.rs"]
 mod target;
 
+mod lifecycle_reads;
 mod membership;
+
+mod publication_gap;
+
+mod publication_controls;
 
 mod replay;
 

@@ -164,13 +164,14 @@ impl Policy {
         id: &ConnectionId,
         invocation: &StreamInvocation,
     ) -> connect_protocol::Result<BTreeSet<ConnectionId>> {
-        let Plan::Subscriptions(plan) = &invocation.plan else {
-            return Err(connect_protocol::Error::forbidden());
-        };
+        let selection = invocation
+            .plan
+            .selection()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
         self.validate_subscription_sources(
             core,
             id,
-            plan.selection(),
+            selection,
             &SourcePreflight {
                 policy: self,
                 connection: &invocation.connection,

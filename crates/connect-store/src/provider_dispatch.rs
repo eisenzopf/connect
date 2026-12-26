@@ -263,6 +263,7 @@ impl Store {
             installed::stage(&tx, self, p, current.expires_at)?;
             tx.commit()?;
         } else {
+            crate::authority_facts::refuse_unowned_settlement(&tx)?;
             if tx
                 .execute(
                     "UPDATE provider_dispatch SET admitted=1 WHERE job_id=?1 AND admitted=0",
@@ -312,6 +313,7 @@ impl Store {
             installed::stage(&tx, self, j.next("cancelled")?, i64::MAX)?;
             return tx.commit();
         }
+        crate::authority_facts::refuse_unowned_settlement(&tx)?;
         let count=tx.execute("UPDATE provider_jobs SET state='cancelled' WHERE id=?1 AND state='sending' AND EXISTS(SELECT 1 FROM provider_dispatch d WHERE d.job_id=provider_jobs.id AND d.runtime_id=?2 AND d.claim_token=?3 AND d.admitted=0)",params![job.id,self.runtime_epoch(),job.claim_token]).map_err(|_|Error::storage())?;
         if count != 1 {
             return Err(Error::forbidden());
@@ -321,6 +323,8 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod restored_copy_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -386,6 +390,9 @@ impl Store {
                 }
                 selected.push(id);
             }
+        }
+        if !selected.is_empty() {
+            crate::authority_facts::refuse_unowned_settlement(&tx)?;
         }
         for id in &selected {
             let known_absent:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_dispatch d WHERE d.job_id=?1 AND d.state_identity=?2 AND d.admitted=0)",params![id,state],|r|r.get(0)).map_err(|_|Error::storage())?;

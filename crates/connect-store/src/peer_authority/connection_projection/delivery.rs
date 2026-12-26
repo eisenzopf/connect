@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 pub(super) struct Delivery {
     pub(super) memberships: Arc<[(String, u64)]>,
+    once_public: Arc<[(String, u64)]>,
     generation: crate::runtime_membership::Generation,
     credentials: crate::RuntimeCredentialWitness,
     controller: Option<crate::RuntimeCredentialWitness>,
@@ -32,6 +33,7 @@ impl Delivery {
         }
         Ok(Some(Self {
             memberships: plan.memberships.clone(),
+            once_public: plan.once_public.clone(),
             generation: plan.generation.clone(),
             credentials: plan.credentials.clone(),
             controller: plan.controller.clone(),
@@ -132,6 +134,22 @@ impl OfferAudience {
                 .is_some_and(|(id, epoch)| {
                     id == &member.participant_id && *epoch == member.membership_epoch
                 })
+    }
+
+    /// The same rule once a handoff made this private leg public: only those
+    /// whom an ordinary offer would have addressed when this one was made.
+    /// Whoever joined later sees neither.
+    pub(crate) fn addressed_once_public(
+        &self,
+        member: &connect_protocol::membership::MemberView,
+    ) -> bool {
+        member.active
+            && self.conversation == member.conversation_id
+            && self.delivery.as_ref().is_some_and(|delivery| {
+                delivery.once_public.iter().any(|(id, epoch)| {
+                    id == &member.participant_id && *epoch == member.membership_epoch
+                })
+            })
     }
 
     fn check<'a>(&'a self, record: &OperationRecord) -> Result<&'a Delivery> {

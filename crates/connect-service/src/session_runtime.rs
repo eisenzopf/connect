@@ -401,6 +401,10 @@ impl SessionRuntime {
         self.runtime.resolve(key)
     }
 
+    pub(crate) fn key(&self, slot: SlotRef) -> Result<SessionKey, RuntimeError> {
+        self.runtime.key(slot)
+    }
+
     /// Project the already-authorized public revision and exact membership.
     /// Retain revocations if the participant has since lost its permit.
     fn project_admission(
@@ -487,9 +491,12 @@ impl SessionRuntime {
         let (((value, effects), release, joined), changed) =
             self.runtime
                 .turn_with_deadline(slot, self.now(), |session| {
-                    let outcome = f(session);
+                    let (value, mut effects) = f(session);
+                    // Whatever this turn changed, it may have taken away one
+                    // of the people of a private consultation.
+                    effects.extend(session.consultations_changed());
                     (
-                        outcome,
+                        (value, effects),
                         session.can_release() && !session.membership_holds_slot(),
                         session.awaiting_terminal_commit()
                             || (session.can_release() && session.membership_holds_slot()),

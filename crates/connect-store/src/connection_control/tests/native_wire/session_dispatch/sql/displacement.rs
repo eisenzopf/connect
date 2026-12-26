@@ -89,7 +89,8 @@ async fn signed_controls_keep_their_origin_after_unrelated_credential_reads_and_
         "Unrelated positive credential loads={} Store={pressure:?}",
         credentials.len()
     );
-    assert!(pressure.select >= 8192);
+    // Credential reads are answered by the in-memory owner.
+    assert_eq!(pressure.statements, 0);
     assert_eq!(check("after displacement"), 0);
     assert_eq!(check("again warm"), 0);
     store

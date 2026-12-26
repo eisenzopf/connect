@@ -1,6 +1,7 @@
 //! Administrator-owned callback policy. This contains references, never secrets.
 use super::*;
 mod runtime;
+pub(crate) use runtime::{ProjectionPurpose, TelephoneRoute};
 pub use runtime::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,
     TelephoneMediaOrigin, TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,
@@ -139,4 +140,30 @@ pub(super) fn route(
         "route_owner_id":ctx.target_route_owner_id,"route_reference":policy.route_reference,
         "destination":format!("sip:{address}@{}",policy.sip_authority),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TelephoneReplacementPolicy;
+
+    /// Loading a phone route runs this check, before anyone can be dialled.
+    #[test]
+    fn a_phone_route_needs_one_to_sixteen_dialable_confirmation_digits() {
+        let valid = |digits: &str| {
+            TelephoneReplacementPolicy {
+                route_reference: "carrier".into(),
+                sip_authority: "carrier.example:5060".into(),
+                confirmation_digits: digits.into(),
+                timeout_seconds: 30,
+            }
+            .validate()
+            .is_ok()
+        };
+        for digits in ["1", "42#", "0123456789*#1234"] {
+            assert!(valid(digits), "{digits}");
+        }
+        for digits in ["", "01234567890123456", "invalid", "4 2", "+1"] {
+            assert!(!valid(digits), "{digits}");
+        }
+    }
 }
