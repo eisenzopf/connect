@@ -1,0 +1,73 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+index 5316967..38a2eec 100644
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+@@ -36,6 +36,7 @@ pub(super) struct Context {
+     claimed: AtomicBool,
+     lifetime: OnceLock<CancellationToken>,
+     route: OnceLock<Weak<SipOutboundRoute>>,
++    cleanup: OnceLock<watch::Receiver<Option<bool>>>,
+     signals: mpsc::Sender<SipDeviceReplacementSignal>,
+     receiver: StdMutex<Option<mpsc::Receiver<SipDeviceReplacementSignal>>>,
+     conversation: OnceLock<rvoip_core::ids::ConversationId>,
+@@ -94,6 +95,23 @@ impl fmt::Debug for SipDeviceReplacementContext {
+     }
+ }
+ impl SipDeviceReplacementContext {
++    /// Wait for the actual cleanup of this dial. True only if it succeeded and
++    /// the adapter holds nothing of it any more. The adapter forgets a dial
++    /// that the peer refused, so this outlives the route.
++    pub async fn confirmed_local_absence(&self) -> bool {
++        let Some(mut cleanup) = self.inner.cleanup.get().cloned() else {
++            return false;
++        };
++        let succeeded = cleanup
++            .wait_for(Option::is_some)
++            .await
++            .is_ok_and(|result| *result == Some(true));
++        succeeded
++            && self.inner.adapter.upgrade().is_some_and(|adapter| {
++                !adapter.is_connection_live(&self.inner.pending.intent().replacement)
++            })
++    }
++
+     /// A revocation check on this exact admitted outbound route. This
+     /// cannot grant a send, establish media or attest successful cleanup.
+     pub fn route_attached(&self, connection: &ConnectionId, generation: u64) -> bool {
+@@ -373,6 +391,7 @@ impl SipAdapter {
+                 claimed: AtomicBool::new(false),
+                 lifetime: OnceLock::new(),
+                 route: OnceLock::new(),
++                cleanup: OnceLock::new(),
+                 signals,
+                 receiver: StdMutex::new(Some(receiver)),
+                 conversation: OnceLock::new(),
+@@ -457,6 +476,7 @@ impl SipAdapter {
+             .route
+             .set(Arc::downgrade(&route))
+             .map_err(|_| RvoipError::InvalidState("SIP replacement route already captured"))?;
++        let _ = context.cleanup.set(route.cleanup.subscribe());
+         Ok(DeviceReplacementAdapterRoute {
+             principal: context.principal.clone(),
+             handle: ConnectionHandle::new(Connection {
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+index 0418246..f1f9022 100644
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+@@ -51,6 +51,7 @@ fn local_route() -> (SipDeviceReplacementContext, Arc<SipOutboundRoute>) {
+         claimed: AtomicBool::new(true),
+         lifetime: OnceLock::new(),
+         route: OnceLock::new(),
++        cleanup: OnceLock::new(),
+         signals,
+         receiver: StdMutex::new(Some(receiver)),
+         conversation: OnceLock::new(),
+@@ -151,7 +152,7 @@ impl Fixture {
+         let handle=coordinator.helpers.state_machine.store.create_session(session,crate::state_table::Role::UAC,false).await.unwrap().lifecycle_handle.unwrap();
+         assert_eq!(adapter.promote_outbound_route_if_admitted(&route),Some(handle));
+         let(signals,receiver)=mpsc::channel(SIP_OUTBOUND_EVENT_STAGE_CAPACITY);
+-        let context=SipDeviceReplacementContext {inner:Arc::new(Context {adapter:Arc::downgrade(&adapter),core:Weak::new(),preparation:Weak::new(),pending,endpoint,principal,originate:Arc::new(SipOriginateContext::default()),claimed:AtomicBool::new(true),lifetime:OnceLock::new(),route:OnceLock::new(),signals,receiver:StdMutex::new(Some(receiver)),conversation:OnceLock::new(),media_started:AtomicBool::new(false),media:OnceLock::new()})};
++        let context=SipDeviceReplacementContext {inner:Arc::new(Context {adapter:Arc::downgrade(&adapter),core:Weak::new(),preparation:Weak::new(),pending,endpoint,principal,originate:Arc::new(SipOriginateContext::default()),claimed:AtomicBool::new(true),lifetime:OnceLock::new(),route:OnceLock::new(),cleanup:OnceLock::new(),signals,receiver:StdMutex::new(Some(receiver)),conversation:OnceLock::new(),media_started:AtomicBool::new(false),media:OnceLock::new()})};
+         context.inner.lifetime.set(CancellationToken::new()).unwrap();context.inner.route.set(Arc::downgrade(&route)).unwrap();
+         assert!(route.replacement.set(context.inner.clone()).is_ok());
+         let record=format!("new-cut-{name}");let scope=SipManagedRouteScope::new((&record,"same-attempt","same-effect"),id,generation,SipManagedRouteRole::ReplacementTarget).unwrap();

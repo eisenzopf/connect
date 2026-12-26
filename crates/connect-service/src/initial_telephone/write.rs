@@ -90,7 +90,8 @@ impl InviteAuthority {
                 _=self.cancel.cancelled()=>Err(denied()),
                 _=runtime.stop.cancelled()=>Err(denied()),
                 _=tokio::time::sleep_until(until)=>Err(denied()),
-                result=std::future::poll_fn(|cx|if read.current(){io.as_mut().poll(cx)}else{std::task::Poll::Ready(Err(denied()))})=>result,
+                // Right after a standstill the timer above has not fired yet.
+                result=std::future::poll_fn(|cx|if read.current()&&tokio::time::Instant::now()<self.deadline{io.as_mut().poll(cx)}else{std::task::Poll::Ready(Err(denied()))})=>result,
             }
         })
     }

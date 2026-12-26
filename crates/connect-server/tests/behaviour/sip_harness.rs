@@ -26,7 +26,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{net::UdpSocket, time::Instant};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UdpSocket,
+    time::Instant,
+};
 
 pub const PHONE_NUMBER: &str = "+14155550123";
 pub const ROUTE_REFERENCE: &str = "behaviour_phone_route";
@@ -42,6 +46,9 @@ struct Dialog {
     call_id: String,
 }
 
+/// The `Min-SE` in a carrier's 422, in seconds.
+pub const CARRIER_MINIMUM: u32 = 3600;
+
 /// What the carrier does while a call is running.
 #[derive(Clone, Copy)]
 pub struct Carrier {
@@ -49,10 +56,18 @@ pub struct Carrier {
     pub session_expires: Option<u32>,
     /// The carrier says that it refreshes the call itself.
     pub refreshes_itself: bool,
+    /// Its answer to a refresh of ours. 0 is no answer at all.
     pub update: u16,
     pub reinvite: u16,
     /// How many of our re-INVITEs get that answer; the rest get a 200.
     pub refusals: usize,
+    /// How many dials it refuses with 422, because it wants a session time of
+    /// at least [`CARRIER_MINIMUM`].
+    pub too_small: usize,
+    /// It answers every dial with this status, when set.
+    pub declines: Option<u16>,
+    /// How often we ask it about a call without a session time, in seconds.
+    pub asked_every: u32,
     /// Its Contact is another address than the one we dialled.
     pub contact_at: Option<&'static str>,
     /// Its SDP names an audio address on another machine.
@@ -68,6 +83,9 @@ impl Default for Carrier {
             update: 200,
             reinvite: 200,
             refusals: usize::MAX,
+            too_small: 0,
+            declines: None,
+            asked_every: 900,
             contact_at: None,
             audio_at: None,
             networks: &[],
@@ -94,10 +112,13 @@ pub struct Phone {
     elsewhere: Arc<UdpSocket>,
     /// The media direction in each INVITE of the server.
     pub offered: Arc<Mutex<Vec<String>>>,
+    /// `Session-Expires`, `Min-SE` and `Supported` of each INVITE of the server.
+    pub timers: Arc<Mutex<Vec<[Option<String>; 3]>>>,
     /// Final statuses we gave to the server's own refreshes, in order.
     pub refreshed: Arc<Mutex<Vec<(Method, u16)>>>,
     answer: Arc<AtomicBool>,
     session_expires: u32,
+    asked_every: u32,
     cseq: AtomicU32,
     rtp_sequence: AtomicU16,
     clock: Instant,
@@ -135,6 +156,7 @@ impl Phone {
         let refresh_ports = Arc::new(Mutex::new(Vec::new()));
         let refreshed = Arc::new(Mutex::new(Vec::new()));
         let offered = Arc::new(Mutex::new(Vec::new()));
+        let timers = Arc::new(Mutex::new(Vec::new()));
         let strayed = Arc::new(Mutex::new(Vec::new()));
         let answer = Arc::new(AtomicBool::new(answer));
         let answered = Arc::new(tokio::sync::Notify::new());
@@ -142,6 +164,7 @@ impl Phone {
             let answered = answered.clone();
             let refreshed = refreshed.clone();
             let offered = offered.clone();
+            let timers = timers.clone();
             let strayed = strayed.clone();
             let elsewhere = elsewhere.clone();
             let main = socket.clone();
@@ -161,6 +184,7 @@ impl Phone {
                 let mut data = [0; 16384];
                 let mut other = [0; 16384];
                 let mut original = None;
+                let mut too_small = carrier.too_small;
                 loop {
                     // The carrier's Contact may be another address of its own.
                     let (wire, received) = tokio::select! {
@@ -210,6 +234,14 @@ impl Phone {
                             .find(|direction| sdp.contains(&format!("a={direction}")))
                             .unwrap_or("none");
                         offered.lock().unwrap().push(direction.into());
+                        timers.lock().unwrap().push(
+                            [
+                                HeaderName::SessionExpires,
+                                HeaderName::MinSE,
+                                HeaderName::Supported,
+                            ]
+                            .map(|name| request.raw_header_value(&name)),
+                        );
                     }
                     let running = request.to().and_then(|to| to.tag()).is_some();
                     let refusal = match request.method() {
@@ -229,8 +261,41 @@ impl Phone {
                         }
                         _ => None,
                     };
+                    if request.method() == Method::Invite && !running && too_small > 0 {
+                        too_small -= 1;
+                        invites
+                            .lock()
+                            .unwrap()
+                            .push(request.call_id().unwrap().value());
+                        let mut response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
+                            &request,
+                            StatusCode::from_u16(422).unwrap(),
+                        );
+                        response.headers.push(rvoip_sip_core::TypedHeader::MinSE(
+                            rvoip_sip_core::types::min_se::MinSE::new(CARRIER_MINIMUM),
+                        ));
+                        let _ = wire
+                            .send_to(&Message::Response(response).to_bytes(), from)
+                            .await;
+                        continue;
+                    }
+                    if let (Method::Invite, false, Some(status)) =
+                        (request.method(), running, carrier.declines)
+                    {
+                        let response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
+                            &request,
+                            StatusCode::from_u16(status).unwrap(),
+                        );
+                        let _ = wire
+                            .send_to(&Message::Response(response).to_bytes(), from)
+                            .await;
+                        continue;
+                    }
                     if let Some(status) = refusal {
                         refreshed.lock().unwrap().push((request.method(), status));
+                        if status == 0 {
+                            continue;
+                        }
                         if status != 200 {
                             if request.method() == Method::Invite {
                                 invites
@@ -365,11 +430,13 @@ impl Phone {
             refresh_ports,
             refreshed,
             offered,
+            timers,
             strayed,
             elsewhere,
             answer,
             answered,
             session_expires: carrier.session_expires.unwrap_or(1800),
+            asked_every: carrier.asked_every,
             cseq: AtomicU32::new(2),
             rtp_sequence: AtomicU16::new(1),
             clock: Instant::now(),
@@ -593,6 +660,79 @@ impl Phone {
     }
 }
 
+/// A carrier that is reached over TCP, in front of a phone. Dropping it closes
+/// its connection and its port, as a carrier does that breaks down.
+pub struct Trunk {
+    pub address: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Trunk {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Trunk {
+    pub async fn to(phone: SocketAddr) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let wire = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let (mut received, mut data) = (Vec::new(), [0; 16384]);
+            loop {
+                let (mut read, mut write) = stream.split();
+                tokio::select! {
+                    n = read.read_buf(&mut received) => {
+                        if !matches!(n, Ok(1..)) {
+                            return;
+                        }
+                        while let Some(length) = framed(&received) {
+                            let message: Vec<_> = received.drain(..length).collect();
+                            let _ = wire.send_to(&message, phone).await;
+                        }
+                    }
+                    Ok((n, _)) = wire.recv_from(&mut data) => {
+                        // The phone knows only its own address over UDP.
+                        let message = String::from_utf8_lossy(&data[..n])
+                            .replace(
+                                &format!("<sip:phone@{phone}>"),
+                                &format!("<sip:phone@{address};transport=tcp>"),
+                            )
+                            .replace("SIP/2.0/UDP", "SIP/2.0/TCP");
+                        if write.write_all(message.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Self { address, task }
+    }
+    /// The route to it. Its account is never asked for.
+    pub fn outbound(&self) -> connect_server::config::SipOutboundConfig {
+        const PASSWORD: &str = "CONNECT_BEHAVIOUR_TRUNK_PASSWORD";
+        std::env::set_var(PASSWORD, "loopback-only");
+        connect_server::config::SipOutboundConfig {
+            registrar_uri: None,
+            proxy_uri: format!("sip:{};transport=tcp;lr", self.address),
+            identity_uri: "sip:connect@127.0.0.1".into(),
+            auth_username: "connect".into(),
+            auth_password_env: PASSWORD.into(),
+        }
+    }
+}
+
+/// The length of the first complete SIP message in a stream.
+fn framed(received: &[u8]) -> Option<usize> {
+    let head = received.windows(4).position(|end| end == b"\r\n\r\n")? + 4;
+    let body = std::str::from_utf8(&received[..head])
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length:"))
+        .map_or(0, |length| length.trim().parse().unwrap());
+    (received.len() >= head + body).then_some(head + body)
+}
+
 /// How a carrier refreshes a call that is still up.
 #[derive(Clone, Copy, Debug)]
 pub enum Refresh {
@@ -678,12 +818,43 @@ pub async fn configure_phone(host: &mut Host, phone: Phone) -> PhoneRoute {
     configure_phone_as(host, phone, Scope::operator()).await
 }
 
+/// As above, for a phone that is reached through a carrier over TCP.
+pub async fn configure_phone_behind(host: &mut Host, phone: Phone, trunk: &Trunk) -> PhoneRoute {
+    let owner = host.owner.identity_id.clone();
+    let (endpoint, route_key) = provision_phone(host, &owner, Scope::operator());
+    let route = replacement_route(&route_key.id, trunk.address);
+    let outbound = Some(trunk.outbound());
+    let sip_bind = load_telephone(
+        host,
+        vec![route],
+        vec![],
+        outbound,
+        phone.networks,
+        phone.asked_every,
+    )
+    .await;
+    PhoneRoute {
+        phone,
+        endpoint,
+        route_token: route_key.token,
+        sip_bind,
+    }
+}
+
 /// As above, with the exact permissions of the route's own account.
 pub async fn configure_phone_as(host: &mut Host, phone: Phone, account: Scope) -> PhoneRoute {
     let owner = host.owner.identity_id.clone();
     let (endpoint, route_key) = provision_phone(host, &owner, account);
     let route = replacement_route(&route_key.id, phone.address);
-    let sip_bind = load_telephone(host, vec![route], vec![], None, phone.networks).await;
+    let sip_bind = load_telephone(
+        host,
+        vec![route],
+        vec![],
+        None,
+        phone.networks,
+        phone.asked_every,
+    )
+    .await;
     PhoneRoute {
         phone,
         endpoint,
@@ -775,6 +946,7 @@ pub async fn load_telephone(
     initial: Vec<InitialTelephonePolicy>,
     outbound: Option<connect_server::config::SipOutboundConfig>,
     networks: &[&str],
+    session_check_seconds: u32,
 ) -> SocketAddr {
     let sip_bind = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
@@ -801,6 +973,8 @@ pub async fn load_telephone(
         bind: sip_bind,
         media_port_start: base,
         media_port_end: base + 63,
+        session_interval_seconds: 1800,
+        session_check_seconds,
         outbound,
         initial,
         routes,

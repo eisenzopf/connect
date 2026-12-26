@@ -30,6 +30,14 @@ pub struct CanonicalTelephoneConfig {
     pub media_public_ip: Option<IpAddr>,
     pub media_port_start: u16,
     pub media_port_end: u16,
+    /// SIP session interval (RFC 4028) that each dial offers. A carrier that
+    /// agrees is asked at half of it whether the call still exists. 0 offers none.
+    #[serde(default = "default_session_interval_seconds")]
+    pub session_interval_seconds: u32,
+    /// How often to ask a carrier that agreed to no session interval whether
+    /// it still has the call. 0 never asks.
+    #[serde(default = "default_session_check_seconds")]
+    pub session_check_seconds: u32,
     #[serde(default)]
     pub outbound: Option<crate::config::SipOutboundConfig>,
     #[serde(default)]
@@ -41,6 +49,29 @@ pub struct CanonicalTelephoneConfig {
     /// isn't listed here may use only the dialled address.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub carrier_networks: BTreeMap<String, Vec<PeerNetwork>>,
+}
+/// The shortest interval that RFC 4028 (section 5) allows.
+const MIN_SESSION_INTERVAL_SECONDS: u32 = 90;
+/// The contract allows a question "about every 15 minutes", not much more.
+const MIN_SESSION_CHECK_SECONDS: u32 = 600;
+/// Server tests can't wait that long. The feature is never in a release.
+const SESSION_CHECK_FLOOR: u32 = if cfg!(feature = "test-support") {
+    MIN_SESSION_INTERVAL_SECONDS / 2
+} else {
+    MIN_SESSION_CHECK_SECONDS
+};
+/// RFC 4028 (section 4) advises against offering less than this.
+fn default_session_interval_seconds() -> u32 {
+    1800
+}
+/// The contract allows one question about every 15 minutes
+/// (connect-operations.md, "Asking a carrier about a phone call").
+fn default_session_check_seconds() -> u32 {
+    900
+}
+/// Each question offers twice this time as its own interval, of a day at most.
+fn session_check_allowed(seconds: u32, floor: u32) -> bool {
+    seconds == 0 || (floor..=43_200).contains(&seconds)
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +115,15 @@ impl CanonicalTelephoneConfig {
                 "Invalid SIP public RTP address or family"
             );
         }
+        anyhow::ensure!(
+            self.session_interval_seconds == 0
+                || (MIN_SESSION_INTERVAL_SECONDS..=86_400).contains(&self.session_interval_seconds),
+            "A SIP session interval is 0 for none, or 90 to 86400 seconds"
+        );
+        anyhow::ensure!(
+            session_check_allowed(self.session_check_seconds, SESSION_CHECK_FLOOR),
+            "A SIP session check is 0 for none, or every {SESSION_CHECK_FLOOR} to 43200 seconds"
+        );
         anyhow::ensure!(
             self.media_port_start >= 1024
                 && self.media_port_start <= self.media_port_end
@@ -170,6 +210,12 @@ impl CanonicalTelephoneConfig {
         );
         listener.media_port_start = self.media_port_start;
         listener.media_port_end = self.media_port_end;
+        // This listener only dials, so the timers never reach an incoming call.
+        listener.session_timer_secs =
+            (self.session_interval_seconds != 0).then_some(self.session_interval_seconds);
+        listener.session_timer_min_se = MIN_SESSION_INTERVAL_SECONDS;
+        listener.session_check_without_timer_secs =
+            (self.session_check_seconds != 0).then_some(self.session_check_seconds);
         listener.dialog_peers = Some(DialogPeerPolicy::default());
         if let Some(ip) = self.media_public_ip {
             let public = NativeNetworkProfile::canonical_address(SocketAddr::new(ip, 0));
@@ -185,6 +231,7 @@ pub(crate) struct TelephoneTransport {
     service: Weak<Service>,
     coordinator: Option<Arc<UnifiedCoordinator>>,
     registration: Option<crate::registration_monitor::Monitor>,
+    checks: Option<crate::session_checks::Monitor>,
 }
 impl TelephoneTransport {
     pub(crate) async fn start(
@@ -232,6 +279,10 @@ impl TelephoneTransport {
             service: Arc::downgrade(service),
             coordinator: Some(coordinator.clone()),
             registration: None,
+            checks: Some(crate::session_checks::Monitor::start(
+                coordinator.unchecked_calls(),
+                service.readiness.clone(),
+            )),
         };
         if let Some(outbound) = &config.outbound {
             if let Some(handle) =
@@ -294,6 +345,10 @@ impl TelephoneTransport {
             Some(monitor) => monitor.shutdown().await,
             None => Ok(()),
         };
+        let checks = match self.checks.take() {
+            Some(monitor) => monitor.shutdown().await,
+            None => Ok(()),
+        };
         let signalling = match self.coordinator.take() {
             Some(coordinator) => coordinator
                 .shutdown_gracefully(Some(Duration::from_secs(5)))
@@ -302,12 +357,14 @@ impl TelephoneTransport {
             None => Ok(()),
         };
         registration?;
+        checks?;
         signalling
     }
 }
 impl Drop for TelephoneTransport {
     fn drop(&mut self) {
         self.registration.take();
+        self.checks.take();
         if let Some(coordinator) = self.coordinator.take() {
             let service = self.service.upgrade();
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -339,6 +396,8 @@ mod tests {
             media_public_ip: None,
             media_port_start: 20000,
             media_port_end: 20063,
+            session_interval_seconds: 1800,
+            session_check_seconds: 900,
             outbound: None,
             initial: Vec::new(),
             carrier_networks: BTreeMap::new(),
@@ -418,6 +477,58 @@ mod tests {
         assert_eq!(listener.local_uri, "sip:connect@127.0.0.1:5060");
         assert!(listener.sip_advertised_addr.is_none());
         assert!(listener.media_public_addr.is_none());
+    }
+    #[test]
+    fn session_interval_is_offered_by_default_and_can_be_turned_off() {
+        let mut stored = toml::Value::try_from(config()).unwrap();
+        stored
+            .as_table_mut()
+            .unwrap()
+            .retain(|name, _| !name.starts_with("session_"));
+        let mut config: CanonicalTelephoneConfig = stored.try_into().unwrap();
+        for (seconds, valid) in [
+            (1800, true),
+            (0, true),
+            (89, false),
+            (90, true),
+            (86_401, false),
+        ] {
+            if seconds != 1800 {
+                config.session_interval_seconds = seconds;
+            }
+            assert_eq!(
+                config.validate(NativeNetworkProfile::Local, 4).is_ok(),
+                valid,
+                "{seconds}"
+            );
+            if valid {
+                let listener = config.listener();
+                listener.validate().unwrap();
+                assert_eq!(
+                    listener.session_timer_secs,
+                    (seconds != 0).then_some(seconds)
+                );
+                assert_eq!(listener.session_check_without_timer_secs, Some(900));
+            }
+        }
+        for (seconds, valid) in [(0, true), (44, false), (45, true), (43_201, false)] {
+            config.session_interval_seconds = 1800;
+            config.session_check_seconds = seconds;
+            assert_eq!(
+                config.validate(NativeNetworkProfile::Local, 4).is_ok(),
+                valid,
+                "{seconds}"
+            );
+        }
+        for (seconds, allowed) in [(0, true), (599, false), (600, true), (900, true)] {
+            assert_eq!(
+                session_check_allowed(seconds, MIN_SESSION_CHECK_SECONDS),
+                allowed,
+                "{seconds}"
+            );
+        }
+        config.session_check_seconds = 0;
+        assert_eq!(config.listener().session_check_without_timer_secs, None);
     }
     #[test]
     fn media_range_requires_a_complete_adjacent_rtp_rtcp_pair() {

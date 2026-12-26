@@ -1,0 +1,585 @@
+diff --git a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+index 1555ee6..ee66b54 100644
+--- a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+@@ -4225,6 +4225,19 @@ impl DialogAdapter {
+         })
+     }
+ 
++    /// False only if our own write policy, not the network, kept the latest
++    /// re-INVITE of this call from being sent.
++    pub(crate) fn reinvite_write_permitted(&self, handle: &SessionRegistryHandle) -> bool {
++        let Some(dialog_id) = resolve_dialog_for_handle_exact(self.store.as_ref(), handle) else {
++            return true;
++        };
++        self.dialog_api
++            .dialog_manager()
++            .core()
++            .get_dialog(&dialog_id)
++            .map_or(true, |dialog| !dialog.invite_write_refused())
++    }
++
+     /// Prove that an authentication event owns the latest retained BYE
+     /// generation for this exact session. Stale or cross-session challenge
+     /// events must not be allowed to consume the immutable BYE retry stash.
+diff --git a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+index e0eb15c..5a423c8 100644
+--- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
++++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+@@ -5083,9 +5083,12 @@ impl SessionCrossCrateEventHandler {
+                     timer_generation: None,
+                     stalled,
+                 },
+-                // Also when our own write authority refused the request.
++                // Also when our own write policy refused the request.
+                 OutboundRequestOutcome::TransportFailure => {
+-                    SessionRefreshStateInput::ReinviteRefused(Refusal::Passing)
++                    SessionRefreshStateInput::ReinviteNotSent {
++                        timer_generation: None,
++                        permitted: self.dialog_adapter.reinvite_write_permitted(&handle),
++                    }
+                 }
+             })
+         } else {
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index 8c2a7e7..75ccd51 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -9123,6 +9123,15 @@ impl UnifiedCoordinator {
+             .setup_teardown_scheduler
+             .attach_session_store(&store);
+         let _ = coordinator.self_weak.set(Arc::downgrade(&coordinator));
++        let ending = Arc::downgrade(&coordinator);
++        coordinator
++            .helpers
++            .state_machine
++            .init_end_without_bye(Box::new(move |handle| {
++                if let Some(coordinator) = ending.upgrade() {
++                    coordinator.spawn_end_without_bye(handle);
++                }
++            }));
+         let mut construction_guard = CoordinatorConstructionGuard::new(Arc::clone(&coordinator));
+         let setup_teardown_scheduler = Arc::clone(&coordinator.setup_teardown_scheduler);
+         let setup_teardown_tasks = Arc::clone(&setup_teardown_scheduler.tasks);
+@@ -10648,6 +10657,33 @@ impl UnifiedCoordinator {
+             })
+     }
+ 
++    /// Report and release a call that is over although its BYE could not be
++    /// sent. Runs outside the state-machine lane that found it out.
++    fn spawn_end_without_bye(self: &Arc<Self>, handle: SessionRegistryHandle) -> bool {
++        let coordinator = Arc::clone(self);
++        self.setup_teardown_scheduler
++            .spawn_lifecycle_task(async move {
++                let state_machine = Arc::clone(&coordinator.helpers.state_machine);
++                if let Err(error) = commit_local_bye_lifecycle_exact(state_machine, &handle).await {
++                    tracing::debug!(
++                        session_id = %handle.session_id(),
++                        %error,
++                        "a call without a BYE had no regular end"
++                    );
++                }
++                if let Err(error) = coordinator
++                    .finalize_local_bye_exact(&handle, "Session expired")
++                    .await
++                {
++                    tracing::debug!(
++                        session_id = %handle.session_id(),
++                        %error,
++                        "a call without a BYE did not release local ownership"
++                    );
++                }
++            })
++    }
++
+     async fn finalize_local_terminal_exact(
+         &self,
+         handle: &SessionRegistryHandle,
+diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+index bc1b268..f04259d 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+@@ -1100,7 +1100,9 @@ pub(crate) enum SessionRefreshDeadlineKind {
+     ReinviteUnanswered,
+     /// Our side could not or may not send the request.
+     UpdateNotSent,
+-    ReinviteNotSent,
++    ReinviteNotSent {
++        permitted: bool,
++    },
+ }
+ 
+ /// One generation-qualified RFC 4028 deadline admitted only after the YAML
+@@ -4981,9 +4983,13 @@ pub(crate) async fn execute_action(
+                     debug!(%error, "session refresh was not sent");
+                     rollback_reinvite_with_media(session, media_adapter);
+                     session.pending_reinvite = None;
++                    let permitted = session
++                        .lifecycle_handle
++                        .as_ref()
++                        .is_none_or(|handle| dialog_adapter.reinvite_write_permitted(handle));
+                     return Ok(session_refresh_immediate_effect(
+                         session,
+-                        SessionRefreshDeadlineKind::ReinviteNotSent,
++                        SessionRefreshDeadlineKind::ReinviteNotSent { permitted },
+                     ));
+                 }
+                 Err(error) => {
+diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+index 1e2a1e0..3b87910 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -138,9 +138,10 @@ fn session_refresh_deadline_input(
+                 timer_generation: effect.generation,
+             }
+         }
+-        actions::SessionRefreshDeadlineKind::ReinviteNotSent => {
++        actions::SessionRefreshDeadlineKind::ReinviteNotSent { permitted } => {
+             SessionRefreshStateInput::ReinviteNotSent {
+-                timer_generation: effect.generation,
++                timer_generation: Some(effect.generation),
++                permitted,
+             }
+         }
+     }
+@@ -622,8 +623,11 @@ pub(crate) enum SessionRefreshStateInput {
+     /// Any other answer. It shows that the peer knows the call, so the call
+     /// goes on, and the peer is asked again later.
+     ReinviteRefused(Refusal),
++    /// Nobody was asked, so nothing shows that the peer still has the call.
++    /// `permitted: false` says that our own write policy held it back.
+     ReinviteNotSent {
+-        timer_generation: u64,
++        timer_generation: Option<u64>,
++        permitted: bool,
+     },
+     /// The peer did not refresh in time. We ask it ourselves before the call
+     /// may end.
+@@ -640,6 +644,8 @@ pub(crate) enum SessionRefreshStateInput {
+     },
+ }
+ 
++pub(crate) type EndWithoutBye = Box<dyn Fn(SessionRegistryHandle) + Send + Sync>;
++
+ /// How long a refused refresh is worth repeating. All repeats belong to one
+ /// session interval and stop with it.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -674,6 +680,18 @@ impl SessionRefreshStateInput {
+         } else {
+             self.on_time(session)
+         };
++        // Nobody was asked. A call that has an end keeps it. Without one this
++        // is a silence, or a lost connection would never end the call.
++        let input = match input {
++            Self::ReinviteNotSent {
++                timer_generation,
++                permitted: true,
++            } if session.session_refresh_deadline.is_none() => Self::ReinviteUnanswered {
++                timer_generation,
++                stalled: false,
++            },
++            other => other,
++        };
+         match input {
+             Self::ReinviteUnanswered { stalled: false, .. }
+                 if session.session_refresh_unanswered =>
+@@ -767,11 +785,10 @@ impl SessionRefreshStateInput {
+             Self::ReinviteSucceeded | Self::ReinviteFailed | Self::ReinviteRefused(_) => {
+                 session.session_refresh_phase == SessionRefreshPhase::ReinviteInFlight
+             }
+-            Self::ReinviteNotSent { timer_generation } => {
+-                *timer_generation == session.session_refresh_timer_generation
+-                    && session.session_refresh_phase == SessionRefreshPhase::ReinviteInFlight
++            Self::ReinviteNotSent {
++                timer_generation, ..
+             }
+-            Self::ReinviteUnanswered {
++            | Self::ReinviteUnanswered {
+                 timer_generation, ..
+             } => {
+                 timer_generation
+@@ -872,8 +889,8 @@ impl SessionRefreshStateInput {
+                     // Every answer is a sign of life.
+                     session.session_refresh_unanswered = false;
+                     session.session_refresh_stalls = 0;
++                    session.session_refresh_deadline = None;
+                 }
+-                session.session_refresh_deadline = None;
+                 session.session_refresh_retry_after = wait;
+                 session.session_refresh_second_at = Some(now + wait + gap);
+                 if let Some(minimum) = demanded {
+@@ -1345,6 +1362,8 @@ pub struct StateMachine {
+     /// that must retain the exact session generation. Public constructors keep
+     /// the legacy observational channel contract unchanged.
+     exact_api_event_publisher: OnceLock<crate::api::lifecycle::SessionEventPublisher>,
++    /// Ends a call locally whose BYE could not be sent.
++    end_without_bye: OnceLock<EndWithoutBye>,
+     /// Whether the default inbound INVITE path sends automatic 180 Ringing.
+     auto_180_ringing: bool,
+     // SimplePeer events now handled by SessionCrossCrateEventHandler
+@@ -2210,6 +2229,7 @@ impl StateMachine {
+             media_adapter,
+             event_tx: None, // No event channel by default
+             exact_api_event_publisher: OnceLock::new(),
++            end_without_bye: OnceLock::new(),
+             auto_180_ringing: true,
+             // SimplePeer events handled by SessionCrossCrateEventHandler
+         }
+@@ -2230,6 +2250,7 @@ impl StateMachine {
+             media_adapter,
+             event_tx: Some(event_tx),
+             exact_api_event_publisher: OnceLock::new(),
++            end_without_bye: OnceLock::new(),
+             auto_180_ringing: true,
+             // SimplePeer events handled by SessionCrossCrateEventHandler
+         }
+@@ -2250,11 +2271,16 @@ impl StateMachine {
+             media_adapter,
+             event_tx: Some(event_tx),
+             exact_api_event_publisher: OnceLock::new(),
++            end_without_bye: OnceLock::new(),
+             auto_180_ringing,
+             // SimplePeer events handled by SessionCrossCrateEventHandler
+         }
+     }
+ 
++    pub(crate) fn init_end_without_bye(&self, end: EndWithoutBye) {
++        let _ = self.end_without_bye.set(end);
++    }
++
+     pub(crate) fn init_exact_api_event_publisher(
+         &self,
+         publisher: crate::api::lifecycle::SessionEventPublisher,
+@@ -3283,7 +3309,20 @@ impl StateMachine {
+                     }
+                 }
+             }
+-            Err(_) => guard.finish_failure(),
++            Err(_) => {
++                guard.finish_failure();
++                // The BYE of a call that is over could not be sent. No answer
++                // to it will ever report the end.
++                if matches!(
++                    input,
++                    SessionRefreshStateInput::ReinviteFailed
++                        | SessionRefreshStateInput::Expired { .. }
++                ) {
++                    if let Some(end) = self.end_without_bye.get() {
++                        end(handle.clone());
++                    }
++                }
++            }
+         }
+         result
+     }
+@@ -4440,6 +4479,33 @@ mod tests {
+         session.session_refresh_interval_secs = Some(interval);
+         session.session_refresh_unagreed = false;
+ 
++        // A question that could not be sent is no answer. The end stays, and
++        // without an end the second one in a row ends the call. Our own write
++        // policy says nothing about the peer.
++        let unsent = |permitted| SessionRefreshStateInput::ReinviteNotSent {
++            timer_generation: None,
++            permitted,
++        };
++        let end = Some(tokio::time::Instant::now() + Duration::from_secs(60));
++        for permitted in [true, false] {
++            session.session_refresh_deadline = end;
++            session.session_refresh_unanswered = true;
++            let input = unsent(permitted).resolve(&session);
++            assert_eq!(input, unsent(permitted));
++            input.apply(&mut session);
++            assert_eq!(session.session_refresh_deadline, end);
++            assert!(session.session_refresh_unanswered);
++        }
++        session.session_refresh_deadline = None;
++        assert_eq!(
++            unsent(true).resolve(&session),
++            SessionRefreshStateInput::ReinviteFailed
++        );
++        assert_eq!(unsent(false).resolve(&session), unsent(false));
++        session.session_refresh_unanswered = false;
++        unsent(true).resolve(&session).apply(&mut session);
++        assert!(session.session_refresh_unanswered);
++
+         assert!(SessionRefreshStateInput::Expired {
+             timer_generation: 7
+         }
+diff --git a/crates/sip/rvoip-sip/tests/session_refresh_not_sent.rs b/crates/sip/rvoip-sip/tests/session_refresh_not_sent.rs
+new file mode 100644
+index 0000000..7e0abea
+--- /dev/null
++++ b/crates/sip/rvoip-sip/tests/session_refresh_not_sent.rs
+@@ -0,0 +1,164 @@
++//! A question that could not be sent says nothing about the peer. If the
++//! connection to the peer is gone, the call ends in its time, and the end is
++//! reported although its BYE can't be sent either. If only our own write policy
++//! held the question back, the call goes on.
++
++#[path = "support/session_timer_peer.rs"]
++mod session_timer_peer;
++
++use std::{
++    sync::Arc,
++    time::{Duration, Instant},
++};
++
++use rvoip_sip::{Config, Event, StreamPeer};
++use rvoip_sip_core::{Message, Method};
++use rvoip_sip_dialog::transaction::egress::{
++    ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
++};
++use rvoip_sip_transport::{Error, Result, TransportRoute};
++use session_timer_peer::{Answer, SessionTimerPeer};
++use tokio::{
++    io::{AsyncReadExt, AsyncWriteExt},
++    net::{TcpListener, TcpStream},
++    time::timeout,
++};
++
++async fn read(stream: &mut TcpStream) -> String {
++    let mut head = Vec::new();
++    while !head.ends_with(b"\r\n\r\n") {
++        head.push(stream.read_u8().await.expect("a request"));
++    }
++    let head = String::from_utf8(head).expect("text");
++    let length = head
++        .lines()
++        .find_map(|line| line.strip_prefix("Content-Length:"))
++        .map_or(0, |length| length.trim().parse().expect("a length"));
++    let mut body = vec![0; length];
++    stream.read_exact(&mut body).await.expect("a body");
++    head.trim_start().to_owned()
++}
++
++/// Time until the call ends whose peer closes its connection and its listener
++/// right after the ACK.
++async fn ends_after(port: u16, session_expires: &'static str, every: Option<u32>) -> Duration {
++    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
++    let at = listener.local_addr().expect("address");
++    let mut config = Config::local("alice", port);
++    config.session_check_without_timer_secs = every;
++    let mut caller = StreamPeer::with_config(config).await.expect("start caller");
++    let peer = tokio::spawn(async move {
++        let (mut stream, _) = listener.accept().await.expect("connection");
++        loop {
++            let request = read(&mut stream).await;
++            if request.starts_with("ACK ") {
++                break;
++            }
++            let mut answer = "SIP/2.0 200 OK\r\n".to_owned();
++            for line in request.lines() {
++                match line.split(':').next() {
++                    Some("Via" | "From" | "Call-ID" | "CSeq") => answer += &format!("{line}\r\n"),
++                    Some("To") => answer += &format!("{line};tag=peer\r\n"),
++                    _ => {}
++                }
++            }
++            let sdp = "v=0\r\no=bob 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n\
++                       t=0 0\r\nm=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n";
++            answer += &format!(
++                "Contact: <sip:bob@{at};transport=tcp>\r\n{session_expires}\
++                 Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
++                sdp.len()
++            );
++            stream.write_all(answer.as_bytes()).await.expect("answer");
++        }
++    });
++    let call = caller
++        .invite(format!("sip:bob@{at};transport=tcp"))
++        .send()
++        .await
++        .expect("call");
++    caller.wait_for_answered(&call).await.expect("answered");
++    peer.await.expect("the peer got its ACK");
++    let gone = Instant::now();
++    timeout(Duration::from_secs(60), async {
++        while !matches!(caller.next_event().await, Some(Event::CallEnded { .. })) {}
++    })
++    .await
++    .expect("the end of the call is reported");
++    gone.elapsed()
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_lost_connection_ends_the_call_at_the_agreed_time() {
++    let ended = ends_after(35_521, "Session-Expires: 24;refresher=uac\r\n", None).await;
++    // RFC 4028 section 10: a third of the interval before it runs out.
++    assert!((15..20).contains(&ended.as_secs()), "ended after {ended:?}");
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_lost_connection_ends_a_call_without_timers_at_the_second_question() {
++    let every = 8;
++    let ended = ends_after(35_523, "", Some(every)).await;
++    assert!(ended.as_secs() > u64::from(every), "ended after {ended:?}");
++}
++
++/// Lets the dial out, and nothing after it.
++struct OnlyTheDial;
++
++#[async_trait::async_trait]
++impl ClientRequestWriteAuthority for OnlyTheDial {
++    async fn write(
++        &self,
++        scope: &ClientRequestWriteScope<'_>,
++        io: ClientRequestWriteFuture<'_>,
++    ) -> Result<TransportRoute> {
++        match scope.message {
++            Message::Request(request)
++                if request.method() == Method::Invite
++                    && request.to().is_some_and(|to| to.tag().is_some()) =>
++            {
++                Err(Error::InvalidState("not now".into()))
++            }
++            _ => io.await,
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn our_own_refusal_to_ask_never_ends_the_call() {
++    let peer = SessionTimerPeer::bind("").await;
++    let mut config = Config::local("alice", 35_525);
++    config.session_timer_secs = Some(1800);
++    config.session_check_without_timer_secs = Some(4);
++    let mut caller = StreamPeer::with_config(config).await.expect("start caller");
++    let call = caller
++        .invite(peer.uri())
++        .with_request_write_authority(Arc::new(OnlyTheDial))
++        .send()
++        .await
++        .expect("call");
++    peer.accept_call().await;
++    caller.wait_for_answered(&call).await.expect("answered");
++    // The re-INVITE that follows each refused UPDATE is held back by us.
++    let watched = Instant::now();
++    let mut asked = 0;
++    while watched.elapsed() < Duration::from_secs(25) {
++        let Some((request, from)) = peer.next(Duration::from_secs(5)).await else {
++            continue;
++        };
++        assert!(request.starts_with("UPDATE "), "the caller sent {request}");
++        asked += 1;
++        let refuse = Answer::Refuse("405 Method Not Allowed");
++        peer.answer(&request, from, refuse).await;
++    }
++    assert!(asked >= 1);
++    let coordinator = Arc::clone(caller.coordinator());
++    let hangup = tokio::spawn(async move { coordinator.hangup(&call).await });
++    let (request, from) = peer.next(Duration::from_secs(5)).await.expect("a BYE");
++    assert!(request.starts_with("BYE "), "the caller sent {request}");
++    peer.answer(&request, from, Answer::Accept).await;
++    hangup
++        .await
++        .expect("task")
++        .expect("the call was still running");
++}
+diff --git a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+index 5a174bd..f004406 100644
+--- a/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
++++ b/crates/sip/sip-dialog/src/dialog/dialog_impl.rs
+@@ -36,6 +36,11 @@ pub struct Dialog {
+     #[serde(skip)]
+     pub(crate) peer: Option<super::peer_policy::DialogPeer>,
+ 
++    /// Whether that policy refused the latest write of the latest INVITE
++    /// inside this dialog, so that nothing of it was tried on the wire.
++    #[serde(skip)]
++    pub(crate) invite_write_refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
++
+     /// Unique identifier for this dialog
+     pub id: DialogId,
+ 
+@@ -193,6 +198,13 @@ impl fmt::Debug for Dialog {
+ }
+ 
+ impl Dialog {
++    /// Our own write policy, not the network, kept the latest INVITE inside
++    /// this dialog from being sent.
++    pub fn invite_write_refused(&self) -> bool {
++        self.invite_write_refused
++            .load(std::sync::atomic::Ordering::Acquire)
++    }
++
+     /// Create a new dialog
+     pub fn new(
+         call_id: String,
+@@ -211,6 +223,7 @@ impl Dialog {
+             early_target: None,
+             offered_target: None,
+             peer: None,
++            invite_write_refused: Default::default(),
+             id: DialogId::new(),
+             state: DialogState::Initial,
+             call_id,
+@@ -420,6 +433,7 @@ impl Dialog {
+             early_target: None,
+             offered_target: None,
+             peer: None,
++            invite_write_refused: Default::default(),
+             id: DialogId::new(),
+             state: DialogState::Confirmed,
+             call_id,
+@@ -541,6 +555,7 @@ impl Dialog {
+             early_target: None,
+             offered_target: None,
+             peer: None,
++            invite_write_refused: Default::default(),
+             id: DialogId::new(),
+             state: DialogState::Early,
+             call_id,
+diff --git a/crates/sip/sip-dialog/src/manager/transaction_integration.rs b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+index d73b8a7..5e7abe4 100644
+--- a/crates/sip/sip-dialog/src/manager/transaction_integration.rs
++++ b/crates/sip/sip-dialog/src/manager/transaction_integration.rs
+@@ -42,6 +42,7 @@ struct DialogInviteWritePolicy {
+     call_id: String,
+     local_tag: Option<String>,
+     remote_tag: Option<String>,
++    refused: Arc<std::sync::atomic::AtomicBool>,
+ }
+ #[async_trait::async_trait]
+ impl crate::transaction::egress::ClientRequestWriteAuthority for DialogInviteWritePolicy {
+@@ -66,7 +67,24 @@ impl crate::transaction::egress::ClientRequestWriteAuthority for DialogInviteWri
+             ));
+         }
+         match request.method() {
+-            Method::Invite => self.authority.write(scope, io).await,
++            Method::Invite => {
++                let attempted = std::sync::atomic::AtomicBool::new(false);
++                let result = self
++                    .authority
++                    .write(
++                        scope,
++                        Box::pin(async {
++                            attempted.store(true, Ordering::Release);
++                            io.await
++                        }),
++                    )
++                    .await;
++                self.refused.store(
++                    result.is_err() && !attempted.load(Ordering::Acquire),
++                    Ordering::Release,
++                );
++                result
++            }
+             Method::Ack => io.await,
+             _ => Err(rvoip_sip_transport::Error::InvalidState(
+                 "dialog INVITE method refused".into(),
+@@ -2611,12 +2629,14 @@ impl DialogManager {
+                     && self.local_contact_uri().is_none(),
+             };
+             let write_authority = if method == Method::Invite {
++                dialog.invite_write_refused.store(false, Ordering::Release);
+                 dialog.invite_write_authority.as_ref().map(|authority| {
+                     Arc::new(DialogInviteWritePolicy {
+                         authority: authority.clone(),
+                         call_id: dialog.call_id.clone(),
+                         local_tag: dialog.local_tag.clone(),
+                         remote_tag: dialog.remote_tag.clone(),
++                        refused: Arc::clone(&dialog.invite_write_refused),
+                     })
+                         as Arc<dyn crate::transaction::egress::ClientRequestWriteAuthority>
+                 })

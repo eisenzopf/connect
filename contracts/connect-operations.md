@@ -278,10 +278,10 @@ on December 24, 2026. Some carriers, such as Twilio, agree to no SIP session
 interval, so a phone that vanished would stay unnoticed. For a connected phone
 call at such a carrier, Connect may ask the carrier about every 15 minutes
 whether the call still exists. It asks with one SIP refresh inside that call,
-from that call's own timer. The answers 408 and 481 end the call. After no answer
-Connect asks once more, some minutes later, and a second silence ends the call.
-Any other answer leaves it running. A refusal such as 491 or 503 waits for the
-next question, about 15 minutes later. Asking stops when the call ends. It writes
+from that call's own timer. The answers 408 and 481 end the call. So do 404, 410, 416, 482 to 485, 502
+and 604, which destroy the SIP dialog (RFC 5057, section 5.1). After no answer, or when the
+question can't be sent, Connect asks once more, some minutes later, and a second silence ends the call. Any other answer leaves it running. A refusal such
+as 491 or 503 waits for the next question, about 15 minutes later. When only Connect's own write policy holds the question back, the call goes on but is not being checked: a vanished phone stays unnoticed. Connect counts such calls, logs the count at each change, and shows `sip-session-check` as `calls-not-checked` in the status while there is one. Asking stops when the call ends. It writes
 nothing unless the call ends. Silence on the audio path is no reason to ask or to
 end. No other check may use this exception.
 

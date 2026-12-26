@@ -1,0 +1,365 @@
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index 75ccd51..3fa092d 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -12813,6 +12813,13 @@ impl UnifiedCoordinator {
+             .registration_changes(&handle.session_id)
+     }
+ 
++    /// How many running calls nobody asks the peer about, because the
++    /// application's own request write authority holds the question back.
++    /// Such a call goes on, but a vanished peer stays unnoticed.
++    pub fn unchecked_calls(&self) -> tokio::sync::watch::Receiver<usize> {
++        self.helpers.state_machine.store.unchecked_calls()
++    }
++
+     /// Return detailed registration lifecycle information for a handle.
+     ///
+     /// `accepted_expires_secs`, `registered_at`, and `next_refresh_at` are
+diff --git a/crates/sip/rvoip-sip/src/originate.rs b/crates/sip/rvoip-sip/src/originate.rs
+index b34a17b..4ce5957 100644
+--- a/crates/sip/rvoip-sip/src/originate.rs
++++ b/crates/sip/rvoip-sip/src/originate.rs
+@@ -926,10 +926,80 @@ fn initial_header_is_forbidden(name: &HeaderName) -> bool {
+     )
+ }
+ 
++#[cfg(test)]
++#[path = "../tests/support/session_timer_peer.rs"]
++mod session_timer_peer;
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    /// The wrapper that carries the addresses must not hide that the
++    /// application's policy held a question back: such a call is not checked,
++    /// and it goes on.
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn a_question_refused_through_the_listed_addresses_counts_as_unchecked() {
++        use super::session_timer_peer::{Answer, SessionTimerPeer};
++        use std::time::Duration;
++
++        /// Lets the dial out, and no INVITE inside the call.
++        struct OnlyTheDial;
++        #[async_trait::async_trait]
++        impl ClientRequestWriteAuthority for OnlyTheDial {
++            async fn write(
++                &self,
++                scope: &ClientRequestWriteScope<'_>,
++                io: ClientRequestWriteFuture<'_>,
++            ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++                match scope.message {
++                    rvoip_sip_core::Message::Request(request)
++                        if request.method() == Method::Invite
++                            && request.to().is_some_and(|to| to.tag().is_some()) =>
++                    {
++                        Err(rvoip_sip_transport::Error::InvalidState("not now".into()))
++                    }
++                    _ => io.await,
++                }
++            }
++        }
++        let guarded = SipOriginateContext::new()
++            .with_request_write_authority(std::sync::Arc::new(OnlyTheDial))
++            .with_dialog_peers(Default::default())
++            .request_write_authority()
++            .expect("the wrapper");
++        assert!(guarded.dialog_peers().is_some());
++
++        let peer = SessionTimerPeer::bind("").await;
++        let mut config = crate::Config::local("alice", 35_527);
++        config.session_check_without_timer_secs = Some(4);
++        let mut caller = crate::StreamPeer::with_config(config)
++            .await
++            .expect("start caller");
++        let call = caller
++            .invite(peer.uri())
++            .with_request_write_authority(guarded)
++            .send()
++            .await
++            .expect("call");
++        peer.accept_call().await;
++        caller.wait_for_answered(&call).await.expect("answered");
++        let mut unchecked = caller.coordinator().unchecked_calls();
++        assert_eq!(*unchecked.borrow(), 0);
++        let (request, from) = peer.next(Duration::from_secs(15)).await.expect("asked");
++        assert!(request.starts_with("UPDATE "), "the caller sent {request}");
++        let refuse = Answer::Refuse("405 Method Not Allowed");
++        peer.answer(&request, from, refuse).await;
++        tokio::time::timeout(Duration::from_secs(5), unchecked.wait_for(|now| *now == 1))
++            .await
++            .expect("the call counts as unchecked")
++            .expect("a running coordinator");
++        // Two more questions are due. Counted as silences, they would end it.
++        if let Some((request, _)) = peer.next(Duration::from_secs(12)).await {
++            panic!("the caller sent {request}");
++        }
++        assert_eq!(*unchecked.borrow(), 1);
++    }
++
+     /// The addresses of a call travel with the application's own policy. What
+     /// that policy states about an INVITE must still be heard through them.
+     #[test]
+diff --git a/crates/sip/rvoip-sip/src/session_store/mod.rs b/crates/sip/rvoip-sip/src/session_store/mod.rs
+index aefe3cb..647e7eb 100644
+--- a/crates/sip/rvoip-sip/src/session_store/mod.rs
++++ b/crates/sip/rvoip-sip/src/session_store/mod.rs
+@@ -5,3 +5,4 @@ pub mod store;
+ pub use history::{ActionRecord, GuardResult, HistoryConfig, SessionHistory, TransitionRecord};
+ pub use state::{NegotiatedConfig, SessionState, SessionStateSnapshot, TransferState};
+ pub use store::SessionStore;
++pub(crate) use store::UncheckedCall;
+diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
+index 724ab19..62df51d 100644
+--- a/crates/sip/rvoip-sip/src/session_store/state.rs
++++ b/crates/sip/rvoip-sip/src/session_store/state.rs
+@@ -248,6 +248,9 @@ pub struct SessionStateCold {
+     pub(crate) session_refresh_stalls: u8,
+     /// Wait before the next refresh, decided by the last outcome.
+     pub(crate) session_refresh_retry_after: std::time::Duration,
++    /// Counts this call while our own write policy keeps us from asking the
++    /// peer about it.
++    pub(crate) session_unchecked: Option<Arc<super::UncheckedCall>>,
+     /// Exact refresh request currently awaiting a final response.
+     pub(crate) session_refresh_phase: SessionRefreshPhase,
+     pub transfer_state: TransferState,
+@@ -1045,6 +1048,7 @@ impl SessionState {
+                 session_refresh_interval_before: None,
+                 session_refresh_stalls: 0,
+                 session_refresh_retry_after: std::time::Duration::ZERO,
++                session_unchecked: None,
+                 session_refresh_phase: SessionRefreshPhase::Idle,
+                 transfer_state: TransferState::None,
+                 transfer_notify_dialog: None,
+@@ -1306,6 +1310,7 @@ impl SessionState {
+         cold.session_refresh_second_at = None;
+         cold.session_refresh_unagreed = false;
+         cold.session_refresh_sent_at = None;
++        cold.session_unchecked = None;
+         cold.session_refresh_phase = SessionRefreshPhase::Idle;
+     }
+ 
+diff --git a/crates/sip/rvoip-sip/src/session_store/store.rs b/crates/sip/rvoip-sip/src/session_store/store.rs
+index eeacb2a..1f8e05d 100644
+--- a/crates/sip/rvoip-sip/src/session_store/store.rs
++++ b/crates/sip/rvoip-sip/src/session_store/store.rs
+@@ -7,6 +7,7 @@ use dashmap::DashMap;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
+ use std::time::Duration;
++use tokio::sync::watch;
+ use tracing::{debug, info};
+ 
+ use super::state::{SessionHangupControl, SessionState, SessionStateCell, SessionStateSnapshot};
+@@ -57,6 +58,16 @@ impl SessionIndexDelta {
+ /// store-local generation.
+ pub(crate) type SessionLifecycleToken = SessionRegistryHandle;
+ 
++/// Held by the state of one unchecked call. The call leaves the count when its
++/// question is sent or answered, or when the call ends.
++pub(crate) struct UncheckedCall(Arc<watch::Sender<usize>>);
++
++impl Drop for UncheckedCall {
++    fn drop(&mut self) {
++        self.0.send_modify(|calls| *calls -= 1);
++    }
++}
++
+ /// Flexible session storage for rvoip-sip.
+ ///
+ /// Identity, admission, anti-reuse, and quiesce belong exclusively to the
+@@ -74,6 +85,7 @@ pub struct SessionStore {
+     removed_total: AtomicU64,
+     remove_missing_total: AtomicU64,
+     update_missing_total: AtomicU64,
++    unchecked_calls: Arc<watch::Sender<usize>>,
+     /// Short structural boundary for admission/removal and cross-session
+     /// secondary-index ownership. Ordinary reads and non-indexed updates use
+     /// only the exact session cell and never take this lock.
+@@ -122,12 +134,24 @@ impl SessionStore {
+             removed_total: AtomicU64::new(0),
+             remove_missing_total: AtomicU64::new(0),
+             update_missing_total: AtomicU64::new(0),
++            unchecked_calls: Arc::new(watch::Sender::new(0)),
+             mutations: StdMutex::new(()),
+             #[cfg(test)]
+             after_index_delta_commit: StdMutex::new(None),
+         }
+     }
+ 
++    /// Running calls that nobody asks the peer about, because our own write
++    /// policy holds the question back.
++    pub(crate) fn unchecked_calls(&self) -> watch::Receiver<usize> {
++        self.unchecked_calls.subscribe()
++    }
++
++    pub(crate) fn count_unchecked_call(&self) -> Arc<UncheckedCall> {
++        self.unchecked_calls.send_modify(|calls| *calls += 1);
++        Arc::new(UncheckedCall(Arc::clone(&self.unchecked_calls)))
++    }
++
+     pub(crate) fn authority(&self) -> &Arc<SessionLeaseAuthority> {
+         &self.authority
+     }
+diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+index f04259d..d80ae85 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+@@ -3288,6 +3288,7 @@ pub(crate) async fn execute_action(
+                     session.session_refresh_refusals = 0;
+                     session.session_refresh_unanswered = false;
+                     session.session_refresh_interval_before = None;
++                    session.session_unchecked = None;
+                     session.session_refresh_stalls = 0;
+                     let delay = if local_refresher {
+                         // Up to 5% early, so that calls answered together do
+diff --git a/crates/sip/rvoip-sip/src/state_machine/executor.rs b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+index 3b87910..6834826 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -2277,6 +2277,26 @@ impl StateMachine {
+         }
+     }
+ 
++    /// A call goes on when our own write policy holds its question back. Such
++    /// a call must not look like one that is checked.
++    fn count_unchecked(&self, input: SessionRefreshStateInput, session: &mut SessionState) {
++        match input {
++            SessionRefreshStateInput::ReinviteNotSent {
++                permitted: false, ..
++            } => {
++                if session.session_unchecked.is_none() {
++                    session.session_unchecked = Some(self.store.count_unchecked_call());
++                }
++            }
++            SessionRefreshStateInput::ReinviteNotSent { .. }
++            | SessionRefreshStateInput::ReinviteUnanswered { .. }
++            | SessionRefreshStateInput::ReinviteRefused(_)
++            | SessionRefreshStateInput::ReinviteFailed
++            | SessionRefreshStateInput::Expired { .. } => session.session_unchecked = None,
++            _ => {}
++        }
++    }
++
+     pub(crate) fn init_end_without_bye(&self, end: EndWithoutBye) {
+         let _ = self.end_without_bye.set(end);
+     }
+@@ -3537,7 +3557,11 @@ impl StateMachine {
+                 ack.validate_event(&event)?;
+             }
+             response_input_active = input.response.is_some();
++            let refresh = input.session_refresh;
+             input.apply(&mut session);
++            if let Some(refresh) = refresh {
++                self.count_unchecked(refresh, &mut session);
++            }
+         }
+         // Initialize tracking for history
+         let mut guards_evaluated = Vec::new();
+diff --git a/crates/sip/rvoip-sip/tests/session_refresh_not_sent.rs b/crates/sip/rvoip-sip/tests/session_refresh_not_sent.rs
+index 7e0abea..b3c94a5 100644
+--- a/crates/sip/rvoip-sip/tests/session_refresh_not_sent.rs
++++ b/crates/sip/rvoip-sip/tests/session_refresh_not_sent.rs
+@@ -7,7 +7,10 @@
+ mod session_timer_peer;
+ 
+ use std::{
+-    sync::Arc,
++    sync::{
++        atomic::{AtomicBool, Ordering},
++        Arc,
++    },
+     time::{Duration, Instant},
+ };
+ 
+@@ -21,6 +24,7 @@ use session_timer_peer::{Answer, SessionTimerPeer};
+ use tokio::{
+     io::{AsyncReadExt, AsyncWriteExt},
+     net::{TcpListener, TcpStream},
++    sync::watch,
+     time::timeout,
+ };
+ 
+@@ -102,8 +106,11 @@ async fn a_lost_connection_ends_a_call_without_timers_at_the_second_question() {
+     assert!(ended.as_secs() > u64::from(every), "ended after {ended:?}");
+ }
+ 
+-/// Lets the dial out, and nothing after it.
+-struct OnlyTheDial;
++/// Lets the dial out, and a later re-INVITE only while it is open.
++#[derive(Default)]
++struct OnlyTheDial {
++    open: AtomicBool,
++}
+ 
+ #[async_trait::async_trait]
+ impl ClientRequestWriteAuthority for OnlyTheDial {
+@@ -114,7 +121,8 @@ impl ClientRequestWriteAuthority for OnlyTheDial {
+     ) -> Result<TransportRoute> {
+         match scope.message {
+             Message::Request(request)
+-                if request.method() == Method::Invite
++                if !self.open.load(Ordering::Relaxed)
++                    && request.method() == Method::Invite
+                     && request.to().is_some_and(|to| to.tag().is_some()) =>
+             {
+                 Err(Error::InvalidState("not now".into()))
+@@ -131,14 +139,17 @@ async fn our_own_refusal_to_ask_never_ends_the_call() {
+     config.session_timer_secs = Some(1800);
+     config.session_check_without_timer_secs = Some(4);
+     let mut caller = StreamPeer::with_config(config).await.expect("start caller");
++    let policy = Arc::new(OnlyTheDial::default());
+     let call = caller
+         .invite(peer.uri())
+-        .with_request_write_authority(Arc::new(OnlyTheDial))
++        .with_request_write_authority(policy.clone())
+         .send()
+         .await
+         .expect("call");
+     peer.accept_call().await;
+     caller.wait_for_answered(&call).await.expect("answered");
++    let mut unchecked = caller.coordinator().unchecked_calls();
++    assert_eq!(*unchecked.borrow(), 0);
+     // The re-INVITE that follows each refused UPDATE is held back by us.
+     let watched = Instant::now();
+     let mut asked = 0;
+@@ -152,6 +163,22 @@ async fn our_own_refusal_to_ask_never_ends_the_call() {
+         peer.answer(&request, from, refuse).await;
+     }
+     assert!(asked >= 1);
++    count(&mut unchecked, 1).await;
++    // Once we may ask again, the answer shows that the peer has the call.
++    policy.open.store(true, Ordering::Relaxed);
++    let (request, from) = peer.next(Duration::from_secs(15)).await.expect("asked");
++    assert!(request.starts_with("INVITE "), "the caller sent {request}");
++    peer.answer(&request, from, Answer::Accept).await;
++    count(&mut unchecked, 0).await;
++    let (request, _) = peer.next(Duration::from_secs(5)).await.expect("an ACK");
++    assert!(request.starts_with("ACK "), "the caller sent {request}");
++    // Held back once more, until the call ends.
++    policy.open.store(false, Ordering::Relaxed);
++    let (request, from) = peer.next(Duration::from_secs(15)).await.expect("asked");
++    assert!(request.starts_with("UPDATE "), "the caller sent {request}");
++    let refuse = Answer::Refuse("405 Method Not Allowed");
++    peer.answer(&request, from, refuse).await;
++    count(&mut unchecked, 1).await;
+     let coordinator = Arc::clone(caller.coordinator());
+     let hangup = tokio::spawn(async move { coordinator.hangup(&call).await });
+     let (request, from) = peer.next(Duration::from_secs(5)).await.expect("a BYE");
+@@ -161,4 +188,15 @@ async fn our_own_refusal_to_ask_never_ends_the_call() {
+         .await
+         .expect("task")
+         .expect("the call was still running");
++    count(&mut unchecked, 0).await;
++}
++
++async fn count(unchecked: &mut watch::Receiver<usize>, calls: usize) {
++    timeout(
++        Duration::from_secs(5),
++        unchecked.wait_for(|now| *now == calls),
++    )
++    .await
++    .unwrap_or_else(|_| panic!("{calls} unchecked calls"))
++    .expect("a running coordinator");
+ }

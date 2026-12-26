@@ -167,7 +167,9 @@ impl ClientRequestWriteAuthority for Invite {
                 let lost = pair.prepared.get().is_none_or(|handle| {
                     handle.is_committed() || handle.cancellation().is_cancelled()
                 });
-                if lost || permit.current().is_err() {
+                // Right after a standstill the timer above has not fired yet.
+                let late = tokio::time::Instant::now() >= pair.deadline;
+                if late || lost || permit.current().is_err() {
                     return std::task::Poll::Ready(Err(denied()));
                 }
                 io.as_mut().poll(cx)

@@ -345,6 +345,8 @@ async fn configured_initial_at(
                 .unwrap(),
             media_port_start: 20200,
             media_port_end: 20263,
+            session_interval_seconds: 1800,
+            session_check_seconds: 900,
             outbound: None,
             routes: vec![],
             initial: vec![policy],

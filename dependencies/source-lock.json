@@ -4424,6 +4424,60 @@
       "path": "patches/rvoip/connect-sip-dialog-peers-keep-expires.patch",
       "sha256": "5537661cc441f57161509dc2f9348c965ffea214174650fc08b953b58b3bb7dc",
       "source": "Pass on what the application's policy states about the ringing time of an INVITE when the call also carries a peer policy. The wrapper that carries the peer policy answered for it with nothing, so such calls lost their Expires header."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-invite-after-standstill-test.patch",
+      "sha256": "022426f55f050285f54b27ea3ac4238a7be73e9d09a9a277afdf7b4144d9caae",
+      "source": "Test only: a dial whose own deadline passed during a standstill sends no INVITE afterwards, and a dial with time left is sent."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-signs-of-life.patch",
+      "sha256": "9e51894ba61f533319c31dec0cbfafae8a284d3d5f8878ac2da01c6a666e3a7c",
+      "source": "End a refreshed call only after 408, 481 or a second silence. Any other refusal is a sign of life and removes the end. A peer that promised to refresh and does not is asked by us first."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-check-without-timer.patch",
+      "sha256": "ffca975bdec452fc10bb672c83e13fae92dc8b320278c98ea75420061909e6f0",
+      "source": "Ask a peer that agreed to no session interval now and then whether it still has the call (Config::session_check_without_timer_secs, off by default)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-refused-dial-absence.patch",
+      "sha256": "0704ab4b8ba3365c5e3c204e6a0027fe737d61985d64438d7a99b32f652fc484",
+      "source": "Tell the owner of a phone move whether the dial that the carrier refused is completely gone, although the adapter has forgotten it."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-late-answer-after-cancel.patch",
+      "sha256": "f72db77fb19c605485bc77a3472b3d65a9fe36be2c99a9cfc22111c13019d8e5",
+      "source": "Acknowledge and hang up a phone that answers after its cancelled dial was given up locally (RFC 3261 sections 9.1 and 13.2.2.4)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-dialog-gone.patch",
+      "sha256": "71f9ea63732d3feb4a9538288f883b619e47e5ed78e3e9b9aa4f12f227c71b5d",
+      "source": "End a refreshed call after the answers that destroy its dialog as well (RFC 5057 section 5.1): 404, 410, 416, 482 to 485, 502 and 604."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-not-sent.patch",
+      "sha256": "e505d11b29eef9d337ba3c3cb4a83d166b442585386add2f110866a505a51528",
+      "source": "A refresh that could not be sent is no sign of life: it leaves the end of the call in place, or counts like a silence. A call that is over is reported as ended although its BYE can't be sent."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-refresh-ack.patch",
+      "sha256": "b74ca4c0428f62a0d2ed9b610464937e50b2350996d02c1a21300e5f59536505",
+      "source": "Acknowledge the answer to a refresh re-INVITE at once (RFC 3261 section 13.2.2.4), not only when the peer repeats it."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-session-unchecked.patch",
+      "sha256": "c76883bd0374502a058f94e5cf554c7e86443ed57af0fd2fb8c468c51db7a697",
+      "source": "Count the running calls whose session question our own write policy holds back, and publish the count, so that such a call never passes for one that is checked."
     }
   ]
 }

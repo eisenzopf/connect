@@ -10,6 +10,7 @@ use connect_protocol::{Error, Result};
 use rvoip_core::{
     adapter::{ConnectionAdapter, EndReason},
     orchestrator::participant_control::ReplacementPhase,
+    RvoipError,
 };
 use rvoip_sip::{SipDeviceReplacementContext, SipDeviceReplacementSignal};
 use std::{collections::BTreeSet, sync::Arc};
@@ -207,7 +208,12 @@ impl Dialog {
         self.held.permit.stop.cancel();
         let ended = leg.adapter.end(id.clone(), EndReason::Normal).await;
         leg.pair.discard();
-        ended.is_ok() && !leg.adapter.is_connection_live(id)
+        match ended {
+            Ok(()) => !leg.adapter.is_connection_live(id),
+            // The carrier refused the dial, and the adapter forgot it.
+            Err(RvoipError::ConnectionNotFound(_)) => self.context.confirmed_local_absence().await,
+            Err(_) => false,
+        }
     }
 }
 

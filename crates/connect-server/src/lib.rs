@@ -22,6 +22,7 @@ mod media_transports;
 mod registration_monitor;
 mod restored_copy;
 pub mod runtime;
+mod session_checks;
 mod sip_outbound;
 mod sip_registration;
 pub mod tls;

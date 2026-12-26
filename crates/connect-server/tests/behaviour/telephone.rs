@@ -21,10 +21,10 @@ mod invite_peer;
 mod replace_harness;
 #[path = "sip_harness.rs"]
 mod sip_harness;
-#[path = "telephone_membership.rs"]
-mod telephone_membership;
 #[path = "telephone_after_move.rs"]
 mod telephone_after_move;
+#[path = "telephone_membership.rs"]
+mod telephone_membership;
 use replace_harness::*;
 use sip_harness::*;
 
@@ -539,11 +539,16 @@ async fn a_carriers_refresh_never_ends_a_running_phone_call() {
 /// The carrier answers with a session time and asks us to refresh, although we
 /// never offered session timers. Watches the call over one refresh.
 async fn carrier_wants_refreshes(carrier: Carrier, held: bool) {
-    const SESSION: u32 = 40;
     let carrier = Carrier {
-        session_expires: Some(SESSION),
+        session_expires: Some(40),
         ..carrier
     };
+    // Longer than one session time: the call lives only by its refreshes.
+    survives(carrier, held, Duration::from_secs(50)).await;
+}
+
+/// The call is refreshed and still runs after `watched`.
+async fn survives(carrier: Carrier, held: bool, watched: Duration) {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
     let mut call = establish_call(&host).await;
@@ -551,8 +556,7 @@ async fn carrier_wants_refreshes(carrier: Carrier, held: bool) {
     assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
     assert!(!route.phone.received(Method::Bye));
     let lock = rusqlite::Connection::open(&host.config.database).unwrap();
-    // Longer than one session time: the call lives only by its refreshes.
-    let until = Instant::now() + Duration::from_secs(u64::from(SESSION) + 10);
+    let until = Instant::now() + watched;
     if held {
         // Give the call its last writes, then keep the lock over the refreshes.
         lock.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -617,6 +621,175 @@ async fn our_refresh_survives_a_carrier_that_is_busy_for_a_moment() {
         .await;
     }
 }
+/// The carrier promised to refresh the call and never does. We ask it before
+/// anything ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_forgets_its_refresh_keeps_the_call() {
+    carrier_wants_refreshes(
+        Carrier {
+            refreshes_itself: true,
+            ..Carrier::default()
+        },
+        false,
+    )
+    .await;
+}
+/// Each refusal shows that the carrier still has the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_refuses_every_refresh_keeps_the_call() {
+    carrier_wants_refreshes(
+        Carrier {
+            update: 405,
+            reinvite: 488,
+            ..Carrier::default()
+        },
+        false,
+    )
+    .await;
+}
+/// A carrier without session times is asked by our own timer, here every 45
+/// seconds. Its refusals keep the call as well as a 200 would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_without_session_times_is_asked_and_keeps_the_call() {
+    for (update, reinvite) in [(200, 200), (405, 488)] {
+        let carrier = Carrier {
+            asked_every: 45,
+            update,
+            reinvite,
+            ..Carrier::default()
+        };
+        survives(carrier, false, Duration::from_secs(100)).await;
+    }
+}
+/// The same question finds a call that the carrier no longer has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_without_session_times_that_lost_the_call_ends_it() {
+    for gone in [481, 404] {
+        let carrier = Carrier {
+            asked_every: 45,
+            update: gone,
+            reinvite: gone,
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+        let call = establish_call(&host).await;
+        let (transfer, phone) = transfer_to_phone(&host, &call, &route, "lost-transfer").await;
+        let after = wait_connection(
+            &transfer.reader,
+            &call.cid,
+            &phone,
+            "retired",
+            Duration::from_secs(55),
+        )
+        .await;
+        observe(
+            "asked-and-gone",
+            format!("{:?} {after:?}", route.phone.refreshed.lock().unwrap()),
+        );
+        assert_eq!(after.map(|s| s.0), Some("retired".into()));
+        close(call).await;
+        host.finish().await;
+    }
+}
+/// The connection to the carrier and its port are gone, so no question can be
+/// sent and no BYE either. The call still ends: at the agreed end, or at the
+/// second question of our own timer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_can_no_longer_be_reached_ends_the_call() {
+    for (session_expires, asked_every, within) in [(Some(60), 900, 60), (None, 45, 100)] {
+        let carrier = Carrier {
+            session_expires,
+            asked_every,
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let phone = Phone::behind(true, carrier).await;
+        let trunk = Trunk::to(phone.address).await;
+        let route = configure_phone_behind(&mut host, phone, &trunk).await;
+        let mut call = establish_call(&host).await;
+        let (transfer, phone) = transfer_to_phone(&host, &call, &route, "cut-transfer").await;
+        assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+        assert!(!route.phone.received(Method::Update), "nothing asked yet");
+        drop(trunk);
+        let gone = Instant::now();
+        let after = wait_connection(
+            &transfer.reader,
+            &call.cid,
+            &phone,
+            "retired",
+            Duration::from_secs(within),
+        )
+        .await;
+        observe(
+            "carrier-gone",
+            format!("{session_expires:?} {:?} {after:?}", gone.elapsed()),
+        );
+        assert_eq!(after.map(|s| s.0), Some("retired".into()));
+        assert!(!route.phone.received(Method::Update));
+        close(call).await;
+        host.finish().await;
+    }
+}
+/// The phone's person becomes an observer. Our own write policy then holds
+/// every re-INVITE back, and the carrier takes no UPDATE. The call goes on, and
+/// the status says that it is not being checked until it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_we_may_not_ask_about_shows_in_the_status() {
+    use connect_client::session_control::{Action, Request};
+    let carrier = Carrier {
+        asked_every: 45,
+        update: 405,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let (transfer, _) = transfer_to_phone(&host, &call, &route, "unasked-transfer").await;
+    let mut owner = CanonicalClient::open(transfer.reader.clone())
+        .await
+        .unwrap();
+    let revision = session_revision(&mut owner, &call.cid).await;
+    owner
+        .session_command(Request {
+            operation_id: "unasked-observer".into(),
+            conversation_id: call.cid.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: call.owner_participant.clone(),
+                role: "observer".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(session_check(&host), "no-check-held-back");
+    shows(&host, "calls-not-checked", 60).await;
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    let seen = route.phone.methods.lock().unwrap().clone();
+    assert!(!seen.contains(&Method::Bye), "the call goes on");
+    let asked = route.phone.refreshed.lock().unwrap().clone();
+    assert_eq!(asked, [(Method::Update, 405)], "no re-INVITE left us");
+    route.phone.hang_up().await;
+    shows(&host, "no-check-held-back", 10).await;
+    let _ = owner.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+fn session_check(host: &Host) -> String {
+    let status = host.server().service.readiness.snapshot();
+    let mut components = status.components.into_iter();
+    let check = components.find(|c| c.component == "sip-session-check");
+    check.expect("a telephone listener").reason
+}
+async fn shows(host: &Host, reason: &str, within: u64) {
+    let until = Instant::now() + Duration::from_secs(within);
+    while session_check(host) != reason {
+        assert!(Instant::now() < until, "the status never said {reason}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
 /// A phone on hold stays on hold when we refresh with an INVITE.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn our_refresh_by_invite_keeps_a_held_phone_on_hold() {
@@ -642,6 +815,151 @@ async fn our_refresh_by_invite_keeps_a_held_phone_on_hold() {
         "the refresh took the phone off hold: {offered:?}"
     );
     assert!(!route.phone.received(Method::Bye));
+    close(call).await;
+    host.finish().await;
+}
+/// Each dial offers a session time and asks to be the one who refreshes. The
+/// carrier here agrees to none, and the call goes on without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dial_offers_a_session_time() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "offer-transfer").await;
+    let timers = route.phone.timers.lock().unwrap().clone();
+    observe("offered-timers", format!("{timers:?}"));
+    let [[expires, minimum, supported]] = timers.as_slice() else {
+        panic!("one INVITE from us: {timers:?}");
+    };
+    assert_eq!(expires.as_deref(), Some("1800;refresher=uac"));
+    assert_eq!(minimum.as_deref(), Some("90"));
+    assert!(supported
+        .as_deref()
+        .is_some_and(|tags| tags.split(',').any(|tag| tag.trim() == "timer")));
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    close(call).await;
+    host.finish().await;
+}
+/// RFC 4028 section 6: a carrier that wants a longer session time refuses the
+/// dial with 422, and we dial again with its minimum. Our permission to write
+/// must cover that second INVITE, and the phone rings once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_wants_a_longer_session_time_gets_a_second_dial() {
+    let carrier = Carrier {
+        session_expires: Some(CARRIER_MINIMUM),
+        too_small: 1,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    transfer_to_phone(&host, &call, &route, "longer-transfer").await;
+    let timers = route.phone.timers.lock().unwrap().clone();
+    let dials = route.phone.invites.lock().unwrap().clone();
+    observe("longer-session-time", format!("{timers:?} {dials:?}"));
+    let offered: Vec<_> = timers
+        .iter()
+        .map(|[expires, ..]| expires.as_deref())
+        .collect();
+    assert_eq!(
+        offered,
+        [Some("1800;refresher=uac"), Some("3600;refresher=uac")]
+    );
+    assert_eq!(timers[1][1].as_deref(), Some("3600"));
+    assert_eq!(
+        dials[0], dials[1],
+        "the second INVITE belongs to the same call"
+    );
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    close(call).await;
+    host.finish().await;
+}
+/// A carrier that refuses its own minimum as well ends the dial, not the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carrier_that_refuses_every_session_time_fails_the_transfer() {
+    let carrier = Carrier {
+        too_small: usize::MAX,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let mut call = establish_call(&host).await;
+    let mut transfer = start_transfer(&host, &call, &route, "refused-time").await;
+    let done = settle(&mut transfer.controller, &transfer.command).await;
+    // No later INVITE either.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let timers = route.phone.timers.lock().unwrap().clone();
+    observe(
+        "refused-session-time",
+        format!("{timers:?} {}", serde_json::to_value(&done).unwrap()),
+    );
+    assert_eq!(state_of(&done), "failed");
+    assert!((2..=3).contains(&timers.len()), "{timers:?}");
+    assert!(!route.phone.received(Method::Bye));
+    assert_eq!(
+        connection_state(&transfer.reader, &call.cid, OLD)
+            .await
+            .map(|s| s.0),
+        Some("ready".into()),
+        "the native device keeps the call"
+    );
+    natives_still_talk(&mut call, "after the refused dial").await;
+    close(call).await;
+    host.finish().await;
+}
+/// A busy phone and a phone that declines say so. Nothing stays uncertain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_declines_fails_the_transfer() {
+    for status in [486, 603] {
+        let carrier = Carrier {
+            declines: Some(status),
+            ..Carrier::default()
+        };
+        let mut host = Host::start("EdDSA").await;
+        let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+        let mut call = establish_call(&host).await;
+        let mut transfer = start_transfer(&host, &call, &route, "declined").await;
+        let done = settle(&mut transfer.controller, &transfer.command).await;
+        assert_eq!(state_of(&done), "failed", "{status}");
+        natives_still_talk(&mut call, "after the declined dial").await;
+        close(call).await;
+        host.finish().await;
+    }
+}
+/// The phone's side vanished without a hang-up. The call ends once nobody
+/// answers our refreshes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_vanished_ends_after_unanswered_refreshes() {
+    let carrier = Carrier {
+        session_expires: Some(40),
+        update: 0,
+        reinvite: 0,
+        ..Carrier::default()
+    };
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::behind(true, carrier).await).await;
+    let call = establish_call(&host).await;
+    let (transfer, phone) = transfer_to_phone(&host, &call, &route, "vanished-transfer").await;
+    let started = Instant::now();
+    let after = wait_connection(
+        &transfer.reader,
+        &call.cid,
+        &phone,
+        "retired",
+        Duration::from_secs(100),
+    )
+    .await;
+    observe(
+        "vanished-phone",
+        format!(
+            "{:?} {after:?} after {:?}",
+            route.phone.refreshed.lock().unwrap(),
+            started.elapsed()
+        ),
+    );
+    assert_eq!(after.map(|s| s.0), Some("retired".into()));
+    assert!(!route.phone.refreshed.lock().unwrap().is_empty());
     close(call).await;
     host.finish().await;
 }
@@ -2406,7 +2724,7 @@ async fn a_transfer_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_lef
     let (endpoint, account) = provision_phone(&host, &owner, Scope::operator());
     let route = replacement_route(&account.id, peer.address);
     let trunk = peer.trunk();
-    load_telephone(&mut host, vec![route], vec![], Some(trunk), &[]).await;
+    load_telephone(&mut host, vec![route], vec![], Some(trunk), &[], 900).await;
     let mut call = establish_call(&host).await;
     let (reader, _) = host.device(&owner, "ring-reader", &[]);
     let revision = topology_revision(&reader, &call.cid).await;
@@ -2452,7 +2770,7 @@ async fn an_invitation_tells_the_phone_how_long_it_may_ring_and_a_retry_what_is_
         timeout_seconds: 12,
     };
     let trunk = peer.trunk();
-    load_telephone(&mut host, vec![], vec![policy], Some(trunk), &[]).await;
+    load_telephone(&mut host, vec![], vec![policy], Some(trunk), &[], 900).await;
     let mut client = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let mut input = connect_client::conversations::CreateRequest::persistent(vec![invitee.clone()]);
     input.tenant_id = Some(TENANT.into());

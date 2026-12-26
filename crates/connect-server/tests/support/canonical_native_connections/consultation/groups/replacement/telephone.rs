@@ -1022,6 +1022,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 bind: sip_bind,
                 media_port_start: 20000,
                 media_port_end: 20063,
+                session_interval_seconds: 1800,
+                session_check_seconds: 900,
                 outbound: None,
                 initial: vec![],
                 routes: vec![
