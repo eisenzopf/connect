@@ -71,6 +71,17 @@ async fn join(
     ai: &mut CanonicalClient,
     host: &connect_server::assistant_vapi::PublicVapiCoordinator,
 ) -> AssistantVapiStatus {
+    accept(r, a, ai, host).await;
+    settled(host, &r.cid, a).await
+}
+
+/// Invite the assistant and have it accept. Returns the acceptance as sent.
+async fn accept(
+    r: &mut Room,
+    a: &Assistant,
+    ai: &mut CanonicalClient,
+    host: &connect_server::assistant_vapi::PublicVapiCoordinator,
+) -> Request {
     r.host
         .session_command(invite_request(
             &r.cid,
@@ -85,15 +96,14 @@ async fn join(
         0,
         "an invitation alone starts no provider"
     );
-    ai.session_command(accept_request(
+    let request = accept_request(
         &r.cid,
         "assistant-accept",
         &a.participant,
         topology(&r.f, &r.cid).await,
-    ))
-    .await
-    .unwrap();
-    settled(host, &r.cid, a).await
+    );
+    ai.session_command(request.clone()).await.unwrap();
+    request
 }
 
 /// Join, hear the call, leave. One provider call, one context export, one
@@ -601,6 +611,110 @@ async fn assistant_rejoins_after_restart() {
     gc.close();
     r.f.server.shutdown().await.unwrap();
     assert_eq!(a.provider.ends(), 1, "only the new call can be ended");
+}
+
+/// ALIGN-028. The process running the assistant dies during a call. Neither the
+/// next start nor the one after it may call the provider again, end the old
+/// call by guesswork or change the receipt, and a repeated acceptance brings
+/// nobody back. A new invitation still does.
+#[tokio::test]
+async fn assistant_stays_uncertain_across_two_restarts_and_can_rejoin() {
+    let (mut r, mut a) = recovery::after_crash(
+        "assistant::assistant_stays_uncertain_across_two_restarts_and_can_rejoin",
+    )
+    .await;
+    let calls = |a: &Assistant| {
+        (
+            a.provider.creates(),
+            a.provider.exports(),
+            a.provider.ends(),
+        )
+    };
+    let uncertain = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
+    let mut answers = Vec::new();
+    let mut hosts = Vec::new();
+    for restart in [false, true] {
+        if restart {
+            r.f.server.shutdown().await.unwrap();
+            r.f.server = RunningCanonicalServer::start(r.f.config.clone())
+                .await
+                .unwrap();
+            let address = r.f.server.address;
+            for client in [&mut r.f.client, &mut r.guest_config, &mut a.config] {
+                client.endpoint = address;
+            }
+        }
+        let host = host_assistant(&r.f, &a);
+        let mut ai = http(&r.f, &a.config.credential).await;
+        answers.push(ai.session_command(r.acceptance.clone()).await.unwrap());
+        assert_eq!(host.job_count(), 0, "an old acceptance started a job");
+        assert_eq!(calls(&a), (1, 1, 0));
+        let current = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
+        assert_eq!(current, uncertain);
+        hosts.push(host);
+    }
+    assert_eq!(answers[0], answers[1], "the original answer changed");
+
+    let host = hosts.pop().unwrap();
+    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
+    let mut hc = CanonicalClient::open(r.f.client.clone()).await.unwrap();
+    let mut gc = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
+    let h = offer_connection(
+        &mut hc,
+        &r.cid,
+        "host-conn-2",
+        "host-offer-2",
+        "host-voice-2",
+    )
+    .await;
+    let g = offer_connection(
+        &mut gc,
+        &r.cid,
+        "guest-conn-2",
+        "guest-offer-2",
+        "guest-voice-2",
+    )
+    .await;
+    wait_operation(
+        &r.f,
+        &r.f.client.credential,
+        &r.cid,
+        "host-offer-2",
+        OperationState::Completed,
+    )
+    .await;
+    recovery::resume_people(&r, &a, &mut ai, &mut hc, &mut gc, h.handle(), g.handle()).await;
+    hc.session_command(invite_request(
+        &r.cid,
+        "assistant-invite-2",
+        &a.participant,
+        topology(&r.f, &r.cid).await,
+    ))
+    .await
+    .unwrap();
+    ai.session_command(accept_request(
+        &r.cid,
+        "assistant-accept-2",
+        &a.participant,
+        topology(&r.f, &r.cid).await,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        settled_for(&host, &r.cid, &a, "assistant-accept-2").await,
+        AssistantVapiStatus::ContextReady
+    );
+    assert_eq!(calls(&a), (2, 2, 0), "one new provider call");
+    let all = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
+    for old in &uncertain {
+        assert!(all.contains(old), "the uncertain receipt changed: {all:?}");
+    }
+    assert_eq!(public_session(&all).len(), 2, "one receipt per join");
+    ai.close();
+    hc.close();
+    gc.close();
+    r.f.server.shutdown().await.unwrap();
+    assert_eq!(calls(&a), (2, 2, 1), "only the new call can be ended");
 }
 
 /// An assistant that leaves the call on its own stops cleanly: no problem is

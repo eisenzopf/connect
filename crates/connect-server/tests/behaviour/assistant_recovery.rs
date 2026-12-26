@@ -20,6 +20,7 @@ struct Captured {
     participant: String,
     epoch: u64,
     assistant: CanonicalClientConfig,
+    acceptance: Request,
     endpoint: String,
     receipt: ContextDelivery,
 }
@@ -28,6 +29,8 @@ pub(super) struct Restarted {
     pub(super) f: Fixture,
     pub(super) cid: String,
     pub(super) guest_config: CanonicalClientConfig,
+    /// The assistant's acceptance, exactly as it was sent before the crash.
+    pub(super) acceptance: Request,
 }
 
 pub(super) async fn resume_people(
@@ -103,8 +106,9 @@ async fn exit_with_live_job(root: PathBuf) -> ! {
     a.provider.base = format!("http://127.0.0.1:{port}");
     let host = host_assistant(&r.f, &a);
     let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
+    let acceptance = accept(&mut r, &a, &mut ai, &host).await;
     assert_eq!(
-        join(&mut r, &a, &mut ai, &host).await,
+        settled(&host, &r.cid, &a).await,
         AssistantVapiStatus::ContextReady
     );
     let all = assert_receipts(
@@ -168,6 +172,7 @@ async fn exit_with_live_job(root: PathBuf) -> ! {
         participant: a.participant.clone(),
         epoch: a.epoch,
         assistant: a.config.clone(),
+        acceptance,
         endpoint: a.endpoint.clone(),
         receipt: receipt.clone(),
     };
@@ -233,6 +238,7 @@ pub(super) async fn after_crash(test: &str) -> (Restarted, Assistant) {
             key_revision: captured.key_revision,
         },
         guest_config: captured.guest,
+        acceptance: captured.acceptance,
         cid: captured.conversation,
     };
     let a = Assistant {
