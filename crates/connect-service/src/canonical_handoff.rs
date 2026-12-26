@@ -98,6 +98,53 @@ fn try_role_turn<S>(role: &tokio::sync::Mutex<S>) -> Result<tokio::sync::MutexGu
         .map_err(|_| Error::new("authority-busy", "Handoff Session role is in use"))
 }
 
+/// The Session's role turn as one handoff takes it. A turn that is taken
+/// refuses at once and no Store event tells when it is free again, so the
+/// handoff waits for the turn itself before it tries once more.
+pub(super) struct RoleTurns {
+    scope: Arc<crate::canonical_runtime::role_scopes::Scope>,
+    refused: std::sync::atomic::AtomicBool,
+}
+impl RoleTurns {
+    pub(super) fn new(scope: Arc<crate::canonical_runtime::role_scopes::Scope>) -> Self {
+        Self {
+            scope,
+            refused: false.into(),
+        }
+    }
+    pub(super) fn try_turn(&self) -> Result<crate::canonical_runtime::role_scopes::Turn<'_>> {
+        try_role_turn(&self.scope).inspect_err(|_| {
+            self.refused
+                .store(true, std::sync::atomic::Ordering::Release)
+        })
+    }
+    /// The wait between two tries. After a refused turn it is for that turn
+    /// alone: Store events say nothing about it, and trying again on each of
+    /// them only finds the turn still taken. The turn is given back at once,
+    /// so it is never held over a Store call. Returns whether it waited for
+    /// the turn. With no refused turn `other` is the whole wait.
+    pub(super) async fn pause(
+        &self,
+        until: tokio::time::Instant,
+        stops: [&tokio_util::sync::CancellationToken; 2],
+        other: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<bool> {
+        if !self
+            .refused
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return other.await.map(|()| false);
+        }
+        drop(other);
+        tokio::select! { biased;
+            _ = stops[0].cancelled() => Err(Error::forbidden()),
+            _ = stops[1].cancelled() => Err(Error::forbidden()),
+            _ = tokio::time::sleep_until(until) => Err(Error::forbidden()),
+            _ = self.scope.lock() => Ok(true),
+        }
+    }
+}
+
 async fn snapshot_after_read<T, S>(
     role: &tokio::sync::Mutex<S>,
     read: impl std::future::Future<Output = Result<T>>,
@@ -1403,6 +1450,69 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), released)
             .await
             .expect("the release of the lock that refused the plan");
+    }
+
+    /// The Session's role turn is taken when the final switch wants it, and
+    /// no Store event follows its release. The handoff goes on as soon as the
+    /// turn is free: not on unrelated Store events before that, and not only
+    /// at some later event or the deadline.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_handoff_refused_by_the_role_turn_waits_for_that_turn() {
+        use crate::canonical_runtime::role_scopes::Occupied;
+        use std::future::{pending, ready};
+        let scope = Arc::new(tokio::sync::Mutex::new(Occupied::for_test()));
+        let turns = RoleTurns::new(scope.clone());
+        let (stop, cancel) = (
+            tokio_util::sync::CancellationToken::new(),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        // Nothing refused: the other wait decides, and a free turn ends
+        // nothing.
+        drop(turns.try_turn().unwrap());
+        assert!(!turns
+            .pause(until, [&stop, &cancel], ready(Ok(())))
+            .await
+            .unwrap());
+        tokio::select! { biased;
+            _ = turns.pause(until, [&stop, &cancel], pending()) => panic!("a free turn ended a wait"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let refuse = || {
+            let held = scope.clone().try_lock_owned().unwrap();
+            assert_eq!(turns.try_turn().err().unwrap().code, "authority-busy");
+            held
+        };
+        // Refused: Store events do not end the wait while the turn is taken.
+        let held = refuse();
+        {
+            let waiting = turns.pause(until, [&stop, &cancel], ready(Ok(())));
+            tokio::pin!(waiting);
+            for _ in 0..3 {
+                tokio::select! { biased;
+                    _ = &mut waiting => panic!("tried again while the turn is taken"),
+                    _ = tokio::task::yield_now() => {}
+                }
+            }
+            // No Store event comes. The release alone ends it, at once.
+            let before = tokio::time::Instant::now();
+            drop(held);
+            assert!(waiting.await.unwrap());
+            assert_eq!(tokio::time::Instant::now(), before, "waited for a timer");
+        }
+        // The waiter did not keep the turn.
+        assert!(turns.try_turn().is_ok());
+        // Cancel and the deadline end the wait too.
+        let held = refuse();
+        cancel.cancel();
+        let ended = turns.pause(until, [&stop, &cancel], pending()).await;
+        assert_eq!(ended.unwrap_err().code, "forbidden");
+        let fresh = tokio_util::sync::CancellationToken::new();
+        assert_eq!(turns.try_turn().err().unwrap().code, "authority-busy");
+        let ended = turns.pause(until, [&stop, &fresh], pending()).await;
+        assert_eq!(ended.unwrap_err().code, "forbidden");
+        assert!(tokio::time::Instant::now() >= until);
+        drop(held);
     }
 
     #[tokio::test(flavor = "current_thread")]

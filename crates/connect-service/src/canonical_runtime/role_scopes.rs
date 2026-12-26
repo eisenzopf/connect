@@ -12,6 +12,12 @@ impl Drop for Occupied {
         self.0.notify_waiters();
     }
 }
+#[cfg(test)]
+impl Occupied {
+    pub(crate) fn for_test() -> Self {
+        Self(Arc::new(Notify::new()))
+    }
+}
 pub(crate) type Scope = AsyncMutex<Occupied>;
 pub(crate) type RoleWake = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 pub(crate) type Turn<'a> = tokio::sync::MutexGuard<'a, Occupied>;

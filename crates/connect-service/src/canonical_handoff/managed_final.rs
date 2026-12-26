@@ -291,6 +291,22 @@ impl CutTiming {
 }
 
 impl Runtime {
+    /// One pause of the final switch between two tries: for the Session role
+    /// turn when that refused the try, else for a Store event or the release
+    /// of the lock that refused it.
+    async fn handoff_pause(
+        &self,
+        until: tokio::time::Instant,
+        cancel: &tokio_util::sync::CancellationToken,
+        events: &mut crate::canonical_consultation::MovementWait<'_>,
+        roles: &RoleTurns,
+    ) -> Result<()> {
+        let other = self.managed_cut_metadata_pause(until, cancel, events);
+        if roles.pause(until, [&self.stop, cancel], other).await? {
+            events.arm()?;
+        }
+        Ok(())
+    }
     pub(super) async fn commit_prepared_handoff(
         self: &Arc<Self>,
         sid: &SessionId,
@@ -305,7 +321,7 @@ impl Runtime {
         if parties.ended() {
             return Err(Error::forbidden());
         }
-        let role_projection = self.role_scopes.session(sid.as_str())?;
+        let roles = RoleTurns::new(self.role_scopes.session(sid.as_str())?);
         let until_epoch = handoff_cutoff_epoch(
             chrono::Utc::now(),
             until.saturating_duration_since(tokio::time::Instant::now()),
@@ -324,17 +340,17 @@ impl Runtime {
                     }
                     let store = self.media.store.clone();
                     let lease = lease.clone();
-                    let (read, roles) = snapshot_after_read(
-                        &role_projection,
-                        handoff_store_call("capture_physical_facts", {
-                            let worker_pin = worker_pin.clone();
-                            move || {
-                                let _pin = worker_pin;
-                                store.native_handoff_attempt_read_until(&lease, until_epoch)
-                            }
-                        }),
-                    )
+                    // The Store read comes first, so that waiting for it
+                    // leaves the Session role free.
+                    let read = handoff_store_call("capture_physical_facts", {
+                        let worker_pin = worker_pin.clone();
+                        move || {
+                            let _pin = worker_pin;
+                            store.native_handoff_attempt_read_until(&lease, until_epoch)
+                        }
+                    })
                     .await?;
+                    let turn = roles.try_turn()?;
                     if cancel.is_cancelled()
                         || tokio::time::Instant::now() >= until
                         || !read.current()
@@ -373,14 +389,14 @@ impl Runtime {
                         });
                     let proof_expires_at = i.read.expires_at();
                     drop(i);
-                    drop(roles);
+                    drop(turn);
                     facts.map(|facts| (facts, proof_expires_at))
                 })
                 .await;
             match result {
                 Ok(facts) => break facts,
                 Err(error) if temporary(&error) => {
-                    self.managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                    self.handoff_pause(until, &cancel, &mut movement_events, &roles)
                         .await?
                 }
                 Err(error) => return Err(error),
@@ -485,7 +501,7 @@ impl Runtime {
                     // Avoid a durable Begin if the Session role is already busy. The
                     // ephemeral guard is never carried across a Store call.
                     phase = "preflight-role-owner";
-                    drop(try_role_turn(&role_projection)?);
+                    drop(roles.try_turn()?);
                     let wait = connect_store::AuthorityWait::new(
                         until.saturating_duration_since(tokio::time::Instant::now()),
                     );
@@ -528,7 +544,7 @@ impl Runtime {
                         if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
                             return Err(Error::forbidden());
                         }
-                        drop(try_role_turn(&role_projection)?);
+                        drop(roles.try_turn()?);
                         // RT-7: a followed handoff's durable Begin waits for the
                         // owner's guarded cut decision (as RT-6 step 4b does for a
                         // replacement). A handoff the owner could not follow is
@@ -603,7 +619,7 @@ impl Runtime {
                     {
                         return Err(Error::forbidden());
                     }
-                    let roles = try_role_turn(&role_projection)?;
+                    let turn = roles.try_turn()?;
                     phase = "final-activation-owners";
                     let i = HandoffInvocation {
                         policy: self.media.clone(),
@@ -806,7 +822,7 @@ impl Runtime {
                     drop(current);
                     drop(authority);
                     drop(i);
-                    drop(roles);
+                    drop(turn);
                     Ok(result)
                 })
                 .await;
@@ -887,7 +903,7 @@ impl Runtime {
                         && temporary(&error)
                         && prepared.is_some()
                         && self
-                            .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                            .handoff_pause(until, &cancel, &mut movement_events, &roles)
                             .await
                             .is_ok()
                     {
@@ -918,7 +934,7 @@ impl Runtime {
                 }
             }
             if let Err(error) = self
-                .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                .handoff_pause(until, &cancel, &mut movement_events, &roles)
                 .await
             {
                 let observer = post.release();
