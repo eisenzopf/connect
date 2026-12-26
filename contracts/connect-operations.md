@@ -92,7 +92,9 @@ server, in the order the attempts began: empty until something was sent, then on
 entry per attempt with its saved state (`submitting`, `confirmed`, `failed`,
 `unknown`). A retried attempt adds an entry; the record keeps the first and the
 latest 63. The list is the same in the reply that ended the operation, in a later
-status read and after a restart. A retired operation shows none.
+status read and after a restart. A retired operation shows none. One gap: a
+device replacement that was dispatched and not yet answered shows no entry in a
+live read; its entry appears with the answer and in every stored read.
 
 An entry's `id` is stable for the installation and names nothing: it cannot be
 turned into a key or a neighbour's id without the installation's secret.

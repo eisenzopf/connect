@@ -22,11 +22,18 @@ fn every_saved_provider_of_every_command_shows_a_listed_name_or_is_refused() {
             match provider(*command, *saved) {
                 Some(name) => {
                     assert!(PROVIDERS.contains(&name), "{name} is not listed");
+                    assert!(
+                        *saved != Provider::DeviceSignal || command.signals_device(),
+                        "{command:?} is named but may not be saved"
+                    );
                     shown.insert(name);
                 }
-                // Only a device signal of a command that sends none.
+                // Only a device signal of a command that sends none, and
+                // the writer refuses to save that one (begin_move and
+                // begin_receipt ask the same `signals_device`).
                 None => {
                     assert_eq!(*saved, Provider::DeviceSignal, "{command:?}");
+                    assert!(!command.signals_device(), "{command:?}");
                     let refused = entry(
                         &ids(1),
                         "op_x",

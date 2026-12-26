@@ -187,6 +187,9 @@ impl Tx<'_> {
         if before.cancelled_start() || self.movement.completed.contains_key(&op) {
             return Err(Error::Conflict("unmatched movement attempt"));
         }
+        if intent.provider == Provider::DeviceSignal && !before.row.command.signals_device() {
+            return Err(Error::Invalid("this command signals no device"));
+        }
         let seq = before.seq;
         let next = self.keys.effect.checked_add(1).ok_or(Error::Storage)?;
         if before.device.is_some() && before.active.is_some() {

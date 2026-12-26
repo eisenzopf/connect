@@ -111,6 +111,9 @@ impl Tx<'_> {
         {
             return Err(STALE);
         }
+        if intent.provider == Provider::DeviceSignal && !row.command.signals_device() {
+            return Err(Error::Invalid("this command signals no device"));
+        }
         let effect = self.keys.effect.checked_add(1).ok_or(Error::Storage)?;
         self.receipt_event(
             op,
