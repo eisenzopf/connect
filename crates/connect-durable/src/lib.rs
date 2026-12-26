@@ -164,8 +164,8 @@ pub use membership::{
     MAX_PENDING_INVITATIONS,
 };
 pub use operations::{
-    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
-    Status,
+    Accept, AcceptIntent, Accepted, Attempt, Close, OperationLink, OperationRecord, Outcome,
+    PurgeReport, Status, MAX_ATTEMPTS,
 };
 pub use schema::{
     installation_fingerprint, installation_verifier, InstallationVerifier, PERIOD_TABLES, TABLES,

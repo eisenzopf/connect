@@ -183,7 +183,7 @@ impl Ledger {
             effect: None,
         };
         let mut update = None;
-        let next = match event {
+        let mut next = match event {
             Event::Admit {
                 command,
                 epoch,
@@ -225,6 +225,7 @@ impl Ledger {
                     finished_at: None,
                     journal: None,
                     outcome: None,
+                    attempts: Vec::new(),
                 };
                 if self.names.contains_key(&name(&row)) {
                     return Err(BAD);
@@ -370,6 +371,7 @@ impl Ledger {
             }
         };
         if let Some((attempt, effect)) = update {
+            next.row.observe_attempt(&effect);
             prior.effect = Some((
                 effect.effect,
                 self.attempts.insert(effect.effect, (attempt, effect)),

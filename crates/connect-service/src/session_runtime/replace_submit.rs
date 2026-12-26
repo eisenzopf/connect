@@ -385,6 +385,12 @@ pub(crate) fn live_record(
     view: &AcceptView,
     status: &ReplaceStatus,
 ) -> OperationRecord {
+    // A finished replacement shows what it saved. Until then its attempt is
+    // known to the durable writer only, and a live view lists none.
+    let effects = match status {
+        ReplaceStatus::Finished(done) => done.effects.clone(),
+        _ => Vec::new(),
+    };
     let (state, cancel_requested, result, problem) = match status {
         ReplaceStatus::Accepted => (OperationState::Accepted, false, None, None),
         ReplaceStatus::Preparing => (OperationState::Preparing, false, None, None),
@@ -413,7 +419,7 @@ pub(crate) fn live_record(
         cancel_requested,
         result,
         problem,
-        effects: Vec::new(),
+        effects,
         causal_event_ids: Vec::new(),
         events_omitted: 0,
     }
@@ -440,7 +446,7 @@ pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> Operatio
         cancel_requested: false,
         result,
         problem,
-        effects: Vec::new(),
+        effects: record.effects.clone(),
         causal_event_ids: Vec::new(),
         events_omitted: 0,
     }

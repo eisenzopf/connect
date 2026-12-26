@@ -77,6 +77,35 @@ receipts, audience and intended effects together before dispatch. Authorize
 query, replay, cancel and reconcile under current grants before disclosing
 existence or results. A stored receipt cannot restore revoked access.
 
+## Effects of an operation
+
+`effects` of an operation record lists what the operation attempted outside the
+server, in the order the attempts began: empty until something was sent, then one
+entry per attempt with its saved state (`submitting`, `confirmed`, `failed`,
+`unknown`). A retried attempt adds an entry; the record keeps the first and the
+latest 63. The list is the same in the reply that ended the operation, in a later
+status read and after a restart. A retired operation shows none.
+
+An entry's `id` is stable for the installation and names nothing: it cannot be
+turned into a key or a neighbour's id without the installation's secret.
+`correlation_key` is the operation's record ID. An entry never carries a provider
+reference (a SIP Call-ID, a number, an address, an account) or an idempotency key.
+
+`provider` is one of this closed list and nothing else:
+
+| `provider` | Attempt |
+| --- | --- |
+| `native-offer` | the signal of a `connection.offer` |
+| `native-replacement-prepare` | the preparation of a `connection.replace` in records written before the Session owned them |
+| `native-replacement-commit` | the switch of a `connection.replace` |
+| `native-handoff` | the switch of a `session.handoff` |
+| `native-consultation` | the switch of a `session.consult` or `session.consult.return` |
+| `native-stream` | a change to a connection's streams: update, end, subscribe, unsubscribe, reconcile, capabilities, data and key tones |
+| `native-session-end` | the release of a `session.end` |
+| `telephone` | a telephone call placed or changed for the operation |
+| `assistant` | a call to an assistant provider |
+| `transcription` | a call to a transcription provider |
+
 ## Signed transport retry
 
 Each wire retry has a fresh envelope `id` and current `ts`/signature while retaining

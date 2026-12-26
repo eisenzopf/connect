@@ -339,6 +339,9 @@ impl Tx<'_> {
         row.revision += 1;
         row.updated_at = now_ms();
         row.finished_at = Some(row.updated_at);
+        // The flush accepts exactly this end for every attempt still open,
+        // so the caller's record already equals the committed one.
+        row.close_attempts(telephone::disposition(state));
         self.finished.push(row.clone());
         self.movement.completed.insert(
             op,
