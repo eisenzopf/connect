@@ -4,14 +4,22 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_native_dtmf_two_initial_sip_recipients_overlap_long_schedules_without_replay() {
     for algorithm in ["EdDSA", "ES256"] {
-        exercise(algorithm, false).await;
+        exercise(algorithm, Some(false)).await;
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_native_dtmf_two_initial_sip_recipients_settle_partial_refusal_after_other_finishes(
 ) {
     for algorithm in ["EdDSA", "ES256"] {
-        exercise(algorithm, true).await;
+        exercise(algorithm, Some(true)).await;
+    }
+}
+/// One invitation rings two phones and both answer at the same moment. Both
+/// are admitted, and neither is hung up while the call goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_two_phones_that_answer_one_invitation_together_both_stay() {
+    for algorithm in ["EdDSA", "ES256"] {
+        exercise(algorithm, None).await;
     }
 }
 
@@ -96,7 +104,10 @@ async fn second_phone(mut configured: ConfiguredInitial) -> (ConfiguredInitial, 
     configured.f.client.endpoint = configured.f.server.address;
     (configured, peer, identity_id)
 }
-async fn exercise(algorithm: &str, partial: bool) {
+/// `tones` is `None` for a call without key presses, otherwise whether the
+/// first phone refuses a part of them.
+async fn exercise(algorithm: &str, tones: Option<bool>) {
+    let partial = tones == Some(true);
     let (configured, second, second_identity) = second_phone(
         configured_initial_profile(
             algorithm,
@@ -146,8 +157,22 @@ async fn exercise(algorithm: &str, partial: bool) {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    until(|| db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL", [], |r|r.get::<_,u64>(0)).unwrap()==2).await;
+    // The answers belong to the running Store, not to the old table.
+    until(|| live_row(&f, "SELECT count(*) FROM issued_initial_telephone_answers WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL", [], |r| r.get::<_, u64>(0)) == 2).await;
     assert_eq!((first.unique(), second.unique()), (1, 1));
+    if tones.is_none() {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        for phone in [&first, &second] {
+            let seen = phone.methods.lock().unwrap();
+            assert!(!seen.contains(&Method::Bye), "{seen:?}");
+        }
+        let connected = "SELECT count(*) FROM issued_initial_telephone_answers \
+            WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL";
+        assert_eq!(live_row(&f, connected, [], |r| r.get::<_, u64>(0)), 2);
+        client.close();
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     ready_endpoint(&f).await;
     negotiate_named(
         &mut client,
@@ -179,8 +204,7 @@ async fn exercise(algorithm: &str, partial: bool) {
         ("rfc4733", 6000)
     };
     let started = tokio::time::Instant::now();
-    client
-        .send_native_dtmf(scope.clone(), "58", duration, method)
+    tone(&mut client, scope.clone(), "58", duration, method)
         .await
         .unwrap();
     let events = if partial {
