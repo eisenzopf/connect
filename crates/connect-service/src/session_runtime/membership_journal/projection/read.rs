@@ -453,6 +453,7 @@ impl Views {
             .revision
             .checked_add(1)
             .ok_or(Refusal::Capacity)?;
+        let before = live.promised();
         if terminal(state) {
             live.session.topology_revision = live
                 .session
@@ -471,6 +472,7 @@ impl Views {
         live.session.state = state.into();
         live.session.updated_at = at_ms / 1000;
         live.session.revision = revision;
+        self.settle(before, live.promised());
         self.current(key, live)
     }
 }

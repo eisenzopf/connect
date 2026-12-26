@@ -57,11 +57,17 @@ impl Lookup for DurableBinding {
         }
         let id = self.record_id(row.op);
         Ok(Some(match row.command {
-            durable::Command::SessionEnd => RuntimeObservation::SessionEnd(
-                crate::session_runtime::ending::Observation::stored(key, id, &row)?,
-            ),
+            durable::Command::SessionEnd => {
+                RuntimeObservation::SessionEnd(crate::session_runtime::ending::Observation::stored(
+                    key,
+                    id,
+                    &row,
+                    self.durable.ids(),
+                )?)
+            }
             durable::Command::ConnectionReplace => {
-                let saved = record_of(&row, key, &id).map_err(|_| Error::storage())?;
+                let saved =
+                    record_of(&row, key, &id, self.durable.ids()).map_err(|_| Error::storage())?;
                 RuntimeObservation::Replacement(ReplacementObservation::stored(key, saved)?)
             }
             durable::Command::ConnectionOffer

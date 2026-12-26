@@ -375,7 +375,9 @@ impl Writer {
                                 if regenerated != fact {
                                     return Err(Refusal::Conflict);
                                 }
-                                let proposal = fold.stage(&admission, &data.request, &intent)?;
+                                let mut proposal =
+                                    fold.stage(&admission, &data.request, &intent)?;
+                                proposal.widen(fact.deliveries.len());
                                 check_policy(&proposal, &data.request, &intent)?;
                                 scratch.precommit_membership(&stamp, tick(turn.clock), true)?;
                                 let settled = scratch

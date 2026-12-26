@@ -31,6 +31,15 @@ impl Exchange {
         }
     }
 }
+/// The request that this frame answers. The news that somebody accepted or
+/// rejected an invitation names the inviting request too, but it is no reply to
+/// it: it can overtake that command's own receipt or come much later.
+pub(crate) fn reply_to(frame: &Envelope) -> Option<&str> {
+    match frame.kind() {
+        "session.accept" | "session.reject" => None,
+        _ => frame.scope(Scope::Reply),
+    }
+}
 impl CanonicalClient {
     pub(super) fn prepare_exchange(
         &self,

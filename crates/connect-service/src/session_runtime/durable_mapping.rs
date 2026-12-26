@@ -73,6 +73,7 @@ pub(super) fn record_of(
     record: &durable::OperationRecord,
     key: &OperationKey,
     record_id: &str,
+    ids: &durable::IdCodec,
 ) -> durable::Result<DurableRecord> {
     use durable::Status as S;
     if record.command != durable::Command::ConnectionReplace
@@ -138,6 +139,7 @@ pub(super) fn record_of(
         state,
         outcome,
         attempts: Vec::new(),
+        effects: crate::session_runtime::effect_entry::entries(ids, record_id, record)?,
     })
 }
 

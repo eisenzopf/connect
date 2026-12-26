@@ -507,15 +507,19 @@ impl Store {
             }
             group.push(parent.fact.clone());
         }
-        let deliveries = group[1..]
+        let deliveries: u64 = group[1..]
             .iter()
             .map(|fact| fact.deliveries.len() as u64)
             .sum();
+        // The Session's own fact is counted row for row like every other
+        // membership fact. The switch it records has happened, so it asks
+        // for no room here and cannot be refused for it.
         let debit = owner.facts().session_budget().movement(
             tx,
             self.limits.journal_events,
             deliveries,
             closed.as_ref().map_or(0, completed::Pending::released),
+            staged.fact.deliveries.len() as u64,
         )?;
         staged
             .journal

@@ -306,6 +306,29 @@ impl CanonicalClient {
             context_record: context_record.into(),
         })
     }
+    /// The next frame of this audio offer: a reply to it, or the server's own
+    /// offer for the same operation and Connection. Everything else is news for
+    /// the application, such as the answer to an invitation. It stays readable
+    /// and cannot prolong the wait.
+    async fn receive_audio_reply(&mut self, id: &str, scope: &CommandScope) -> Result<Envelope> {
+        let deadline = tokio::time::Instant::now() + self.deadline;
+        loop {
+            let frame = tokio::time::timeout_at(deadline, self.receive_wire())
+                .await
+                .map_err(|_| ClientError::Timeout)??;
+            if matches!(frame.kind(), "auth.bye" | "identity.assurance-changed") {
+                self.queue_event(frame)?;
+                return Err(ClientError::Transport);
+            }
+            let callback = frame.kind() == "connection.offer"
+                && frame.scope(Scope::Operation) == scope.operation_id.as_deref()
+                && frame.scope(Scope::Connection) == scope.connection_id.as_deref();
+            if callback || super::exchange::reply_to(&frame) == Some(id) {
+                return Ok(frame);
+            }
+            self.queue_event(frame)?;
+        }
+    }
     pub(crate) async fn prepare_owned_native_audio(
         mut self,
         scope: CommandScope,
@@ -343,7 +366,7 @@ impl CanonicalClient {
         let mut handle = None;
         let mut prepared_setup = None;
         loop {
-            let response = self.receive().await?;
+            let response = self.receive_audio_reply(&id, &scope).await?;
             for (key, expected) in [
                 ("cid", scope.conversation_id.as_deref()),
                 ("sid", scope.session_id.as_deref()),

@@ -165,6 +165,7 @@ impl Ledger {
                     finished_at: None,
                     journal: f.conversation_k,
                     outcome: None,
+                    attempts: Vec::new(),
                 };
                 if self.names.contains_key(&name(&row)) {
                     return Err(BAD);
@@ -500,11 +501,12 @@ impl Ledger {
         {
             return Err(BAD);
         }
-        if let Some((attempt, e)) = update {
-            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))));
-        }
         if prior.before.is_none() {
             self.names.insert(name(row), op);
+        }
+        if let Some((attempt, e)) = update {
+            next.row.observe_attempt(&e);
+            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))));
         }
         next.last = seq;
         self.by_key.insert(op, std::sync::Arc::new(next));
@@ -765,6 +767,14 @@ impl Ledger {
                         return Ok(());
                     }
                     SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_RECEIPT => {}
+                    // The same rows the writer charged when they were saved.
+                    crate::session_journal::SUBJECT_SESSION
+                    | crate::session_journal::SUBJECT_LIFECYCLE => {
+                        deliveries = deliveries
+                            .checked_add(f.deliveries.len() as u64)
+                            .ok_or(BAD)?;
+                        return Ok(());
+                    }
                     _ => return Ok(()),
                 }
                 if legacy.contains(&OpKey(f.subject_k))

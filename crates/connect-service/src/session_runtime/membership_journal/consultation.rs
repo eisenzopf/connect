@@ -88,7 +88,8 @@ impl Writer {
             return Err(Refusal::Conflict);
         };
         let staged = (|| {
-            let invitation = self.views.stage(&first, &opening.request, &intent)?;
+            let mut invitation = self.views.stage(&first, &opening.request, &intent)?;
+            invitation.widen(fact.deliveries.len());
             let Stage::Append(slot2, consent, accepted, closing, next) = self.turn().stage_after(
                 &self.runtime,
                 second.clone(),
@@ -126,8 +127,8 @@ impl Writer {
                 .map_err(|_| Refusal::Unavailable)?;
             Ok((invitation, consent, closing, answer, held, group))
         })();
-        let (invitation, consent, closing, answer, held, (facts, witness)) =
-            staged.inspect_err(|_| {
+        let (mut invitation, consent, closing, answer, held, (facts, witness)) = staged
+            .inspect_err(|_| {
                 let _ = self.runtime.finish_membership(
                     &stamp,
                     tick(self.clock),
@@ -145,6 +146,9 @@ impl Writer {
         let views = self.views.clone();
         let delivery = self.delivery.clone();
         let host = self.host.clone();
+        // The private call is a new call too. Its answer follows after the
+        // commit and uses what this reserves.
+        let admission = invitation.admission();
         receipt::submit_group(
             self,
             slot,
@@ -152,6 +156,7 @@ impl Writer {
             facts,
             Some(witness),
             loss,
+            admission,
             move || serving() && pin.current() && admitted.publication_current(generation),
             move |slot, decision, seq| {
                 let _turn = invitation_turn;

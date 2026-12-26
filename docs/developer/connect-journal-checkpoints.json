@@ -12,10 +12,10 @@
     "contracts/connect-events.md:14",
     "crates/connect-durable/migrations/013_session_journal.sql:4",
     "crates/connect-durable/migrations/013_session_journal.sql:40",
-    "crates/connect-durable/src/session_journal.rs:665",
-    "crates/connect-durable/src/session_journal.rs:731",
-    "crates/connect-durable/src/session_journal.rs:1135",
-    "crates/connect-durable/src/session_journal.rs:1255"
+    "crates/connect-durable/src/session_journal.rs:667",
+    "crates/connect-durable/src/session_journal.rs:733",
+    "crates/connect-durable/src/session_journal.rs:1137",
+    "crates/connect-durable/src/session_journal.rs:1261"
   ],
   "flows": {
     "invite": {
@@ -118,7 +118,7 @@
         "contracts/sdk-gate-6-api.json:566",
         "orchestration/connect.yaml:6209",
         "orchestration/connect.yaml:6240",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:843",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:844",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:181",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:68",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:110"
@@ -167,7 +167,7 @@
         "orchestration/connect.yaml:5600",
         "orchestration/connect.yaml:5781",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:936"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:939"
       ],
       "variants": [
         {

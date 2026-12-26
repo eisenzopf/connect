@@ -160,6 +160,7 @@ fn live_and_replayed_moves_keep_video_evidence_out_of_the_closed_sdk_result() {
                 result_json: sealed.to_string(),
             }),
             attempts: vec![],
+            effects: Vec::new(),
         };
         let live = live_record(
             "move",

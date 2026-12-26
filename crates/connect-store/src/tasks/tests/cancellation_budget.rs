@@ -253,7 +253,10 @@ fn mounted_task_session_debits_private_events_without_spending_the_last_cancel_s
     for spare in [0, 3, 4] {
         let (mut f, _, peer) = replies::setup();
         let base = crate::session_control::ending::budget::durable_usage(&f.store);
-        f.store.limits.journal_events = base.0 + 2 + spare;
+        // The Session's own fact reaches two people. Those rows are counted
+        // in the same ledger, so the case that is accepted has room for them.
+        let session_rows = if spare == 4 { 2 } else { 0 };
+        f.store.limits.journal_events = base.0 + 2 + spare + session_rows;
         f.store.limits.operation_receipts = base.1 + 2;
         f.store = f.store.reopened_for_test();
         let _host = f.store.task_media_host_for_test();
@@ -297,7 +300,10 @@ fn mounted_task_session_debits_private_events_without_spending_the_last_cancel_s
         if spare == 4 {
             let result = f.run(&invite("accepted")).unwrap();
             assert_eq!(f.run(&invite("accepted")).unwrap(), result);
-            assert_eq!(counts(), (before.0 + 2, (base.0 + 5, base.1 + 1)));
+            // Four private task events and the Session fact's two rows. The
+            // Session owner's writer asks for the call's room; this host
+            // stands in for it and does not.
+            assert_eq!(counts(), (before.0 + 2, (base.0 + 7, base.1 + 1)));
         }
         let full = counts();
         assert_eq!(

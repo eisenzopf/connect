@@ -257,7 +257,7 @@ async fn cursor(client: &mut CanonicalClient, cid: &str) -> String {
 }
 async fn ended(f: &Fixture, within: Duration) {
     let until = tokio::time::Instant::now() + within;
-    while session_now(f).state != "ended" {
+    while session_beside(f).await.state != "ended" {
         assert!(
             tokio::time::Instant::now() < until,
             "nobody came back, and the Session never ended"

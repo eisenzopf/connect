@@ -551,7 +551,12 @@ export class BrowserClient {
                 }
                 continue;
             }
-            const p = typeof frame.in_reply_to === "string"
+            // The news that somebody answered an invitation names the
+            // inviting request, but it is no reply to it. It can overtake
+            // that command's own receipt.
+            const answered = frame.type === "session.accept" ||
+                frame.type === "session.reject";
+            const p = typeof frame.in_reply_to === "string" && !answered
                 ? this.pending.get(frame.in_reply_to)
                 : undefined;
             if (p) {

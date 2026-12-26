@@ -5,13 +5,16 @@ mod catch_up;
 mod extensions;
 
 const COUNT: usize = MAX_BATCH_FRAMES + 2;
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 9] = [
     "capability.advertise",
     "stream.opened",
     "connection.ready",
     "connection.quality",
     "session.participant.joined",
     "session.started",
+    "session.participant.left",
+    "session.ended",
+    "recording.vcon-ready",
 ];
 
 #[derive(Clone, Copy)]
@@ -22,6 +25,8 @@ pub(in crate::canonical) enum Sequence {
     Receipts,
     /// A private consultation returns, told about the operation under query.
     Returning,
+    /// Another person answers an invitation this client sent.
+    Answered,
     Direct,
     Correlated,
     Revoke,
@@ -41,6 +46,11 @@ fn returning() -> Value {
     value["sid"] = json!("session_one");
     value["operation_id"] = json!("original-send");
     value
+}
+
+fn answered(index: usize) -> Value {
+    let kind = ["session.accept", "session.reject"][index % 2];
+    sdk_invitations::answer(kind, &format!("invite-request-{index}"))
 }
 
 fn notice(index: usize) -> Value {
@@ -65,12 +75,21 @@ fn notice(index: usize) -> Value {
         "session.started" => {
             json!({"started_at":chrono::Utc::now(),"participants_present":["part_source"],"active_connections":[{"connid":"source_one","participant_id":"part_source","transport":"quic"}],"negotiated_capabilities":{}})
         }
+        "session.participant.left" => {
+            json!({"participant_id":"part_source","left_at":chrono::Utc::now(),"reason":"left"})
+        }
+        "session.ended" => {
+            json!({"ended_at":chrono::Utc::now(),"by":"part_source","reason_code":200,"reason":"complete"})
+        }
+        "recording.vcon-ready" => {
+            json!({"vcon_handle":{"uuid":"bbfcea44-501f-87b8-9092-345d2cdcba22","revision":1},"encrypted":false,"signed_by":[]})
+        }
         _ => unreachable!(),
     };
     let mut value = envelope(kind, payload);
     value["cid"] = json!("conv_one");
     value["sid"] = json!("session_one");
-    if !kind.starts_with("session.") {
+    if !kind.starts_with("session.") && kind != "recording.vcon-ready" {
         value["connid"] = json!("source_one");
     }
     value
@@ -98,7 +117,7 @@ pub(super) async fn emit(
         return catch_up::emit(request, writer, signer).await;
     }
     let count = match sequence {
-        Sequence::Sustained | Sequence::Returning => COUNT,
+        Sequence::Sustained | Sequence::Returning | Sequence::Answered => COUNT,
         Sequence::Receipts => MAX_BATCH_FRAMES + 1,
         Sequence::Direct | Sequence::Extensions => KINDS.len(),
         _ => 1,
@@ -124,6 +143,8 @@ pub(super) async fn emit(
             value
         } else if matches!(sequence, Sequence::Returning) {
             returning()
+        } else if matches!(sequence, Sequence::Answered) {
+            answered(i)
         } else {
             notice(i)
         };
@@ -191,6 +212,45 @@ async fn signed_notices_cannot_exhaust_the_owned_sdk_across_separate_requests() 
 #[tokio::test]
 async fn a_returning_consultation_neither_ends_the_owned_sdk_nor_settles_its_operation() {
     unread(Sequence::Returning).await;
+}
+
+/// An application may invite any number of people. It learns their answers from
+/// the Session and its events, so nobody reads these notices here.
+#[tokio::test]
+async fn answered_invitations_never_end_the_owned_sdk() {
+    unread(Sequence::Answered).await;
+}
+
+#[tokio::test]
+async fn direct_canonical_receive_gets_every_answer_to_an_invitation() {
+    let (mut peer, host, _) =
+        controlled(Fault::SdkWorker(Traffic::Notices(Sequence::Answered))).await;
+    for index in 0..COUNT {
+        peer.operation_get("original-send", scope()).await.unwrap();
+        let frame = peer.receive().await.unwrap();
+        let expected = answered(index);
+        for field in [
+            "type",
+            "cid",
+            "sid",
+            "operation_id",
+            "in_reply_to",
+            "payload",
+        ] {
+            assert_eq!(frame.original()[field], expected[field], "{field}");
+        }
+    }
+    // What this build does not know may matter to a newer reader.
+    for (index, field) in [(0, "/payload"), (1, "/payload"), (0, "")] {
+        let mut later = answered(index);
+        later.pointer_mut(field).unwrap()["future_notice"] = json!(true);
+        peer.retain_unmatched_frame(Envelope::from_value(later).unwrap())
+            .unwrap();
+        assert_eq!(peer.events.len(), 1, "{index} {field}");
+        peer.receive().await.unwrap();
+    }
+    peer.close();
+    join(host).await;
 }
 
 async fn unread(sequence: Sequence) {

@@ -39,6 +39,8 @@ mod canonical_agent_rehearsal;
 #[path = "support/canonical_mcp.rs"]
 mod canonical_mcp;
 
+#[path = "support/answered_invitation_sdks.rs"]
+mod answered_invitation_sdks;
 #[path = "support/canonical_https_hosting.rs"]
 mod canonical_https_hosting;
 #[path = "support/canonical_stdio.rs"]
