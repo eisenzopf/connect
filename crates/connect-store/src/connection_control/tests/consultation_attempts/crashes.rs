@@ -109,17 +109,11 @@ fn crash_worker() {
         });
         assert_eq!(status(&f).state, OperationState::Preparing);
         boundary(&f.store, "reconcile-local", || {
-            f.store
-                .complete_native_consultation(&receipt)
-                .unwrap()
-                .unwrap()
+            f.store.complete_native_consultation(&receipt).unwrap()
         });
     }
     boundary(&f.store, "local-commit", || {
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap()
+        f.store.complete_native_consultation(&receipt).unwrap()
     });
     panic!("selected crash boundary was not reached");
 }

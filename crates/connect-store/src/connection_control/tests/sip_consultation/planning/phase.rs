@@ -58,10 +58,7 @@ fn every_private_sip_phase_write_signals_a_commit_and_names_its_expiry() {
         .record_native_consultation_decoded(&receipt)
         .unwrap();
     commits.take();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(until(), Established);
     assert!(commits.take() > 0, "established without a commit");
 }
@@ -111,10 +108,7 @@ fn private_sip_phase_tracks_original_claim_application_and_sealed_lifetime_witho
     s.f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     s.f.revoke_key(&s.root.credential);
     assert_eq!(s.phase().unwrap(), Established);
     let writer = [AuthorityScope::conversation(&s.f.cid, AuthorityMode::Write).unwrap()];
@@ -130,10 +124,7 @@ fn private_sip_phase_tracks_original_claim_application_and_sealed_lifetime_witho
 fn private_sip_phase_keeps_presence_after_media_withdrawal_but_current_route_still_required() {
     let s = Scene::with_controller(Some("phase-purpose"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     for key in [&s.f.keys[0], &s.policy.endpoint_credential_id] {
         let mut operations = s.f.store.revalidate(key).unwrap().scope.operations;
         operations.retain(|p| p != "connection.offer" && p != "stream.subscribe");
@@ -152,10 +143,7 @@ fn private_sip_phase_rechecks_original_physical_authority_and_pending_controller
             let s = Scene::with_controller(Some("phase-physical"));
             let receipt = s.captured();
             if sealed {
-                s.f.store
-                    .complete_native_consultation(&receipt)
-                    .unwrap()
-                    .unwrap();
+                s.f.store.complete_native_consultation(&receipt).unwrap();
             }
             match fault {
                 0 => s.f.revoke_key(&s.root.credential),
@@ -177,10 +165,7 @@ fn private_sip_phase_rechecks_original_physical_authority_and_pending_controller
 fn private_sip_phase_cannot_bootstrap_original_call_in_another_runtime() {
     let s = Scene::with_controller(Some("phase-backup"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     let path = s.f._dir.path().join("phase-backup.sqlite3");
     s.f.store.backup(&path).unwrap();
     let restored = open_backup(&s.f, &path).unwrap();

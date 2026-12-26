@@ -9,10 +9,7 @@ fn current(s: &Scene, purpose: Purpose) -> Result<context::Context> {
 fn established() -> Scene {
     let s = Scene::with_controller(Some("purpose-controller"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     s
 }
 fn without_media(s: &Scene, key: &str) {
@@ -57,10 +54,7 @@ fn private_sip_signal_context_requires_captured_application_and_current_pending_
     assert!(current(&s, Purpose::Signal).is_ok());
     s.f.revoke_key(&s.root.credential);
     assert!(current(&s, Purpose::Signal).is_err());
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     for purpose in [Purpose::Signal, Purpose::Presence, Purpose::Media] {
         assert!(current(&s, purpose).is_ok());
     }
@@ -105,10 +99,7 @@ fn native_primary_signal_read_owns_external_private_route_interval_and_releases_
     // member after admission would invalidate the captured Session topology.
     let s = Scene::with_route(Some("purpose-controller"), false, true, true);
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     without_media(&s, &s.f.keys[0]);
     without_media(&s, &s.policy.endpoint_credential_id);
     without_media(&s, &s.policy.route_credential_id);

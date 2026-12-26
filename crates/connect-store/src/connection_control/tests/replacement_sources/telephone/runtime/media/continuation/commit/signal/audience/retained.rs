@@ -135,8 +135,7 @@ fn retained_scene(complete: Option<&str>) {
         .unwrap();
     f.store
         .complete_native_consultation(&receipt)
-        .unwrap()
-        .expect("captured human private readiness must complete");
+        .expect("a recorded private switch must complete");
     let c = f.store.connection().unwrap();
     let current = crate::connection_control::private_consultation::active::current(
         &f.store,

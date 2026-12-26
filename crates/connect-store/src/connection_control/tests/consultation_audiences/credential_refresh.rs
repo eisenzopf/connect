@@ -26,10 +26,7 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         let old = f
             .store
             .install_confirmed_native_private_audio(

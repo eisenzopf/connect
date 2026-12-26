@@ -16,12 +16,20 @@ pub(in crate::transitions) fn select(
     guards: GuardValues,
     effects: &[&str],
 ) -> Result<Step> {
+    select_with(floor, event, &guards, effects)
+}
+fn select_with(
+    floor: Floor,
+    event: Event,
+    guards: &GuardValues,
+    effects: &[&str],
+) -> Result<Step> {
     let state = State {
         session_consultation: floor,
         session_engagement: SessionEngagement::Active,
         ..State::default()
     };
-    let (_, chosen) = step(state, event, &guards).map_err(|_| Error::forbidden())?;
+    let (_, chosen) = step(state, event, guards).map_err(|_| Error::forbidden())?;
     if !chosen
         .effects
         .iter()
@@ -122,7 +130,20 @@ pub(crate) fn admission(
             } else {
                 (Floor::Public, Event::SessionHandoff)
             };
-            select(floor, event, g, &["journal.reserveMoveAndOutbox"])?;
+            let effects = ["journal.reserveMoveAndOutbox"];
+            if let Err(refused) = select_with(floor, event, &g, &effects) {
+                // The chart decides. This only names its reason: the same
+                // request passes once the consultant has been heard.
+                let waits_for_sound = linked && !heard && {
+                    g.fact_private_audio_heard = true;
+                    select_with(floor, event, &g, &effects).is_ok()
+                };
+                return Err(if waits_for_sound {
+                    Error::new("not-ready", "The consulted person has not been heard yet")
+                } else {
+                    refused
+                });
+            }
         }
         TransitionIntent::Replace { .. } => return Err(Error::forbidden()),
     }

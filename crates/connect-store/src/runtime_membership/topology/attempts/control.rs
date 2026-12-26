@@ -55,6 +55,10 @@ pub(crate) enum Change {
         /// The media engine proved that the submitted switch changed nothing.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         not_applied: bool,
+        /// The result of a consultation whose switch is recorded, but whose
+        /// completion was not. The server stopped in between.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switched: Option<serde_json::Value>,
     },
     Decision(Decision),
     Evidence(evidence::Observation),
@@ -205,6 +209,7 @@ struct Original {
     revision: u64,
     cancelled: bool,
     problem: Option<serde_json::Value>,
+    result: Option<serde_json::Value>,
     events: Vec<(u64, String)>,
 }
 #[derive(Default)]
@@ -338,7 +343,7 @@ impl Original {
                 created_at: self.created,
                 updated_at: self.updated,
                 cancel_requested: self.cancelled,
-                result: None,
+                result: self.result.clone(),
                 problem: self.problem.clone(),
                 effects: vec![],
                 causal_event_ids: vec![],
@@ -520,6 +525,7 @@ impl State {
                     revision: 1,
                     cancelled: false,
                     problem: None,
+                    result: None,
                     events: vec![],
                 }
             }
@@ -545,12 +551,21 @@ impl State {
                     Change::Settle {
                         problem,
                         not_applied,
+                        switched,
                     } => {
                         // Only a submitted switch without a result can have
                         // been proved to change nothing.
                         if *not_applied
                             && (private.is_some()
                                 || !attempt.is_some_and(|a| a.started && a.observed.is_none()))
+                        {
+                            return Err(Error::storage());
+                        }
+                        if switched.is_some()
+                            && (p.command != "session.consult"
+                                || *not_applied
+                                || problem.is_some()
+                                || !private.is_some_and(|v| v.switched))
                         {
                             return Err(Error::storage());
                         }
@@ -562,7 +577,10 @@ impl State {
                             return Err(Error::storage());
                         }
                         result.problem = problem.clone();
-                        if p.state == OperationState::Preparing
+                        result.result = switched.clone();
+                        if switched.is_some() {
+                            OperationState::Completed
+                        } else if p.state == OperationState::Preparing
                             && base.progress.state == OperationState::Accepted
                             && attempt.is_none()
                             && private.is_some_and(|v| v.provider_only)
@@ -1063,12 +1081,32 @@ fn consultation(d: &Control) -> Result<Option<String>> {
     Ok(named.as_str().filter(|id| !id.is_empty()).map(Into::into))
 }
 
+/// The switch of this consultation is recorded, and its completion is not.
+pub(crate) fn completing(c: &Connection, id: &str) -> Result<bool> {
+    Ok(parent(c, id)?.is_some_and(|o| !o.progress.state.terminal())
+        && super::super::settled(c, id)?.is_none()
+        && private::physical(c, id)?.is_some_and(|p| p.switched))
+}
+
 fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
     let owner = store.require_runtime_owner()?;
     let ledger = ledger(&owner)?;
     let prior = get(c, &d.progress.record)?;
     let physical = private::physical(c, &d.progress.record)?;
-    let standing = consultation(&d)?
+    let named = consultation(&d)?;
+    // The completion of a switch moves the Session to its next revision. A
+    // return that was admitted at the old one could never be completed.
+    if d.progress.command == "session.consult.return" {
+        if let Some(id) = &named {
+            if completing(c, id)? {
+                return Err(Error::new(
+                    "not-ready",
+                    "The private consultation is still being recorded",
+                ));
+            }
+        }
+    }
+    let standing = named
         .map(|id| private::standing::named(c, &id))
         .transpose()?
         .flatten();
@@ -1116,6 +1154,27 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
             store
                 .authority_writer_boundary
                 .stage_handoff_control(&p.record)?;
+        }
+        // An unclear return or handoff ends the private pair it came from.
+        if matches!(&signed.data.change, Change::Settle { .. })
+            && p.state == OperationState::Unknown
+        {
+            let parent = update.original.parent();
+            let source = match &parent.admission.returning {
+                Some(returning) => Some(returning.target.source.clone()),
+                None if p.command == "session.handoff" => {
+                    super::occupancy::consulted(&parent.admission.intent)?
+                }
+                None => None,
+            };
+            if let Some(source) = source {
+                store.authority_writer_boundary.stage_handoff_attempt(
+                    &p.session,
+                    &p.record,
+                    false,
+                    Some(&source),
+                )?;
+            }
         }
     }
     let moment = match (&signed.data.change, p.state) {
@@ -1324,6 +1383,13 @@ fn settle_as(
     let id = &row.record.record_id;
     let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
     let mut p = base.progress.clone();
+    // What the journal knows about the switch counts, also when the server
+    // stopped before it could say that the consultation is complete.
+    let switched = if receipt.is_none() && !not_applied && !row.record.state.terminal() {
+        crate::transitions::switched_result(c, row)?
+    } else {
+        None
+    };
     let started = !not_applied
         && (get(c, id)?.is_some_and(|a| a.started)
             || private::physical(c, id)?.is_some_and(|a| a.spent));
@@ -1333,6 +1399,8 @@ fn settle_as(
             return Err(Error::forbidden());
         }
         p.previous = 0;
+        OperationState::Completed
+    } else if switched.is_some() {
         OperationState::Completed
     } else if receipt.is_some() && row.record.state != OperationState::Unknown && reporting(c, id)?
     {
@@ -1349,8 +1417,9 @@ fn settle_as(
     p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
     let (tenant, actor, room) = base.scope;
     let settle = Change::Settle {
-        problem,
+        problem: problem.filter(|_| switched.is_none()),
         not_applied,
+        switched,
     };
     let change = receipt.map_or(settle, Change::Decision);
     stage(
@@ -1493,6 +1562,7 @@ impl Pending {
         row.record.state = p.state;
         row.record.updated_at = next.updated;
         row.record.problem = next.problem.clone();
+        row.record.result = next.result.clone();
         row.worker = None;
         row.runtime = None;
         row.lease_until = None;
@@ -1682,6 +1752,7 @@ mod tests {
             reporting: false,
             provider_only: false,
             unchanged: false,
+            switched: false,
         });
         assert!(state.prepare_step(&d, None, observed, None).is_err());
         d.progress.previous = 3;
@@ -1872,6 +1943,7 @@ mod tests {
         d.change = Change::Settle {
             problem: None,
             not_applied: true,
+            switched: None,
         };
         assert!(s.prepare(&d, Some(&attempt)).unwrap().released);
         assert!(s.prepare(&d, None).is_err());
@@ -1887,6 +1959,7 @@ mod tests {
         d.change = Change::Settle {
             problem: None,
             not_applied: false,
+            switched: None,
         };
         d.progress.previous = 5;
         d.progress.revision = 6;
