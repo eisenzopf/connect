@@ -300,6 +300,11 @@ function handoffResult(value, client, key) {
         ...(observed.roleChange === undefined
             ? {}
             : { roleChange: observed.roleChange }),
+        ...(observed.conversationRolesNotApplied === undefined
+            ? {}
+            : {
+                conversationRolesNotApplied: observed.conversationRolesNotApplied,
+            }),
     });
 }
 function moveResult(value, client, key) {

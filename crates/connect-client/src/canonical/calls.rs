@@ -57,7 +57,7 @@ macro_rules! canonical_calls { ($client:ty) => { impl $client {
             }
             _=>return Err(ClientError::Protocol),
         };
-        if revision>9_007_199_254_740_991||request.expected_revision.is_some_and(|v|v.checked_add(1)!=Some(revision)){return Err(ClientError::Protocol);}
+        if revision>9_007_199_254_740_991||request.expected_revision.is_some_and(|v|if matches!(request.action,Action::Leave{..}){!end_receipt::follows(v,revision)}else{v.checked_add(1)!=Some(revision)}){return Err(ClientError::Protocol);}
         Ok(outcome)
     }
 

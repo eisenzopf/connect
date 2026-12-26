@@ -155,6 +155,9 @@ impl Client {
                 Some(next) if kind.command.starts_with("conversation.participant.") => {
                     revision < next
                 }
+                Some(_) if body["kind"] == "participant-leave" => {
+                    !crate::canonical::end_receipt::follows(v, revision)
+                }
                 Some(next) => revision != next,
                 None => true,
             })

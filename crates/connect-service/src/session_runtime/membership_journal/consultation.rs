@@ -54,7 +54,14 @@ impl Writer {
             .views
             .invitation_turn(&second, accept)?
             .ok_or(Refusal::WrongState)?;
-        let invitation_turn = await_receipts(self.host.stop(), expires, turn.lock_owned()).await?;
+        let invitation_turn = match turn.clone().try_lock_owned() {
+            Ok(turn) => turn,
+            Err(_) => {
+                first.give_way();
+                second.give_way();
+                await_receipts(self.host.stop(), expires, turn.lock_owned()).await?
+            }
+        };
         let in_flight = await_receipts(
             self.host.stop(),
             expires,

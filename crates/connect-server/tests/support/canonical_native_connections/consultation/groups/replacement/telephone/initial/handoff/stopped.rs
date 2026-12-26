@@ -13,6 +13,14 @@ pub(in super::super) enum What {
     RouteCredential,
     /// The credential of the person who takes the call.
     NewAgent,
+    /// A manager takes the person who takes the call out of the conversation.
+    NewAgentRemoved,
+    /// The same for the caller.
+    CallerRemoved,
+    /// The former agent, who still listens, ends the call for everybody.
+    Ends,
+    /// The former agent leaves the call.
+    Leaves,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(in super::super) enum When {
@@ -28,12 +36,14 @@ pub(in super::super) struct Stop {
     pub(super) what: What,
     pub(super) when: When,
     pub(super) after_private_talk: bool,
+    /// Two people are in the call who have no part in the handoff.
+    pub(super) beside_others: bool,
 }
 
-/// `stopped-<direct|consulted>-<when>-<what>`
+/// `stopped-<direct|consulted|beside>-<when>-<what>`
 pub(super) fn case(signal: &str) -> Option<Stop> {
     let mut words = signal.strip_prefix("stopped-")?.split('-');
-    let after_private_talk = words.next()? == "consulted";
+    let from = words.next()?;
     let when = match words.next()? {
         "prepared" => When::Prepared,
         "submitted" => When::Submitted,
@@ -45,12 +55,17 @@ pub(super) fn case(signal: &str) -> Option<Stop> {
         "endpoint" => What::EndpointCredential,
         "route" => What::RouteCredential,
         "agent" => What::NewAgent,
+        "agentremoved" => What::NewAgentRemoved,
+        "callerremoved" => What::CallerRemoved,
+        "ends" => What::Ends,
+        "leaves" => What::Leaves,
         _ => return None,
     };
     Some(Stop {
         what,
         when,
-        after_private_talk,
+        after_private_talk: from == "consulted",
+        beside_others: from == "beside",
     })
 }
 
@@ -75,6 +90,13 @@ cases! {
     production_phone_number_is_withdrawn_just_after_the_switch_of_a_handoff: "stopped-direct-switched-endpoint",
     production_phone_route_is_withdrawn_just_after_the_switch_of_a_handoff: "stopped-direct-switched-route",
     production_next_agent_is_withdrawn_just_after_the_switch_of_a_phone_handoff: "stopped-direct-switched-agent",
+    production_next_agent_is_removed_before_the_switch_of_a_phone_handoff: "stopped-direct-submitted-agentremoved",
+    production_phone_caller_is_removed_before_the_switch_of_a_handoff: "stopped-direct-submitted-callerremoved",
+    production_next_agent_is_removed_just_after_the_switch_of_a_phone_handoff: "stopped-direct-switched-agentremoved",
+    production_phone_caller_is_removed_just_after_the_switch_of_a_handoff: "stopped-direct-switched-callerremoved",
+    production_others_keep_their_sound_while_the_next_agent_is_removed_after_the_switch: "stopped-beside-switched-agentremoved",
+    production_call_ends_just_after_the_switch_of_a_phone_handoff: "stopped-direct-switched-ends",
+    production_former_agent_leaves_just_after_the_switch_of_a_phone_handoff: "stopped-direct-switched-leaves",
 }
 
 /// The phone ends its call. Returns when the server has answered.
@@ -114,7 +136,24 @@ pub(super) fn connection_ended(f: &Fixture, connection: &str) -> bool {
     )
 }
 
-async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What) {
+async fn removes(f: &Fixture, manager: &Peer, cid: &str, participant: &str) {
+    let token = &manager.config.as_ref().unwrap().credential;
+    let manager = f.server.store.authenticate(token).unwrap().credential_id;
+    let store = &f.server.store;
+    let request = connect_protocol::membership::MembershipRequest {
+        operation_id: "removed-after-the-switch".into(),
+        conversation_id: cid.into(),
+        expected_revision: store.membership_snapshot(&manager, cid).unwrap().revision,
+        change: connect_protocol::membership::MembershipAction::Remove {
+            participant_id: participant.into(),
+            reason: None,
+        },
+    };
+    let service = &f.server.service;
+    service.execute_membership(manager, request).await.unwrap();
+}
+
+async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What, at: (&str, &str)) {
     let policy = |field: &str| -> String {
         live_row(
             f,
@@ -125,6 +164,11 @@ async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What) {
     };
     let credential = match what {
         What::HangsUp => return hang_up(phone).await,
+        What::CallerRemoved => return removes(f, &peers[GIVES], at.0, at.1).await,
+        What::NewAgentRemoved => {
+            return removes(f, &peers[GIVES], at.0, &peers[TAKES].participant).await
+        }
+        What::Ends | What::Leaves => unreachable!("sent by the former agent"),
         What::EndpointCredential => policy("endpoint_credential_id"),
         What::RouteCredential => policy("route_credential_id"),
         What::NewAgent => {
@@ -174,6 +218,94 @@ async fn who_hears_whom(phone: &PeerSip, peers: &mut [Peer], private: bool) -> H
     Heard { phone_by, by_phone }
 }
 
+/// The places of the two others, where they are in the call.
+const LISTENER: usize = 2;
+const LATE: usize = 3;
+
+/// The listener speaks, and only the one who asked for that hears it.
+async fn others_talk(peers: &mut [Peer], name: &str) {
+    probe(peers, LISTENER, &[LATE], name).await;
+}
+
+/// The former agent, who still listens, ends the call or leaves it while the
+/// switch waits to be recorded. The sound that stops, stops at once. The record
+/// of it comes after the handoff's, which is completed all the same.
+async fn the_former_agent_goes(
+    f: &Fixture,
+    // It answers the server's BYE until the server has stopped.
+    phone: &PeerSip,
+    mut peers: Vec<Peer>,
+    mut controller: CanonicalHttpClient,
+    (key, operation): (&str, &str),
+    (cid, expected): (&str, u64),
+    release: impl FnOnce(),
+    ends: bool,
+) {
+    let action = if ends {
+        Action::End {
+            reason_code: 200,
+            reason: "the-former-agent-ends-it".into(),
+        }
+    } else {
+        Action::Leave {
+            participant_id: peers[GIVES].participant.clone(),
+        }
+    };
+    let request = Request {
+        operation_id: "right-after-the-switch".into(),
+        conversation_id: cid.into(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: Some(expected),
+        action,
+    };
+    let asked = request.clone();
+    let mut going = tokio::spawn(async move {
+        let answer = controller.session_command(asked).await;
+        (controller, answer)
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    peers[GIVES].live = false;
+    peers[TAKES].live = !ends;
+    forget_what_arrived(phone, &mut peers).await;
+    if ends {
+        let heard = sip_audio(phone, 0, Duration::from_millis(900)).await;
+        assert_eq!(heard, 0, "the phone hears someone after the end");
+    } else {
+        let heard = phone_speaks(phone, &mut peers).await;
+        assert!(heard[TAKES] > 10, "the new agent lost the phone: {heard:?}");
+        let heard = person_speaks(phone, &mut peers, TAKES, &[], "while-one-leaves").await;
+        assert!(heard > 10, "the phone lost the new agent: {heard}");
+    }
+    let early = tokio::time::timeout(Duration::from_millis(1), &mut going).await;
+    assert!(early.is_err(), "recorded before the switch it follows");
+    release();
+    let done = wait_state(f, key, operation, true).await;
+    assert_eq!(done.state, OperationState::Completed, "{done:?}");
+    let (mut controller, answer) = going.await.unwrap();
+    let connect_protocol::Outcome::SessionControl(control) = answer.unwrap() else {
+        panic!("not a change of the Session")
+    };
+    assert_eq!(control.session.topology_revision, expected + 2);
+    assert_eq!(control.session.state == "ended", ends);
+    // Asked again in the same words, it is the same answer.
+    let again = controller.session_command(request).await.unwrap();
+    let connect_protocol::Outcome::SessionControl(again) = again else {
+        panic!("not a change of the Session")
+    };
+    assert_eq!(again.session.topology_revision, expected + 2);
+    if ends {
+        until(|| phone.methods.lock().unwrap().contains(&Method::Bye)).await;
+    } else {
+        let heard = phone_speaks(phone, &mut peers).await;
+        assert!(heard[TAKES] > 10, "the new agent lost the phone: {heard:?}");
+    }
+    assert_eq!(phone.unique(), 1, "the phone was called again");
+    for peer in &mut peers {
+        peer.client.close();
+    }
+}
+
 pub(super) async fn exercise(
     f: Fixture,
     phone: PeerSip,
@@ -181,22 +313,37 @@ pub(super) async fn exercise(
     mut controller: CanonicalHttpClient,
     key: &str,
     command: TransitionCommand,
-    phone_connection: &str,
+    (caller, phone_connection): (&str, &str),
     stop: Stop,
 ) {
     let operation = command.operation_id.clone();
-    let the_phone_ends = stop.what != What::NewAgent;
-    let ends = if the_phone_ends {
-        phone_connection.to_owned()
-    } else {
-        peers[TAKES].id.clone()
+    let expected = command.expected_revision;
+    let the_phone_ends = !matches!(
+        stop.what,
+        What::NewAgent | What::NewAgentRemoved | What::Leaves
+    );
+    let cid = command.conversation_id.clone();
+    let caller = caller.to_owned();
+    let leaves = match stop.what {
+        What::NewAgent | What::NewAgentRemoved => Some(TAKES),
+        What::Leaves => Some(GIVES),
+        _ => None,
     };
-    let leaves = (!the_phone_ends).then_some(TAKES);
+    let ends = match leaves {
+        Some(who) => peers[who].id.clone(),
+        None => phone_connection.to_owned(),
+    };
+    if stop.beside_others {
+        // One of the two others listens to the other one.
+        let speaker = peers[LISTENER].participant.clone();
+        assert!(asks_for_the_phone(&f, &mut peers[LATE], &cid, &speaker).await);
+        others_talk(&mut peers, "others-before").await;
+    }
     let service = &f.server.service;
 
     let state = match stop.when {
         When::Prepared => {
-            happens(&f, &phone, &peers, stop.what).await;
+            happens(&f, &phone, &peers, stop.what, (&cid, &caller)).await;
             with_live_media(&mut peers, leaves, until(|| connection_ended(&f, &ends))).await;
             match controller.transition(command).await {
                 // The caller was gone when it was asked for: nothing is recorded.
@@ -234,7 +381,7 @@ pub(super) async fn exercise(
                 }
             };
             with_live_media(&mut peers, leaves, submitted).await;
-            happens(&f, &phone, &peers, stop.what).await;
+            happens(&f, &phone, &peers, stop.what, (&cid, &caller)).await;
             let need = Need::State(OperationState::Failed);
             let wait = observe(&f, key, &operation, need, Duration::from_secs(15));
             let failed = with_live_media(&mut peers, leaves, wait).await;
@@ -248,11 +395,29 @@ pub(super) async fn exercise(
             controller.transition(command).await.unwrap();
             let switched = tokio::time::timeout(Duration::from_secs(8), pause.entered());
             with_live_media(&mut peers, None, switched).await.unwrap();
-            happens(&f, &phone, &peers, stop.what).await;
+            if let What::Ends | What::Leaves = stop.what {
+                the_former_agent_goes(
+                    &f,
+                    &phone,
+                    peers,
+                    controller,
+                    (key, &operation),
+                    (&cid, expected),
+                    || pause.release(),
+                    stop.what == What::Ends,
+                )
+                .await;
+                f.server.shutdown().await.unwrap();
+                return;
+            }
+            happens(&f, &phone, &peers, stop.what, (&cid, &caller)).await;
             // Sound stops before the switch is even in the journal.
             tokio::time::sleep(Duration::from_millis(200)).await;
             peers[TAKES].live = the_phone_ends;
             forget_what_arrived(&phone, &mut peers).await;
+            if stop.beside_others {
+                others_talk(&mut peers, "others-while-a-roster-waits").await;
+            }
             let heard = phone_speaks(&phone, &mut peers).await;
             assert_eq!(heard[TAKES], 0, "the new agent still hears the phone");
             if the_phone_ends {
@@ -260,6 +425,11 @@ pub(super) async fn exercise(
                 let heard =
                     person_speaks(&phone, &mut peers, TAKES, &[GIVES], "held-new-agent").await;
                 assert_eq!(heard, 0, "the phone still hears the new agent");
+            } else {
+                assert!(
+                    heard[GIVES] > 10,
+                    "the former agent lost the phone: {heard:?}"
+                );
             }
             pause.release();
             // The switch was made, so it finishes, whoever ended since.
@@ -271,6 +441,12 @@ pub(super) async fn exercise(
     peers[TAKES].live = the_phone_ends;
 
     if stop.when == When::Switched {
+        // The record names the person who is gone. It gives them nothing.
+        if stop.beside_others {
+            others_talk(&mut peers, "others-after-the-record").await;
+        }
+        let heard = phone_speaks(&phone, &mut peers).await;
+        assert_eq!(heard[TAKES], 0, "the record gave the new agent the phone");
         let done = state.unwrap();
         assert_eq!(done.effects.len(), 1);
         assert_eq!(done.effects[0].state, EffectState::Confirmed);

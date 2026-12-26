@@ -8652,6 +8652,16 @@
           },
           "native_handoff": {
             "$ref": "#/components/schemas/NativeHandoffRoleObservation"
+          },
+          "conversation_roles": {
+            "type": "string",
+            "const": "not_applied"
+          },
+          "conversation_roles_reason": {
+            "enum": [
+              "conversation-changed",
+              "requester-not-manager"
+            ]
           }
         },
         "required": [
@@ -8662,7 +8672,16 @@
           "conversation_revision"
         ],
         "additionalProperties": false,
-        "description": "Captured topology and optional native role fact. Native participant authority revision, Session topology revision and Conversation revision are distinct. Cleanup pending is historical local progress; this receipt grants no media ownership."
+        "dependentRequired": {
+          "conversation_roles": [
+            "conversation_roles_reason"
+          ],
+          "conversation_roles_reason": [
+            "conversation_roles",
+            "native_handoff"
+          ]
+        },
+        "description": "Captured topology and optional native role fact. Native participant authority revision, Session topology revision and Conversation revision are distinct. Cleanup pending is historical local progress; this receipt grants no media ownership. Conversation_roles and its reason are present only when the confirmed switch found the Conversation changed since the request, or its requester no longer allowed to manage it: the Session was handed over, conversation_revision is null and no Conversation role or invitation changed."
       },
       "NativeReplacementCompletion": {
         "type": "object",

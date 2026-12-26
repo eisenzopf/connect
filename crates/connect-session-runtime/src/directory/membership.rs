@@ -195,7 +195,9 @@ impl Runtime {
         retained: Option<&MembershipOriginal>,
     ) -> Result<MembershipStage, Refusal> {
         self.membership_turn(slot, now, |owner, session| {
-            if session.closing_epochs.is_some() {
+            // Core already made a confirmed handoff. Someone who is being
+            // removed meanwhile stays fenced and their removal follows it.
+            if session.closing_epochs.is_some() && !request.confirms_handoff() {
                 return Err(Refusal::Unavailable);
             }
             owner.stage(slot, session, request, retained)
@@ -278,6 +280,36 @@ impl Runtime {
             // This may be somebody a private consultation can't go on without.
             effects.extend(session.consultations_changed());
             Ok(effects)
+        })
+    }
+
+    /// An admitted end or leave must wait for the record of a change that Core
+    /// already made. Its sound stops now: everybody's for an end (`None`), one
+    /// person's for a leave. The caller lifts the hush once its command is
+    /// decided. `false` means that an earlier command holds the same one.
+    pub fn hush_membership(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        actor: &crate::membership::Actor,
+        target: Option<&crate::ParticipantId>,
+    ) -> Result<(bool, Vec<Effect>), Refusal> {
+        self.membership_turn(slot, now, |owner, session| {
+            owner.hush(session, actor, target)
+        })
+    }
+
+    /// The command that asked for the hush is decided. Nobody gets sound
+    /// back here: only a later roster can give a permit again.
+    pub fn lift_hush(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        target: Option<&crate::ParticipantId>,
+    ) -> Result<(), Refusal> {
+        self.membership_turn(slot, now, |_, session| {
+            session.hushed.remove(&target.cloned());
+            Ok(())
         })
     }
 

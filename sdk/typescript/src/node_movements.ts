@@ -51,6 +51,9 @@ export interface SdkHandoffResult extends SdkTopologyChange {
         readonly targetParticipant: ParticipantId;
         readonly cleanup: "pending" | "not_requested";
     };
+    /** Set only when the request asked for Conversation roles and none changed. */
+    readonly conversationRolesNotApplied?:
+        "conversation-changed" | "requester-not-manager";
 }
 export type SdkMoveTarget =
     | { readonly endpoint: EndpointId; readonly candidate?: never }
@@ -316,18 +319,25 @@ export function handoffResult(
             "topologyRevision",
             "conversationRevision",
             "roleChange",
+            "conversationRolesNotApplied",
         ])
     )
         return protocol();
     const c = original(saved),
         t = topology(value, ctx),
-        role = c.role as JsonObject;
+        role = c.role as JsonObject,
+        kept = value.conversationRolesNotApplied;
     if (
+        (kept !== null &&
+            ((kept !== "conversation-changed" &&
+                kept !== "requester-not-manager") ||
+                role.scope === "session" ||
+                value.roleChange === null)) ||
         !t.retained.some((v) => v.id === c.retained_connection_id) ||
         (c.candidate != null && t.admitted[0].id !== c.candidate) ||
         (c.outgoing === "leave") !==
             t.retired.includes(ctx.key.scope.connectionId!) ||
-        (role.scope === "session"
+        (role.scope === "session" || kept !== null
             ? t.conversationRevision !== undefined
             : t.conversationRevision !==
               Number(role.expected_conversation_revision) + 1)
@@ -360,6 +370,12 @@ export function handoffResult(
     return Object.freeze({
         ...t,
         ...(roleChange === undefined ? {} : { roleChange }),
+        ...(kept === null
+            ? {}
+            : {
+                  conversationRolesNotApplied: kept as
+                      "conversation-changed" | "requester-not-manager",
+              }),
     });
 }
 export function moveResult(

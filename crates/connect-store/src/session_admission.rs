@@ -16,7 +16,7 @@ use std::{
 mod access;
 mod explicit_close;
 pub(crate) use access::require_get;
-pub use access::RuntimeSessionAdmission;
+pub use access::{RuntimeSessionAdmission, RuntimeSessionIntervals};
 
 #[derive(Clone)]
 pub struct RuntimeSessionMember {

@@ -38,6 +38,8 @@ export interface SdkHandoffResult extends SdkTopologyChange {
         readonly targetParticipant: ParticipantId;
         readonly cleanup: "pending" | "not_requested";
     };
+    /** Set only when the request asked for Conversation roles and none changed. */
+    readonly conversationRolesNotApplied?: "conversation-changed" | "requester-not-manager";
 }
 export type SdkMoveTarget = {
     readonly endpoint: EndpointId;

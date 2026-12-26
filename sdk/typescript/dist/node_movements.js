@@ -198,14 +198,20 @@ export function handoffResult(value, ctx, saved) {
         "topologyRevision",
         "conversationRevision",
         "roleChange",
+        "conversationRolesNotApplied",
     ]))
         return protocol();
-    const c = original(saved), t = topology(value, ctx), role = c.role;
-    if (!t.retained.some((v) => v.id === c.retained_connection_id) ||
+    const c = original(saved), t = topology(value, ctx), role = c.role, kept = value.conversationRolesNotApplied;
+    if ((kept !== null &&
+        ((kept !== "conversation-changed" &&
+            kept !== "requester-not-manager") ||
+            role.scope === "session" ||
+            value.roleChange === null)) ||
+        !t.retained.some((v) => v.id === c.retained_connection_id) ||
         (c.candidate != null && t.admitted[0].id !== c.candidate) ||
         (c.outgoing === "leave") !==
             t.retired.includes(ctx.key.scope.connectionId) ||
-        (role.scope === "session"
+        (role.scope === "session" || kept !== null
             ? t.conversationRevision !== undefined
             : t.conversationRevision !==
                 Number(role.expected_conversation_revision) + 1))
@@ -233,6 +239,9 @@ export function handoffResult(value, ctx, saved) {
     return Object.freeze({
         ...t,
         ...(roleChange === undefined ? {} : { roleChange }),
+        ...(kept === null ? {} : {
+            conversationRolesNotApplied: kept,
+        }),
     });
 }
 export function moveResult(value, ctx, saved) {

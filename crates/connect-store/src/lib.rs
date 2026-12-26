@@ -144,8 +144,8 @@ mod peer_credentials;
 pub use peer_authority::read_wait::PeerReadWaitProbe;
 mod session_admission;
 pub use session_admission::{
-    RuntimeSessionAdmission, RuntimeSessionDirectory, RuntimeSessionMember,
-    RuntimeSessionProvisioning,
+    RuntimeSessionAdmission, RuntimeSessionDirectory, RuntimeSessionIntervals,
+    RuntimeSessionMember, RuntimeSessionProvisioning,
 };
 mod session_observation;
 mod user_delegation;

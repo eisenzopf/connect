@@ -95,9 +95,9 @@ pub use ids::*;
 pub use invitations::{IncomingInvitation, InvitationStream};
 pub use media::MediaStats;
 pub use movements::{
-    HandoffCleanup, HandoffInput, HandoffResult, HandoffRole, HandoffRoleChange, HandoffRoleScope,
-    MoveActivationState, MoveBindingObservation, MoveInput, MoveResult, MoveTarget, Outgoing,
-    ReplacementVideo, ReplacementVideoStream,
+    ConversationRolesNotApplied, HandoffCleanup, HandoffInput, HandoffResult, HandoffRole,
+    HandoffRoleChange, HandoffRoleScope, MoveActivationState, MoveBindingObservation, MoveInput,
+    MoveResult, MoveTarget, Outgoing, ReplacementVideo, ReplacementVideoStream,
 };
 pub use operation::{
     Completion, Operation, OperationKey, OperationKind, OperationKinds, OperationReference,

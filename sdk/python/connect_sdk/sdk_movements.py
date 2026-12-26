@@ -97,13 +97,17 @@ def consultation_result(value: Any, client: Client, key: OperationKey, saved: Js
 
 
 def handoff_result(value: Any, client: Client, key: OperationKey, saved: Json) -> HandoffResult:
-    if not _object(value,("retained","admitted","retired","topologyRevision","conversationRevision","roleChange")):
+    if not _object(value,("retained","admitted","retired","topologyRevision","conversationRevision","roleChange","conversationRolesNotApplied")):
+        return _bad()
+    kept=value["conversationRolesNotApplied"]
+    if kept is not None and (type(kept) is not str or kept not in ("conversation-changed","requester-not-manager") or value["roleChange"] is None):
         return _bad()
     t=_topology(value,client,key);context=_context(saved);role=context["role"]
     if (not any(v.id == context["retained_connection_id"] for v in t.retained)
             or context.get("candidate") is not None and t.admitted[0].id != context["candidate"]
             or (context["outgoing"] == "leave") != (key.scope.connection_id in t.retired)
-            or (t.conversation_revision is not None if role["scope"] == "session" else t.conversation_revision != role["expected_conversation_revision"]+1)):
+            or role["scope"] == "session" and kept is not None
+            or (t.conversation_revision is not None if role["scope"] == "session" or kept is not None else t.conversation_revision != role["expected_conversation_revision"]+1)):
         return _bad()
     r=value["roleChange"];change=None
     if r is not None:
@@ -113,7 +117,7 @@ def handoff_result(value: Any, client: Client, key: OperationKey, saved: Json) -
                 or r["cleanup"] != ("pending" if context["outgoing"] == "leave" else "not_requested")):
             return _bad()
         change=HandoffRoleChange(r["participantRevision"],r["roleScope"],r["outgoing"],r["sourceParticipant"],r["targetParticipant"],r["cleanup"])
-    return HandoffResult(t.retained,t.admitted,t.retired,t.topology_revision,t.conversation_revision,change)
+    return HandoffResult(t.retained,t.admitted,t.retired,t.topology_revision,t.conversation_revision,change,kept)
 
 
 def move_result(value: Any, client: Client, key: OperationKey, saved: Json) -> MoveResult:

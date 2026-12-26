@@ -192,6 +192,7 @@ struct Proposal {
     submitted: bool,
     revoked: bool,
     reserved: Option<crate::CutAttempt>,
+    confirms_handoff: bool,
 }
 
 pub(crate) struct Owner {
@@ -323,6 +324,7 @@ impl Owner {
             self.pending = None;
         }
         let reserved = request.in_window(session)?;
+        let confirms_handoff = request.confirms_handoff();
         let (mut roster, mut preview) = self.live.preview(session)?;
         if let Some(saved) = retained {
             saved.supply(&self.live, &mut roster, &request)?;
@@ -377,6 +379,7 @@ impl Owner {
             submitted: false,
             revoked: false,
             reserved,
+            confirms_handoff,
         });
         Ok(MembershipStage::Write { stamp, intent })
     }
@@ -565,7 +568,9 @@ impl Owner {
             return Err(Refusal::WrongScope);
         }
         let id = &revocation.participant;
-        if let Some(proposal) = &self.pending {
+        // The record of a finished handoff can't be vetoed. The fence below
+        // still holds, and the removal gets the revision after that record.
+        if let Some(proposal) = self.pending.as_ref().filter(|p| !p.confirms_handoff) {
             if proposal
                 .stamp
                 .audience()
@@ -596,6 +601,34 @@ impl Owner {
         } else {
             Ok(Vec::new())
         }
+    }
+
+    /// The same people may do this as may end the Session or leave it.
+    pub(crate) fn hush(
+        &mut self,
+        session: &mut Session,
+        actor: &Actor,
+        target: Option<&ParticipantId>,
+    ) -> Result<(bool, Vec<Effect>), Refusal> {
+        let live = &self.live;
+        let own = live.actor(actor);
+        let allowed = live.is_manager(actor)
+            || match target {
+                None => own.is_some_and(|id| live.state_of(id) == Some(PresenceState::Accepted)),
+                Some(id) => own == Some(id),
+            };
+        if !allowed {
+            return Err(Refusal::Forbidden);
+        }
+        let people: Vec<ParticipantId> = match target {
+            None => session.permits().map(|(id, _)| id.clone()).collect(),
+            Some(id) => vec![id.clone()],
+        };
+        let mut effects = Vec::new();
+        for id in &people {
+            effects.extend(session.permit(id, None));
+        }
+        Ok((session.hushed.insert(target.cloned()), effects))
     }
 
     pub(crate) fn revoke(

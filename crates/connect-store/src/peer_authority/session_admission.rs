@@ -19,11 +19,12 @@ pub(super) struct Signed {
 
 impl Signed {
     pub(super) fn covers_enrollment(&self, store: &Store, scopes: &[AuthorityScope]) -> bool {
-        self.enrollment.lock().ok().is_some_and(|guard| {
-            guard
-                .as_ref()
-                .is_some_and(|held| store.authority_covers(held, scopes))
-        })
+        self.admission.intervals().cover(store, scopes)
+            || self.enrollment.lock().ok().is_some_and(|guard| {
+                guard
+                    .as_ref()
+                    .is_some_and(|held| store.authority_covers(held, scopes))
+            })
     }
 
     pub(super) fn current(&self) -> bool {
@@ -283,11 +284,18 @@ impl Store {
         } else {
             (guard, None)
         };
+        // A Session command may have to give up its intervals to wait. The
+        // retained envelope must not keep a second hold on them.
+        let scopes = if command.is_some() {
+            self.try_acquire_authority(&[])?
+        } else {
+            guard.clone()
+        };
         let admission = RuntimeSessionAdmission::bind(
             directory,
             &metadata,
             witness,
-            guard.clone(),
+            guard,
             gateway,
             command,
             Some(scope),
@@ -314,7 +322,7 @@ impl Store {
             offer_access: None,
             native_member,
             _owner: owner,
-            _scopes: guard,
+            _scopes: scopes,
             metadata,
             key,
             expires_at,

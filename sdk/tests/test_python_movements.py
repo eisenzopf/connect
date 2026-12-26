@@ -203,6 +203,20 @@ class TypedPythonMovements(PythonSdkFixture):
         client=self.client({'mode':'handoff-no-native'})
         self.assertIsNone((await (await self.session(client).handoff(handoff(),mutation())).wait(OPTIONS)).value.role_change)
 
+    async def test_handoff_that_left_the_conversation_roles_alone_names_the_reason(self):
+        client=self.client({'mode':'handoff-roles-kept'})
+        role=ConversationRole(ConversationRevision(7))
+        value=(await (await self.session(client).handoff(replace(handoff(),role=role),mutation())).wait(OPTIONS)).value
+        self.assertEqual(value.conversation_roles_not_applied,'requester-not-manager')
+        self.assertIsNone(value.conversation_revision)
+        self.assertEqual(value.role_change.role_scope,'conversation')
+        await client.close(OPTIONS)
+        # A handoff that never asked for Conversation roles can't report this.
+        client=self.client({'mode':'handoff-roles-kept'})
+        operation=await self.session(client).handoff(handoff(),mutation())
+        with self.assertRaises(SdkError) as caught:await operation.wait(OPTIONS)
+        self.assertEqual(caught.exception.kind,'protocol')
+
     async def test_handoff_with_consultation_uses_exact_sdk_saved_context_without_resending_consult(self):
         client=self.client();session=self.session(client);consult=await session.consult(consultation(),mutation('consult'))
         await consult.wait(OPTIONS)

@@ -11,6 +11,15 @@ use payloads::OperationState as State;
 
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
 
+/// An end or a leave stops the sound at once and is recorded after a handoff
+/// whose media switch came before it. That one record may stand between the
+/// revision the caller named and the one the command produced.
+pub(crate) fn follows(expected: u64, revision: u64) -> bool {
+    revision
+        .checked_sub(expected)
+        .is_some_and(|steps| matches!(steps, 1 | 2))
+}
+
 pub(super) fn original(request: &Request) -> Result<Option<(&str, u64)>> {
     let Action::End { reason, .. } = &request.action else {
         return Ok(None);
@@ -105,7 +114,7 @@ pub(crate) fn check<'a>(
         || view.id.as_str() != session
         || view.state != "ended"
         || issued.is_some_and(|(original, _)| original != reason)
-        || expected.checked_add(1) != Some(view.topology_revision.get())
+        || !follows(expected, view.topology_revision.get())
     {
         return Err(ClientError::Protocol);
     }

@@ -68,6 +68,10 @@ export interface BrowserHandoffRoleChange {
 }
 export interface BrowserHandoffResult extends BrowserTopologyChange {
     readonly roleChange?: BrowserHandoffRoleChange;
+    /** Set only when the request asked for Conversation roles and none changed. */
+    readonly conversationRolesNotApplied?:
+        | "conversation-changed"
+        | "requester-not-manager";
 }
 export interface BrowserMoveBindingObservation {
     readonly generation: number;
@@ -336,7 +340,11 @@ export function movementCompletion(
             "session_revision",
             "conversation_revision",
             ...(key.command === "session.handoff"
-                ? ["native_handoff"]
+                ? [
+                      "native_handoff",
+                      "conversation_roles",
+                      "conversation_roles_reason",
+                  ]
                 : [
                       "connection_id",
                       "replaces",
@@ -406,14 +414,22 @@ export function movementCompletion(
               }),
     };
     if (key.command === "session.handoff" && context.kind === "handoff") {
+        const kept = value.conversation_roles_reason;
         if (
+            (kept === undefined) !== (value.conversation_roles === undefined) ||
+            (kept !== undefined &&
+                (value.conversation_roles !== "not_applied" ||
+                    (kept !== "conversation-changed" &&
+                        kept !== "requester-not-manager") ||
+                    context.role.scope === "session" ||
+                    !jsonObject(value.native_handoff))) ||
             (context.candidate !== undefined &&
                 context.candidate !== null &&
                 admitted[0] !== context.candidate) ||
             admitted[0] === key.scope.connectionId ||
             (context.outgoing === "leave") !==
                 retired.includes(key.scope.connectionId!) ||
-            (context.role.scope === "session"
+            (context.role.scope === "session" || kept !== undefined
                 ? topology.conversationRevision !== undefined
                 : topology.conversationRevision !==
                   context.role.expected_conversation_revision + 1)
@@ -458,6 +474,11 @@ export function movementCompletion(
             ...topology,
             kind: "handoff" as const,
             ...(roleChange === undefined ? {} : { roleChange }),
+            ...(kept === undefined ? {} : {
+                      conversationRolesNotApplied: kept as
+                          | "conversation-changed"
+                          | "requester-not-manager",
+                  }),
         };
     }
     const activationState = value.activation_state;

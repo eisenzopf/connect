@@ -713,3 +713,30 @@ fn a_later_handoff_ends_the_phone_route_of_the_listener_it_leaves_out() {
         "the caller still heard the agent who passed the call on"
     );
 }
+
+/// Until the outcome of a switch is known, nobody has the phone's keys. Whoever
+/// asks is told to ask again, also someone who has no part in the handoff.
+#[test]
+fn keys_wait_while_the_outcome_of_a_switch_is_unknown() {
+    use crate::InitialTelephoneSignalDirection::{FromTelephone, ToTelephone};
+    let mut call = call();
+    call.beside = Some(consultation_reads::ready(&call.f, COLLEAGUE));
+    let disposition = OutgoingDisposition::Observe;
+    let origin = call.handoff(disposition);
+    let (attempt, read) = call.begin(call.prepare(&origin, disposition));
+    drop(read);
+    let beside = call.beside.as_ref().unwrap();
+    for device in [&call.gives, &call.takes, beside] {
+        for direction in [FromTelephone, ToTelephone] {
+            let read = call.f.store.try_initial_telephone_native_signal_read(
+                call.phone.clone(),
+                device.clone(),
+                direction,
+            );
+            assert_eq!(read.err().unwrap().code, "handoff-pending");
+        }
+    }
+    call.switched(&origin, attempt, disposition);
+    assert_eq!(call.keys(&call.takes), [true, true]);
+    assert_eq!(call.keys(beside), [false, false]);
+}

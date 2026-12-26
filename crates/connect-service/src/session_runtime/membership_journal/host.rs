@@ -24,7 +24,7 @@ type Room = Arc<AsyncMutex<Option<Activated>>>;
 #[derive(Default)]
 pub(crate) struct Host {
     store: Option<Weak<Store>>,
-    server: std::sync::OnceLock<BackRef<Server>>,
+    pub(super) server: std::sync::OnceLock<BackRef<Server>>,
     owner: BackRef<SessionRuntime>,
     rooms: Mutex<HashMap<String, Room>>,
     pub(super) closes: std::sync::RwLock<HashMap<String, close_journal::Record>>,
@@ -35,6 +35,8 @@ pub(crate) struct Host {
     /// A test holds back the renewal, so that only a request can publish.
     #[cfg(test)]
     renewal: tokio::sync::Mutex<()>,
+    pub(super) turns: handoff_turn::Turns,
+    pub(super) ahead: handoff_turn::Ahead,
 }
 
 /// The named fault point after an end's private attempt is committed.
@@ -505,7 +507,13 @@ impl Host {
             return Ok(());
         };
         let store = store.upgrade().ok_or(Refusal::Unavailable)?;
-        let mut roster = views.snapshot(directory, session_k)?;
+        // The Store may show this Session under a newer directory already.
+        // Never take that back.
+        let ahead = self.ahead.of(directory, session_k)?;
+        let (directory, mut roster) = match &ahead {
+            Some(newer) => (newer.as_ref(), views.snapshot_ahead(newer, session_k)?),
+            None => (directory, views.snapshot(directory, session_k)?),
+        };
         if matches!(
             roster.session.state.as_str(),
             "active" | "ready" | "accepted"
@@ -568,7 +576,7 @@ impl Directory {
         Self::from_provisioning(tenant, input)
     }
 
-    fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {
+    pub(super) fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {
         let rows = input
             .members
             .iter()
@@ -652,8 +660,9 @@ impl Writer {
                 continue;
             }
             let original = withdrawal::binding_loss(old, prior).map_err(refused)?;
-            self.withdraw(
+            self.withdraw_before(
                 old,
+                next.provisioning.as_ref(),
                 &original,
                 &IdentityId::new(alias).map_err(|_| Error::storage())?,
                 RevocationCause::IdentityRevoked,
@@ -717,6 +726,7 @@ impl Writer {
             return Err(Error::forbidden());
         }
         let directory = Arc::new(directory);
+        self.host.ahead.caught_up(&directory)?;
         if room.is_some() {
             for (sid, k) in self.directory_sessions(&directory).map_err(refused)? {
                 // Membership writes fence every indexed Session in this room.
@@ -849,6 +859,8 @@ impl Writer {
             closing: None,
             record_retention,
             original_request: None,
+            follows: None,
+            intervals: Some(proof.intervals()),
             gateway_digest: proof.gateway_digest(),
             actor,
             directory,
@@ -896,7 +908,7 @@ impl Server {
             .operation(identity, operation)
     }
 
-    async fn provision(&self, conversation: &str) -> ApiResult<Provisioning> {
+    pub(super) async fn provision(&self, conversation: &str) -> ApiResult<Provisioning> {
         let store = self.media.store.clone();
         let cid = conversation.to_owned();
         tokio::task::spawn_blocking(move || store.runtime_session_directory(&cid))

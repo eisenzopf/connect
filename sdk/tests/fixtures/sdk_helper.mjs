@@ -252,6 +252,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       const c=a.reference.continuation,handoff=a.kind==='session_handoff',id=handoff?c.candidate??'admitted':c.target.kind==='candidate'?c.target.id:'admitted';
       const handle=id=>({...conn(a),id});
       actual={retained:[handle(c.retained_connection_id)],admitted:[handle(id)],retired:handoff?(c.outgoing==='leave'?[a.reference.scope.connection_id]:[]):[a.reference.scope.connection_id],topologyRevision:3,conversationRevision:handoff&&c.role.scope==='conversation'?c.role.expected_conversation_revision+1:null};
+      if(handoff){actual.conversationRolesNotApplied=config.mode==='handoff-roles-kept'?'requester-not-manager':null;if(config.mode==='handoff-roles-kept')actual.conversationRevision=null;}
       if(handoff)actual.roleChange=config.mode==='handoff-no-native'?null:{participantRevision:4,roleScope:c.role.scope,outgoing:c.outgoing,sourceParticipant:c.source_participant,targetParticipant:c.target_participant,cleanup:c.outgoing==='leave'?'pending':'not_requested'};
       else {actual.activationState=config.activationState??null;if(config.activationState==='stopped')actual.retired.push(id);actual.connection=handle(id);actual.binding={generation:3,participantId:'from',membershipEpoch:2,endpointId:c.target.kind==='endpoint'?c.target.id:'endpoint',deviceId:'device'};}
      } else if(a.kind==='connection_offer'||a.kind==='connection_end')actual=conn(a,a.kind==='connection_offer'?1:null);

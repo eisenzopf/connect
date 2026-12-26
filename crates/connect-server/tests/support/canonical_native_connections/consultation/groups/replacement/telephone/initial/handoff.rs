@@ -2,6 +2,8 @@
 //! Every claim is about audio at the phone or at a person's device.
 use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
+#[path = "handoff/device.rs"]
+mod device;
 #[path = "handoff/keys.rs"]
 mod keys;
 #[path = "handoff/later.rs"]
@@ -41,6 +43,12 @@ impl Way {
         match self {
             Self::Stopped(stop) => stop.after_private_talk,
             way => way == Self::AfterPrivateTalk,
+        }
+    }
+    pub(super) fn beside_others(self) -> bool {
+        match self {
+            Self::Stopped(stop) => stop.beside_others,
+            way => way == Self::BesideOthers,
         }
     }
     fn giver_leaves(self) -> bool {
@@ -207,7 +215,8 @@ async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str
     let token = &peer.config.as_ref().unwrap().credential;
     let revision =
         crate::canonical_native_connections::identities::own_stream_revision(f, token, &peer.id);
-    let operation = format!("{}-asks-at-{revision}", peer.id);
+    // A refused request leaves the revision, so the name tells them apart.
+    let operation = format!("{}-hears-{phone}-at-{revision}", peer.id);
     let response = peer
         .client
         .request_value(
@@ -225,7 +234,9 @@ async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str
         .unwrap();
     let refused = response.frames.iter().any(|frame| {
         let payload = &frame.original()["payload"];
-        payload["state"] == "failed" && payload["problem"]["code"] == "forbidden"
+        let code = &payload["problem"]["code"];
+        assert!(code.is_null() || code == "forbidden", "{payload}");
+        payload["state"] == "failed"
     });
     !refused
 }
@@ -393,7 +404,7 @@ pub(super) async fn exercise(
     cid: &str,
     (from, way): (From, Way),
 ) {
-    let late = if way == Way::BesideOthers {
+    let late = if way.beside_others() {
         Some(someone_comes_late(&f, &mut agent, cid, phone_participant).await)
     } else {
         None
@@ -523,7 +534,17 @@ pub(super) async fn exercise(
     )
     .await;
     if let Way::Stopped(stop) = way {
-        return stopped::exercise(f, peer, peers, controller, &key, command, &phone, stop).await;
+        return stopped::exercise(
+            f,
+            peer,
+            peers,
+            controller,
+            &key,
+            command,
+            (phone_participant, &phone),
+            stop,
+        )
+        .await;
     }
     if way == Way::WhileAKeyIsHeld {
         keys::held_over_the_switch(&f, &peer, &mut peers, &mut controller, &command).await;
@@ -592,6 +613,14 @@ pub(super) async fn exercise(
     assert_eq!(keys[GIVES], if stays { "57" } else { "" }, "{keys:?}");
     assert!(keys[2..].iter().all(String::is_empty), "{keys:?}");
     assert!(keys::reaches_the_phone(&peer, &mut peers[TAKES], cid, "3").await);
+    // A key of the new agent goes to whoever hears them, like their sound.
+    for (who, got) in keys::arrive(&mut peers, cid).await.iter().enumerate() {
+        let may = stays && who == GIVES;
+        assert!(
+            got.is_empty() || (may && got == &["3"]),
+            "{who} got a key of the new agent: {got:?}"
+        );
+    }
     assert!(
         !keys::reaches_the_phone(&peer, &mut peers[GIVES], cid, "4").await,
         "a key of the former agent reaches the phone"
