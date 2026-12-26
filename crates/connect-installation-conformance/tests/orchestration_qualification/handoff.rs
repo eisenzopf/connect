@@ -66,17 +66,12 @@ impl Handoff {
         let session = client
             .conversation_by_id(self.room.parse().unwrap())
             .session_by_id(self.scene.session.parse().unwrap());
-        let op = session
-            .handoff(
-                input,
-                MutationOptions {
-                    operation_id: self.scene.handoff.parse().unwrap(),
-                    request: options(),
-                    extensions: Some(BTreeMap::from([("policy_ref".into(), json!(self.offer))])),
-                },
-            )
-            .await
-            .expect("signed handoff must be admitted");
+        let mutation = MutationOptions {
+            operation_id: self.scene.handoff.parse().unwrap(),
+            request: options(),
+            extensions: Some(BTreeMap::from([("policy_ref".into(), json!(self.offer))])),
+        };
+        let op = admitted_once_heard(&session, input, mutation).await;
         let reference = op.reference_json();
         client.close(options()).await.unwrap();
         reference
@@ -112,6 +107,40 @@ impl Handoff {
         );
         client.close(options()).await.unwrap();
         first.snapshot.record_id.unwrap().as_str().to_owned()
+    }
+}
+
+/// A consultation is complete at its media switch, before the server has
+/// heard the consulted person. Until then a handoff to them is refused as not
+/// ready, with nothing kept under its operation ID. Send it again under the
+/// same ID. Any other refusal is a failure.
+///
+/// The SDK calls every keyed 503 uncertain, by the shared table of problem
+/// kinds. The contract of consultations says that this one recorded nothing.
+pub(super) fn waits_for_sound(error: &sdk::Error) -> bool {
+    error.kind == sdk::ErrorKind::Application
+        && error.certainty == sdk::Certainty::Uncertain
+        && error.observation.is_none()
+        && error
+            .problem
+            .as_ref()
+            .is_some_and(|p| p.code == 503 && p.reason == "temporarily_unavailable")
+}
+
+pub(super) async fn admitted_once_heard(
+    session: &sdk::Session,
+    input: HandoffInput,
+    mutation: MutationOptions,
+) -> sdk::Operation<sdk::HandoffResult> {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match session.handoff(input.clone(), mutation.clone()).await {
+            Ok(op) => return op,
+            Err(error) if waits_for_sound(&error) && Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            Err(error) => panic!("signed handoff must be admitted: {error:?}"),
+        }
     }
 }
 

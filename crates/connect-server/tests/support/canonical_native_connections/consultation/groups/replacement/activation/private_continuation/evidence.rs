@@ -30,20 +30,28 @@ pub(super) fn assert_private_ancestry(
     .unwrap();
     let mut q = db
         .prepare(
-            "SELECT body, digest FROM durable_journal_facts
+            "SELECT body, digest, (SELECT count(*) FROM durable_journal_deliveries d
+           WHERE d.seq=f.seq) FROM durable_journal_facts f
          WHERE subject_kind IN (39,40) ORDER BY seq",
         )
         .unwrap();
     let rows = q
         .query_map([], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })
         .unwrap();
     let events: Vec<Value> = rows
         .map(|r| {
-            let (body, stored) = r.unwrap();
+            let (body, stored, deliveries) = r.unwrap();
             assert_eq!(stored, Sha256::digest(&body).to_vec());
-            serde_json::from_slice(&body).unwrap()
+            let mut event: Value = serde_json::from_slice(&body).unwrap();
+            // Not part of the saved fact: to how many operation lists it went.
+            event["data"]["deliveries"] = deliveries.into();
+            event
         })
         .collect();
     let root = only(
@@ -93,6 +101,16 @@ pub(super) fn assert_private_ancestry(
     for (i, data) in execution.iter().enumerate() {
         assert_eq!(data["origin"], *origin);
         assert_eq!(data["version"], i + 1);
+        if i == 3 {
+            // The consultation was complete at its switch. Its first sound
+            // changes neither its state nor its revision: that fact has no
+            // progress, goes to nobody's operation list, and is bound to the
+            // original by its origin alone.
+            assert!(data["progress"].is_null(), "{data}");
+            assert_eq!(data["deliveries"], 0);
+            continue;
+        }
+        assert_eq!(data["deliveries"], 1);
         assert_eq!(
             data["progress"]["original_digest"],
             progress["original_digest"]

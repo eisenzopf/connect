@@ -696,12 +696,21 @@ impl Runtime {
         // The pair's right to its audio comes from the switch recorded above.
         // It doesn't wait for a first sound. If the agent or the consultant is
         // gone, this refuses, and the Session gives the call back.
-        let _logged = self
-            .hand_over_private_pair(&session, record, session_owner.as_deref())
-            .await;
+        // A handoff sent from here on waits until the Session owner has the
+        // call, or is known not to get it.
+        let mut installing = session_owner.as_deref().and_then(|owner| owner.begin());
+        let renewed = self.renew_private_routes(record, installing.as_mut()).await;
         // The switch is what was asked for. Silence, or a loss right after it,
         // doesn't make it undone.
         self.complete_consultation(record, &receipt).await?;
+        // The Session owner keeps the revision it finds, and the completion has
+        // just moved the Session to the one the agent now reads. So it gets the
+        // call only afterwards, or it would refuse the agent's handoff.
+        if let (Ok(()), Some(owner), Some(installing)) = (renewed, &session_owner, installing) {
+            let _logged = self
+                .give_to_session_owner(&session, record, owner, installing)
+                .await;
+        }
         self.listen_for_private_sound(record);
         Ok(())
     }
@@ -801,15 +810,13 @@ impl Runtime {
         }
     }
 
-    /// Renew the pair's private routes, then give the call to its Session
-    /// owner. Both need the recorded switch, and neither needs the customer.
-    async fn hand_over_private_pair(
+    /// Renew the pair's private routes. They need the recorded switch, and
+    /// not the customer.
+    async fn renew_private_routes(
         &self,
-        session: &str,
         record: &str,
-        enrollment: Option<&session_owner::Enrollment>,
+        mut installing: Option<&mut session_owner::Installing<'_>>,
     ) -> Result<()> {
-        let mut installing = enrollment.and_then(|owner| owner.begin());
         retry_metadata(&self.media.store, &self.stop, || {
             let media = self.media.clone();
             let record = record.to_owned();
@@ -823,20 +830,28 @@ impl Runtime {
             tracing::debug!(target: "connect_service::canonical_consultation",
                 original = %record, phase = "promote-switched-rtp", code = %error.code,
                 "Could not renew the consultation's private RTP routes");
+        })
+    }
+
+    /// Give the call to its Session owner, once the consultation is completed.
+    async fn give_to_session_owner(
+        &self,
+        session: &str,
+        record: &str,
+        enrollment: &session_owner::Enrollment,
+        mut installing: session_owner::Installing<'_>,
+    ) -> Result<()> {
+        retry_metadata(&self.media.store, &self.stop, || {
+            self.install_consultation_owner(session, record, enrollment)
+        })
+        .await
+        .inspect_err(|error| {
+            installing.failed_after_switch(error);
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %record, phase = "install-session-owner", code = %error.code,
+                "Could not transfer the native consultation to its Session owner");
         })?;
-        if let (Some(enrollment), Some(mut installing)) = (enrollment, installing) {
-            retry_metadata(&self.media.store, &self.stop, || {
-                self.install_consultation_owner(session, record, enrollment)
-            })
-            .await
-            .inspect_err(|error| {
-                installing.failed_after_switch(error);
-                tracing::debug!(target: "connect_service::canonical_consultation",
-                    original = %record, phase = "install-session-owner", code = %error.code,
-                    "Could not transfer the native consultation to its Session owner");
-            })?;
-            installing.finish();
-        }
+        installing.finish();
         Ok(())
     }
 }

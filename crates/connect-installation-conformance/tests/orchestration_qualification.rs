@@ -91,6 +91,85 @@ async fn co_r026_candidate_revocation_refuses_publication() {
 async fn co_r026_candidate_revocation_at_public_completion_refuses_publication() {
     signed_handoff(Cohort::RevokeAtCompletion).await
 }
+/// The consultation is complete at its switch. While the consulted person
+/// stays silent, the Session owner has the call and the signed handoff is
+/// refused as not ready, with nothing kept. Once they are heard, the same
+/// operation ID is admitted and the handoff completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_signed_handoff_is_refused_until_the_consulted_person_was_heard() {
+    let f = Fixture::with_native_handoff_profile(true).await;
+    let setup::Consultation {
+        conversation,
+        control_config,
+        owner,
+        incoming_control,
+        outgoing_pid,
+        incoming_pid,
+        original,
+        offer_record,
+        mut programme,
+        ..
+    } = setup::open(&f, Instant::now()).await;
+    programme.set_candidate_silent(true);
+    let cid = &conversation;
+    let client = Client::connect(control_config.clone(), "tnt_default".parse().unwrap())
+        .await
+        .unwrap();
+    let parent=client.restore(json!({"schema":"connect-operation-reference/1","operation_id":CONSULT,"command":"session.consult","scope":{"conversation_id":cid,"session_id":SID,"connection_id":CONNECTIONS[1]},"continuation":{"kind":"consultation","retained_connection_id":CONNECTIONS[0],"record_id":original.as_str()}}),client.operation_kinds().session_consult).unwrap();
+    let session = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SID.parse().unwrap());
+    let quiet = programme.mark();
+    let completed = programme.during(parent.wait(options())).await.unwrap();
+    let input = HandoffInput {
+        via: CONNECTIONS[1].parse().unwrap(),
+        from_participant: outgoing_pid.parse().unwrap(),
+        to: incoming_pid.parse().unwrap(),
+        retain: CONNECTIONS[0].parse().unwrap(),
+        outgoing: Outgoing::Observe,
+        role: HandoffRole::Session,
+        expected_topology_revision: completed.value.topology.topology_revision,
+        candidate: Some(CONNECTIONS[2].parse().unwrap()),
+        consultation: Some(parent.reference()),
+    };
+    let mutation = MutationOptions {
+        operation_id: HANDOFF.parse().unwrap(),
+        request: options(),
+        extensions: Some(BTreeMap::from([("policy_ref".into(), json!(offer_record))])),
+    };
+    for attempt in 0..2 {
+        let refused = programme
+            .during(session.handoff(input.clone(), mutation.clone()))
+            .await
+            .err()
+            .expect("a handoff to somebody unheard was admitted");
+        assert!(
+            handoff::waits_for_sound(&refused),
+            "{attempt}: {refused:?} {:?} observed {}",
+            refused.problem,
+            refused.observation.is_some()
+        );
+        programme.range(Duration::from_millis(100)).await;
+    }
+    let owned = f.server.store.native_session_owner(SID);
+    assert!(owned.is_ok_and(|live| !live.published()));
+    assert_eq!(
+        programme.sent_by_source(&programme.since(quiet))[2],
+        0,
+        "the consulted person was not silent"
+    );
+    programme.set_candidate_silent(false);
+    let op = programme
+        .during(handoff::admitted_once_heard(&session, input, mutation))
+        .await;
+    let done = programme.during(op.wait(options())).await.unwrap();
+    assert_eq!(done.value.topology.admitted[0].id().as_str(), CONNECTIONS[2]);
+    client.close(options()).await.unwrap();
+    owner.shutdown().await.unwrap();
+    incoming_control.shutdown().await.unwrap();
+    programme.shutdown().await;
+    f.server.shutdown().await.unwrap();
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cohort {
     Rust,
@@ -309,7 +388,7 @@ async fn signed_handoff(cohort: Cohort) {
         .during(async {
             tokio::join!(
                 async {
-                    let op = session.handoff(input, mutation).await.unwrap();
+                    let op = handoff::admitted_once_heard(&session, input, mutation).await;
                     let submission_reply = Instant::now();
                     let reference = op.reference_json();
                     drop(op);
