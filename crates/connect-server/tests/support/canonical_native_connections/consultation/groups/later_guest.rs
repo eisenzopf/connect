@@ -243,7 +243,7 @@ async fn production_a_guest_who_joins_during_a_private_consultation_is_chosen_af
 }
 
 /// Change the codec of somebody's own microphone and loudspeaker to PCMA.
-async fn change_codec(f: &Fixture, peers: &mut [Peer], cid: &str, who: usize, stream: &str) {
+pub(super) async fn change_codec(f: &Fixture, peers: &mut [Peer], cid: &str, who: usize, stream: &str) {
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some("native-session".into()),
@@ -266,7 +266,7 @@ async fn change_codec(f: &Fixture, peers: &mut [Peer], cid: &str, who: usize, st
 }
 
 /// Audio sent now by `source` reaches `receiver`, decoded.
-async fn talks(peers: &mut [Peer], source: usize, receiver: usize, codecs: [u8; 2], from: u32) {
+pub(super) async fn talks(peers: &mut [Peer], source: usize, receiver: usize, codecs: [u8; 2], from: u32) {
     let sender = peers[source].handle;
     let [low, high] = peers
         .get_disjoint_mut([source.min(receiver), source.max(receiver)])

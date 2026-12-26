@@ -420,6 +420,32 @@ async fn verify_signed_handoff_trial(mode: &str) {
 
 #[cfg(feature = "test-support")]
 thread_local! {
+    /// Set by one test on its own current-thread runtime: the remote party
+    /// changes their codec once the handoff is complete.
+    static CODEC_AFTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// After a handoff the new agent's prepared offer names only themselves. A
+/// codec change of the remote party must not lose the new agent's sound.
+#[tokio::test]
+async fn production_a_codec_change_after_a_handoff_keeps_the_new_agent_audible() {
+    CODEC_AFTER.set(true);
+    handoff_case(OutgoingDisposition::Leave, RoleScope::Session, false).await;
+}
+
+/// The same change in the same call without a handoff, for comparison.
+#[tokio::test]
+async fn production_the_remote_party_changes_their_codec_without_a_handoff() {
+    const PCMU: u8 = 0;
+    const PCMA: u8 = 8;
+    let (f, mut peers, cid) = super::public_call().await;
+    super::later_guest::change_codec(&f, &mut peers, &cid, RA, "codec-voice").await;
+    super::later_guest::talks(&mut peers, PA, RA, [PCMU, PCMA], 52_000).await;
+    super::later_guest::talks(&mut peers, RA, PA, [PCMA, PCMU], 52_100).await;
+    end_disjoint_private_fixture(f, peers, cid).await;
+}
+
+thread_local! {
     /// Set by one test on its own current-thread runtime.
     static BUSY_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1368,6 +1394,25 @@ async fn handoff_case_with_pilot(
         "handoff-incoming-speaker",
     )
     .await;
+    if CODEC_AFTER.take() {
+        // The remote party changes the codec of their own voice. The change
+        // reads their sources anew, and the new agent must stay among them.
+        const PCMU: u8 = 0;
+        const PCMA: u8 = 8;
+        super::later_guest::change_codec(&f, &mut peers, &cid, RA, "codec-voice").await;
+        super::later_guest::talks(&mut peers, CA, RA, [PCMU, PCMA], 51_000).await;
+        super::later_guest::talks(&mut peers, RA, CA, [PCMA, PCMU], 51_100).await;
+        for p in peers {
+            if p.live {
+                p.client.shutdown().await.unwrap();
+            }
+        }
+        wait_slots(&f, 0).await;
+        let movement_controller = super::sdk_movements::before_shutdown(&f).await;
+        f.server.shutdown().await.unwrap();
+        super::sdk_movements::shutdown_joined(movement_controller);
+        return;
+    }
     if disposition == OutgoingDisposition::Observe {
         handoff_probe(
             &f,
