@@ -106,8 +106,14 @@ fn key_tones_pass_between_the_caller_and_the_agent_who_got_the_call() {
     talk.taken_by(&talk.colleague);
     for (phone, native) in ends {
         assert_eq!(pair(phone, native, None), Ok(()));
-        let private = pair(phone, native, Some(&talk.record));
-        assert_eq!(private.unwrap_err(), "forbidden", "the talk is over");
+        // The connection still names the talk it was invited to. The handoff
+        // alone decides about the keys now, so that name changes nothing.
+        assert_eq!(pair(phone, native, Some(&talk.record)), Ok(()));
+    }
+    // And it lends no right to somebody who took no part in the handoff.
+    for record in [None, Some(talk.record.as_str())] {
+        let outside = pair(&talk.caller, &talk.last, record);
+        assert_eq!(outside.unwrap_err(), "forbidden");
     }
 }
 
