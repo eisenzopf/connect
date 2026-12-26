@@ -33,6 +33,7 @@ fn audio(f: &Fixture) -> Handle<Heard> {
         })
         .unwrap()
 }
+#[track_caller]
 fn busy<T>(result: Result<T>) {
     assert_eq!(
         result.err().map(|e| e.code).as_deref(),
@@ -57,6 +58,7 @@ fn reads(f: &Fixture, handle: &Handle<Heard>) {
 }
 /// Audio stays asked to let go: no renewal comes into use, however often
 /// it tries.
+#[track_caller]
 fn kept_out(f: &Fixture, handle: &Handle<Heard>) {
     for _ in 0..20 {
         busy(f.store.media_authorization.try_prepare_current(handle));
@@ -103,6 +105,36 @@ fn stopped_try(
         }
     }
 }
+/// A refused try that got as far as asking for the conversation. The
+/// watcher's probe holds that entry lock for a moment now and then, and the
+/// database can be busy. A try stopped there has not asked for the
+/// conversation, and its caller comes back at once, so try again, as that
+/// caller does: each try takes over what the one before it may keep.
+/// From the adversarial validator.
+fn asks(
+    f: &Fixture,
+    earlier: Option<crate::ReleaseScope>,
+    attempt: &mut dyn FnMut(&crate::ReleaseScope),
+) -> crate::ReleaseScope {
+    let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+    let mut earlier = earlier;
+    let until = Instant::now() + 5 * SOON;
+    loop {
+        let next = f.store.release_scope();
+        attempt(&next);
+        if let Some(earlier) = &earlier {
+            f.store.keep_asked(&next, earlier);
+        }
+        let entry = f.store.authority.entry_signal(&conversation);
+        let at_entry =
+            entry.is_some_and(|entry| next.stopped_at().iter().any(|at| Arc::ptr_eq(at, &entry)));
+        if next.refused() && !at_entry {
+            return next;
+        }
+        assert!(Instant::now() < until, "no try reached the conversation");
+        earlier = Some(next);
+    }
+}
 fn wait() -> AuthorityWait {
     AuthorityWait::new(SOON)
 }
@@ -131,9 +163,7 @@ pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
     drop(other);
 
     // One audio read holds the lock when the handoff tries.
-    let earlier = f.store.release_scope();
-    refused(earlier.enter(|| writer(&wait())));
-    assert!(earlier.refused(), "no lock of this Store refused it");
+    let earlier = asks(f, None, &mut |next| refused(next.enter(|| writer(&wait()))));
     assert!(!packet.current(), "the read was not asked to let go");
     // A second audio read comes before the first has let go.
     kept_out(f, &second);
@@ -152,8 +182,7 @@ pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
     drop(next);
 
     // Again, and now the handoff waits until it is told.
-    let mut earlier = f.store.release_scope();
-    refused(earlier.enter(|| writer(&wait())));
+    let mut earlier = asks(f, None, &mut |next| refused(next.enter(|| writer(&wait()))));
     assert!(earlier.asking());
     kept_out(f, &first);
     // The next try can be stopped before it stands in line for the
@@ -184,7 +213,7 @@ pub(in crate::connection_control::tests) async fn overlapping_audio_gives_way(
     });
     reads(f, &second);
     // The try after that reaches the conversation and asks again.
-    earlier = stopped_try(f, earlier, &mut |next| {
+    earlier = asks(f, Some(earlier), &mut |next| {
         refused(next.enter(|| writer(&wait())))
     });
     assert!(earlier.asking());
@@ -374,8 +403,7 @@ async fn a_try_that_got_its_locks_ends_the_earlier_request() {
     let first = audio(&f);
     reads(&f, &first);
     let packet = first.admit().unwrap();
-    let earlier = f.store.release_scope();
-    busy(earlier.enter(writer));
+    let earlier = asks(&f, None, &mut |next| busy(next.enter(writer)));
     assert!(earlier.asking());
     let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
     let next = f.store.release_scope();
@@ -416,8 +444,7 @@ async fn a_try_refused_before_any_lock_keeps_the_earlier_request() {
     let first = audio(&f);
     reads(&f, &first);
     let packet = first.admit().unwrap();
-    let earlier = f.store.release_scope();
-    busy(earlier.enter(|| writer(&wait())));
+    let earlier = asks(&f, None, &mut |next| busy(next.enter(|| writer(&wait()))));
     assert!(earlier.asking());
     kept_out(&f, &first);
     let next = f.store.release_scope();
