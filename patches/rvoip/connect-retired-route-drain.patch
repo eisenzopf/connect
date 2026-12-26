@@ -1,0 +1,98 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index 62988d5..a66a13e 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -2620,9 +2620,27 @@ impl Orchestrator {
+     /// direct lifecycle sink and remain owned by their adapter caller.
+     pub async fn drain_connection_lifecycle_tasks(&self) -> Result<()> {
+         self.connection_lifecycle_tasks.drain(None).await?;
++        self.ensure_retired_routes_absent()?;
+         self.ensure_operational_event_stream_healthy()
+     }
+ 
++    /// A drain is no receipt while a retired route is still physically live.
++    /// The answer is read now, from the route's own adapter: a route that has
++    /// ended since its cleanup failed no longer counts, whether or not its
++    /// quarantine has been confirmed.
++    fn ensure_retired_routes_absent(&self) -> Result<()> {
++        let live = self.adapter_cleanup_quarantines.iter().any(|entry| {
++            self.adapter(entry.value().transport)
++                .is_ok_and(|adapter| adapter.is_connection_live(entry.key()))
++        });
++        if live {
++            return Err(RvoipError::InvalidState(
++                "a retired adapter route is still live",
++            ));
++        }
++        Ok(())
++    }
++
+     /// The bounded full-join contract, using the caller's original absolute
+     /// deadline across both drain-lock acquisition and every original task.
+     /// On expiry/cancellation, unfinished normalizers stay in the supervisor;
+@@ -2634,6 +2652,7 @@ impl Orchestrator {
+         self.connection_lifecycle_tasks
+             .drain(Some(deadline))
+             .await?;
++        self.ensure_retired_routes_absent()?;
+         self.ensure_operational_event_stream_healthy()
+     }
+ 
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+index 0a17ca9..27b3383 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -2447,9 +2447,9 @@ impl Orchestrator {
+                         "participant route retired",
+                     )
+                     .await;
+-                if adapter.is_connection_live(&connection) {
+-                    owner.connection_lifecycle_tasks.failed.store(true, Ordering::Release);
+-                }
++                // A route that is still live keeps its quarantine. A drain
++                // reads that fact when it runs, so a later end of this exact
++                // route is not held against it.
+             };
+             // Once the local route has been removed this cleanup cannot be
+             // aborted with ordinary side effects, even if drain triggered it.
+diff --git a/crates/foundation/rvoip-core/tests/participant_control.rs b/crates/foundation/rvoip-core/tests/participant_control.rs
+index 017e8e7..4a915e7 100644
+--- a/crates/foundation/rvoip-core/tests/participant_control.rs
++++ b/crates/foundation/rvoip-core/tests/participant_control.rs
+@@ -859,6 +859,36 @@ async fn explicit_end_retries_only_retired_quarantine_and_keeps_operational_acce
+     }
+ }
+ 
++#[tokio::test]
++async fn a_drain_reports_a_retired_route_that_is_still_live() {
++    use rvoip_core::{adapter::ConnectionAdapter, RvoipError};
++    let f = Fixture::new().await;
++    let (connection, _) = f.connection("alice", true).await;
++    f.join(&f.session, "alice", &connection).await;
++    f.adapter.fail_end.store(true, Ordering::Release);
++    f.orch
++        .end_session(f.session.clone(), EndReason::Normal)
++        .await
++        .unwrap();
++    until(|| f.adapter.ended.load(Ordering::Acquire) == 1).await;
++    let drained = f
++        .orch
++        .drain_connection_lifecycle_tasks_until(
++            tokio::time::Instant::now() + Duration::from_secs(2),
++        )
++        .await;
++    let live = f.adapter.is_connection_live(&connection);
++    let quarantine = f.orch.adapter_cleanup_quarantine_count();
++    f.adapter.fail_end.store(false, Ordering::Release);
++    f.adapter.end(connection, EndReason::Normal).await.unwrap();
++    assert!(live);
++    assert_eq!(quarantine, 1);
++    assert!(
++        matches!(drained, Err(RvoipError::InvalidState(_))),
++        "a drain is no receipt while the retired route is live: {drained:?}"
++    );
++}
++
+ #[tokio::test]
+ async fn quarantined_end_without_authoritative_absence_keeps_cleanup_unconfirmed() {
+     use rvoip_core::adapter::ConnectionAdapter;

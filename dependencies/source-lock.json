@@ -4442,6 +4442,12 @@
       "path": "patches/rvoip/connect-invite-refusal-seen.patch",
       "sha256": "4b0c609113ddf471ef1e85a514a8c7a7d13e41488a344c77bd35ef6d00325ab2",
       "source": "Tell the host of a held initial INVITE the status of a refusal that was received for the INVITE sent last, so that a dial it ended itself is not called failed. Keep a hold whose host is gone until no plan can read a first 2xx any more, and end an answer that waits there at once, with a BYE and no ACK."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retired-route-drain.patch",
+      "sha256": "4e2286e32d6c34fb9a2211526c4b7305d513423e5217bb52e93d156f51bcb2f1",
+      "source": "Let a lifecycle drain succeed again once a retired route has really ended. A cleanup that found its route still live marked the whole supervisor failed for good, so a later successful end of that exact route could never give a clean drain. The drain now asks each quarantined route's adapter at that moment and fails only while one is still live."
     }
   ]
 }

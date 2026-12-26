@@ -18,9 +18,14 @@ impl Ready {
         // Somebody else joining holds the Session at this moment. Read
         // again when they let go of it; a refusal for that would end this
         // person's connection.
-        let codecs =
-            crate::canonical_webrtc::recovery::metadata(invocation.deadline, || self.bindings())
-                .await?;
+        // The connection can end while this waits.
+        let codecs = tokio::select! { biased;
+            _ = invocation.cancel.cancelled() => return Err(Error::forbidden()),
+            read = crate::canonical_webrtc::recovery::metadata(
+                invocation.deadline,
+                || self.bindings(),
+            ) => read?,
+        };
         offer.ready(&self.runtime, &self.controller, &self.expected)?;
         invocation.check(&self.runtime.media).map_err(denied)?;
         operation
