@@ -254,7 +254,7 @@ def generate():
     add(table(['Recipients','Writes','Controls','Reads','Triggers','Bodies','Worker callbacks','Worker µs',
                'Fixture VM steps','Fixture µs median (range)'],rows))
     add(para(refs(['crates/connect-durable/tests/session_journal.rs:65','crates/connect-durable/tests/session_journal_design.rs:92',
-                   'crates/connect-durable/src/session_journal.rs:535','crates/connect-durable/src/session_journal.rs:553',
+                   'crates/connect-durable/src/session_journal.rs:537','crates/connect-durable/src/session_journal.rs:555',
                    'crates/connect-durable/src/meter.rs:36'])))
     add(para('<b>Complete commands cost more.</b> A native offer can update the operation and external effect, '
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '

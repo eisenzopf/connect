@@ -220,6 +220,38 @@ fn table_and_journal_bodies_share_one_ledger_that_a_restart_rebuilds_exactly() {
     drop(key);
 }
 
+/// ALIGN-050. Permits are worked out ahead of time. Rows of a call's own
+/// facts arrive without one, so the permits from before them are void and
+/// nothing more is accepted at a journal those rows have filled. (Test by
+/// the adversarial validator.)
+#[test]
+fn permits_do_not_outlive_the_rows_of_a_call() {
+    use durable::TransitionCapacity as _;
+    if !isolated("permits_do_not_outlive_the_rows_of_a_call") {
+        return;
+    }
+    let mut room = Room::new();
+    room.activate();
+    let used = room.budget().0 .0;
+    let addressed = {
+        let owner = room.store.require_runtime_owner().unwrap();
+        let n = owner.facts().session_budget().totals().addressed;
+        n
+    };
+    room.store.limits.journal_events = used + addressed + 5;
+    let limits = Limits::new(&room.store).unwrap();
+    let mut raw = room.raw();
+    let tx = raw.transaction_with_behavior(Immediate).unwrap();
+    limits.append(&tx, 1, &[], None).unwrap();
+    limits.record_deliveries(1).unwrap();
+    // A call's joined, started or left facts arrive.
+    limits.record_session_deliveries(4).unwrap();
+    assert!(
+        matches!(limits.append(&tx, 1, &[], None), Err(durable::Error::Busy)),
+        "work accepted at a full journal"
+    );
+}
+
 #[test]
 fn an_aborted_group_leaves_both_parts_of_the_byte_ledger_unchanged() {
     if !isolated("an_aborted_group_leaves_both_parts_of_the_byte_ledger_unchanged") {
@@ -574,3 +606,117 @@ fn a_private_voice_transcript_charges_its_body_once_and_only_when_it_commits() {
 }
 
 mod task_offer;
+
+/// Probe: a confirmed switch at a journal that a call's own uncheckable rows
+/// carried over the limit.
+#[test]
+fn a_confirmed_switch_is_saved_at_an_overfull_journal() {
+    use durable::TransitionCapacity as _;
+    if !isolated("a_confirmed_switch_is_saved_at_an_overfull_journal") {
+        return;
+    }
+    let mut room = Room::new();
+    room.activate();
+    let used = room.budget().0 .0;
+    let owner = room.store.require_runtime_owner().unwrap();
+    let addressed = owner.facts().session_budget().totals().addressed;
+    let limit = used + addressed + 5;
+    room.store.limits.journal_events = limit;
+    let limits = Limits::new(&room.store).unwrap();
+    let mut raw = room.store.connection_for_local_mutation().unwrap();
+    let tx = raw.transaction_with_behavior(Immediate).unwrap();
+    let book = owner.facts().session_budget();
+    let go = |n: &str| {
+        let r = book.movement(&tx, limit, 1, 1, 2);
+        eprintln!(
+            "{n}: total {} limit {limit} -> {:?}",
+            {
+                let t = book.totals();
+                used + t.addressed
+            },
+            r.as_ref().map(|_| ()).map_err(|e| e.code.clone())
+        );
+        r.is_ok()
+    };
+    let before = book.totals().addressed;
+    let debit = book.movement(&tx, limit, 1, 1, 2).unwrap();
+    assert_eq!(
+        book.totals().addressed,
+        before + 3,
+        "the switch's own rows are counted"
+    );
+    drop(debit);
+    assert_eq!(book.totals().addressed, before, "and taken back");
+    limits.record_session_deliveries(5).unwrap();
+    let full = go("exactly full");
+    limits.record_session_deliveries(1).unwrap();
+    let over = go("one joined fact later");
+    assert!(full && over, "full {full} over {over}");
+}
+/// Probe: charge, permits and rollback of an invitation.
+#[test]
+fn an_invitation_is_checked_and_taken_back() {
+    use durable::TransitionCapacity as _;
+    if !isolated("an_invitation_is_checked_and_taken_back") {
+        return;
+    }
+    let mut room = Room::new();
+    room.activate();
+    let used = room.budget().0 .0;
+    let owner = room.store.require_runtime_owner().unwrap();
+    let totals = || {
+        let b = owner.facts().session_budget();
+        let t = b.totals();
+        (
+            t.addressed,
+            t.sessions.promised.rows,
+            t.sessions.promised.receipts,
+            t.sessions.kept,
+        )
+    };
+    let limit = used + totals().0 + 20;
+    room.store.limits.journal_events = limit;
+    let limits = Limits::new(&room.store).unwrap();
+    let mut raw = room.raw();
+    let tx = raw.transaction_with_behavior(Immediate).unwrap();
+    limits.append(&tx, 1, &[], None).unwrap();
+    let c = |rows, promised| durable::SessionCharge {
+        admission: true,
+        rows,
+        receipts: 1,
+        before: Default::default(),
+        after: durable::SessionPromise {
+            rows: promised,
+            receipts: 4,
+        },
+    };
+    let zero = totals();
+    assert!(limits.charge_session(&tx, &c(2, 19)).is_err(), "too wide");
+    assert_eq!(totals(), zero);
+    limits.charge_session(&tx, &c(2, 17)).unwrap();
+    assert_eq!(totals().1, zero.1 + 17);
+    assert!(
+        limits.append(&tx, 4, &[], None).is_err(),
+        "permits ignore the promise"
+    );
+    drop(tx);
+    {
+        let c = room.store.connection_for_local_mutation().unwrap();
+        assert!(
+            !crate::tasks::budget::journal(&c, limit, 4).unwrap(),
+            "task ignores the promise"
+        );
+    }
+    let tx = raw.transaction_with_behavior(Immediate).unwrap();
+    assert!(
+        limits.charge_session(&tx, &c(2, 2)).is_err(),
+        "second invitation"
+    );
+    limits.rollback_session(&c(2, 17));
+    assert_eq!(totals(), zero, "taken back");
+    limits.record_session_deliveries(15).unwrap();
+    assert!(
+        limits.charge_session(&tx, &c(2, 4)).is_err(),
+        "saved rows count"
+    );
+}

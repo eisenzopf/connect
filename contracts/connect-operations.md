@@ -346,7 +346,7 @@ queued delivery on revocation. A genuine withdrawal stays fenced through storage
 failure. Acknowledge durable withdrawal only on commit. Only a proven rollback
 of a tentative restriction permits restoring independently revalidated current
 authority. Never revive retired grants. Every later physical use, disclosure
-or distinct decision still requires its own current authority and deadline.
+or distinct decision still requires its own current authority and deadline. A call's membership facts draw on the same journal and receipt limits as every other write: a new invitation, a role change, an upgrade and a renegotiation are refused `capacity-exceeded` before they are saved when their room is missing, and an invitation reserves the room for its answers, its departures and its end, which are never refused for room. A device move or handoff admitted at a nearly full journal may pass the limit by the rows of its one confirmation fact; new calls, messages and tasks are refused from then on. Lifecycle facts (joined, started, left) are counted and never refused; they are bounded by admitted device attaches.
 
 **Recovery.** Verify installation epoch, exclusive ownership and supported
 versions. Rebuild from retained journal facts in installation sequence, or

@@ -1467,6 +1467,7 @@ impl Pending {
             store.limits.journal_events,
             self.fact.deliveries.len().try_into().map_err(err)?,
             u64::from(self.update.released),
+            0,
         )?;
         writer
             .append_application(&tx, &self.fact)

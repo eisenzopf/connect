@@ -231,13 +231,17 @@ impl Installation {
     }
 
     fn call(&self, id: &str, action: Action) -> Operation {
+        self.call_at("the-call", id, None, action)
+    }
+
+    fn call_at(&self, session: &str, id: &str, revision: Option<u64>, action: Action) -> Operation {
         Operation::SessionControl {
             request: Request {
                 operation_id: id.into(),
                 conversation_id: self.cid.clone(),
-                session_id: "the-call".into(),
+                session_id: session.into(),
                 by_participant: None,
-                expected_revision: None,
+                expected_revision: revision,
                 action,
             },
         }
@@ -296,20 +300,22 @@ async fn fill(room: &Installation) {
 async fn a_task_and_a_session_written_together_share_one_capacity() {
     const LIMIT: u64 = 100;
     // Equal installations use equal capacity. One of them measures the limit
-    // at which exactly one more task fits. An invitation needs less than that.
+    // at which a call just fits, with its answer, its departures and its end.
+    // A task needs less, so at that limit either fits and both do not.
     let mut alone = Installation::new().await;
     alone.config.limits.journal_events = LIMIT;
     alone.restart().await;
     fill(&alone).await;
     let mut limit = LIMIT;
-    while let Err(error) = alone.post(&alone.owner, &alone.task("racing")).await {
+    while let Err(error) = alone.post(&alone.owner, &alone.invite("call")).await {
         assert_eq!(error.code, "capacity-exceeded");
         limit += 1;
-        assert!(limit < LIMIT + 40, "a task never fits");
+        assert!(limit < LIMIT + 40, "a call never fits");
         alone.config.limits.journal_events = limit;
         alone.restart().await;
     }
-    let second = alone.post(&alone.owner, &alone.invite("call")).await;
+    assert!(limit > LIMIT + 1, "a call needs more room than a task");
+    let second = alone.post(&alone.owner, &alone.task("racing")).await;
     assert!(full(&second), "{second:?}");
     alone.stop().await;
 
@@ -401,18 +407,342 @@ async fn a_task_and_a_session_written_together_share_one_capacity() {
     room.stop().await;
 }
 
+/// The call's revision in any answer to a call command.
+fn call_revision(outcome: &Result<Outcome>) -> u64 {
+    fn find(value: &serde_json::Value) -> Option<u64> {
+        match value {
+            serde_json::Value::Object(map) => map
+                .get("topology_revision")
+                .and_then(|v| v.as_u64())
+                .or_else(|| map.values().find_map(find)),
+            serde_json::Value::Array(items) => items.iter().find_map(find),
+            _ => None,
+        }
+    }
+    let value = serde_json::to_value(outcome.as_ref().unwrap()).unwrap();
+    find(&value).unwrap_or_else(|| panic!("no call revision in {value}"))
+}
+
+/// ALIGN-050. With the journal full a new call is refused before it is saved.
+/// A call that already rings can still be answered, left and ended, because
+/// its invitation reserved that room, and the same holds after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_journal_refuses_a_new_call_but_never_an_answer_or_an_end() {
+    for restart in [false, true] {
+        let mut room = Installation::new().await;
+        room.config.limits.journal_events = 100;
+        room.restart().await;
+        let invited = room.post(&room.owner, &room.invite("call")).await;
+        assert!(invited.is_ok(), "{invited:?}");
+        fill(&room).await;
+        if restart {
+            room.restart().await;
+        }
+        let voice = || serde_json::json!({"audio":["g.711-mu"]});
+        let other = room.call_at(
+            "another-call",
+            "other",
+            None,
+            Action::Invite {
+                participants: vec![room.peer_member.clone()],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: voice(),
+            },
+        );
+        for _ in 0..2 {
+            assert!(full(&room.post(&room.owner, &other).await));
+            assert!(full(&room.post(&room.owner, &room.send("no-room")).await));
+            assert!(full(&room.post(&room.owner, &room.task("no-room")).await));
+        }
+        // The refused call left nothing behind: the first call is as it was.
+        assert_eq!(room.post(&room.owner, &room.invite("call")).await, invited);
+
+        let accept = room.call_at(
+            "the-call",
+            "answer",
+            Some(call_revision(&invited)),
+            Action::Accept {
+                capabilities: voice(),
+            },
+        );
+        let accepted = room.post(&room.peer, &accept).await;
+        assert!(accepted.is_ok(), "{accepted:?}");
+        if restart {
+            room.restart().await;
+            assert_eq!(room.post(&room.peer, &accept).await, accepted);
+        }
+        // A change to a call that goes on is not owed any room. Role changes
+        // cannot make a full journal grow: one is refused, at the latest once
+        // the few rows left are used, and leaves the call as it was.
+        let mut current = call_revision(&accepted);
+        let mut refused = false;
+        for n in 0..12 {
+            let role = room.call_at(
+                "the-call",
+                &format!("role-{n}"),
+                Some(current),
+                Action::Role {
+                    participant_id: room.peer_member.clone(),
+                    role: if n % 2 == 0 { "observer" } else { "speaker" }.into(),
+                },
+            );
+            let changed = room.post(&room.owner, &role).await;
+            if full(&changed) {
+                assert!(full(&room.post(&room.owner, &role).await));
+                refused = true;
+                break;
+            }
+            current = call_revision(&changed);
+        }
+        assert!(refused, "role changes were never refused");
+        let leave = room.call_at(
+            "the-call",
+            "leave",
+            Some(current),
+            Action::Leave {
+                participant_id: room.peer_member.clone(),
+            },
+        );
+        let left = room.post(&room.peer, &leave).await;
+        assert!(left.is_ok(), "{left:?}");
+        let end = room.call_at(
+            "the-call",
+            "end",
+            Some(call_revision(&left)),
+            Action::End {
+                reason_code: 200,
+                reason: "finished".into(),
+            },
+        );
+        let ended = room.post(&room.owner, &end).await;
+        assert!(ended.is_ok(), "{ended:?}");
+        // What the call gave back is not free room: the journal stays full.
+        assert!(full(&room.post(&room.owner, &other).await));
+        room.stop().await;
+    }
+}
+
 /// The library opens the installation the way an embedding program does.
 async fn library(config: &ServerConfig) -> Arc<Service> {
+    library_and_store(config).await.0
+}
+
+async fn library_and_store(config: &ServerConfig) -> (Arc<Service>, Arc<Store>) {
     let store = Arc::new(Store::open(&config.database, config.limits.clone()).unwrap());
     let (service, _core) = Service::connector_host(
-        store,
+        store.clone(),
         Default::default(),
         Default::default(),
         Default::default(),
     )
     .unwrap();
     service.activate_session_journal().await.unwrap();
-    service
+    (service, store)
+}
+
+/// Recipient rows of every call fact in the installation's file.
+fn call_rows(config: &ServerConfig) -> u64 {
+    let c = rusqlite::Connection::open(&config.database).unwrap();
+    c.query_row(
+        "SELECT count(*) FROM durable_journal_deliveries d
+         JOIN durable_journal_facts f ON f.seq=d.seq WHERE f.subject_kind IN (7,8)",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// ALIGN-050. What calls hold of the installation's capacity is one count:
+/// every recipient row that is saved, what a live call may still write, and
+/// one receipt per command. A restart derives the same numbers from the
+/// journal. An answer uses its invitation's reservation, and an ended call
+/// holds nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_room_that_calls_hold_is_counted_once_and_survives_a_restart() {
+    // The invitation reserves the most. The answer and the departure are each
+    // counted against that reservation, and the end gives the rest back.
+    let talked = ledger_after(&["invite", "answer", "leave", "end"]).await;
+    for pair in talked.windows(2) {
+        assert!(pair[0].0 > pair[1].0 && pair[0].1 > pair[1].1, "{talked:?}");
+    }
+    assert_eq!(talked[3], (0, 0), "{talked:?}");
+    // An invitation that is declined or withdrawn gives its room back too.
+    let declined = ledger_after(&["invite", "reject"]).await;
+    assert_eq!(declined[1], (0, 0), "{declined:?}");
+    // Changes to a call that goes on are counted row for row as well, and
+    // leave what was promised for its answers and its end as it was.
+    let changed = ledger_after(&["invite", "answer", "role", "role-back", "leave", "end"]).await;
+    assert_eq!(changed[1], talked[1], "{changed:?}");
+    assert_eq!(changed[2], changed[1], "{changed:?}");
+    assert!(changed[3].0 >= changed[2].0, "{changed:?}");
+    assert_eq!(changed[5], (0, 0), "{changed:?}");
+    // A member who is removed from the Conversation during a call gives
+    // back what the call held for them, at once and not only at a restart.
+    let removed = ledger_after(&["invite", "answer", "remove"]).await;
+    assert!(
+        removed[2].0 < removed[1].0 && removed[2].1 < removed[1].1,
+        "{removed:?}"
+    );
+    let unanswered = ledger_after(&["invite", "remove"]).await;
+    assert!(
+        unanswered[1].0 < unanswered[0].0 && unanswered[1].1 < unanswered[0].1,
+        "{unanswered:?}"
+    );
+    let withdrawn = ledger_after(&["invite", "cancel"]).await;
+    assert_eq!(withdrawn[1], (0, 0), "{withdrawn:?}");
+    assert_eq!(talked[0], declined[0]);
+    assert_eq!(talked[0], withdrawn[0]);
+}
+
+/// Run one call through the library, with a restart before every command,
+/// and return what the call still holds (rows, receipts) after each.
+async fn ledger_after(script: &[&'static str]) -> Vec<(u64, u64)> {
+    let mut room = Installation::new().await;
+    room.stop().await;
+    let voice = || serde_json::json!({"audio":["g.711-mu"]});
+    let mut revision = None;
+    // (saved rows, promised rows, kept receipts, promised receipts)
+    let mut before = None;
+    let mut promised = Vec::new();
+    let mut kept = 0;
+    for (step, name) in script.iter().copied().enumerate() {
+        let mut member = None;
+        let (caller, action) = match name {
+            "invite" => (
+                &room.owner,
+                Action::Invite {
+                    participants: vec![room.peer_member.clone()],
+                    medium: "voice".into(),
+                    intent: "conference".into(),
+                    capabilities: voice(),
+                },
+            ),
+            "answer" => (
+                &room.peer,
+                Action::Accept {
+                    capabilities: voice(),
+                },
+            ),
+            "reject" => (
+                &room.peer,
+                Action::Reject {
+                    reason_code: 603,
+                    reason: "declined".into(),
+                },
+            ),
+            "role" => (
+                &room.owner,
+                Action::Role {
+                    participant_id: room.peer_member.clone(),
+                    role: "observer".into(),
+                },
+            ),
+            "role-back" => (
+                &room.owner,
+                Action::Role {
+                    participant_id: room.peer_member.clone(),
+                    role: "speaker".into(),
+                },
+            ),
+            "leave" => (
+                &room.peer,
+                Action::Leave {
+                    participant_id: room.peer_member.clone(),
+                },
+            ),
+            "cancel" => (
+                &room.owner,
+                Action::Cancel {
+                    reason_code: 1000,
+                    reason: "finished".into(),
+                },
+            ),
+            "end" => (
+                &room.owner,
+                Action::End {
+                    reason_code: 200,
+                    reason: "finished".into(),
+                },
+            ),
+            // Not a call command: the member list changes under the call.
+            "remove" => {
+                member = Some(room.member(
+                    "remove-peer",
+                    room.revision,
+                    MembershipAction::Remove {
+                        participant_id: room.peer_member.clone(),
+                        reason: Some("finished".into()),
+                    },
+                ));
+                (
+                    &room.owner,
+                    Action::End {
+                        reason_code: 0,
+                        reason: String::new(),
+                    },
+                )
+            }
+            other => panic!("unknown step {other}"),
+        };
+        let (library, store) = library_and_store(&room.config).await;
+        let start = store.session_capacity_for_test();
+        let rows = call_rows(&room.config);
+        // The restart found what the last process counted.
+        if let Some(last) = before {
+            assert_eq!(start, last, "after a restart, before {name}");
+        }
+        let call = member.is_none();
+        let command = member.unwrap_or_else(|| room.call_at("the-call", name, revision, action));
+        let answer = library
+            .execute(caller.credential_id.clone(), command.clone())
+            .await;
+        assert!(answer.is_ok(), "{name}: {answer:?}");
+        if call && step + 1 < script.len() {
+            revision = Some(call_revision(&answer));
+        }
+        // One receipt for each call command, none for anything else.
+        kept += u64::from(call);
+        // The member list answers first; the call hears of it right after.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !call
+            && store.session_capacity_for_test().1 >= start.1
+            && std::time::Instant::now() < until
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let now = store.session_capacity_for_test();
+        // Each new row is counted exactly once. A change to the member list
+        // saves rows of its own beside the call's; the restart before the
+        // next step, or after the last, compares those with the journal.
+        if call {
+            assert_eq!(
+                now.0 - start.0,
+                call_rows(&room.config) - rows,
+                "rows of {name}"
+            );
+        }
+        assert_eq!(now.2, kept, "receipts after {name}");
+        // A repeated command is the same answer and costs nothing.
+        assert_eq!(
+            library.execute(caller.credential_id.clone(), command).await,
+            answer
+        );
+        assert_eq!(store.session_capacity_for_test(), now, "replay of {name}");
+        promised.push((now.1, now.3));
+        before = Some(now);
+        library.drain_canonical_runtime().await.unwrap();
+    }
+    // After the last step too, however the call ended: the restart derives
+    // from the journal what the process before it had counted.
+    let (library, store) = library_and_store(&room.config).await;
+    assert_eq!(
+        Some(store.session_capacity_for_test()),
+        before,
+        "after the last restart"
+    );
+    library.drain_canonical_runtime().await.unwrap();
+    promised
 }
 
 fn revision(outcome: &Result<Outcome>) -> u64 {

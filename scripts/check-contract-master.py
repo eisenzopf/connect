@@ -760,8 +760,8 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:1185',['invite','reply','change','handoff','consult','decision','offer','control','select','replace']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1255',['invite','reply','change','handoff','consult','offer','control','select','replace']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:1191',['invite','reply','change','handoff','consult','decision','offer','control','select','replace']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1261',['invite','reply','change','handoff','consult','offer','control','select','replace']),
         # Inventory the unmounted writer as a boundary. The installed
         # transition sink writes to the two append sites above. Function
         # scans still expose any shared helper that mentions these tables.

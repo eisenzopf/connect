@@ -197,6 +197,7 @@ pub(super) async fn submit(
     aggregate: Option<Fact>,
     mut batch: Vec<Fact>,
     loss: Arc<host::Loss>,
+    admission: Option<connect_durable::SessionCharge>,
     current: impl Fn() -> bool + Send + 'static,
     publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
 ) -> ResultReply {
@@ -204,7 +205,10 @@ pub(super) async fn submit(
         .sort_unstable_by_key(|delivery| delivery.recipient_k);
     batch.push(fact);
     batch.extend(aggregate);
-    submit_group(writer, slot, stamp, batch, None, loss, current, publish).await
+    submit_group(
+        writer, slot, stamp, batch, None, loss, admission, current, publish,
+    )
+    .await
 }
 
 pub(super) async fn submit_group(
@@ -214,6 +218,7 @@ pub(super) async fn submit_group(
     batch: Vec<Fact>,
     join_witness: Option<[u8; 32]>,
     loss: Arc<host::Loss>,
+    admission: Option<connect_durable::SessionCharge>,
     current: impl Fn() -> bool + Send + 'static,
     publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
 ) -> ResultReply {
@@ -246,6 +251,16 @@ pub(super) async fn submit_group(
         .journal
         .try_write_observed(
             move |tx| {
+                // A new invitation asks the installation for room for itself,
+                // its answers and its end, before anything is appended.
+                if let Some(mut charge) = admission {
+                    charge.rows = facts.iter().map(|f| f.deliveries.len() as u64).sum();
+                    tx.charge_session(charge).inspect_err(|error| {
+                        if matches!(error, Storage::Busy) {
+                            let _ = precommit.set(Err(Refusal::Capacity));
+                        }
+                    })?;
+                }
                 let appended = if let Some(witness) = join_witness {
                     tx.append_consultation_join(&facts, &witness)?
                 } else if facts.get(parent + 1).is_some_and(|f| {

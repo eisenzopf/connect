@@ -1040,7 +1040,7 @@
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
   "batch_checks_sha256": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
-  "journal_sha256": "eafc80c4a530787403a9ed09e6019c243d70b3a490c6dfa363aa57f7fb55aefd",
+  "journal_sha256": "4a8e76365e50e2a0332cf325e537e786812686a9fce0a38fbe892abc9a0e0f65",
   "transactions_sha256": "ba73175d7ba4980a5781a79a4a776b46bcfdca1b7e1977ff80988f18de8a1dc9",
   "related_rule_flows": {
     "Participant.join": [

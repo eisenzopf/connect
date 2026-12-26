@@ -436,7 +436,7 @@ impl Server {
 
 #[cfg(test)]
 mod movement_tests {
-    use super::super::tests::{accept, admission, first, req, room, slot, writer};
+    use super::super::tests::{accept, admission, first, ledger, req, room, slot, writer};
     use super::*;
     use connect_session_runtime::membership::{close, Revocation};
 
@@ -633,5 +633,48 @@ mod movement_tests {
         }
         assert!(stage(&w, &d, || true).is_err());
         assert_eq!(w.views.session("call").unwrap().topology_revision, 1);
+    }
+
+    /// ALIGN-050. An agent who leaves in a handoff no longer holds room for
+    /// a departure.
+    #[tokio::test]
+    async fn an_agent_who_leaves_in_a_handoff_gives_their_room_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&tmp.path().join("session.sqlite"));
+        let seen = ledger(&w);
+        let d = room();
+        accepted(&w, &d).await;
+        let before = seen.lock().unwrap().len();
+        w.views
+            .topology(
+                &d,
+                101,
+                &ConfirmedTopology {
+                    session: "call".into(),
+                    conversation: "room".into(),
+                    issuer: "id1".into(),
+                    record: "handoff".into(),
+                    control: None,
+                    base: 1,
+                    handoff: Some(connect_store::ConfirmedHandoff {
+                        retirements: Vec::new(),
+                        conversation_revision: None,
+                        incoming: "pid2".into(),
+                        epoch: 1,
+                        role: "participant".into(),
+                        outgoing: "pid1".into(),
+                        prior_epoch: 1,
+                        leave: true,
+                    }),
+                },
+                99,
+                1_765_432_100_500,
+            )
+            .unwrap();
+        let told = seen.lock().unwrap()[before..].to_vec();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0].rows, told[0].receipts), (0, 0));
+        assert_eq!(told[0].after.receipts + 1, told[0].before.receipts);
+        assert!(told[0].after.rows < told[0].before.rows);
     }
 }

@@ -680,10 +680,11 @@ impl Writer {
                         retained.occurred_ms = at;
                         fact.occurred_ms = at;
                     }
-                    let (proposal, aggregate) = self
+                    let (mut proposal, aggregate) = self
                         .views
                         .stage(&retained, &body.request, &intent)
-                        .and_then(|proposal| {
+                        .and_then(|mut proposal| {
+                            proposal.widen(fact.deliveries.len());
                             check_policy(&proposal, &body.request, &intent)?;
                             if matches!(
                                 body.request.action,
@@ -853,6 +854,7 @@ impl Writer {
                         views.foresee(&directory, &[&proposal]),
                     );
                     let lost = loss.clone();
+                    let admission = proposal.admission();
                     receipt::submit(
                         self,
                         slot,
@@ -861,6 +863,7 @@ impl Writer {
                         aggregate,
                         prefix,
                         loss,
+                        admission,
                         current,
                         move |slot, decision, seq| {
                             // The receipt owns this turn even if its caller disconnects.

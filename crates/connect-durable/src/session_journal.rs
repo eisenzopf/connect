@@ -100,6 +100,8 @@ pub(crate) fn seed(c: &Connection, keys: &mut crate::keys::Keys) -> Result<()> {
 /// Explicit Conversation close. The subject key is the Conversation, never
 /// one of its owned Sessions (7) or a Session lifecycle observation (8).
 pub const SUBJECT_CONVERSATION_CLOSE: i64 = 6;
+/// A Session's own membership fact: invite, answer, departure or end.
+pub const SUBJECT_SESSION: i64 = 7;
 /// A Session lifecycle observation. Replayed alongside completed movements.
 pub const SUBJECT_LIFECYCLE: i64 = 8;
 
@@ -1147,17 +1149,21 @@ impl Tx<'_> {
         if self.sql.is_autocommit() {
             return self.poison(Error::Storage);
         }
-        let deliveries = facts
-            .iter()
-            .filter(|f| {
-                matches!(
-                    f.subject_kind,
-                    SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_INVITATION
-                )
-            })
-            .map(|f| f.deliveries.len() as u64)
-            .sum();
-        self.record_deliveries(deliveries)?;
+        let rows = |kinds: &[i64]| -> u64 {
+            facts
+                .iter()
+                .filter(|f| kinds.contains(&f.subject_kind))
+                .map(|f| f.deliveries.len() as u64)
+                .sum()
+        };
+        self.record_deliveries(rows(&[
+            SUBJECT_MOVEMENT,
+            SUBJECT_DEVICE,
+            SUBJECT_INVITATION,
+        ]))?;
+        // No permit paid for a call's own rows, so what was worked out
+        // before they arrived no longer holds.
+        self.record_session_deliveries(rows(&[SUBJECT_SESSION, SUBJECT_LIFECYCLE]))?;
         if let Some(store) = &self.live.originals.store {
             store.lock().map_err(|_| Error::Storage)?.check(
                 facts,

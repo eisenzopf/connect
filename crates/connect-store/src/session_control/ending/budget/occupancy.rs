@@ -280,16 +280,40 @@ impl Book {
         .unwrap();
     }
 
+    /// `confirmed` rows of the Session's own fact are counted without
+    /// asking: the switch they record has happened.
     pub(crate) fn movement(
         self: &Arc<Self>,
         c: &Connection,
         limit: u64,
         rows: u64,
         released: u64,
+        confirmed: u64,
     ) -> Result<DeliveryDebit> {
         // Each settled operation releases one terminal promise. A return
         // may also cancel the pending parent consultation in this group.
-        self.deliveries(c, limit, rows, rows.saturating_sub(released))
+        // A group that settles accepted work records what has happened: it
+        // is counted and not refused, also when rows that are never refused
+        // have put the journal over its limit. Only an admission is checked.
+        let mut debit = if released != 0 {
+            self.counted(rows)?
+        } else {
+            self.deliveries(c, limit, rows, rows)?
+        };
+        if confirmed != 0 {
+            let mut totals = self.totals();
+            totals.addressed = totals
+                .addressed
+                .checked_add(confirmed)
+                .ok_or_else(Error::storage)?;
+            // Permits handed out before these rows arrived are void.
+            totals.ordinary = Default::default();
+            debit.rows = debit
+                .rows
+                .checked_add(confirmed)
+                .ok_or_else(Error::storage)?;
+        }
+        Ok(debit)
     }
 
     fn deliveries(
@@ -305,6 +329,10 @@ impl Book {
                 "Journal capacity exhausted",
             ));
         }
+        self.counted(rows)
+    }
+
+    fn counted(self: &Arc<Self>, rows: u64) -> Result<DeliveryDebit> {
         if rows != 0 {
             let mut totals = self.totals();
             totals.addressed = totals

@@ -767,6 +767,14 @@ impl Ledger {
                         return Ok(());
                     }
                     SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_RECEIPT => {}
+                    // The same rows the writer charged when they were saved.
+                    crate::session_journal::SUBJECT_SESSION
+                    | crate::session_journal::SUBJECT_LIFECYCLE => {
+                        deliveries = deliveries
+                            .checked_add(f.deliveries.len() as u64)
+                            .ok_or(BAD)?;
+                        return Ok(());
+                    }
                     _ => return Ok(()),
                 }
                 if legacy.contains(&OpKey(f.subject_k))

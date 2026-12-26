@@ -227,6 +227,20 @@ pub(crate) fn start_owner(
             views: {
                 let views = super::membership_journal::projection::Views::default();
                 views.set_limits(&store.limits());
+                let ledger = Arc::downgrade(&store);
+                views.set_ledger(move |charge| {
+                    // Nothing here can be refused: it gives promises back
+                    // or uses them. The next restart recounts the journal.
+                    if let Some(store) = ledger.upgrade() {
+                        if let Err(error) = store.adjust_session_capacity(charge) {
+                            tracing::error!(
+                                ?charge,
+                                code = %error.code,
+                                "A Session's capacity change was not applied; the ledger keeps its count until the next restart recounts the journal"
+                            );
+                        }
+                    }
+                });
                 views.seed(&catalog);
                 Arc::new(views)
             },

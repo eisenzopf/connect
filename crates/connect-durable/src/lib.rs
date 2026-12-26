@@ -99,7 +99,7 @@ pub mod statement_probe;
 mod transition;
 mod transition_capacity;
 pub use transition::TransitionJournal;
-pub use transition_capacity::TransitionCapacity;
+pub use transition_capacity::{SessionCharge, SessionPromise, TransitionCapacity};
 
 pub mod blocks;
 pub mod call_records;

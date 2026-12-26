@@ -109,6 +109,8 @@ struct Live {
     conversation_k: i64,
     participants: HashMap<String, Appearance>,
     seq: i64,
+    /// The widest audience one of this Session's facts has had.
+    width: u64,
 }
 
 #[derive(Default)]
@@ -170,6 +172,12 @@ pub(crate) struct Proposal {
     session: SessionView,
     changes: Vec<Appearance>,
     source: Option<(String, Option<(String, u64)>)>,
+    /// The Session's promise before this command, and what remains after.
+    promised_before: connect_durable::SessionPromise,
+    promised_facts: u64,
+    width: u64,
+    /// Its own write transaction already told the capacity ledger.
+    charged: bool,
 }
 
 pub(super) fn is_terminal(intent: &Intent) -> bool {
@@ -298,10 +306,18 @@ impl Views {
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         let mut new_sessions = 0;
         let mut new_receipts = 0;
+        let mut recovered = connect_durable::SessionCharge::default();
+        let add = |total: &mut connect_durable::SessionPromise, live: &Live| {
+            let promised = live.promised();
+            total.rows = total.rows.saturating_add(promised.rows);
+            total.receipts = total.receipts.saturating_add(promised.receipts);
+        };
         for (key, live) in &staged.sessions {
-            if !state.sessions.contains_key(key) {
-                new_sessions += 1;
+            match state.sessions.get(key) {
+                Some(old) => add(&mut recovered.before, old),
+                None => new_sessions += 1,
             }
+            add(&mut recovered.after, live);
             if state.sessions.get(key).is_some_and(|old| {
                 old.session.id != live.session.id
                     || old.conversation_k != live.conversation_k
@@ -326,6 +342,8 @@ impl Views {
             }
         }
         self.restored(new_sessions, new_receipts)?;
+        recovered.receipts = new_receipts;
+        self.budget.adjust(&recovered);
         for (key, mut live) in staged.sessions {
             if let Some(previous) = state.sessions.get_mut(&key) {
                 live.invitation_turn = std::mem::take(&mut previous.invitation_turn);
@@ -426,6 +444,8 @@ impl Views {
     ) -> Result<(), Refusal> {
         let original = stamp.confirmed_original().ok_or(Refusal::Unavailable)?;
         let key = proposal.key;
+        // A recovered roster reports once, when it is installed.
+        let settled = proposal.settled().filter(|_| !self.restoring);
         if seq <= 0
             || stamp.issuer().as_str() != proposal.issuer.identity
             || stamp.original().id.as_str() != proposal.request.operation_id
@@ -492,6 +512,7 @@ impl Views {
                 ),
             participants: HashMap::new(),
             seq,
+            width: proposal.width,
         });
         if matches!(proposal.request.action, Action::Renegotiate { .. }) {
             live.codec_policy = Some(connect_store::RuntimeCodecPolicy {
@@ -503,6 +524,7 @@ impl Views {
             });
         }
         live.seq = seq;
+        live.width = proposal.width;
         live.session = proposal.session;
         for appearance in proposal.changes {
             live.participants
@@ -516,6 +538,9 @@ impl Views {
         state.save(receipt);
         if let Some(held) = proposal.reservation {
             held.retain();
+        }
+        if let Some(charge) = settled {
+            self.budget.adjust(&charge);
         }
         Ok(())
     }
@@ -538,6 +563,7 @@ impl Views {
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         let live = state.sessions.get_mut(&key).ok_or(Refusal::Unavailable)?;
         live.check(directory, intent)?;
+        let before = live.promised();
         let member = live
             .participants
             .get_mut(participant.as_str())
@@ -561,6 +587,7 @@ impl Views {
                     .observe(key, directory.conversation_k, false, true);
             }
         }
+        self.settle(before, live.promised());
         Ok(())
     }
 }
@@ -611,8 +638,10 @@ impl Views {
         if live.seq >= seq {
             return Err(Refusal::Conflict);
         }
+        let before = live.promised();
         live.moved(effect, at)?;
         live.seq = seq;
+        self.settle(before, live.promised());
         Ok(())
     }
 }
