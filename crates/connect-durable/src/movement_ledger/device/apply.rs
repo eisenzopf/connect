@@ -77,6 +77,7 @@ impl Ledger {
                     finished_at: None,
                     journal: f.conversation_k,
                     outcome: None,
+                    attempts: Vec::new(),
                 };
                 if self.names.contains_key(&name(&row)) {
                     return Err(BAD);
@@ -335,11 +336,12 @@ impl Ledger {
         if prior.before.is_none() && row.command == Command::ConnectionOffer {
             self.devices.reserve(&seed.connection)?;
         }
-        if let Some((attempt, e)) = update {
-            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))))
-        }
         if prior.before.is_none() {
             self.names.insert(name(row), op);
+        }
+        if let Some((attempt, e)) = update {
+            next.row.observe_attempt(&e);
+            prior.effect = Some((e.effect, self.attempts.insert(e.effect, (attempt, e))))
         }
         next.last = seq;
         self.by_key.insert(op, std::sync::Arc::new(next));

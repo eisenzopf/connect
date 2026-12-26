@@ -57,8 +57,8 @@ use crate::{Error, OperationSource, Result};
 mod types;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 pub use types::{
-    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
-    Status,
+    Accept, AcceptIntent, Accepted, Attempt, Close, OperationLink, OperationRecord, Outcome,
+    PurgeReport, Status, MAX_ATTEMPTS,
 };
 
 /// Preflight for the last schema without original membership epochs.

@@ -76,6 +76,45 @@ status reference. It proves local acceptance only. Commit local changes,
 receipts, audience and intended effects together before dispatch. Authorize
 query, replay, cancel and reconcile under current grants before disclosing
 existence or results. A stored receipt cannot restore revoked access.
+The same holds for a new command: whether the caller may give it (its
+permission, its membership, the recipients its credential reaches and the
+connections it names) is decided before any refusal that depends on the state of
+the call. A caller without that right is answered `forbidden` and never
+`conflict`, on every transport. A caller with it is told of a waiting operation
+as `conflict` on every transport, and of a stale revision as `conflict` over
+HTTP. The signed protocol compares the revision at admission, where every
+refusal is `forbidden`, so there such a caller learns less and never more.
+
+## Effects of an operation
+
+`effects` of an operation record lists what the operation attempted outside the
+server, in the order the attempts began: empty until something was sent, then one
+entry per attempt with its saved state (`submitting`, `confirmed`, `failed`,
+`unknown`). A retried attempt adds an entry; the record keeps the first and the
+latest 63. The list is the same in the reply that ended the operation, in a later
+status read and after a restart. A retired operation shows none. One gap: a
+device replacement that was dispatched and not yet answered shows no entry in a
+live read; its entry appears with the answer and in every stored read.
+
+An entry's `id` is stable for the installation and names nothing: it cannot be
+turned into a key or a neighbour's id without the installation's secret.
+`correlation_key` is the operation's record ID. An entry never carries a provider
+reference (a SIP Call-ID, a number, an address, an account) or an idempotency key.
+
+`provider` is one of this closed list and nothing else:
+
+| `provider` | Attempt |
+| --- | --- |
+| `native-offer` | the signal of a `connection.offer` |
+| `native-replacement-prepare` | the preparation of a `connection.replace` in records written before the Session owned them |
+| `native-replacement-commit` | the switch of a `connection.replace` |
+| `native-handoff` | the switch of a `session.handoff` |
+| `native-consultation` | the switch of a `session.consult` or `session.consult.return` |
+| `native-stream` | a change to a connection's streams: update, end, subscribe, unsubscribe, reconcile, capabilities, data and key tones |
+| `native-session-end` | the release of a `session.end` |
+| `telephone` | a telephone call placed or changed for the operation |
+| `assistant` | a call to an assistant provider |
+| `transcription` | a call to a transcription provider |
 
 ## Signed transport retry
 

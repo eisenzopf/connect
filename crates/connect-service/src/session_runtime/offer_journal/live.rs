@@ -2,6 +2,7 @@
 //! and is removed on release. A lookup never installs a durable row.
 use super::{observation::Status, Arc, Observation, Open};
 use crate::session_runtime::durable_sink::OperationKey;
+use connect_durable as durable;
 use connect_protocol::{
     transitions::{OperationAction, OperationRecord, OperationState},
     Error, Result,
@@ -239,8 +240,28 @@ impl Active {
         {
             return Err(Error::forbidden());
         }
+        // The signal was issued and acknowledged before this decision. Show
+        // it as the stored record of the same moment would.
+        let issued = self
+            .open
+            .attempt
+            .issued_effect()
+            .ok_or_else(Error::forbidden)?;
+        let writer = self.open.writer.upgrade().ok_or_else(Error::forbidden)?;
+        let shown = crate::session_runtime::effect_entry::entry(
+            writer.ids(),
+            &self.scope.record,
+            self.open.request.command().map_err(|_| Error::storage())?,
+            &durable::Attempt {
+                effect: issued,
+                provider: durable::Provider::DeviceSignal,
+                state: durable::EffectState::Submitting,
+            },
+        )
+        .map_err(|_| Error::storage())?;
         state.revision = state.revision.checked_add(1).ok_or_else(Error::storage)?;
         state.state = OperationState::Committing;
+        state.effects = vec![shown];
         let revision = state.revision;
         drop(state);
         self.open.journal.announce(

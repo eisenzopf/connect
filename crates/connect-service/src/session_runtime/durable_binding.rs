@@ -250,7 +250,13 @@ impl DurableBinding {
             Some(2) => true,
             _ => return Err(DurableError::NotOpen),
         };
-        let mut stored = record_of(&row, &accepted.key, &self.record_id(row.op)).map_err(error)?;
+        let mut stored = record_of(
+            &row,
+            &accepted.key,
+            &self.record_id(row.op),
+            self.durable.ids(),
+        )
+        .map_err(error)?;
         if withdrawn_cut {
             stored.outcome = Some(Finish::UnknownAfterCut);
         }
@@ -355,7 +361,7 @@ impl DurableSink for DurableBinding {
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.read_operation(key)?
             .filter(|record| record.command == durable::Command::ConnectionReplace)
-            .map(|record| record_of(&record, key, &self.record_id(record.op)))
+            .map(|record| record_of(&record, key, &self.record_id(record.op), self.durable.ids()))
             .transpose()
             .map_err(error)
     }

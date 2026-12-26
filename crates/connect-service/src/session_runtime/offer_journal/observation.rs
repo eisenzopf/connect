@@ -170,6 +170,9 @@ impl Observation {
                     .flatten()
             })
         });
+        let effects =
+            crate::session_runtime::effect_entry::entries(writer.ids(), &record_id, &record)
+                .map_err(|_| Error::storage())?;
         let projection = OperationRecord {
             operation_id: key.operation.clone(),
             record_id,
@@ -189,7 +192,7 @@ impl Observation {
             problem: record
                 .code
                 .map(|code| serde_json::json!({"code":failure(code)})),
-            effects: Vec::new(),
+            effects,
             causal_event_ids: vec![format!(
                 "rt-{}-{}-0",
                 scope.record, record.accepted_revision

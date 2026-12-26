@@ -380,6 +380,31 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         assert!(!notice.progress);
     };
     check_notice("committing");
+    // What the live record lists is what the saved row of the same moment
+    // gives: the one signal, sent and not yet answered.
+    let listed = || {
+        let view = active
+            .status(&connect_store::PeerOperationClaim {
+                action: connect_protocol::transitions::OperationAction::Get {
+                    operation_id: request.operation.clone(),
+                },
+                conversation_id: Some(request.source.conversation_id.clone()),
+                session_id: Some(request.source.session_id.clone()),
+                connection_id: request.source.connection_id.clone(),
+            })
+            .unwrap();
+        let saved =
+            crate::session_runtime::effect_entry::entries(db.ids(), &view.record_id, &stored())
+                .unwrap();
+        assert_eq!(view.effects, saved, "live and saved effects differ");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].provider, "native-offer");
+        assert_eq!(saved[0].correlation_key, view.record_id);
+        (saved[0].id.clone(), saved[0].state)
+    };
+    use connect_protocol::transitions::EffectState;
+    let (sent, state) = listed();
+    assert_eq!(state, EffectState::Submitting);
     let finish = |journal: Arc<dyn JournalWriter>| {
         rt.block_on(
             open.ready(
@@ -394,6 +419,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
     assert!(matches!(finish(refused), Err(durable::Error::Storage)));
     assert!(notices.try_recv().is_err());
     assert_eq!(stored().status().unwrap(), durable::Status::Committing);
+    assert_eq!(listed(), (sent.clone(), EffectState::Submitting));
     assert_eq!(world.operation_events(&start).len(), 1);
     let done = finish(world.store.clone()).unwrap();
     assert_eq!(done.value.op, open.op());
@@ -406,8 +432,12 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         notices.try_recv().is_err(),
         "commit preceded live publication"
     );
+    // The row the finishing job returned already carries the confirmed
+    // attempt, so the first reply cannot differ from a later read.
+    assert_eq!(done.value.attempts, stored().attempts);
     active.publish(done.value.clone()).unwrap();
     check_notice("completed");
+    assert_eq!(listed(), (sent, EffectState::Confirmed));
     let Reservation::Replay(replay) = write(world.store.clone()).unwrap().value else {
         panic!("duplicate dispatch")
     };

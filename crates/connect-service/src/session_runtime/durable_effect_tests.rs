@@ -1,12 +1,44 @@
 use super::*;
 
+/// What a reader of the operation is shown, as provider and state, checked
+/// to be the same from the saved row and from the client's record.
+fn shown(f: &Fixture, accepted: &AcceptedRef) -> Vec<(String, String)> {
+    let saved = f.sink.stored(&accepted.key).unwrap().unwrap();
+    let record =
+        crate::session_runtime::replace_submit::stored_record(&accepted.key.operation, &saved);
+    assert_eq!(record.effects, saved.effects);
+    let text = serde_json::to_string(&record.effects).unwrap();
+    assert!(!text.contains("pbx") && !text.contains("call-7"), "{text}");
+    let ids: std::collections::BTreeSet<_> = record.effects.iter().map(|e| &e.id).collect();
+    assert_eq!(
+        ids.len(),
+        record.effects.len(),
+        "an effect id is used twice"
+    );
+    record
+        .effects
+        .iter()
+        .map(|e| {
+            assert_eq!(e.correlation_key, accepted.record_id);
+            assert!(e.id.starts_with("fx_"));
+            (e.provider.clone(), e.state.as_str().to_owned())
+        })
+        .collect()
+}
+fn pair(provider: &str, state: &str) -> (String, String) {
+    (provider.into(), state.into())
+}
+
 #[test]
 fn successful_replace_settles_its_external_attempt_with_the_journal() {
     let f = fixture();
     let accepted = prepared_native(&f, "op-confirm");
+    assert_eq!(shown(&f, &accepted), [], "nothing was sent yet");
     f.sink
         .begin_external(&accepted, &takeover("op-confirm"))
         .unwrap();
+    let sent = [pair("native-replacement-commit", "submitting")];
+    assert_eq!(shown(&f, &accepted), sent);
     let unfinished = || {
         f._runtime
             .block_on(f.durable.read(|r| r.unfinished_effects()))
@@ -34,9 +66,18 @@ fn successful_replace_settles_its_external_attempt_with_the_journal() {
         durable::OperationState::Committing
     );
     assert!(f.entries().is_empty());
-    f.sink
+    assert_eq!(shown(&f, &accepted), sent, "a failed finish settled it");
+    let done = f
+        .sink
         .finish(&accepted, &finish, &[note(&owner())])
         .unwrap();
+    // The reply to the finish and every later read list the same.
+    let confirmed = [pair("native-replacement-commit", "confirmed")];
+    assert_eq!(shown(&f, &accepted), confirmed);
+    assert_eq!(
+        done.effects,
+        f.sink.stored(&accepted.key).unwrap().unwrap().effects
+    );
     assert!(
         unfinished().is_empty(),
         "a confirmed cut must not remain Submitting"
@@ -89,6 +130,8 @@ fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
     assert_eq!(effects[0].provider, durable::Provider::SipReplace);
     assert_eq!(effects[0].provider_ref.as_deref(), Some("call-7@pbx"));
     assert_eq!(effects[0].state, durable::EffectState::Submitting);
+    // A reader sees that a call was placed, and nothing of the call.
+    assert_eq!(shown(&f, &accepted), [pair("telephone", "submitting")]);
 
     let cut = ExternalAttempt {
         id: "op-dial:cut:5".into(),
@@ -111,6 +154,13 @@ fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
     assert_eq!(effects.len(), 2);
     assert_eq!(effects[1].provider, durable::Provider::DeviceSignal);
     assert_eq!(effects[1].provider_ref, None, "only a dial names a call");
+    assert_eq!(
+        shown(&f, &accepted),
+        [
+            pair("telephone", "submitting"),
+            pair("native-replacement-commit", "submitting")
+        ]
+    );
 
     // Counter: an unknown provider is refused before any write.
     let before = f.sink.spent();

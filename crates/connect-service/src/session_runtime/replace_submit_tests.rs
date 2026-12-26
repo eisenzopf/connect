@@ -270,6 +270,7 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
                 problem: connect_media::replace::FinishProblem::Expired,
             }),
             attempts: Vec::new(),
+            effects: Vec::new(),
         },
     );
     assert_eq!(failed.state, OperationState::Failed);

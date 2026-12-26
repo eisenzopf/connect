@@ -220,6 +220,8 @@ pub(crate) struct DurableRecord {
     pub(crate) state: DurableState,
     pub(crate) outcome: Option<Finish>,
     pub(crate) attempts: Vec<ExternalAttempt>,
+    /// What the saved operation attempted outside, as its record shows it.
+    pub(crate) effects: Vec<connect_protocol::transitions::OperationEffect>,
 }
 
 impl DurableRecord {

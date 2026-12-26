@@ -389,8 +389,10 @@ async fn a_hang_up_works_once_a_waiting_handoff_can_be_saved() {
     scene.close(call).await;
 }
 
-/// The new speaker loses permission before the handoff is saved. Nobody hears
-/// them any more, and nothing says that the handoff failed or was undone.
+/// The new speaker loses permission after the switch and before the handoff
+/// is saved. Nobody hears them any more, at once. The switch was applied, so
+/// the handoff still completes once it can be saved: the successor stands,
+/// the revoked side stays fenced and is not heard again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revocation_works_at_once_while_a_handoff_waits_to_be_saved() {
     let (mut call, mut scene) = Scene::new().await;
@@ -402,22 +404,46 @@ async fn a_revocation_works_at_once_while_a_handoff_waits_to_be_saved() {
         s.faults.hold_outcomes(true);
         s.desk.ask_hand_off(&call, &leg, "handoff").await;
         let on_leg = (&s.candidate, leg.handle, TAKEN);
+        let heard_after = |from: Instant| {
+            of(&s.at_caller, TAKEN)
+                .iter()
+                .filter(|at| **at > from)
+                .count()
+        };
         speaking(on_leg, s.epoch, async {
             heard_at_least(&s.at_caller, TAKEN, 50, SOON, "the new speaker").await;
             revoke(&call, &s.desk.config.credential).await;
             tokio::time::sleep(Duration::from_millis(200)).await;
             let from = Instant::now();
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let late = of(&s.at_caller, TAKEN)
-                .iter()
-                .filter(|at| **at > from)
-                .count();
-            assert_eq!(late, 0, "a revoked speaker was heard");
+            assert_eq!(heard_after(from), 0, "a revoked speaker was heard");
+            s.faults.hold_outcomes(false);
+            // Until it is saved the handoff is open; then it is done, never
+            // failed or undone.
+            let until = Instant::now() + SOON;
+            loop {
+                let scope = replace_support::scope(&call.cid, Some(PRIMARY), None);
+                let record = s.desk.controller.operation_get("handoff", scope).await;
+                let record = serde_json::to_value(record.unwrap()).unwrap();
+                match record["state"].as_str() {
+                    Some("completed") => break,
+                    Some("preparing" | "committing" | "unknown") => {}
+                    _ => panic!("{record}"),
+                }
+                assert!(Instant::now() < until, "{record}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // Completing the handoff does not revive the revoked speaker,
+            // who is still talking.
+            let from = Instant::now();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(
+                heard_after(from),
+                0,
+                "the completed handoff revived a revoked speaker"
+            );
         })
         .await;
-        s.faults.hold_outcomes(false);
-        // The Session changed after the switch, so its roles stay as they are.
-        s.stays_open(&call, "handoff").await;
         silent(&s.at_caller, &[PRIVATE], "private audio was released");
     })
     .await;

@@ -764,6 +764,7 @@ pub(crate) mod durable_binding;
 pub(crate) mod durable_keys;
 pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
+pub(crate) mod effect_entry;
 pub(crate) mod ending;
 pub(crate) mod offer_journal;
 #[cfg(test)]

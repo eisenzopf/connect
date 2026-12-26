@@ -394,3 +394,53 @@ async fn private_payload_is_restored_on_rollback_and_tampered_retirement_is_refu
     drop(db);
     assert!(Durable::open(&path, metered()).is_err());
 }
+
+/// The record of a standalone receipt lists its attempt from the moment it
+/// is issued, with the state it ended in, live and after a restart.
+#[tokio::test]
+async fn a_standalone_receipt_lists_its_attempt_live_and_after_a_restart() {
+    let path = db("receipt-attempts");
+    let d = open(&path);
+    let fx = fixture(&d).await;
+    let handle = accept(&d, fx, "sealed").await;
+    async fn listed(d: &Durable, fx: Fixture) -> Vec<(EffectKey, Provider, EffectState)> {
+        d.read(move |r| r.operation(fx.owner, b"sealed"))
+            .await
+            .unwrap()
+            .value
+            .unwrap()
+            .attempts
+            .iter()
+            .map(|a| (a.effect, a.provider, a.state))
+            .collect()
+    }
+    assert_eq!(listed(&d, fx).await, []);
+    let (handle, effect) = d
+        .write(move |tx| {
+            tx.begin_effect_kept(
+                &handle,
+                EffectIntent {
+                    provider: Provider::Assistant,
+                    provider_ref: None,
+                },
+            )
+        })
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        listed(&d, fx).await,
+        [(effect, Provider::Assistant, EffectState::Submitting)]
+    );
+    d.write(move |tx| {
+        tx.settle_effect(effect, Settlement::Confirmed, None)?;
+        tx.finish_kept(&handle, Outcome::Succeeded(None))
+    })
+    .await
+    .unwrap();
+    let confirmed = [(effect, Provider::Assistant, EffectState::Confirmed)];
+    assert_eq!(listed(&d, fx).await, confirmed);
+    d.close();
+    let d = open(&path);
+    assert_eq!(listed(&d, fx).await, confirmed);
+}
