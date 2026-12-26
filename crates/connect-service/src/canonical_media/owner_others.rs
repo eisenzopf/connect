@@ -614,6 +614,15 @@ impl NativeMove {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    /// The server stops before the result is known. The leases of the switch
+    /// end without a hand-over: silence, never extra sound.
+    pub(super) fn end_others(&self) {
+        self.edges
+            .others()
+            .saved
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// Close the issued attempt as not made and let the Session decide again.
     /// Its owner issues a new plan, or refuses at the original deadline.
     pub(super) fn plan_again(&self, owner: &SessionRuntime, plan: &CutPlan) -> bool {

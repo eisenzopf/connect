@@ -272,12 +272,17 @@ impl Completion {
                         tokio::select! {
                             biased;
                             answer = confirmed => if !matches!(answer, Ok(false)) {
-                                if matches!(answer, Ok(true)) {
-                                    root.hand_over_others(&runtime).await;
-                                }
+                                // Saved, or nobody is left to say so. Either way
+                                // the leases of the switch end here: an
+                                // ordinary route asks the journal itself, so
+                                // it serves nobody whose move was not saved.
+                                root.hand_over_others(&runtime).await;
                                 return;
                             },
-                            _ = runtime.stop.cancelled() => return,
+                            _ = runtime.stop.cancelled() => {
+                                root.end_others();
+                                return;
+                            }
                         }
                         let stopped = successor
                             .stopped_after_loss(&runtime, root, &published, true, true)
