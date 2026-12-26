@@ -635,6 +635,7 @@ async fn offer_audio_with(
     connection: &str,
     offer: Value,
 ) -> u16 {
+    let capabilities = &offer["capabilities"].clone();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some(session.into()),
@@ -1025,6 +1026,9 @@ pub async fn negotiate_call_in(
             })
             .await
             .unwrap();
+        // The inviting device hears every answer on its own connection.
+        let told = receive_control(&mut old).await.unwrap();
+        assert_eq!(told.kind(), "session.accept", "{:?}", told.original());
     }
     let cid = room.id;
     let mut remote = CanonicalClient::open(remote_config.clone()).await.unwrap();
