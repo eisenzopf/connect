@@ -211,7 +211,9 @@ check mode of step 1 is `telephone.unanswered_check = ["<route_reference>"]`, a 
 trunks. No call that the server dials on a listed trunk can be answered, and the other
 trunks work as usual. While the list isn't empty, the server's status shows the component
 `telephone-trunk-check` with the reason `check-on-dialled-calls-unanswerable`. The server
-stays ready, because its other trunks work. A listed trunk can't have `release_unanswered`
+stays ready, because its other trunks work: `/healthz` reports the server as not ready as
+soon as one component isn't `ready`, so `degraded` here would take every trunk out of
+service. The start also writes a warning to the log. A listed trunk can't have `release_unanswered`
 at the same time. Remove the entry afterwards.
 
 ## What the code does differently
@@ -219,7 +221,9 @@ at the same time. Remove the entry afterwards.
 - **One append holds at most 256 calls of one tenant**, the limit that the durable writer
   has for every group. The approved text promised one append for all. A call that an append
   could not free stays held and is not tried again in the same pass, so the pass still
-  reaches the calls of every other tenant.
+  reaches the calls of every other tenant. Such a call keeps its hold until the next start
+  of the server or the next request that needs room, whichever looks first. A person can
+  release it at any time.
 - **The release is its own transaction, just before the one of the request.** A write
   transaction may hold only one movement, and the request brings its own. If the server
   dies or the request is refused in between, the calls are released and the request is not
@@ -235,10 +239,34 @@ at the same time. Remove the entry afterwards.
   step.
 - **An answer more than two seconds after our CANCEL gets no reply.** By then the SIP
   library has dropped the dial, as it did before this work: no ACK and no BYE. The journal
-  shows no answer and the phone gives up by itself, so the rule holds.
+  shows no answer and the phone gives up by itself, so the rule holds. A fix of the library
+  keeps such a dial for 90 seconds and ends a late answer properly. The hold lasts longer
+  than that, so the late answer gets a BYE and still no ACK.
+- **A phone that was picked up after its dial was given up is hung up at once.** It used
+  to wait up to 32 seconds for its BYE, although nobody was left to record the answer.
 - **The number of released calls is in the server log and not in the diagnostics.** The
   diagnostics are a closed structure in all SDKs, and a new field there would break every
   older client.
+
+## A dial that this server ended itself
+
+This is not the release above, and its switch does not cover it. The release is for a call
+that was lost across a restart. Here the server still runs, and it ended the dial: the
+caller cancelled, nobody answered in time, or the Session ended.
+
+- The room of the dial is free as soon as our own side is confirmed gone. Nothing can
+  connect to it any more: a late answer gets a BYE and never an ACK.
+- The outcome is `failed` only if the phone's refusal was received, as a SIP status from
+  300 to 699 for the INVITE that was sent last. A 487 after our CANCEL is such a refusal.
+- Without it the outcome is `unknown`. Our own end proves nothing about the phone: it may
+  have been picked up, with a reply that was lost. Nobody has to release such a dial, and
+  its record shows no `custody`.
+- A dial with a recorded answer is not affected.
+- After a restart nothing of this applies. Then the release above decides.
+
+The SIP library reports the refusal on the same hold that keeps back the ACK
+(`SipInitialAnswerHold::refused`). A later INVITE of the same call forgets an earlier
+refusal, so a retry that got no reply is `unknown` too.
 
 ## Chart
 
