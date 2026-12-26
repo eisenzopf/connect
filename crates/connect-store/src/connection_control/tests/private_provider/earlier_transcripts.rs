@@ -25,7 +25,7 @@ fn earlier_in((f, sources, candidate, origin, _, endpoint): ProviderFixture) -> 
     let receipt = delivered(&f, &context);
     let native = established(&f, &sources, &candidate, &origin);
     f.store.record_native_consultation_decoded(&native).unwrap();
-    unbusy(|| f.store.complete_native_consultation(&native)).unwrap();
+    unbusy(|| f.store.complete_native_consultation(&native));
     let before = hidden_from(&f);
     let message = f
         .store

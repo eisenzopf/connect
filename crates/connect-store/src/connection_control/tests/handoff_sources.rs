@@ -409,10 +409,7 @@ fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execu
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let operator = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&operator, &execution).unwrap();
     sources[2] = candidate;

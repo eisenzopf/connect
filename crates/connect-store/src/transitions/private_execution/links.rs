@@ -479,7 +479,7 @@ pub(crate) fn applied_lifetime(
         || runtime != attempt.runtime
         || !attempt.submitted()
         || attempt.applied.is_none()
-        || confirmed && (!attempt.decoded || attempt.failure.is_some())
+        || confirmed && attempt.failure.is_some()
     {
         return Err(Error::forbidden());
     }
@@ -497,6 +497,68 @@ pub(crate) fn applied_lifetime(
         audience: leg.audience.clone(),
         restored: state.returned(id),
     }))
+}
+
+/// The pair whose private switch is recorded and not undone. Only the pair's
+/// own audio and the handover to its Session owner may use this answer.
+/// Everything else keeps asking for the confirmed consultation.
+///
+/// The recorded switch is the only source of this right. A cancel, a missing
+/// first sound or the customer's departure afterwards does not take it back.
+/// A return or handoff does, also when its own outcome is unclear.
+pub(crate) fn switched_lifetime(c: &Connection, id: &str) -> Result<Option<Lifetime>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let Some(root) = native_control::row(c, id, false)? else {
+        return Ok(None);
+    };
+    if root.record.command_type != "session.consult"
+        || root.record.record_id != id
+        || root.tombstoned
+    {
+        return Err(Error::forbidden());
+    }
+    let session = root
+        .record
+        .session_id
+        .as_deref()
+        .ok_or_else(Error::storage)?;
+    let (ending, runtime) = {
+        let state = writer.private_executions.0.read().map_err(err)?;
+        let Some(attempt) = state.records.get(id).filter(|a| a.applied.is_some()) else {
+            return Ok(None);
+        };
+        if attempt.failure.as_deref().is_some_and(ends_pair) {
+            return Err(Error::forbidden());
+        }
+        let ending = state.returning.get(id).cloned();
+        if ending
+            .as_ref()
+            .and_then(|id| state.records.get(id))
+            .is_some_and(|r| r.applied.is_some() || r.uncertain)
+        {
+            return Err(Error::forbidden());
+        }
+        (ending, attempt.runtime.clone())
+    };
+    // The control ledger can settle an abandoned return without an execution
+    // fact of its own. Its lock is never taken inside the private directory.
+    if let Some(ending) = ending {
+        if native_control::state(&owner, &ending)? == Some(OperationState::Unknown) {
+            return Err(Error::forbidden());
+        }
+    }
+    if crate::runtime_membership::topology::attempts::occupancy::unclear(c, &runtime, session, id)?
+    {
+        return Err(Error::forbidden());
+    }
+    applied_lifetime(c, id, false)
+}
+
+/// The reasons recorded after the switch that end the pair's audio. The others
+/// only say that the first sound was not observed.
+pub(super) fn ends_pair(reason: &str) -> bool {
+    !matches!(reason, "timeout" | "cancelled" | "remote-ended")
 }
 
 /// Resolve the exact private pair from the committed reservation. Read the

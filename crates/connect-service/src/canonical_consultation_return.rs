@@ -449,18 +449,18 @@ impl Runtime {
                     &invocation,
                 ))
                 .await;
-            let refused = match attempt {
+            let error = match attempt {
                 Err(error) if crate::canonical_runtime::audience_switch_busy(&error) => error,
                 done => break done,
             };
             if armed.is_err() {
-                break Err(refused);
+                break Err(error);
             }
             tracing::debug!(target: "connect_service::canonical_consultation",
-                stage = "return-core", ?refused, "The media core was busy and nothing has changed");
+                stage = "return-core", ?error, "The media core was busy and nothing has changed");
             tokio::select! { biased;
-                _ = invocation.cancel.cancelled() => break Err(refused),
-                _ = tokio::time::sleep_until(until) => break Err(refused),
+                _ = invocation.cancel.cancelled() => break Err(error),
+                _ = tokio::time::sleep_until(until) => break Err(error),
                 _ = busy.changed(true) => {}
             }
         };

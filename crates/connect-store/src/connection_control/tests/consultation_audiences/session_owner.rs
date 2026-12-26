@@ -117,10 +117,7 @@ fn private_scene(
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     f.retire_offer(&sources[2]);
     (
         origin.record_id().into(),

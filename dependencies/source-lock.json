@@ -4289,6 +4289,12 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-consultation-outlives-held-remote.patch",
+      "sha256": "1b565f127a620af7d9108e27adcecbab550a6ad6cd9a2f499bc54f2c492b6e3e",
+      "source": "Watch only the two private members while a consultation waits for its first sound. The held customer takes no part in that audio, so their departure must not hide the end of a private member."
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-sip-operation-limit-after-standstill.patch",
       "sha256": "61db908d3a77b1a10dbd2fc521b4e18e733626768dae6bab07113415159703f9",
       "source": "Give a SIP operation its time once more when its limit woke at least half a second late, because the process stood still. The second limit is hard."

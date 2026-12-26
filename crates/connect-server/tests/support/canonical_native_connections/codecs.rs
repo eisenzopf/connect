@@ -335,7 +335,7 @@ pub(super) struct PendingMedia {
     pub(super) cid: String,
     pub(super) target: CanonicalClient,
     source: CanonicalClient,
-    config: CanonicalClientConfig,
+    pub(super) config: CanonicalClientConfig,
     opus_preparation: bool,
 }
 

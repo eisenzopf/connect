@@ -39,7 +39,8 @@ pub(super) fn no_private_offer(f: &Fixture) {
 // count as the consultation's own audience switch.
 pub(super) enum Observation {
     Started,
-    RemoteEnded,
+    /// The switch, and no first sound. The server may have ended it since.
+    Unheard,
     Decoded,
 }
 
@@ -61,28 +62,34 @@ pub(super) fn attempt(f: &Fixture, record: &str, expected: Observation) {
             let data = &mut envelope["data"];
             assert_eq!(data["version"], i + 1);
             assert_eq!(data["origin"]["restore"], false);
-            assert_eq!(data["progress"]["record"], record);
-            assert_eq!(data["progress"]["command"], "session.consult");
-            assert_eq!(data["progress"]["operation"], "prepare-private-native");
-            data["change"].take()
+            let progress = data["progress"].take();
+            let change = data["change"].take();
+            if change == "decoded" || change["ended"].is_object() {
+                // Neither changes the operation's own answer.
+                assert!(progress.is_null());
+            } else {
+                assert_eq!(progress["record"], record);
+                assert_eq!(progress["command"], "session.consult");
+                assert_eq!(progress["operation"], "prepare-private-native");
+            }
+            change
         })
         .collect();
     assert!(changes[0]["prepare"]["plan"]["attempt"].is_string());
     assert_eq!(changes[1], "begin");
     match expected {
         Observation::Started => assert_eq!(changes.len(), 2, "application was not withheld"),
-        Observation::RemoteEnded | Observation::Decoded => {
-            assert_eq!(
-                changes.len(),
-                4,
-                "expected one original preparation, submission, application and outcome"
-            );
+        Observation::Unheard | Observation::Decoded => {
             assert!(changes[2]["applied"].is_string());
-            if matches!(expected, Observation::RemoteEnded) {
-                assert_eq!(changes[3], json!({"failure":"remote-ended"}));
-            } else {
-                assert_eq!(changes[3], "decoded");
+            let mut later = &changes[3..];
+            if matches!(expected, Observation::Decoded) {
+                assert_eq!(later[0], "decoded");
+                later = &later[1..];
             }
+            assert!(
+                later.len() <= 1 && later.iter().all(|end| end["ended"].is_object()),
+                "unexpected private evidence {later:?}"
+            );
         }
     }
 }

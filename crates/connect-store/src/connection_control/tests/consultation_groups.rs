@@ -11,10 +11,7 @@ fn active_consultation_reserves_its_held_remote_and_private_receivers_before_com
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         let before = (f.count("operations"), f.count("operation_effects"));
         let command = TransitionCommand {
             operation_id: "competing-overlapping-context".into(),
@@ -54,10 +51,7 @@ fn candidate_lookup_ignores_unrelated_completed_context_and_its_revoked_executio
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let operator = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&operator, &execution).unwrap();
     let remote = consultation_reads::ready(&f, 3);
