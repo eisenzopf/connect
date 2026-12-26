@@ -104,3 +104,22 @@ test('Node binds the first observed consultation record across export, recovery,
  assert.equal(actions[1].reference.continuation.record_id,'record-original');
  assert.equal(actions[2].input.consultation.continuation.record_id,'record-original');
 }));
+test('a return refused not-ready is passed up, and the same operation ID works with the current revision',async()=>{
+ // A return sent before the consultation's completion is recorded: contracts/connect-transitions.md.
+ await fixture({mode:'return-not-ready'},async(client,dir)=>{
+  const original=await session(client).consult({via:'controller',retain:'retained',with:{first:'private-peer',rest:[]},hold:'silence',expectedTopologyRevision:2},{...opts,operationId:'consult-original'});
+  const returning={...opts,operationId:'return-original'};
+  await assert.rejects(original.returnToRetained({expectedTopologyRevision:2},returning),e=>{
+   assert.ok(e instanceof NodeSdkError);assert.equal(e.kind,'application');assert.equal(e.certainty,'refused');
+   assert.equal(e.operation.operationId,'return-original');assert.equal(e.operation.command,'session.consult.return');
+   assert.deepEqual({...e.problem},{code:503,category:'state',reason:'temporarily_unavailable'});return true;});
+  // The SDK neither repeats the return nor asks about it.
+  const types=async()=>(await calls(dir)).map(request=>request.request.action.type);
+  assert.deepEqual((await types()).filter(type=>type==='consultation_return'),['consultation_return']);
+  const before=(await types()).length;
+  const again=await original.returnToRetained({expectedTopologyRevision:3},returning);
+  assert.equal(again.reference.operationId,'return-original');
+  const sent=(await calls(dir)).slice(before).map(request=>request.request.action).filter(action=>action.type==='consultation_return');
+  assert.deepEqual(sent.map(action=>[action.mutation.operation_id,action.expected_revision]),[['return-original',3]]);
+ });
+});

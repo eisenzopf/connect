@@ -43,6 +43,18 @@ the public leg.
 Cancel/return restores the earlier authorized speaking relationship. If the
 remote hangs up, end or explicitly settle the affected engagement and cancel
 pending media. Holding a connection does not fabricate a continuing remote call.
+An applied private consultation stays open for its private members, as
+`contracts/private-consultation.md` states.
+
+A consultation is `completed` as soon as the private switch is recorded. That says who
+is connected to whom, not that somebody has spoken: a muted or silent consultant
+is healthy. The consultant's first private sound is a separate recorded fact. A
+handoff that names the consultation is refused with `not-ready` until that fact
+exists, and accepted afterwards under the same operation ID. A return never needs
+it. Nothing that happens after the switch changes the consultation's result. If the
+agent or the consultant is lost, the server gives the call back and records that
+beside it. Only a server that stops between the switch and its record leaves the
+operation `unknown`.
 
 ## Participant handoff
 
@@ -171,8 +183,27 @@ excludes the retained remote, and includes the Participant of an explicit primar
 Connection. Initial admission creates no media switch. Once the registered private
 candidate has completed its signed muted preparation, exact authenticated replay
 can queue one actual private audio audience application and silent remote hold.
-Native human completion additionally requires actual decoded audio and exact
-private preparation. Current configured provider initialization and authorized
+The recorded switch completes the consultation. Its exact private preparation is
+checked before the switch.
+A consultant that is neither a person nor an AI is refused before it, with
+`unsupported-consultant`. Once the switch is recorded, the consultation can only
+end `completed`. A server stop, the deadline, a cancel, a refused completion and a
+lost confirmation don't change that: the consultation is then completed from the
+recorded switch. If the talk ends or loses its audio, that and its reason are
+recorded separately. The consultation ends `unknown` only when the switch may have
+happened and no record says so. A return sent before the completion is recorded
+is refused with `not-ready`. Nothing is kept under its operation ID. The
+completion moves the Session to its next revision, so the client sends the same
+operation ID again with the current revision. A return isn't held back to wait
+for the completion, because the revision it carries would be stale afterwards.
+The SDKs pass this refusal up to the application unchanged. They don't yet
+read the consultation again and repeat the return on its operation notice.
+
+The live Session decides a return. If the record says that the talk is private and
+the Session never learned that the switch happened, a return is refused with
+`forbidden` for the rest of the call. The private talk goes on, nothing gives the
+caller back by mistake, and the call can still be ended.
+Current configured provider initialization and authorized
 restoration are installed and qualified in the G6-039 completion audit. See
 [native consultation](../docs/developer/native-consultation.md).
 
@@ -185,13 +216,15 @@ This scoped preparation does not complete the consultation or initialize provide
 memory. See the native consultation implementation boundary above.
 
 Schema 49 installs the primary's private original-audience floor before possible
-audience IO. Actual Core application confirms only the audience effect. Decoded
-audio is recorded separately. Schema 50 native human completion additionally binds
-the exact current physical scene and verified private preparation into a separate
-active lifetime, increments the Session revision once and releases the execution
-lease. Established media follows current peer/membership authority independently
+audience IO. Actual Core application confirms only the audience effect. The
+consultation completes right after that record. The completion increments the
+Session revision once and releases the execution lease. The begin before it bound the exact current
+physical scene and the verified private preparation. The pair's audio lasts from the
+recorded switch, before this completion. The first decoded private sound is recorded
+separately and changes neither the operation nor a revision. See
+[private consultation](private-consultation.md#how-long-the-private-audio-lasts). Established media follows current peer/membership authority independently
 of the original execution credential; replay still requires current authorization.
-AI provider context readiness remains required before AI completion.
+AI provider context readiness remains required before an AI consultant is switched in.
 Whole-Session provider transcript/context paths require Connection-bound context
 after a private candidate has existed, including after restoration. Known applied audience effects survive actual media interruption, and
 uncertainty does not authorize replay or remove the private floor.
@@ -234,8 +267,7 @@ Schema52's internal provider initialization has separate single-attempt creation
 and export phases. Private JSON is unavailable until a captured actual fresh
 provider reference has been recorded and checked against existing public/private
 instances. Native AI audience preparation and begin refuse without independent
-confirmed initialization; completion additionally needs actual decoded media and
-current exact physical sources. Captured delivery/termination records are historical
+confirmed initialization and current exact physical sources. Captured delivery/termination records are historical
 observations, not current IO grants or remote cleanup commands. The Store contract
 and controlled probes are documented in [private provider context](../docs/developer/private-provider-context.md);
 actual provider orchestration and its complete behavior evidence remain required.

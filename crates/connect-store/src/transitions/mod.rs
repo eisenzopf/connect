@@ -80,7 +80,7 @@ mod native_offers;
 pub(crate) mod private_execution;
 pub(crate) use native_offers::replay_scopes as native_offer_replay_scopes;
 mod native_returns;
-pub(crate) use native_consultations::settle_after_provider_closed;
+pub(crate) use native_consultations::{settle_after_provider_closed, switched_result};
 pub use native_consultations::{
     NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
     NativeConsultationPreparation,

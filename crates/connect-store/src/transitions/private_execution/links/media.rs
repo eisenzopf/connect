@@ -184,14 +184,15 @@ impl Registration {
             || root.tombstoned
             || op.record_id != record
             || op.command_type != "session.consult"
-            || op.cancel_requested
-            || !matches!(
+            || !(matches!(
                 op.state,
                 OperationState::Preparing
                     | OperationState::Ready
                     | OperationState::Committing
                     | OperationState::Completed
-            )
+            ) && !op.cancel_requested
+                // The caller separately checks that a recorded switch stands.
+                || self.applied && op.state != OperationState::Cancelled)
             || plan.attempt != attempt
             || plan.effect != effect
             || plan.digest != digest

@@ -218,6 +218,26 @@ mod tests {
     }
 
     #[test]
+    fn a_return_that_never_switched_leaves_the_consultation_private() {
+        let mut state = State::default();
+        consult(&mut state, vec![Change::Begin, applied()]);
+        come_back(
+            &mut state,
+            "refused",
+            vec![Change::Restore(plan("refused")), Change::Begin],
+        );
+        assert_eq!(state.consultation("consult"), Some(Floor::Restoring));
+        add(&mut state, data(true, "refused", 4, Change::NotApplied));
+        assert_eq!(state.consultation("consult"), Some(Floor::Private));
+        come_back(
+            &mut state,
+            "back",
+            vec![Change::Restore(plan("back")), Change::Begin, applied()],
+        );
+        assert_eq!(state.consultation("consult"), Some(Floor::Public));
+    }
+
+    #[test]
     fn a_return_counts_from_its_begin_and_ends_the_consultation_when_applied() {
         let mut state = State::default();
         consult(&mut state, vec![Change::Begin, applied()]);
@@ -264,6 +284,7 @@ mod tests {
             fact_allowed_overlap: true,
             fact_transfer_scope: true,
             fact_parties_present: true,
+            event_definitely_not_applied: true,
             fact_consultant_present: true,
             fact_not_remote_alone: true,
             event_revision: Some(1),
@@ -300,6 +321,11 @@ mod tests {
                     &["journal.recordConsult"],
                 ),
                 (
+                    "not applied",
+                    Event::ConsultRefused,
+                    &["adapter.discardCandidate"],
+                ),
+                (
                     "return",
                     Event::SessionConsultReturn,
                     &["core.restoreExactGraph"],
@@ -319,6 +345,11 @@ mod tests {
                     Event::ReturnAppliedWithAgent,
                     &["adapter.joinPrivateCandidate", "journal.recordReturn"],
                 ),
+                (
+                    "return not applied",
+                    Event::ReturnRefusedPartiesPresent,
+                    &["journal.settleOriginal"],
+                ),
             ]
             .into_iter()
             .filter(|(_, event, effects)| select(floor, *event, guards(), effects).is_ok())
@@ -327,13 +358,16 @@ mod tests {
         };
         assert_eq!(accepted(Floor::Public), ["consult"]);
         assert_eq!(accepted(Floor::Reserving), ["reserved"]);
-        assert_eq!(accepted(Floor::Preparing), ["begin"]);
-        assert_eq!(accepted(Floor::Publishing), ["unknown", "applied"]);
-        assert_eq!(accepted(Floor::Uncertain), ["applied"]);
+        assert_eq!(accepted(Floor::Preparing), ["begin", "not applied"]);
+        assert_eq!(
+            accepted(Floor::Publishing),
+            ["unknown", "applied", "not applied"]
+        );
+        assert_eq!(accepted(Floor::Uncertain), ["applied", "not applied"]);
         assert_eq!(accepted(Floor::Private), ["return", "handoff"]);
         assert_eq!(
             accepted(Floor::Restoring),
-            ["return unknown", "return applied"]
+            ["return unknown", "return applied", "return not applied"]
         );
     }
 }

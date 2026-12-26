@@ -64,10 +64,7 @@ impl Private {
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         // The consultant's public device leaves. The three others remain.
         offers.pop().unwrap().retire();
         f.engage_session();

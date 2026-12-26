@@ -162,6 +162,21 @@ class TypedPythonMovements(PythonSdkFixture):
         self.assertEqual((action['reference']['continuation']['record_id'],action['mutation']['operation_id']),('record-original','return'))
         with self.assertRaises(SdkError):await operation.return_to_retained(TopologyRevision(3),mutation())
 
+    async def test_a_return_refused_not_ready_is_passed_up_and_the_same_id_works_with_the_current_revision(self):
+        # A return sent before the consultation's completion is recorded: contracts/connect-transitions.md.
+        client=self.client({'mode':'return-not-ready'});operation=await self.session(client).consult(consultation(),mutation())
+        with self.assertRaises(SdkError) as observed:await operation.return_to_retained(TopologyRevision(2),mutation('return'))
+        error=observed.exception
+        self.assertEqual((error.kind,error.certainty),('application','refused'))
+        self.assertEqual((error.operation.operation_id,error.operation.command,error.operation.scope),(OperationId('return'),'session.consult.return',Scope('room','session','controller')))
+        self.assertEqual((error.problem.code,error.problem.category,error.problem.reason),(503,'state','temporarily_unavailable'))
+        # The SDK neither repeats the return nor asks about it.
+        self.assertEqual([call['request']['action']['type'] for call in self.calls()],['session','consultation_return'])
+        returning=await operation.return_to_retained(TopologyRevision(3),mutation('return'))
+        self.assertIsInstance((await returning.wait(OPTIONS)).value,Session)
+        sent=[call['request']['action'] for call in self.calls() if call['request']['action']['type']=='consultation_return']
+        self.assertEqual([(action['mutation']['operation_id'],action['expected_revision']) for action in sent],[('return',2),('return',3)])
+
     async def test_unbound_metadata_status_binds_record_before_export_and_fresh_recovery(self):
         client=self.client();operation=client.operations.restore(consult_saved(False),client.operation_kinds.session_consult)
         self.assertIsNone(client._helper._process)

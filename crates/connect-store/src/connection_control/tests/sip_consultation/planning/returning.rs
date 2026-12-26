@@ -30,8 +30,11 @@ impl Returning {
             .f
             .store
             .complete_native_consultation(&receipt)
-            .unwrap()
             .unwrap();
+        Self::of(scene, departed)
+    }
+    /// The return of a completed talk.
+    fn of(scene: Scene, departed: bool) -> Self {
         scene.f.revoke_key(&scene.root.credential);
         if departed {
             scene
@@ -129,6 +132,10 @@ impl Returning {
             .unwrap()
     }
     fn applied(&self, alive: bool) -> crate::NativeConsultationReturnApplied {
+        let (attempt, plan) = self.begun(alive);
+        self.restored(attempt, &plan)
+    }
+    fn begun(&self, alive: bool) -> (crate::NativeConsultationReturnAttempt, serde_json::Value) {
         let lease = self.prepared(alive);
         let plan = lease.plan().unwrap();
         let read = self
@@ -144,6 +151,13 @@ impl Returning {
             .begin_native_consultation_return(lease, read)
             .unwrap();
         drop(read);
+        (attempt, plan)
+    }
+    fn restored(
+        &self,
+        attempt: crate::NativeConsultationReturnAttempt,
+        plan: &serde_json::Value,
+    ) -> crate::NativeConsultationReturnApplied {
         let revisions = plan["expected_receiver_revisions"]
             .as_object()
             .unwrap()
@@ -565,6 +579,59 @@ fn restored_private_sip_candidate_loses_signal_context_before_physical_cleanup()
             .f
             .store
             .try_sip_signal_read(&crate::SipSignalOrigin::Initial(s.phone.clone()), direction)
+            .is_err());
+    }
+}
+
+/// A telephone's private route is installed by code of its own. It stops for
+/// the same reasons as the route between two devices: the return happened, or
+/// nobody can tell whether it did.
+#[test]
+fn a_return_stops_the_packets_of_a_consulted_telephone_once_it_may_have_happened() {
+    for undo in ["applied", "uncertain", "expired"] {
+        let scene = Scene::with_controller(Some("sip-return-controller"));
+        let store = &scene.f.store;
+        let _watch = store.start_media_authorization_watcher().unwrap();
+        let (receipt, seal) = scene.captured_and_sealed();
+        store.complete_native_consultation(&receipt).unwrap();
+        let request = crate::SipPrivateRequest {
+            phone: crate::SipCutPeer::Initial(scene.phone.clone()),
+            native: scene.native[0].clone(),
+            phone_audio: crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap(),
+            native_audio: crate::EstablishedRtpFormat::new("audio", "opus").unwrap(),
+        };
+        // One permit covers what the agent and the telephone send each other.
+        let route = store
+            .install_confirmed_sip_private_audio(&request, &seal)
+            .unwrap()
+            .into_binding(());
+        let packet = route.packet_epoch();
+        let r = Returning::of(scene, false);
+        let store = &r.scene.f.store;
+        let (attempt, plan) = r.begun(true);
+        assert!(route.admit().is_ok(), "a return that only began");
+        let mut _clock = None;
+        match undo {
+            "applied" => {
+                let receipt = r.restored(attempt, &plan);
+                let recorded = store.record_native_consultation_return_applied(&receipt);
+                recorded.unwrap();
+            }
+            "uncertain" => store
+                .native_consultation_return_uncertain(&attempt)
+                .unwrap(),
+            _ => {
+                drop(attempt);
+                let late = r.origin.request().expires_at + 1;
+                _clock = Some(crate::test_clock::Clock::at(late));
+                assert!(route.admit().is_ok(), "the deadline alone");
+                assert_eq!(store.recover_transition_work(100).unwrap(), 1);
+            }
+        }
+        assert!(route.admit().is_err(), "a packet passes: {undo}");
+        assert!(!packet.current(), "a packet in hand passes: {undo}");
+        assert!(store
+            .install_confirmed_sip_private_audio(&request, &seal)
             .is_err());
     }
 }

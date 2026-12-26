@@ -27,10 +27,7 @@ fn sealed() -> Scene {
     let s = Scene::with_controller(Some("private-sip-signal"));
     s.grant_signal_permissions();
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     s
 }
 fn without(s: &Scene, key: &str, removed: &[&str]) -> Vec<String> {
@@ -68,10 +65,7 @@ fn private_sip_signal_requires_applied_pair_then_sealed_current_physical_lifetim
     }
     s.f.revoke_key(&s.root.credential);
     assert!(s.signal(0, FromTelephone).is_err());
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     for direction in [FromTelephone, ToTelephone] {
         let read = s.signal(0, direction).unwrap();
         assert!(read.current());

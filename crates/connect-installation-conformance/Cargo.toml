@@ -29,6 +29,7 @@ hex.workspace = true
 hmac.workspace = true
 toml.workspace = true
 chrono.workspace = true
+ed25519-dalek.workspace = true
 tempfile.workspace = true
 
 [lints]

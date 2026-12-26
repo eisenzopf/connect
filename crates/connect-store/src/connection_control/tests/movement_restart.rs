@@ -35,10 +35,7 @@ fn a_completed_consultation_survives_a_restart() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap();
     let key = f.keys[0].clone();
     survives(f, &key, &origin.request().operation_id);
 }
@@ -104,10 +101,7 @@ fn a_completed_movement_at_another_principal_refuses_to_open() {
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        f.store.complete_native_consultation(&receipt).unwrap();
         let record = origin.record_id().to_owned();
         let opened = f.restart_after(|path| {
             let c = rusqlite::Connection::open(path).unwrap();

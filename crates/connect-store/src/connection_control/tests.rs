@@ -26,6 +26,7 @@ mod observation_routes;
 mod open_movements;
 mod private_consultation;
 mod private_provider;
+mod private_route_undo;
 mod replacement_sources;
 mod sip_consultation;
 mod telephone_route;

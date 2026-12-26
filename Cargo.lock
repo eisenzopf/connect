@@ -767,6 +767,7 @@ dependencies = [
  "connect-protocol",
  "connect-server",
  "connect-store",
+ "ed25519-dalek",
  "futures-util",
  "hex",
  "hmac",

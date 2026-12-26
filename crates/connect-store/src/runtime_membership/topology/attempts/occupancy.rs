@@ -387,6 +387,46 @@ pub(crate) fn consumed(
     })
 }
 
+/// A handoff out of this consultation was submitted and nobody knows whether
+/// it took effect. Its pair may no longer be private.
+pub(crate) fn unclear(c: &Connection, runtime: &str, session: &str, record: &str) -> Result<bool> {
+    let found = read(c, runtime, session, |group, _, owner| {
+        let controls = ledger(owner)?.controls.read().map_err(err)?;
+        let started: BTreeSet<&String> = group.cuts.values().flatten().map(|(_, id)| id).collect();
+        for id in started {
+            if controls.state(id).ok_or_else(Error::storage)? != OperationState::Unknown {
+                continue;
+            }
+            let parent = controls.parent(id).ok_or_else(Error::storage)?;
+            if consulted(&parent.admission.intent)?.as_deref() == Some(record) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })?;
+    Ok(match found {
+        Lookup::Mounted(value) => value,
+        Lookup::Historical => c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n
+                  JOIN handoff_operations o ON o.record_id=n.operation_record_id
+                  WHERE n.started=1 AND o.state='unknown'
+                  AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",
+                [record],
+                |r| r.get(0),
+            )
+            .map_err(err)?,
+    })
+}
+
+/// The consultation that a signed handoff request ends.
+pub(super) fn consulted(request: &str) -> Result<Option<String>> {
+    let request: Value = serde_json::from_str(request).map_err(err)?;
+    Ok(request["payload_extensions"]["consultation_record_id"]
+        .as_str()
+        .map(str::to_owned))
+}
+
 /// Private consultations that a completed handoff ended while it kept this
 /// same physical remote. They no longer hold it. Any other one still does.
 pub(crate) fn ended_beside(

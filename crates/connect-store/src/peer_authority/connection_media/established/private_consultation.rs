@@ -289,7 +289,7 @@ impl NativePrivateConsultationSeal {
         owner: &Arc<InstallationOwnership>,
     ) -> Result<active::Established> {
         self.require_original(store, c, owner)?;
-        let current = match active::current_installed(store, c, &self.record)? {
+        let current = match active::current_switched(store, c, &self.record)? {
             Some(current) => current,
             None => {
                 let mut current = active::validate_installed(
@@ -383,7 +383,7 @@ impl NativePrivateConsultationSeal {
         if let Some((source, view)) = source.zip(source_view.as_ref()) {
             attach_keys(c, source, view, &mut keys)?;
         }
-        self.attach_physical_dependencies(c, &mut keys, None)?;
+        self.attach_physical_dependencies(c, &mut keys, None, private.remote_checked)?;
         Ok(CheckedFacts {
             captured: Capture {
                 target: Rights::capture_selected(&target_view)?,
@@ -409,6 +409,7 @@ impl NativePrivateConsultationSeal {
         c: &Connection,
         keys: &mut BTreeSet<Key>,
         exclude: Option<&str>,
+        with_remote: bool,
     ) -> Result<()> {
         let selected: serde_json::Value =
             serde_json::from_str(&self.selection).map_err(|_| Error::storage())?;
@@ -425,23 +426,26 @@ impl NativePrivateConsultationSeal {
             &selected,
             &self.credential_origins,
             exclude,
+            with_remote,
             keys,
         )
     }
 }
 
 /// Everything the physical members of one private selection depend on: both
-/// private people and the person who waits outside.
+/// private people and, unless the pair alone is asked for, the person who
+/// waits outside.
 pub(crate) fn attach_physical_bindings(
     c: &Connection,
     session: &str,
     selected: &serde_json::Value,
     origins: &std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
     exclude: Option<&str>,
+    with_remote: bool,
     keys: &mut BTreeSet<Key>,
 ) -> Result<()> {
     let private = selected["private"].as_array().ok_or_else(Error::storage)?;
-    for binding in private.iter().chain(std::iter::once(&selected["remote"])) {
+    for binding in private.iter().chain(with_remote.then_some(&selected["remote"])) {
         let connection = binding["connection_id"]
             .as_str()
             .ok_or_else(Error::storage)?;
@@ -523,7 +527,8 @@ impl Store {
     ) -> Result<NativeEstablishedMedia<T>> {
         let owner = current_owner(self, target)?;
         let confirmed = |c: &Connection| {
-            if active::current_installed(self, c, private.record_id())?.is_none() {
+            // The recorded switch, never Core's word alone, renews a route.
+            if active::current_switched(self, c, private.record_id())?.is_none() {
                 return Err(Error::forbidden());
             }
             private.checked_route(self, c, target, source, &owner)

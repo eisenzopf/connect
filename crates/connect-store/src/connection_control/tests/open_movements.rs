@@ -263,28 +263,108 @@ fn a_cancelled_consultation_still_completes_on_its_confirmation() {
     assert_eq!(decision["disposition"], "cancel_requested");
     let open = get(&f, &f.keys[0], "native-consultation");
     assert_eq!(open.state, OperationState::Preparing);
-    let clock = crate::test_clock::Clock::at(open.expires_at.unwrap() + 1);
-    assert_eq!(f.store.recover_transition_work(100).unwrap(), 0);
-    assert!(!finished_unknown(&f, origin.record_id()));
-    assert_eq!(
-        held(&f, origin.record_id()).state,
-        OperationState::Preparing
-    );
-    drop(clock);
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
-    let done = f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
     assert_eq!(done.state, OperationState::Completed);
     assert!(!finished_unknown(&f, origin.record_id()));
 }
 
+/// The deadline passes between the two saves. The first one decides.
 #[test]
-fn a_finished_unknown_consultation_takes_no_later_result() {
+fn a_recorded_switch_completes_its_consultation_at_the_deadline() {
+    for cancelled in [false, true] {
+        let (f, _, _, origin, _, receipt) = consultation();
+        if cancelled {
+            cancel(&f, &f.keys[0], "native-consultation");
+        }
+        let open = get(&f, &f.keys[0], "native-consultation");
+        assert_eq!(open.state, OperationState::Preparing);
+        let clock = crate::test_clock::Clock::at(open.expires_at.unwrap() + 1);
+        assert_eq!(f.store.recover_transition_work(100).unwrap(), 1);
+        drop(clock);
+        assert!(!finished_unknown(&f, origin.record_id()));
+        let ended = get(&f, &f.keys[0], "native-consultation");
+        assert_eq!(ended.state, OperationState::Completed);
+        assert_eq!(ended.problem, None);
+        assert_eq!(ended.cancel_requested, cancelled);
+        // The late save finds what it wanted to say.
+        let late = f.store.complete_native_consultation(&receipt).unwrap();
+        assert_eq!(late, ended);
+    }
+}
+
+/// The customer's key is revoked after the switch. The consultation is
+/// completed in the ordinary way, and its result doesn't name the customer.
+/// (Found by the adversarial review: such a customer is refused `unauthorized`.)
+#[test]
+fn a_completed_consultation_leaves_out_a_customer_whose_key_was_revoked() {
+    let (f, .., receipt) = consultation();
+    f.revoke_key(&f.keys[1]);
+    let before = f.runtime_session().session.topology_revision;
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+    let kept = done.result.as_ref().unwrap()["retained_connection_ids"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept[0], done.connection_id.clone().unwrap());
+    // The ordinary completion, which moves the Session on.
+    assert_eq!(f.runtime_session().session.topology_revision, before + 1);
+}
+
+/// A consultation that is switched, and even completed, is not thereby heard.
+/// Only the consultant's first private sound says so, and then for good.
+#[test]
+fn a_named_consultation_is_heard_only_after_its_first_private_sound() {
+    use crate::transitions::private_execution::standing::{named, Floor};
+    let (f, _, _, origin, _, receipt) = consultation();
+    let heard = || {
+        let c = f.store.connection().unwrap();
+        let standing = named(&c, origin.record_id()).unwrap().unwrap();
+        assert_eq!(standing.floor, Floor::Private);
+        standing.heard
+    };
+    assert!(!heard(), "switched");
+    f.store.complete_native_consultation(&receipt).unwrap();
+    assert!(!heard(), "completed");
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    assert!(heard());
+}
+
+/// The second save is refused for good. The first one still decides, whatever
+/// became of the talk, and the caller can be given back.
+#[test]
+fn a_consultation_whose_completion_is_refused_is_completed_from_its_switch() {
+    for lost in [None, Some("cancelled"), Some("native-confirmation-lost")] {
+        let fixture = consultation();
+        let (f, .., receipt) = &fixture;
+        if let Some(reason) = lost {
+            f.store
+                .record_native_consultation_interrupted(receipt, reason)
+                .unwrap();
+            let open = get(f, &f.keys[0], "native-consultation");
+            assert_eq!(open.state, OperationState::Preparing, "{reason}");
+            assert_eq!(open.effects[0].state, EffectState::Confirmed);
+        }
+        let done = f.store.settle_switched_consultation(receipt).unwrap();
+        assert_eq!(done.state, OperationState::Completed);
+        assert_eq!(done.problem, None);
+        // Nobody was shown to be gone, so the result names the customer too.
+        let kept = &done.result.as_ref().unwrap()["retained_connection_ids"];
+        assert_eq!(kept.as_array().unwrap().len(), 2, "{kept}");
+        assert_eq!(get(f, &f.keys[0], "native-consultation"), done);
+        let again = f.store.settle_switched_consultation(receipt).unwrap();
+        assert_eq!(again, done);
+        assert_eq!(f.runtime_session().session.topology_revision, 3);
+        let (f, command, key, ..) = consultation_returns::returning(fixture, 3);
+        f.store.admit_transition_command(&key, command).unwrap();
+    }
+}
+
+#[test]
+fn a_consultation_settled_from_its_recorded_switch_takes_no_later_result() {
     let (f, _, _, origin, _, receipt) = consultation();
     f.store
         .record_native_consultation_decoded(&receipt)
@@ -300,15 +380,12 @@ fn a_finished_unknown_consultation_takes_no_later_result() {
     let clock = crate::test_clock::Clock::at(expires + 1);
     assert_eq!(f.store.recover_transition_work(100).unwrap(), 1);
     drop(clock);
-    assert!(finished_unknown(&f, origin.record_id()));
+    // The journal knows that Core switched, so nothing is unknown.
+    assert!(!finished_unknown(&f, origin.record_id()));
     let finished = get(&f, &f.keys[0], "native-consultation");
-    assert_eq!(
-        f.store
-            .complete_native_consultation(&receipt)
-            .unwrap_err()
-            .code,
-        "conflict"
-    );
+    assert_eq!(finished.state, OperationState::Completed);
+    let late = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(late, finished);
     assert_eq!(get(&f, &f.keys[0], "native-consultation"), finished);
 }
 
@@ -320,15 +397,14 @@ fn cancelled_then_returned() -> (consultation_returns::ReturnFixture, OperationR
     f.store
         .record_native_consultation_interrupted(receipt, "cancelled")
         .unwrap();
-    let parent = get(f, &f.keys[0], "native-consultation");
-    assert_eq!(parent.state, OperationState::Unknown);
-    assert!(finished_unknown(f, origin.record_id()));
-    assert!(f.store.complete_native_consultation(receipt).is_err());
-    (consultation_returns::returning(fixture, 3), parent)
+    let parent = f.store.complete_native_consultation(receipt).unwrap();
+    assert_eq!(parent.state, OperationState::Completed);
+    assert!(!finished_unknown(f, origin.record_id()));
+    (consultation_returns::returning(fixture, 4), parent)
 }
 
 #[test]
-fn a_completed_return_leaves_its_finished_unknown_consultation_unchanged() {
+fn a_completed_return_leaves_its_cancelled_consultation_completed() {
     let ((f, command, key, parent, sources), before) = cancelled_then_returned();
     let (lease, _) = consultation_returns::prepared(&f, command.clone(), &key, &sources);
     let plan = lease.plan().unwrap();
@@ -360,7 +436,7 @@ fn a_completed_return_leaves_its_finished_unknown_consultation_unchanged() {
         .unwrap();
     assert_eq!(done.state, OperationState::Completed);
     assert_eq!(get(&f, &f.keys[0], "native-consultation"), before);
-    assert!(finished_unknown(&f, &parent));
+    assert!(!finished_unknown(&f, &parent));
     // The caller and the customer hear each other again.
     assert!(f
         .store

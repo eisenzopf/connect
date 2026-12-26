@@ -235,7 +235,7 @@ async fn native_and_http_share_snapshot_catchup_private_observations_and_restart
             by_participant: None,
             expected_revision: None,
             action: Action::Invite {
-                participants: vec![target],
+                participants: vec![target.clone()],
                 medium: "voice".into(),
                 intent: "conference".into(),
                 capabilities: caps.clone(),
@@ -249,10 +249,20 @@ async fn native_and_http_share_snapshot_catchup_private_observations_and_restart
         session_id: sid.clone(),
         by_participant: None,
         expected_revision: Some(0),
-        action: Action::Accept { capabilities: caps },
+        action: Action::Accept {
+            capabilities: caps.clone(),
+        },
     })
     .await
     .unwrap();
+    // The inviting device hears the answer on its own connection.
+    let told = client.receive().await.unwrap();
+    assert_eq!(told.kind(), "session.accept", "{:?}", told.original());
+    assert_eq!(told.original()["cid"], cid);
+    assert_eq!(told.original()["sid"], sid);
+    assert_eq!(told.original()["operation_id"], "invite");
+    assert_eq!(told.original()["payload"]["by"], target);
+    assert_eq!(told.original()["payload"]["capabilities_answer"], caps);
     let audio = client.prepare_public_native_audio(
         CommandScope {
             conversation_id:Some(cid.clone()), session_id:Some(sid.clone()),

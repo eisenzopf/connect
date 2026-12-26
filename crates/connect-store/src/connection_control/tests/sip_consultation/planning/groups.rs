@@ -13,11 +13,7 @@ impl Groups {
     fn new() -> Self {
         let old = Scene::with_controller(Some("old-private-group"));
         let receipt = old.captured();
-        old.f
-            .store
-            .complete_native_consultation(&receipt)
-            .unwrap()
-            .unwrap();
+        old.f.store.complete_native_consultation(&receipt).unwrap();
         old.f.revoke_key(&old.root.credential);
         let remote = consultation_reads::ready(&old.f, 3);
         let identity = old.f.store.revalidate(&old.f.keys[2]).unwrap().identity_id;
@@ -254,7 +250,6 @@ impl Groups {
             .f
             .store
             .complete_native_consultation(&receipt)
-            .unwrap()
             .unwrap();
     }
 }
