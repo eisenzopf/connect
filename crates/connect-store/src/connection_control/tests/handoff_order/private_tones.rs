@@ -105,7 +105,6 @@ async fn key_tones_in_a_talk_after_a_handoff_stay_between_its_two_people() {
         .unwrap();
     f.store
         .complete_native_consultation(&receipt)
-        .unwrap()
         .unwrap();
     for (from, to) in [(agent, &asked), (&asked, agent)] {
         assert!(tones_pass(from, to), "the two in private");

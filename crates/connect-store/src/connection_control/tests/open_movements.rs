@@ -312,6 +312,27 @@ fn a_completed_consultation_leaves_out_a_customer_whose_key_was_revoked() {
     assert_eq!(f.runtime_session().session.topology_revision, before + 1);
 }
 
+/// A consultation that is switched, and even completed, is not thereby heard.
+/// Only the consultant's first private sound says so, and then for good.
+#[test]
+fn a_named_consultation_is_heard_only_after_its_first_private_sound() {
+    use crate::transitions::private_execution::standing::{named, Floor};
+    let (f, _, _, origin, _, receipt) = consultation();
+    let heard = || {
+        let c = f.store.connection().unwrap();
+        let standing = named(&c, origin.record_id()).unwrap().unwrap();
+        assert_eq!(standing.floor, Floor::Private);
+        standing.heard
+    };
+    assert!(!heard(), "switched");
+    f.store.complete_native_consultation(&receipt).unwrap();
+    assert!(!heard(), "completed");
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    assert!(heard());
+}
+
 /// The second save is refused for good. The first one still decides, whatever
 /// became of the talk, and the caller can be given back.
 #[test]
