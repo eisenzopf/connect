@@ -64,6 +64,8 @@ pub(crate) struct Established {
     pub session: String,
     pub scopes: Vec<AuthorityScope>,
     pub expires_at: i64,
+    /// Whether the held customer's access was part of this check.
+    pub remote_checked: bool,
 }
 
 /// Resolve the exact captured physical scene under current native credential,
@@ -95,6 +97,29 @@ pub(crate) fn validate_for(
         purpose,
         SipExpiry::Control,
         None,
+        true,
+    )
+}
+
+/// The two private members alone. After the recorded switch the customer's
+/// departure or loss of access ends only the customer's own connection.
+pub(crate) fn validate_pair(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+    selected: &str,
+    audience: &str,
+) -> Result<Established> {
+    validate_with_expiry(
+        store,
+        c,
+        record,
+        selected,
+        audience,
+        Purpose::Media,
+        SipExpiry::Control,
+        None,
+        false,
     )
 }
 
@@ -114,6 +139,7 @@ pub(crate) fn validate_installed(
         Purpose::Media,
         SipExpiry::Physical,
         None,
+        true,
     )
 }
 
@@ -144,6 +170,7 @@ pub(crate) fn validate_installed_replacement(
         Purpose::Media,
         SipExpiry::Physical,
         Some(pending),
+        true,
     )
 }
 
@@ -162,6 +189,7 @@ fn validate_with_expiry(
     purpose: Purpose,
     sip_expiry: SipExpiry,
     pending: Option<ProspectivePrimary<'_>>,
+    with_remote: bool,
 ) -> Result<Established> {
     let audience: Vec<(String, String, u64)> =
         serde_json::from_str(audience).map_err(|_| Error::storage())?;
@@ -244,7 +272,7 @@ fn validate_with_expiry(
     for original in selection
         .private
         .iter()
-        .chain(std::iter::once(&selection.remote))
+        .chain(with_remote.then_some(&selection.remote))
         .filter_map(PhysicalIncarnation::native)
     {
         if crate::now() >= original.physical_expires_at {
@@ -378,7 +406,7 @@ fn validate_with_expiry(
     for original in selection
         .private
         .iter()
-        .chain(std::iter::once(&selection.remote))
+        .chain(with_remote.then_some(&selection.remote))
         .filter_map(PhysicalIncarnation::sip)
     {
         let binding = serde_json::to_value(original).map_err(|_| Error::storage())?;
@@ -460,6 +488,7 @@ fn validate_with_expiry(
         session,
         scopes: AuthorityScope::merged(&scopes)?,
         expires_at,
+        remote_checked: with_remote,
     })
 }
 
@@ -500,9 +529,46 @@ fn current_with_expiry(
     }
     let (selection, audience) = (lifetime.selection, lifetime.audience);
     let mut current = validate_with_expiry(
-        store, c, record, &selection, &audience, purpose, sip_expiry, None,
+        store, c, record, &selection, &audience, purpose, sip_expiry, None, true,
     )?;
     require_provider(store, c, record, &selection, &audience, &mut current)?;
+    Ok(Some(current))
+}
+
+/// The pair's own audio, from the recorded switch until it is undone. It needs
+/// neither a first sound nor the customer. Moving a device, returning after
+/// such a move and a private telephone's phase still need `current`.
+pub(crate) fn current_switched(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+) -> Result<Option<Established>> {
+    let Some(pair) = crate::transitions::private_execution::links::switched_lifetime(c, record)?
+    else {
+        return Ok(None);
+    };
+    if pair.runtime != store.runtime_epoch() || pair.restored {
+        return Err(Error::forbidden());
+    }
+    let mut current = validate_with_expiry(
+        store,
+        c,
+        record,
+        &pair.selection,
+        &pair.audience,
+        Purpose::Media,
+        SipExpiry::Physical,
+        None,
+        false,
+    )?;
+    require_provider(
+        store,
+        c,
+        record,
+        &pair.selection,
+        &pair.audience,
+        &mut current,
+    )?;
     Ok(Some(current))
 }
 

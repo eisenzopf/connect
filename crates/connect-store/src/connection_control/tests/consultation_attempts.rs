@@ -7,6 +7,14 @@ pub(super) fn fixture() -> (
 ) {
     fixture_with_deadline(None)
 }
+/// Only a person can be consulted without a private provider context.
+fn people() -> Fixture {
+    use connect_protocol::provisioning::IdentityKind;
+    Fixture::with_identity_kinds(
+        vec!["audio".into(), "video".into()],
+        [IdentityKind::Ai, IdentityKind::Human, IdentityKind::System],
+    )
+}
 fn fixture_with_deadline(
     ttl: Option<i64>,
 ) -> (
@@ -16,7 +24,7 @@ fn fixture_with_deadline(
     NativeConsultationOrigin,
 ) {
     let (f, mut sources, command, origin) =
-        super::consultation_reads::fixture_with_deadline(Fixture::new(), false, 3, ttl);
+        super::consultation_reads::fixture_with_deadline(people(), false, 3, ttl);
     // Current custody requires a freshly registered, muted private physical leg.
     // Retire the controlled old public slot instead of adopting it as private.
     f.retire_offer(&sources[2]);
@@ -608,6 +616,40 @@ fn native_consultation_restart_distinguishes_unstarted_from_possible_native_appl
         drop(_dir);
     }
 }
+/// The server stops after it recorded the switch, and before it recorded that
+/// the consultation is complete. The journal knows what happened.
+#[test]
+fn a_recorded_switch_completes_its_consultation_after_a_restart() {
+    let (f, sources, _, origin) = fixture();
+    let receipt = capture(&f, &sources, &origin);
+    f.store
+        .record_native_consultation_applied(&receipt)
+        .unwrap();
+    drop(receipt);
+    let key = f.keys[0].clone();
+    let revision = f.runtime_session().session.topology_revision;
+    let next = f.restart();
+    let get = || OperationAction::Get {
+        operation_id: origin.request().operation_id.clone(),
+    };
+    let ended = next.store.execute_operation_action(&key, get()).unwrap();
+    assert_eq!(ended.state, OperationState::Completed);
+    assert_eq!(ended.problem, None);
+    assert_eq!(ended.effects[0].state, EffectState::Confirmed);
+    let result: connect_protocol::transitions::TransitionCompletion =
+        serde_json::from_value(ended.result.clone().unwrap()).unwrap();
+    let mut retained = vec![sources[0].connection_id(), sources[1].connection_id()];
+    retained.sort();
+    assert_eq!(result.retained_connection_ids, retained);
+    assert_eq!(result.admitted_connection_ids.len(), 1);
+    assert_eq!(result.session_revision, revision);
+    // It is read again as it was saved, and gives nobody their audio back.
+    let again = next.store.execute_operation_action(&key, get()).unwrap();
+    assert_eq!(again, ended);
+    for source in &sources {
+        assert!(next.store.try_native_media_read(source, None).is_err());
+    }
+}
 #[test]
 fn native_consultation_engine_error_is_unknown_and_cannot_be_observed_through_generic_provider_hooks(
 ) {
@@ -991,8 +1033,9 @@ fn native_consultation_actual_media_failure_preserves_applied_effect_and_records
     f.store
         .record_native_consultation_interrupted(&receipt, "remote-ended")
         .unwrap();
+    // The switch happened. What became of the talk is recorded beside it.
     let record = status(&f);
-    assert_eq!(record.state, OperationState::Unknown);
+    assert_eq!(record.state, OperationState::Preparing);
     assert_eq!(record.effects[0].state, EffectState::Confirmed);
     let before = f.count("journal");
     f.store
@@ -1018,6 +1061,48 @@ fn native_consultation_actual_media_failure_preserves_applied_effect_and_records
     assert_eq!(failure(), "remote-ended");
     assert!(c.execute("UPDATE issued_native_consultations SET media_failure=NULL WHERE operation_record_id=?1",[origin.record_id()]).is_err());
     assert_eq!(failure(), "remote-ended");
+    drop(c);
+    let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(done.state, OperationState::Completed);
+}
+
+#[test]
+fn the_pairs_audio_follows_the_recorded_switch_and_nothing_else_does() {
+    use crate::connection_control::private_consultation::active;
+    for (reason, heard) in [
+        ("timeout", true),
+        ("cancelled", true),
+        ("primary-ended", false),
+        ("consultant-ended", false),
+        ("already-restored", false),
+        ("native-confirmation-lost", false),
+    ] {
+        let (f, sources, _, origin) = fixture();
+        let receipt = capture(&f, &sources, &origin);
+        let read = |switched: bool| {
+            let c = f.store.connection().unwrap();
+            let record = origin.record_id();
+            if switched {
+                active::current_switched(&f.store, &c, record)
+            } else {
+                active::current_installed(&f.store, &c, record)
+            }
+            .map(|pair| pair.is_some())
+        };
+        // Core's own word about the switch is not its record.
+        assert!(!read(true).unwrap());
+        f.store
+            .record_native_consultation_applied(&receipt)
+            .unwrap();
+        assert!(read(true).unwrap());
+        // Moving a device still needs the completed consultation.
+        assert!(!read(false).unwrap());
+        f.store
+            .record_native_consultation_interrupted(&receipt, reason)
+            .unwrap();
+        assert_eq!(read(true).unwrap_or(false), heard, "{reason}");
+        assert!(!read(false).unwrap_or(false), "{reason}");
+    }
 }
 
 #[test]

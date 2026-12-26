@@ -21,7 +21,6 @@ fn public_video_intent_rejects_actual_private_preparation_before_missing_video_m
         f.store
             .complete_native_consultation(&receipt)
             .unwrap()
-            .unwrap()
             .state,
         connect_protocol::transitions::OperationState::Completed
     );

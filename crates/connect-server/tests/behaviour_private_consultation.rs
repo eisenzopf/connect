@@ -45,6 +45,9 @@ mod private_support;
 #[cfg(feature = "test-support")]
 #[path = "behaviour/private_switch_faults.rs"]
 mod private_switch_faults;
+#[cfg(feature = "test-support")]
+#[path = "behaviour/private_ways_out.rs"]
+mod private_ways_out;
 #[path = "behaviour/replace_support.rs"]
 #[allow(dead_code)]
 mod replace_support;

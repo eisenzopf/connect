@@ -84,7 +84,6 @@ fn finish(
         f.store
             .complete_native_consultation(&receipt)
             .unwrap()
-            .unwrap()
             .state,
         OperationState::Completed
     );

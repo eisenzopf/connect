@@ -245,6 +245,8 @@ pub(crate) struct Physical {
     pub(crate) provider_only: bool,
     /// The submitted media switch is proved to have changed nothing.
     pub(crate) unchanged: bool,
+    /// The switch of a consultation is recorded.
+    pub(crate) switched: bool,
 }
 impl Attempt {
     /// A switch that is proved to have changed nothing counts as never made.
@@ -252,13 +254,19 @@ impl Attempt {
     pub(super) fn submitted(&self) -> bool {
         self.started && !self.unchanged
     }
+    /// The journal says that this consultation's switch happened. Whatever is
+    /// recorded after that, or was doubted before it, doesn't undo it.
+    pub(super) fn switched(&self) -> bool {
+        self.applied.is_some() && !self.origin.restore
+    }
     fn physical(&self) -> Physical {
         Physical {
             steps: self.events.len() as u64,
             spent: self.submitted() || self.uncertain,
-            reporting: self.submitted() && !self.uncertain && self.failure.is_none(),
+            reporting: self.submitted() && (!self.uncertain || self.switched()),
             provider_only: false,
             unchanged: self.unchanged,
+            switched: self.switched(),
         }
     }
 }
@@ -394,6 +402,7 @@ fn combine(
             reporting: false,
             provider_only: false,
             unchanged: attempt.is_some_and(|a| a.unchanged),
+            switched: attempt.is_some_and(|a| a.switched),
             steps: attempt.map_or(0, |a| a.steps),
         })
     } else {
@@ -406,6 +415,7 @@ fn combine(
         reporting: false,
         provider_only: false,
         unchanged: false,
+        switched: false,
     });
     p.provider_only = !p.spent && v.closing();
     p.reporting |= p.provider_only;
@@ -465,12 +475,9 @@ pub(crate) fn hydrate(
             record.state,
             OperationState::Accepted | OperationState::Preparing
         ) {
-            if a.uncertain || a.failure.is_some() {
+            if a.uncertain && !a.switched() {
                 record.state = OperationState::Unknown;
-                record.problem = a.failure.as_ref().map(|reason| {
-                    serde_json::json!({
-                    "code":"native-consultation-interrupted","reason":reason})
-                });
+                record.problem = None;
             } else {
                 record.state = OperationState::Preparing;
                 if a.submitted() || !(ending || a.unchanged) {
@@ -520,9 +527,14 @@ pub(crate) fn hydrate(
 
 pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
     let p = &parent.progress;
-    if matches!(e.change, Change::Ended(_)) {
+    if matches!(
+        e.change,
+        Change::Ended(_) | Change::Decoded | Change::Failure(_)
+    ) && e.progress.is_none()
+    {
         // The consultation's own operation may be long completed or unknown.
-        // The end changes neither its state nor its revision.
+        // What became of the talk after its switch, and its first sound, change
+        // neither its state nor its revision.
         if p.command != "session.consult" || origin_for(parent) != e.origin || e.progress.is_some()
         {
             return Err(Error::storage());
@@ -584,10 +596,13 @@ pub(super) fn basis(
     let mut p = parent.progress.clone();
     p.previous = parent.revision + previous.map_or(0, |a| a.events.len() as u64);
     p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
-    p.state = if matches!(change, Change::Failure(_) | Change::Uncertain)
+    p.state = if matches!(change, Change::Uncertain)
         || p.state == OperationState::Unknown
-        || previous.is_some_and(|a| a.uncertain || a.failure.is_some())
-    {
+        || previous.is_some_and(|a| {
+            a.uncertain
+                && !a.switched()
+                && (a.origin.restore || !matches!(change, Change::Applied(_)))
+        }) {
         OperationState::Unknown
     } else {
         OperationState::Preparing

@@ -16,10 +16,7 @@ impl Scene {
 fn sealed() -> Scene {
     let s = Scene::with_controller(Some("packet-controller"));
     let receipt = s.captured();
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     s
 }
 
@@ -61,10 +58,7 @@ fn private_sip_packets_survive_ended_controller_only_after_sealing() {
     assert!(s.packets().unwrap().current());
     s.f.revoke_key(&s.root.credential);
     assert!(s.packets().is_err());
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    s.f.store.complete_native_consultation(&receipt).unwrap();
     assert!(s.packets().unwrap().current());
     assert!(s.packet_pair(0).unwrap().current());
     assert!(s
@@ -158,18 +152,10 @@ fn captured_private_sip_io_requires_live_ai_provider_before_and_after_sealing() 
         .signal(0, crate::TelephoneSignalDirection::FromTelephone)
         .is_err());
     assert!(s.phase().is_err());
-    // Sealing cannot substitute for missing provider readiness either.
-    assert!(s
-        .f
-        .store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .is_none());
-    set_kind(IdentityKind::Human);
-    s.f.store
-        .complete_native_consultation(&receipt)
-        .unwrap()
-        .unwrap();
+    // The recorded switch completes the consultation and publishes the actual
+    // member again. Completion cannot substitute for provider readiness either.
+    s.f.store.complete_native_consultation(&receipt).unwrap();
+    assert!(s.packets().unwrap().current());
     set_kind(IdentityKind::Ai);
     assert!(s.packets().is_err());
     assert!(s

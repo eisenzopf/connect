@@ -103,7 +103,7 @@ impl PrivateReplacement {
                 },
             )?
         } else {
-            active::current_installed(store, c, self.previous.record_id())?
+            active::current_switched(store, c, self.previous.record_id())?
                 .ok_or_else(Error::forbidden)?
         };
         active::require_provider(
@@ -168,6 +168,7 @@ impl PrivateReplacement {
             c,
             &mut keys,
             Some(self.lineage.original_primary()),
+            scene.remote_checked,
         )?;
         scopes.extend(scene.scopes);
         Ok(CheckedFacts {

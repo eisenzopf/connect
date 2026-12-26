@@ -63,7 +63,7 @@ fn call_after<T>(before: impl FnOnce(&Fixture) -> T) -> (Call, T) {
     let applied = Arc::new(delivered(&f, &context));
     let native = established(&f, &sources, &candidate, &origin);
     f.store.record_native_consultation_decoded(&native).unwrap();
-    settled(|| f.store.complete_native_consultation(&native)).unwrap();
+    settled(|| f.store.complete_native_consultation(&native));
     let watcher = f.store.start_media_authorization_watcher().unwrap();
     let route = f
         .store
@@ -420,7 +420,7 @@ fn audio_before_completion_ends_with_the_request_and_can_be_installed_again() {
     let early = install();
     assert!(early.expires_at() <= origin.request().expires_at);
     f.store.record_native_consultation_decoded(&native).unwrap();
-    settled(|| f.store.complete_native_consultation(&native)).unwrap();
+    settled(|| f.store.complete_native_consultation(&native));
     assert!(early.current(), "completion must not cut the audio");
     let settled = install();
     assert!(settled.expires_at() > early.expires_at());
