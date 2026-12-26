@@ -769,7 +769,7 @@ impl CanonicalClient {
                     self.queue_event(frame)?;
                     return Err(ClientError::Transport);
                 }
-                if frame.scope(Scope::Reply) != Some(exchange.id.as_str()) {
+                if exchange::reply_to(&frame) != Some(exchange.id.as_str()) {
                     self.queue_event(frame)?;
                     continue;
                 }

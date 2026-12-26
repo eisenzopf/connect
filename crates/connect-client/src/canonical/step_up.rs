@@ -221,7 +221,7 @@ impl CanonicalClient {
                     self.queue_event(frame)?;
                     return Err(ClientError::Transport);
                 }
-                if frame.scope(Scope::Reply) != Some(challenge.request_id.as_str()) {
+                if super::exchange::reply_to(&frame) != Some(challenge.request_id.as_str()) {
                     self.queue_event(frame)?;
                     continue;
                 }
