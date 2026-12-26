@@ -196,6 +196,15 @@ where
             None => original(),
         }
     };
+    // The same for a Core lock that refuses the blocking part of a recorded
+    // turn: the waiting caller is told of that lock's release.
+    let original = {
+        let recording = rvoip_core::staged_streams::metadata_release::current();
+        move || match recording {
+            Some(recording) => recording.enter(original),
+            None => original(),
+        }
+    };
     // Test-only SQL accounting; the call itself is unchanged.
     #[cfg(feature = "test-support")]
     let original =

@@ -1,0 +1,247 @@
+diff --git a/crates/foundation/rvoip-core-traits/src/metadata_release.rs b/crates/foundation/rvoip-core-traits/src/metadata_release.rs
+--- a/crates/foundation/rvoip-core-traits/src/metadata_release.rs
++++ b/crates/foundation/rvoip-core-traits/src/metadata_release.rs
+@@ -55,6 +55,8 @@
+ enum Busy {
+     Lock { signal: Arc<Signal>, epoch: u64 },
+     Semaphore(Arc<tokio::sync::Semaphore>),
++    /// An async mutex: resolves when its turn was free once.
++    Turn(Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>),
+ }
+ 
+ type Log = Arc<std::sync::Mutex<Vec<Busy>>>;
+@@ -112,6 +114,7 @@
+                     Busy::Semaphore(semaphore) => {
+                         let _ = semaphore.acquire().await;
+                     }
++                    Busy::Turn(free) => free().await,
+                 }
+             }));
+         }
+@@ -147,6 +150,24 @@
+     (value, Refused::from(log))
+ }
+ 
++/// The recording of the call that runs now, for work that this call hands to
++/// another thread and waits for. A refusal met there is then recorded for the
++/// same caller, which would otherwise wait for a release nobody names.
++#[derive(Clone)]
++pub struct Recording(Log);
++
++/// The recording this thread or task runs in, if any.
++pub fn current() -> Option<Recording> {
++    TASK.try_with(|log| Recording(log.clone())).ok()
++}
++
++impl Recording {
++    /// Run a part of the recorded call on this thread.
++    pub fn enter<T>(&self, call: impl FnOnce() -> T) -> T {
++        TASK.sync_scope(self.0.clone(), call)
++    }
++}
++
+ /// A `MetadataBusy` refused by a semaphore's lack of permits.
+ pub fn refused_semaphore(semaphore: &Arc<tokio::sync::Semaphore>) {
+     if recording_active() {
+@@ -154,6 +175,18 @@
+     }
+ }
+ 
++/// A `MetadataBusy` refused by an async mutex whose turn was taken. The
++/// waiter takes the turn once and gives it back at once.
++pub fn refused_turn<T: Send + 'static>(mutex: &Arc<tokio::sync::Mutex<T>>) {
++    if recording_active() {
++        let mutex = mutex.clone();
++        record(Busy::Turn(Arc::new(move || {
++            let mutex = mutex.clone();
++            Box::pin(async move { drop(mutex.lock().await) })
++        })));
++    }
++}
++
+ /// Guards of locks whose refusals are recorded. Error mappers that turn a
+ /// try-lock refusal into `MetadataBusy` accept only these, so a plain std
+ /// lock on a `MetadataBusy` path does not compile.
+@@ -550,3 +583,48 @@
+         f(self.map.entry(key))
+     }
+ }
++
++#[cfg(test)]
++mod carried_tests {
++    use super::*;
++
++    /// A call hands a part of its work to another thread and waits for it.
++    /// A lock that refuses there is recorded for the call, which is told of
++    /// its release; without the carried recording nothing names it.
++    #[tokio::test]
++    async fn a_refusal_on_a_worker_thread_is_recorded_for_the_waiting_call() {
++        let lock = Arc::new(ReleaseMutex::new(()));
++        let held = lock.lock().unwrap();
++        let try_on_worker = |carry: bool| {
++            let lock = lock.clone();
++            recording_async(async move {
++                let carried = current().expect("the recording of this call");
++                tokio::task::spawn_blocking(move || {
++                    let attempt = || lock.try_lock().is_err();
++                    if carry {
++                        carried.enter(attempt)
++                    } else {
++                        attempt()
++                    }
++                })
++                .await
++                .unwrap()
++            })
++        };
++        let (busy, unnamed) = try_on_worker(false).await;
++        assert!(busy && unnamed.is_empty());
++        let (busy, refused) = try_on_worker(true).await;
++        assert!(busy);
++        assert_eq!(refused.len(), 1);
++        let mut released = Box::pin(refused.released());
++        tokio::select! { biased;
++            _ = &mut released => panic!("told before the lock was released"),
++            _ = std::future::ready(()) => {}
++        }
++        drop(held);
++        tokio::time::timeout(std::time::Duration::from_secs(1), released)
++            .await
++            .expect("the worker's refusal names the lock's release");
++        assert!(current().is_none());
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+@@ -182,12 +182,7 @@
+     ) -> std::result::Result<ManagedHandoffGuard<'a>, StreamControlError> {
+         // Same lock order as ordinary managed participant publication. No
+         // mutex or live current-authority lookup is held over an IO await.
+-        let mixer = self
+-            .runtime
+-            .mixer
+-            .members
+-            .try_lock()
+-            .map_err(|_| crate::stream_lifecycle::MediaTransitionError::Conflict)?;
++        let mixer = try_mixer_turn(&self.runtime.mixer.members)?;
+         let state = self.runtime.state.lock().unwrap_or_else(|p| p.into_inner());
+         let registry = self
+             .owner
+@@ -465,7 +460,7 @@
+         if tokio::time::Instant::now()>=(*deadline).min(grant.deadline()){return Err(StreamControlError::Deadline);}
+         if !current.is_current(&request,grant.attempt()){return Err(StreamControlError::Authority);}
+         check_handoff_authority(runtime,principal,plan,authority)?;
+-        let mixer=runtime.mixer.members.try_lock().map_err(|_|StreamControlError::MetadataBusy)?;
++        let mixer=try_mixer_turn(&runtime.mixer.members)?;
+         let state=try_mutex(&runtime.state)?;
+         let registry=try_mutex(&owner.connection_registry_lock)?;
+         let lifecycles=try_lifecycles(owner,original_lifecycles,&registry)?;
+@@ -544,3 +539,41 @@
+         super::managed_cut::ManagedPublishedValue::Handoff(outcome,handle)
+     }
+ }
++
++/// The mixer's members for a handoff. A turn that is taken is a wait and not
++/// a changed scene; a recording caller is told when the turn is free.
++fn try_mixer_turn<T: Send + 'static>(
++    members: &Arc<tokio::sync::Mutex<T>>,
++) -> std::result::Result<tokio::sync::MutexGuard<'_, T>, StreamControlError> {
++    members.try_lock().map_err(|_| {
++        crate::staged_streams::metadata_release::refused_turn(members);
++        StreamControlError::MetadataBusy
++    })
++}
++
++#[cfg(test)]
++mod mixer_turn_tests {
++    use super::*;
++    use crate::staged_streams::metadata_release::recording;
++
++    /// Only the mixer's members are in use when a handoff wants them.
++    #[tokio::test]
++    async fn a_handoff_that_finds_the_mixer_in_use_is_busy_and_told_when_it_is_free() {
++        let members = Arc::new(tokio::sync::Mutex::new(()));
++        let held = members.clone().lock_owned().await;
++        let (turn, refused) = recording(|| try_mixer_turn(&members).map(drop));
++        assert!(matches!(turn, Err(StreamControlError::MetadataBusy)));
++        assert_eq!(refused.len(), 1, "nothing names the mixer's release");
++        let mut released = Box::pin(refused.released());
++        tokio::select! { biased;
++            _ = &mut released => panic!("told while the mixer is still in use"),
++            _ = tokio::task::yield_now() => {}
++        }
++        drop(held);
++        tokio::time::timeout(std::time::Duration::from_secs(1), released)
++            .await
++            .expect("the release of the mixer");
++        // The waiter gave the turn back at once.
++        assert!(try_mixer_turn(&members).is_ok());
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/handoff.rs b/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
+@@ -361,11 +361,18 @@
+             {
+                 return Err(StreamControlError::Authority);
+             }
++            // A lock in use is a wait, not a changed scene: its release is
++            // recorded for the caller, which plans again.
+             let state = new
+                 .controller
+                 .state
+                 .try_lock()
+-                .map_err(|_| MediaTransitionError::Conflict)?;
++                .map_err(|error| match error {
++                    std::sync::TryLockError::WouldBlock => StreamControlError::MetadataBusy,
++                    std::sync::TryLockError::Poisoned(_) => {
++                        StreamControlError::Model(MediaTransitionError::Conflict)
++                    }
++                })?;
+             let readiness =
+                 new.audio_consumer
+                     .duplex_since(&new.controller, context.committed_at, &state)
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -2019,6 +2019,39 @@
+     }
+ }
+ 
++/// The new connection's state is in use while the handoff is planned. That
++/// is a wait and not a changed scene: the plan is busy, and its caller is
++/// told when the state is free.
++#[tokio::test]
++async fn handoff_plan_that_finds_the_new_connection_in_use_is_busy_and_names_its_release() {
++    use crate::staged_streams::metadata_release::recording;
++    let mut r = Room::new().await;
++    let context = r.handoff_ready().await;
++    let plan = |r: &Room| {
++        r.scene.plan_audio_handoff(
++            context.audience(),
++            r.handoff_request(OldHandoffDisposition::Observer),
++        )
++    };
++    let held = r.nodes["consult"].controller.state.lock().unwrap();
++    let (planned, refused) = recording(|| plan(&r));
++    assert!(
++        matches!(planned, Err(StreamControlError::MetadataBusy)),
++        "a lock in use must not read as a changed scene"
++    );
++    assert_eq!(refused.len(), 1);
++    let mut released = Box::pin(refused.released());
++    tokio::select! { biased;
++        _ = &mut released => panic!("told before the state was released"),
++        _ = std::future::ready(()) => {}
++    }
++    drop(held);
++    tokio::time::timeout(Duration::from_secs(1), released)
++        .await
++        .expect("the release of the connection's state");
++    assert!(plan(&r).is_ok());
++}
++
+ #[tokio::test]
+ async fn handoff_requires_both_actual_io_directions_and_keeps_generation_proof_through_silence() {
+     let mut r = Room::new().await;

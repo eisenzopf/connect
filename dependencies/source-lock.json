@@ -4442,6 +4442,12 @@
       "path": "patches/rvoip/connect-invite-refusal-seen.patch",
       "sha256": "4b0c609113ddf471ef1e85a514a8c7a7d13e41488a344c77bd35ef6d00325ab2",
       "source": "Tell the host of a held initial INVITE the status of a refusal that was received for the INVITE sent last, so that a dial it ended itself is not called failed. Keep a hold whose host is gone until no plan can read a first 2xx any more, and end an answer that waits there at once, with a BYE and no ACK."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-handoff-busy-locks.patch",
+      "sha256": "2d74c7f224b32fbd6e12735f6f1cd2181f4eba22b5fc28ae692751a874fbe5f6",
+      "source": "A handoff that finds a lock of the scene in use answers MetadataBusy and not Conflict: the incoming connection's state while the handoff is planned, and the mixer's members where the cut takes them. An async mutex that refuses records its turn (refused_turn), and a recorded call can carry its recording to a worker thread that does part of its work (current, Recording::enter), so that the waiting caller is told of the release."
     }
   ]
 }

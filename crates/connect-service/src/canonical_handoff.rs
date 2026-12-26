@@ -117,7 +117,19 @@ fn plan_error(error: ParticipantControlError) -> Error {
             "unsupported-media-profile",
             "Native handoff is unavailable for this media profile",
         ),
-        other => denied(other),
+        // A lock of the scene was in use while Core planned. Nothing was
+        // changed and Core recorded the lock's release, so the plan is made
+        // again once it is free. A scene that differs from what the plan
+        // expected (Conflict) stays a refusal.
+        ParticipantControlError::Media(
+            StreamControlError::MetadataBusy | StreamControlError::Backpressure,
+        ) => Error::new("authority-busy", "Handoff scene is in use"),
+        other => {
+            // The caller is told only "forbidden". Keep what Core said.
+            tracing::debug!(target: "connect_service::canonical_handoff",
+                error = ?other, "Core refused the handoff plan");
+            denied(other)
+        }
     }
 }
 fn role(value: &ParticipantRole) -> String {
@@ -1205,6 +1217,54 @@ mod tests {
         assert_eq!(calls.get(), 3);
     }
 
+    /// Core plans with locks that it only tries. The audio event that wakes
+    /// a waiting plan comes from the path that holds them, so the next plan
+    /// can find one in use. That must not end the handoff.
+    #[tokio::test]
+    async fn a_plan_that_found_the_scene_in_use_is_made_again() {
+        use rvoip_core::stream_lifecycle::MediaTransitionError;
+        use std::{cell::Cell, future::ready};
+        let in_use = [
+            StreamControlError::MetadataBusy,
+            StreamControlError::Backpressure,
+        ];
+        let refusals = in_use.len();
+        let mut answers = in_use.into_iter();
+        let calls = Cell::new(0);
+        let result = supervise_preflight(
+            "original",
+            tokio::time::Instant::now() + Duration::from_secs(3),
+            &tokio_util::sync::CancellationToken::new(),
+            MovementWait::Inject(true),
+            |_| {
+                calls.set(calls.get() + 1);
+                ready(match answers.next() {
+                    Some(answer) => Err((
+                        HandoffStage::ColdPlan,
+                        plan_error(ParticipantControlError::Media(answer)),
+                    )),
+                    None => Ok("planned"),
+                })
+            },
+            || ready(Ok(true)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "planned");
+        assert_eq!(calls.get(), refusals + 1);
+        // What Core denies stays denied, a scene that changed stays final,
+        // and "not ready" still waits for audio.
+        for refusal in [
+            StreamControlError::Authority,
+            StreamControlError::Model(MediaTransitionError::Conflict),
+        ] {
+            let denied = plan_error(ParticipantControlError::Media(refusal));
+            assert_eq!(denied.code, "forbidden");
+        }
+        let waiting = plan_error(ParticipantControlError::Media(StreamControlError::NotReady));
+        assert_eq!(waiting.code, "not-ready");
+    }
+
     #[tokio::test]
     async fn native_preflight_never_reissues_prepared_or_possibly_published_work() {
         use std::{cell::Cell, future::ready};
@@ -1309,6 +1369,40 @@ mod tests {
         stop.cancel();
         assert_eq!(pending.await.unwrap_err().code, "cancelled");
         assert_eq!(calls.get(), 1);
+    }
+
+    /// A handoff is planned on a blocking worker inside its caller's turn.
+    /// A Core lock that refuses the plan there is recorded for that turn, so
+    /// the caller plans again when the lock is free and not at some later
+    /// Store event.
+    #[tokio::test]
+    async fn a_core_lock_that_refuses_a_plan_on_its_worker_names_its_release() {
+        use rvoip_core::staged_streams::metadata_release::{recording_async, ReleaseMutex};
+        let lock = Arc::new(ReleaseMutex::new(()));
+        let held = lock.lock().unwrap();
+        let planned = lock.clone();
+        let (busy, refused) = recording_async(async move {
+            store_call(move || Ok(planned.try_lock().is_err()))
+                .await
+                .unwrap()
+        })
+        .await;
+        assert!(busy);
+        assert_eq!(
+            refused.len(),
+            1,
+            "the refusal on the worker was not recorded"
+        );
+        let released = refused.released();
+        tokio::pin!(released);
+        tokio::select! { biased;
+            _ = &mut released => panic!("told before the lock was released"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(1), released)
+            .await
+            .expect("the release of the lock that refused the plan");
     }
 
     #[tokio::test(flavor = "current_thread")]
